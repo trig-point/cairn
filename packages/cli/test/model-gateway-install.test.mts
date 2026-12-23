@@ -3638,7 +3638,7 @@ for (const [label, state] of [["running", {}], ["stopped", { running: false }], 
     const output: string[] = [];
     assert.equal(await install(adapter, directory, record, output), undefined);
     assert.deepEqual(adapter.calls.filter((call) => !readsOnly(call)).map((call) => call.argumentsList), []);
-    assert.ok(output.includes("TeamClaude runs 1.0.0; this Cairn has 1.1.32."), output.join("\n"));
+    assert.ok(output.includes(`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}.`), output.join("\n"));
     assert.equal(output.some((line) => line.startsWith("Ready: none. Not checked: Claude.")), true);
     const saved = record.modelGateway!.resources.find((entry) => entry.kind === "container");
     assert.equal(saved?.kind === "container" && saved.image, pin.reference);
@@ -3669,5 +3669,63 @@ void test("setup reads the accounts of a TeamClaude on an earlier pin", async (t
   await mkdir(dirname(teamClaudeCaPath(directory)), { recursive: true });
   await writeFile(teamClaudeCaPath(directory), PUBLIC_CA_FIXTURE);
   const reading = await inspectGatewayBalancer({ adapter, stateDirectory: directory, record, balancer: "claude", signal: new AbortController().signal });
+  assert.equal(reading.state, "done-and-ours", JSON.stringify(reading));
+}));
+
+/** A member's gateway with everything installed, codex-lb on an earlier pin. Its only sign-in command is this install. */
+function earlierCodex(t: TestContext, directory: string, confirmed: boolean) {
+  const pin = earlierPin(t, "codex");
+  const adapter = new FakeDockerAdapter();
+  const server = { ...expectedContainer("codex-lb", CODEX_LB_IMAGE, "codex-lb-data", "/var/lib/codex-lb",
+    [{ hostPort: 2455, containerPort: 2455 }, { hostPort: 1455, containerPort: 1455 }]), image: pin.reference };
+  adapter.containers.set("codex-lb", server);
+  adapter.volumes.add("codex-lb-data");
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["codex"], member: { nodeId: "test-member" } as NonNullable<InstallRecord["member"]>,
+    modelGateway: { balancers: ["codex"], publicCaPath: teamClaudeCaPath(directory), resources: [{ kind: "volume", name: "codex-lb-data", created: true },
+      { kind: "container", name: "codex-lb", image: pin.reference, volume: "codex-lb-data", ports: [2455, 1455], containerId: server.containerId, created: true }],
+      ...(confirmed ? { codexOnboarding: { confirmed: true as const, containerId: server.containerId } } : {}) } };
+  return { pin, adapter, server, record };
+}
+
+const changesDocker = ({ argumentsList: [command, subcommand] }: FakeDockerAdapter["calls"][number]) =>
+  ["pull", "run", "create"].includes(command!) || command === "container" && ["start", "stop", "update", "rm"].includes(subcommand!);
+
+for (const [label, confirmed, restart, accounts] of [["never confirmed", false, "always", "1"], ["never confirmed, on the old restart policy", false, "unless-stopped", "1"],
+  ["whose account was removed", true, "always", "0"]] as const) {
+  void test(`a member's rerun finishes a Codex sign-in ${label} on an earlier pin without touching the container`, async (t) => withTemporaryDirectory(async (directory) => {
+    const { pin, adapter, server, record } = earlierCodex(t, directory, confirmed);
+    server.restart = restart;
+    adapter.codexPresence = { exitCode: 0, stdout: `${accounts}\n` };
+    adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+    let asked = 0;
+    assert.equal(await installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
+      persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(),
+      confirmExistingCodexLogin: () => { asked += 1; adapter.codexPresence = { exitCode: 0, stdout: "1\n" }; return Promise.resolve(true); },
+      confirmCodexLogin: () => { asked += 1; return Promise.resolve(true); } }), undefined);
+    assert.equal(record.modelGateway?.codexOnboarding?.confirmed, true);
+    assert.equal(asked, 1);
+    assert.deepEqual(adapter.calls.filter(changesDocker).map((call) => call.argumentsList), []);
+    const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container");
+    assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+  }));
+}
+
+void test("a stopped codex-lb on its owner's image is started whatever pin its record names", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierCodex(t, directory, true);
+  Object.assign(server, { image: OWN_CODEX_IMAGE, imageId: OWN_CODEX_IMAGE, running: false, command: ["serve"], entrypoint: ["/app/own-entrypoint.sh"] });
+  adapter.builtImages.set(OWN_CODEX_IMAGE, '["/app/own-entrypoint.sh"]|["serve"]|[]');
+  adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+  const output: string[] = [];
+  assert.equal(await installModelGateway({ adapter, record, codexGatewayImage: OWN_CODEX_IMAGE, stateDirectory: directory, platform: "darwin",
+    rerunCommand: "rerun", stdoutIsTerminal: true, persist: () => Promise.resolve(), print: (line) => output.push(line), clock: new SteppedAdmissionClock() }), undefined);
+  assert.equal(server.running, true);
+  assert.equal(output.some((line) => line.startsWith("codex-lb runs")), false);
+}));
+
+void test("setup reads the accounts of an earlier pin's codex-lb on the old restart policy", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierCodex(t, directory, true);
+  server.restart = "unless-stopped";
+  const reading = await inspectGatewayBalancer({ adapter, stateDirectory: directory, record, balancer: "codex", signal: new AbortController().signal,
+    dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) });
   assert.equal(reading.state, "done-and-ours", JSON.stringify(reading));
 }));

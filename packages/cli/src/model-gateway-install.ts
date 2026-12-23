@@ -117,7 +117,7 @@ type ModelGatewayInstallPreflight = Readonly<{
   initializeCaInContainerId?: string;
 }>;
 type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
-type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal">;
+type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal" | "dashboardSessionTransport">;
 
 export type ModelGatewayHealthPolling = Readonly<{
   now: () => number;
@@ -739,8 +739,13 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   }
   const volumeProblem = await installWait(inputs, "preparing gateway volumes", inputs.clock ?? admissionClock, () => ensureGatewayVolumes(inputs, plan));
   if (volumeProblem !== undefined) return volumeProblem;
+  // Only the sign-in runs on an earlier pin: the container is used as it is.
+  const running = existingContainers.get(plan.codexLb.name);
+  const asItIs = !inputs.everyKind && !inputs.record.modelGateway?.unfinished?.includes("codex")
+    && earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined && running?.exists === true && running.running && !running.restarting
+    ? { id: running.id } : undefined;
   const codexContainer = plan.balancers.includes("codex")
-    ? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
+    ? asItIs ?? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
   if (codexContainer !== undefined && "reason" in codexContainer) return codexContainer.reason;
   if (plan.balancers.includes("claude")) {
     const problem = await provisionTeamClaude(inputs, preflight);
@@ -1351,8 +1356,10 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     const compared = await compareContainer({ ...inputs, adapter }, container, observed.settings,
       { created, inactiveOwned: created && (!observed.running || observed.settings.restarting) });
     if ("reason" in compared) return unavailable;
-    if (compared.onlyLegacyRestart) return { state: "absent" };
-    if (compared.differences.length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
+    // No install changes the restart policy of an earlier pin, so there it does not stop the account check.
+    const legacyRestartKept = compared.onlyLegacyRestart && earlierGatewayPinLine(inputs.balancer, container.image) !== undefined;
+    if (compared.onlyLegacyRestart && !legacyRestartKept) return { state: "absent" };
+    if (!legacyRestartKept && compared.differences.length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
     if (!observed.running || observed.settings.restarting || inputs.record.modelGateway?.unfinished?.includes(inputs.balancer)) return { state: "absent" };
     if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
@@ -1474,7 +1481,7 @@ async function containerCarriesLabel(adapter: ModelGatewayDockerAdapter, id: str
 }
 
 type InspectedPlan = Pick<ModelGatewayInstallPreflight, "plan" | "starting" | "existingContainers">;
-type ContainerInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record">;
+type ContainerInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "clock" | "signal" | "dashboardSessionTransport">;
 
 async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGatewayPlan): Promise<InspectedPlan | Readonly<{ reason: string }>> {
   const existingContainers = new Map<string, ExistingContainer>();
@@ -1487,7 +1494,7 @@ async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGate
       upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath);
     }
   }
-  const { balancers, starting } = balancersToProvision(inputs, plan, existingContainers);
+  const { balancers, starting } = await balancersToProvision(inputs, plan, existingContainers);
   if (balancers.includes("claude")) {
     const helper = await inspectPlannedContainer(inputs, plan.teamClaudeLogin);
     if ("reason" in helper) return helper;
@@ -1500,14 +1507,20 @@ async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGate
  * While a kind is missing or its setup is unfinished, a run leaves alone every other kind that is recorded and running.
  * The saved list of selected kinds cannot decide this: it is written early.
  */
-function balancersToProvision({ record, everyKind }: ContainerInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>): Pick<InspectedPlan, "starting"> & Pick<ModelGatewayPlan, "balancers"> {
+async function balancersToProvision(inputs: ContainerInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>): Promise<Pick<InspectedPlan, "starting"> & Pick<ModelGatewayPlan, "balancers">> {
+  const { record, everyKind } = inputs;
+  const codex = existingContainers.get(plan.codexLb.name);
+  // Signing in runs inside the running container, so an owed sign-in keeps codex-lb in the run.
+  const signingIn = codex?.exists === true && codex.running && !codex.restarting
+    && earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined && await codexSignInMissing(inputs, plan, codex.id);
   const unfinished = plan.balancers.filter((kind) => record.modelGateway?.unfinished?.includes(kind));
   const servers = selectedContainers(plan).map((container) => {
     const live = existingContainers.get(container.name);
     const installed = findResource(record, "container", container.name) !== undefined && live?.exists === true;
     const kind = BALANCER_OF[container.kind];
     // An upgrade changes nothing for a finished balancer on an earlier pin, not even to start it.
-    const kept = !everyKind && installed && !unfinished.includes(kind) && earlierGatewayPinLine(kind, container.image) !== undefined;
+    const kept = !everyKind && installed && !unfinished.includes(kind) && !(kind === "codex" && signingIn)
+      && earlierGatewayPinLine(kind, container.image) !== undefined;
     return { kind, installed, kept, running: installed && live.running && !live.restarting };
   });
   const starting = servers.filter(({ kept, running }) => !kept && !running).map(({ kind }) => kind);
@@ -1515,12 +1528,23 @@ function balancersToProvision({ record, everyKind }: ContainerInputs, plan: Mode
     return { balancers: plan.balancers.filter((kind) => !servers.some((server) => server.kind === kind && server.kept)), starting };
   }
   // A member's retry command is this install, so an owed Codex sign-in has no other way to finish.
-  const needed = [...starting, ...unfinished, ...(record.member !== undefined && codexSignInOwed(record) ? ["codex"] : [])];
+  const needed = [...starting, ...unfinished, ...(signingIn ? ["codex"] : []), ...(record.member !== undefined && codexSignInOwed(record) ? ["codex"] : [])];
   return { balancers: plan.balancers.filter((kind) => needed.includes(kind)), starting };
 }
 
 function codexSignInOwed({ modelGateway }: InstallRecord): boolean {
   return modelGateway !== undefined && (modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS).includes("codex") && modelGateway.codexOnboarding === undefined;
+}
+
+/** The record owes a sign-in, or codex-lb answers that it has no account or no password. An unread answer owes nothing. */
+async function codexSignInMissing(inputs: ContainerInputs, plan: ModelGatewayPlan, containerId: string): Promise<boolean> {
+  if (codexSignInOwed(inputs.record)) return true;
+  const clock = inputs.clock ?? admissionClock;
+  const deadline = clock.now() + 5_000;
+  if (await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, inputs.signal) === "missing") return true;
+  const [dashboard] = await Promise.allSettled([readCodexDashboardSetup(plan.codexLb.ports[0]!.hostPort, clock, deadline, inputs.dashboardSessionTransport, inputs.signal)]);
+  inputs.signal?.throwIfAborted();
+  return dashboard.status === "fulfilled" && dashboard.value !== "configured";
 }
 
 async function inspectPlannedContainer(inputs: ContainerInputs, container: ContainerPlan): Promise<ExistingContainer | Readonly<{ reason: string }>> {
@@ -1945,13 +1969,15 @@ function onPin(container: ContainerPlan, image: string | undefined): ContainerPl
 }
 
 /** One pin per kind for the whole run: its container's, else the record's, else the current one. */
-async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record">, plan: ModelGatewayPlan): Promise<ModelGatewayPlan> {
+async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "codexGatewayImage">, plan: ModelGatewayPlan): Promise<ModelGatewayPlan> {
   const resolve = async (...containers: [ContainerPlan, ...ContainerPlan[]]): Promise<string> => {
     const kind = BALANCER_OF[containers[0].kind];
     for (const container of containers) {
       const live = await inspectContainer(inputs.adapter, container);
       if (!("reason" in live) && live.exists && findGatewayPin(kind, live.settings.image) !== undefined) return live.settings.image;
     }
+    // An owner's named image is no pin, whatever the record holds for it.
+    if (kind === "codex" && inputs.codexGatewayImage !== undefined) return containers[0].image;
     const recorded = containers.map((container) => findResource(inputs.record, "container", container.name))
       .find((entry) => entry?.kind === "container" && findGatewayPin(kind, entry.image) !== undefined);
     return recorded?.kind === "container" ? recorded.image : containers[0].image;
@@ -1967,11 +1993,10 @@ async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter
   return resolved;
 }
 
-function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "codexGatewayImage" | "print">, plan: ModelGatewayPlan,
+function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, plan: ModelGatewayPlan,
   existingContainers: ReadonlyMap<string, ExistingContainer>): void {
   for (const container of selectedContainers(plan)) {
-    // An owner's named codex-lb runs their image, whatever the record's pin says.
-    if (!existingContainers.get(container.name)?.exists || container.kind === "codex-lb" && inputs.codexGatewayImage !== undefined) continue;
+    if (!existingContainers.get(container.name)?.exists) continue;
     const line = earlierGatewayPinLine(BALANCER_OF[container.kind], container.image);
     if (line !== undefined) inputs.print(line);
   }
