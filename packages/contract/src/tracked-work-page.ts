@@ -280,7 +280,7 @@ export const projectDetailSchema = zod.object({
   /** Only proven mappings, one per task; a keel task without one keeps its task number. */
   taskMapping: zod.array(zod.object({ task: taskNumber, issueRef: externalRefSchema }).strict()),
   pullRequests: zod.array(pullRequestSchema),
-  /** GitHub owners of linked PRs without readable access in Settings, sorted. Absent when there are none. */
+  /** GitHub owners of linked PRs or the plan that the host may not read, sorted. Absent when there are none. */
   noAccess: zod.array(label(100)).optional(),
   /** The project has a Keel link that does not name an OpenSpec change. Absent otherwise. */
   keelLinkUnreadable: zod.literal(true).optional(),
@@ -291,7 +291,7 @@ export const projectDetailSchema = zod.object({
     createdAt: timestamp,
   }).strict()),
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
-  /** The project's reads whose latest attempt failed, the ones the source footer counts. Absent when there are none. */
+  /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
   failedReads: zod.array(zod.object({
     read: zod.enum(["project", "membership", "links", "merge", "keel"]),
     /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */

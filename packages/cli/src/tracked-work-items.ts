@@ -75,6 +75,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
     `Linear: ${sourceText(summary.sources.linear)}. GitHub: ${sourceText(summary.sources.github)}.`,
+    ...(detail.noAccess ?? []).map(owner => `No access to ${printable(owner)} on GitHub`),
     `Orchestrator: ${orchestrator === null ? "none" : `${printable(orchestrator.name)} on ${printable(orchestrator.node)}`}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),

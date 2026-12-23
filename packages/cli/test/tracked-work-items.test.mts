@@ -140,6 +140,22 @@ function hostileSummary(): string {
   return encoded.ok ? encoded.value : assert.fail(encoded.detail);
 }
 
+// Purpose: show names each owner the host may not read on a line of its own, as the page does.
+void test("tracked-work show prints one line for each owner without access", SOCKET, async context => {
+  const page = trackedWorkSamplePage("tracker");
+  if (page.selection.kind !== "project") return assert.fail("no sample project");
+  const { pullRequests: _pullRequests, keelNotes: _keelNotes, ...rest } = page.selection.detail;
+  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...rest, noAccess: ["acme", "example-org"], notes: [], keelNotes: { notInKeel: 0 },
+    completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } } } });
+  if (!encoded.ok) return assert.fail(encoded.detail);
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: encoded.value }] });
+  context.after(plane.close);
+  const shown = await (await member(context, plane.endpoint.url, secret))("show", page.rail[0]!.itemId);
+  assert.deepEqual(shown.out.filter(line => line.startsWith("No access")), ["No access to acme on GitHub", "No access to example-org on GitHub"], shown.err.join("\n"));
+});
+
 // Purpose: a collaborator-edited Linear or GitHub title cannot steer the terminal, split a printed row, or break the JSON text.
 void test("tracked-work escapes control, format and line-separator characters in every printed field, plain and --json", SOCKET, async context => {
   const secret = randomBytes(32).toString("base64url");

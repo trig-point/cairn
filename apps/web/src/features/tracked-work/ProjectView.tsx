@@ -19,13 +19,13 @@ export interface ProjectViewProps {
   readonly taskPanel?: ReactNode;
   /** Sections shown as not set up instead of empty. */
   readonly notSetUp?: ReadonlySet<TrackedWorkSection>;
-  /** The selected project's failed reads and notes, one line each, under the header's meta lines. */
-  readonly notes?: Readonly<{ failedReads: readonly string[]; notes: readonly string[] }>;
+  /** The selected project's owners without access, failed reads and notes, under the header's meta lines. */
+  readonly notes?: Readonly<{ noAccess: readonly string[]; failedReads: readonly string[]; notes: readonly string[] }>;
 }
 
 type View = "issues" | "map";
 
-const NO_NOTES = { failedReads: [], notes: [] };
+const NO_NOTES = { noAccess: [], failedReads: [], notes: [] };
 
 /** A titled list of one-line entries, or nothing when there are none. */
 function NoteList({ title, lines, collapsible = false }: {
@@ -76,6 +76,7 @@ export function ProjectView({ entry, issues, map, mapUnavailable = "No keel", ta
             Not set up: {waiting.map((section) => SECTION_LABELS[section]).join(", ")}
           </p>
         )}
+        {notes.noAccess.map((line) => <p key={line} className="tracked-work-project__meta">{line}</p>)}
         <NoteList title="Failed reads in this project" lines={notes.failedReads} />
         <NoteList title="Notes" lines={notes.notes} collapsible />
         <TabsList className="tracked-work-project__views" aria-label="Project views">

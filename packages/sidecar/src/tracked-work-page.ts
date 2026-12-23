@@ -322,9 +322,10 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
     keelCheck: keelCheck(derived, input, new Set(selection.resolvedTickets.keys()), tickets.namedElsewhere), failedReads: failedReadsOf(selection, derived, input) };
 }
 
-/** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
+/** The project's failed reads, each named by its ticket, PR or change; a read refused for access is left to `noAccess`. */
 function failedReadsOf({ item, byRef }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
-  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts));
+  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts))
+    .filter(({ failure }) => failure !== GITHUB_NO_ACCESS);
   if (reads.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
@@ -492,7 +493,7 @@ function sharedDetail(selected: Selected) {
     keel: selected.keel,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },
     notInKeel: selected.notInKeel,
-    ...noAccessField(selected.delivery),
+    ...noAccessField(selected),
     ...selected.keelLink,
     taskMapping: selected.taskMapping,
     asks: [...derived.asks] as ProjectDetail["asks"],
@@ -732,10 +733,14 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
   return title === undefined ? { merge } : { merge, title };
 }
 
-/** Sorted owners with a refused read, as the page's optional field; absent when every owner is readable. */
-function noAccessField(delivery: readonly Delivery[]): Pick<ProjectDetail, "noAccess"> {
-  const owners = [...new Set(delivery.flatMap(({ noAccess = [] }) => noAccess))].sort(compareText);
-  return owners.length === 0 ? {} : { noAccess: owners };
+/** Sorted owners with a refused PR or plan read; absent when every owner is readable. */
+function noAccessField({ item, delivery, derived }: Selected): Pick<ProjectDetail, "noAccess"> {
+  const owners = new Set(delivery.flatMap(({ noAccess = [] }) => noAccess));
+  const keel = keelObservation(item, derived.evidence);
+  if (keel !== undefined && "latest" in keel && keel.latest.failure === GITHUB_NO_ACCESS) {
+    owners.add(keelSourceOf(item, newestConfirmed(derived.evidence.project))!.repository.split("/")[0]!.toLowerCase());
+  }
+  return owners.size === 0 ? {} : { noAccess: [...owners].sort(compareText) };
 }
 
 /** The failed-read reason stored for a PR whose GitHub owner has no readable access in Settings. */
