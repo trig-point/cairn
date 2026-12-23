@@ -278,11 +278,14 @@ export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
 /** When each marked record's agent was first seen gone, by record ID. Never stored. */
 export type GoneSince = ReadonlyMap<string, number>;
 
+/** Holds the counts the last applied list left. A feed gap makes a new one, so older lists cannot touch it. */
+export type GoneCounts = { since: GoneSince };
+
 /** Everything ends within this in a shutdown or a power cut, so the mark survives one. */
 const ATTACHED_GONE_MS = 60_000;
 
 /** What the connector knows about one fresh complete list beyond its agents. */
-export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; goneSince: GoneSince; nowMs: number }>;
+export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; counts: GoneCounts; nowMs: number }>;
 
 /**
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
@@ -311,7 +314,7 @@ function attachmentUpdates(
     } else if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
       updates.push({ cairnAgentId, attached: null });
     } else if (hasLeft(record, agents, view.panes)) {
-      const since = view.goneSince.get(cairnAgentId) ?? view.nowMs;
+      const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
       goneSince.set(cairnAgentId, since);
       if (view.nowMs - since >= ATTACHED_GONE_MS) updates.push({ cairnAgentId, attached: null });
@@ -359,9 +362,9 @@ export function stampFeedEvent(
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly AttachmentUpdate[];
-  /** The hints and marks again, for the records as they are when written. Its gone counts are dropped. */
+  /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
   decide?: IdentityDecision;
-  /** Absent when this event could not be judged, so the counts stay as they are. */
+  /** For a list that is not queued. Absent when this event could not be judged. */
   goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
@@ -406,6 +409,7 @@ export function stampFeedEvent(
     hints,
     decide: (current) => {
       const changes = recordChanges(event.agents, bindable(current, herdrSession), view);
+      if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
       return [...changes.hints, ...changes.attachment?.updates ?? []];
     },
     launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),

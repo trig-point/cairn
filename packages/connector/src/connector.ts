@@ -87,7 +87,7 @@ import type { AgentParentLinks } from "./agent-parent-links.ts";
 import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
-import { stampFeedEvent, type GoneSince, type ListedPane } from "./agent-identity-binder.ts";
+import { stampFeedEvent, type GoneCounts, type ListedPane } from "./agent-identity-binder.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
   TranscriptReaderRegistry,
@@ -574,7 +574,7 @@ export class FleetConnector {
   private daemonGeneration: number | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
-  private goneSince: GoneSince = new Map();
+  private goneCounts: GoneCounts = { since: new Map() };
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
   private readonly unroutedGemini: UnroutedGemini | undefined;
@@ -1725,7 +1725,7 @@ export class FleetConnector {
     this.daemonGeneration = generation;
     if (changed) {
       this.latestAgentList = undefined;
-      this.goneSince = new Map();
+      this.goneCounts = { since: new Map() };
       this.unroutedGemini?.generationChanged();
     }
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
@@ -1991,7 +1991,7 @@ export class FleetConnector {
     this.feedUnsubscribe = undefined;
     this.latestAgentList = undefined;
     this.listedPanes = undefined;
-    this.goneSince = new Map();
+    this.goneCounts = { since: new Map() };
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2091,11 +2091,12 @@ export class FleetConnector {
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, goneSince: this.goneSince, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
-    this.goneSince = stamped.goneSince ?? this.goneSince;
     // While a write runs, even a list that changes nothing here may have to correct it.
     const queue = identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0;
+    // A queued list puts its counts there itself, when it is applied.
+    if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.
     const updates = [...(processes === undefined ? [] : stamped.launchProcesses), ...(queue && stamped.decide ? [stamped.decide] : [])];
     if (updates.length > 0) {

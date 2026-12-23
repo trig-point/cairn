@@ -410,7 +410,7 @@ type Step =
   | Readonly<{ wait: number }>
   | Readonly<{ generation: number | undefined }>
   | Readonly<{ expect: readonly (string | undefined)[] }>
-  | "drop-next-write" | "hold-writes" | "release-writes" | "stop" | "status-event" | "break-store" | "mend-store" | "launch-read";
+  | "drop-next-write" | "hold-writes" | "release-writes" | "stop" | "status-event" | "break-store" | "mend-store";
 
 const SEEN: Step = { list: [running()] };
 const GONE: Step = { list: [] };
@@ -422,8 +422,6 @@ type Row = Readonly<{
   steps: readonly Step[];
   marks: readonly (string | undefined)[];
   stored?: readonly Record<string, unknown>[];
-  /** The launch process pid each record holds at the end. */
-  launched?: readonly (number | undefined)[];
 }>;
 
 const marked = { attached: { cwd: FOLDER }, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" };
@@ -477,9 +475,14 @@ const ROWS: readonly Row[] = [
   { name: "each waiting list is applied to what the one before it left",
     steps: [SEEN, "hold-writes", movedTo("/work/one"), movedTo("/work/two"), movedTo("/work/one"), "release-writes"],
     marks: ["/work/one"] },
-  { name: "a waiting launch process outlives two newer lists", stored: [{ launchTerminalId: "term-1" }],
-    steps: [SEEN, "hold-writes", movedTo("/work/one"), "launch-read", movedTo("/work/two"), movedTo("/work/three"), "release-writes"],
-    marks: ["/work/three"], launched: [4242] },
+  { name: "each waiting list is judged on the count the one before it left",
+    steps: [SEEN, GONE, { wait: 60_000 }, "hold-writes", { list: [running("term-2", "w2:p1")], panes: null },
+      { list: [{ ...sessionless, terminal_id: "term-2", pane_id: "w2:p1" }], panes: [paneOf(), paneOf("w2:p1", "term-2")] },
+      { list: [running("term-1", "w1:p1", OTHER_SESSION)] }, "release-writes"],
+    marks: [FOLDER] },
+  { name: "a list still waiting at a new Herdr instance leaves it no count",
+    steps: [SEEN, "hold-writes", movedTo("/work/one"), GONE, { generation: 2 }, "release-writes", { wait: 60_000 }, GONE],
+    marks: ["/work/one"] },
   { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",
     stored: [marked, { ...marked, lastBoundTerminalId: "term-2", lastBoundPaneId: "w2:p1" }],
     steps: [{ list: [], panes: [] }, { wait: 50_000 }, { list: [], panes: [] }, "stop"], marks: [FOLDER, FOLDER] },
@@ -536,8 +539,6 @@ for (const row of ROWS) {
     };
     let mended = "";
     const actions: Partial<Record<string, () => unknown>> = {
-      "launch-read": () => hintWriter.write([{ cairnAgentId: CLAUDE_ID, launchId: undefined, launchTerminalId: "term-1",
-        launchProcess: LAUNCH_PROCESS, tuple: record(CLAUDE_ID, "claude", CLAUDE_SESSION).tuple }]),
       "break-store": async () => {
         mended = await readFile(path, "utf8");
         await writeFile(path, "{ broken");
@@ -572,7 +573,6 @@ for (const row of ROWS) {
     const after = await readAgentIdentities(path);
     assert.ok(after.kind === "ok");
     assert.deepEqual(after.records.map((entry) => entry.attached?.cwd), row.marks);
-    assert.deepEqual(after.records.map((entry) => entry.launchProcess?.pid), row.launched ?? row.marks.map(() => undefined));
     assert.equal((await readFile(path, "utf8")).includes('"cwd": 7'), false);
   });
 }
