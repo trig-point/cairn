@@ -392,11 +392,12 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, paneless = false }: Readonly<{ path?: string; touch?: boolean; paneless?: boolean }> = {}): Promise<Page> {
-  const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport: { width: 390, height: 844 } } : {}) });
+  { path = "/terminals/one", touch = false, paneless = false, viewport = { width: 390, height: 844 } }:
+    Readonly<{ path?: string; touch?: boolean; paneless?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
+  const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, paneless }) => {
+  await page.evaluate(async ({ origin, feedFields, path, paneless, touch }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../src/features/lease/index.ts").LeaseStateStore;
@@ -468,7 +469,8 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       deny: () => { transport.receive({ type: "error", requestId: listRequestId, code: "unauthorized", message: "Operator sign-in required" }); },
     };
     const host = document.createElement("div");
-    host.style.cssText = "height:600px;width:1000px";
+    // A fixed desktop box; a touch screen is as wide as it is, so nothing overflows it.
+    host.style.cssText = touch ? "height:100vh" : "height:600px;width:1000px";
     document.body.append(host);
     // The agent page offers Kill only to the holder of the agent's lease.
     const leases = new LeaseStateStore();
@@ -479,7 +481,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
     })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, paneless });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, paneless, touch });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;
@@ -760,6 +762,62 @@ void test("typed text is not sent again after an unconfirmed or unauthorized ans
   }
 });
 
+const note = (page: Page, words: string) => page.getByRole("alert").getByText(words, { exact: true });
+
+void test("the note about text that did not arrive stays until a return or Ctrl+C is typed", async () => {
+  for (const ending of ["Enter", "Control+c"]) {
+    const page = await typingPage();
+    await page.keyboard.press("x");
+    const typed = await nthSent(page, "terminal.keys", 1);
+    await emit(page, { type: "error", requestId: typed.requestId, code: "internal", message: "Terminal input failed" });
+    await note(page, "Terminal input failed").waitFor();
+    await page.keyboard.press("y");
+    await nthSent(page, "terminal.keys", 2);
+    assert.equal(await note(page, "Terminal input failed").count(), 1);
+    await page.keyboard.press(ending);
+    await note(page, "Terminal input failed").waitFor({ state: "detached" });
+    await page.evaluate(() => window.terminalPage.drop());
+    await page.keyboard.press(ending);
+    await note(page, "Not sent").waitFor();
+    await page.close();
+  }
+});
+
+void test("text still unanswered when the connection breaks reads as not confirmed, and is not sent again", async () => {
+  const page = await typingPage();
+  await page.keyboard.press("a");
+  const answered = await nthSent(page, "terminal.keys", 1);
+  await emit(page, { type: "terminal.keys.accepted", requestId: answered.requestId, id: "one" });
+  await page.evaluate(() => window.terminalPage.drop());
+  await answerAttach(page, 2, "again");
+  assert.equal(await page.getByRole("alert").count(), 0);
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("b");
+  await nthSent(page, "terminal.keys", 2);
+  await page.evaluate(() => window.terminalPage.drop());
+  await answerAttach(page, 3, "back");
+  await note(page, "Terminal input not confirmed").waitFor();
+  assert.deepEqual(await typedOf(page), ["a", "b"]);
+  await page.close();
+});
+
+void test("a paste whose clipboard read is refused says Not pasted", async () => {
+  const page = await typingPage();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: () => Promise.reject(new Error("denied")) } });
+  });
+  await page.keyboard.press("Control+Shift+V");
+  await note(page, "Not pasted").waitFor();
+  await page.close();
+});
+
+void test("the agent page asks for the terminal list when it opens, on a phone too", async () => {
+  // The mount returns only once the list has been asked for.
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true });
+  assert.equal(await page.getByLabel("Kill confirmation").count(), 0);
+  await page.close();
+});
+
 void test("an answer that xterm gives by itself is not sent", async () => {
   const page = await typingPage();
   // A cursor position query, which xterm answers on its own, then text that proves it was drawn.
@@ -831,6 +889,25 @@ void test("after a reverted answer clicks and keys send no size, and the next fo
   await unfocus(page);
   await focus(page);
   await nthSent(page, "pane.resize", 3);
+  await page.close();
+});
+
+void test("a touch screen wider than a phone fits above the keyboard, and fills the page again after", async () => {
+  const page = await mountTerminalPage(undefined, { touch: true, viewport: { width: 900, height: 420 } });
+  await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  await answerAttach(page, 1);
+  const height = () => page.locator('[aria-label="Terminal"]').evaluate((section) => section.getBoundingClientRect().height);
+  const before = await height();
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 200 });
+    window.visualViewport?.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === 200);
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight });
+    window.visualViewport?.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForFunction((full) => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === full, before);
   await page.close();
 });
 

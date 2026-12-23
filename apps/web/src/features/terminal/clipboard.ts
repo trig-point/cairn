@@ -60,6 +60,8 @@ export interface TerminalClipboardOptions {
   readonly bracketed: () => boolean;
   /** Returns false when the page sends pastes some other way, which leaves the paste to xterm. */
   readonly onPaste: (data: string) => boolean;
+  /** A paste chord whose clipboard read was refused. */
+  readonly onPasteFailed?: () => void;
   /** Without it, xterm handles these keys itself. */
   readonly onNamedKey?: (key: TerminalNamedKey) => void;
   readonly reportDiagnostic: (message: string) => void;
@@ -127,7 +129,10 @@ export function bindTerminalClipboard(options: TerminalClipboardOptions): Termin
           deliverPaste(clipboardText);
         }
       },
-      (failure: unknown) => options.reportDiagnostic(`Terminal paste failed: ${String(failure)}`),
+      (failure: unknown) => {
+        options.reportDiagnostic(`Terminal paste failed: ${String(failure)}`);
+        options.onPasteFailed?.();
+      },
     );
     return false;
   });

@@ -1,7 +1,7 @@
 # Plain terminals
 
 A plain terminal is your machine's normal shell, in a folder you choose, with your own logins. It is
-not an agent: it has no status word and no lane can see or use it. You need to be signed in.
+not an agent: it has no status word and no lane can see or use it through Cairn. You need to be signed in.
 
 ## Open one
 
@@ -13,6 +13,7 @@ on a phone under the agent list. If the form says `Update Cairn on <machine>`, u
 
 Press the terminal's row. Its page shows what the shell prints. The shell takes the size of the
 page you are looking at: when you open it, turn to it, resize its window, or click or type in it.
+While a desktop window holds the shell at its own size, a click or a key does not change it.
 A page that is showing a larger size shrinks its text to fit.
 
 If the page says the machine is offline, the last output stays, and it connects again when the
@@ -20,8 +21,9 @@ machine is back. `Terminal is gone` means the shell has ended.
 
 ## Type and paste
 
-Click in the terminal and type. Paste as you do elsewhere in your browser, or with Ctrl+Shift+V.
-Ctrl+Shift+C copies what you selected. Ctrl+Enter is a normal Enter.
+Click in the terminal and type. Paste with Cmd+V on a Mac, with Ctrl+Shift+V on Windows and Linux
+(Ctrl+V goes to the shell there), and with the paste command of your phone. Ctrl+Shift+C copies what
+you selected. Ctrl+Enter is a normal Enter.
 
 A pasted block runs line by line, so read it before you paste it.
 

@@ -18,7 +18,6 @@ import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import { machineUnavailablePredicate } from "../../shared/chromeFormat.ts";
 import type { MachineFeed } from "../../shared/fleet/model.js";
 import { needsTerminalUpdate, terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
-import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { useOptionalAuth } from "../auth.js";
 import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
@@ -110,14 +109,14 @@ function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
 }
 
 /**
- * On a phone, the part of the window that the on-screen keyboard leaves. Safari keeps the window's
+ * The part of the window that an on-screen keyboard leaves, at any width. Safari keeps the window's
  * height and shrinks only the visual viewport; a pinch zoom is not a keyboard.
  */
-function useVisibleArea(phone: boolean): CSSProperties | undefined {
+function useVisibleArea(): CSSProperties | undefined {
   const [area, setArea] = useState<Readonly<{ top: number; height: number }> | undefined>(undefined);
   useEffect(() => {
     const viewport = window.visualViewport;
-    if (!phone || viewport === null) return undefined;
+    if (viewport === null) return undefined;
     const update = (): void => {
       const covered = viewport.scale === 1 && viewport.height < window.innerHeight;
       setArea(covered ? { top: viewport.offsetTop, height: viewport.height } : undefined);
@@ -129,8 +128,8 @@ function useVisibleArea(phone: boolean): CSSProperties | undefined {
       viewport.removeEventListener("resize", update);
       viewport.removeEventListener("scroll", update);
     };
-  }, [phone]);
-  return phone && area !== undefined ? { position: "fixed", insetInline: 0, zIndex: 30, ...area } : undefined;
+  }, []);
+  return area !== undefined ? { position: "fixed", insetInline: 0, zIndex: 30, ...area } : undefined;
 }
 
 function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
@@ -173,7 +172,7 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   const paneRetry = pane.notConnected ? pane.retry : undefined;
   const retry = signedOut || gone || current !== undefined ? undefined : stop === undefined ? paneRetry : restart;
 
-  const visibleArea = useVisibleArea(useLayoutRange() === "phone");
+  const visibleArea = useVisibleArea();
 
   const center = (
     <section className="flex h-full min-h-0 flex-col gap-2 bg-bg p-2" style={visibleArea} aria-label="Terminal">

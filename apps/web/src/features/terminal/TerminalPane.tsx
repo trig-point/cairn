@@ -905,6 +905,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const handleSocketAuthenticated = useCallback((): void => {
     resetWakeProbe();
     setSocketAttempts(0);
+    wireRef.current?.reconnected();
     // A visible page that re-authenticates views its pane again, since the sidecar may have
     // restarted. Raised first, so a holder's resize on the reattach answers it with one send.
     // A terminal's page says so only once the new first frame shows another size.
@@ -1073,6 +1074,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         // agents these pages show, Claude Code and Codex, both do.
         bracketed: () => true,
         onPaste: handleTerminalPaste,
+        onPasteFailed: () => wireRef.current?.notPasted(),
         ...(wireRef.current === undefined ? { onNamedKey: handleTypedKey } : {}),
         reportDiagnostic: (message) => console.warn(message),
       });
