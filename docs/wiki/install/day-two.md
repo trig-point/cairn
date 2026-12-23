@@ -41,7 +41,8 @@ herdr may restore panes without their agent names. If the machine looks empty, s
 
 Download the new installer bundle and checksum, verify the bundle and unpack it as on the
 [macOS](macos.md#get-the-bootstrap) or [Windows](windows.md#get-the-bootstrap) page.
-Before you start, make sure no terminal or agent pane is sitting inside the old Cairn folder.
+Before you start, note what `cairn --version` shows, because [going back](reference.md#rollback) needs it.
+Make sure no terminal or agent pane is sitting inside the old Cairn folder.
 Run the bootstrap from the unpacked bundle folder:
 
 ```bash

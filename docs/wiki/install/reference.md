@@ -397,11 +397,28 @@ There is no local telemetry spool.
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
-Before changing a member's config, install saves a private copy beside it as
-`config.json.<UTC time>.<id>.member-backup` and prints `Saved previous config: <path>`.
-The copy has the same owner-only access and secrets as the config. To roll back, stop the
-services, restore the copy over `config.json` and start the matching release. Delete copies
-when you no longer need them. Uninstall removes them, so copy one elsewhere first if needed.
+On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
+
+1. Take the SHA you noted from `cairn --version` before the update. If you did not note it, choose from the `cairn-<SHA>` folders in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. A folder can also belong to an update that never finished, so choose a release you know worked.
+2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
+
+   macOS:
+
+   ```bash
+   sh install.sh --downloads "$(cat scripts/bootstrap-downloads-url.txt)" --ref <SHA>
+   ```
+
+   Windows, in a non-elevated PowerShell window:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads (Get-Content scripts\bootstrap-downloads-url.txt) --ref <SHA>
+   ```
+
+3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, run the same command again with `--restart-herdr` added, once your agents can stop.
+4. If it stops with `Cannot validate installed config.`, copy the backup from before the update over `config.json`, then run the same command again. Both are in the `cairn` folder in `.config` under your home folder, or `XDG_CONFIG_HOME/cairn` if you set it. The backup is named `config.json.<UTC time>.<id>.member-backup`. If the update saved several, take its earliest.
+5. The installer prints `Setup complete.` In a new terminal, `cairn --version` then shows the older release's SHA.
+
+Config backups hold the same secrets as the config. Uninstall removes them.
 
 When you roll the host back, stop the sidecar and delete every `<statePath>.turn-completions.sqlite*` file, where `<statePath>` is `sidecar.fleet.statePath`, before you start the older release. By default that is `fleet-revocation.json.turn-completions.sqlite*` in the `cairn` state folder. Otherwise a later upgrade can repeat one finished notice per lane.
 
