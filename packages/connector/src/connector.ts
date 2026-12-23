@@ -1252,7 +1252,7 @@ export class FleetConnector {
       if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
         return {
           ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
-          message: "This machine judges only on the account its setting names, so it runs no paid round",
+          message: "Paid rounds are off while a judge account is set",
           ...judgeCostFields(paidFailureCost("transport_failed", undefined)),
         };
       }
