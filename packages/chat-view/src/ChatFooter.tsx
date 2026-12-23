@@ -4,7 +4,7 @@ import type { ChatFooterStatus } from "./chatTypes.ts";
 
 type FooterWords = { title: string; detail?: string | undefined; action: string };
 
-function footerWords(status: Exclude<ChatFooterStatus, { view: "none" }>, agentName: string): FooterWords {
+function footerWords(status: Exclude<ChatFooterStatus, { view: "none" }>): FooterWords {
   switch (status.view) {
     case "checking":
     case "not-observed":
@@ -18,7 +18,6 @@ function footerWords(status: Exclude<ChatFooterStatus, { view: "none" }>, agentN
     case "blocked":
       return {
         title: "Waiting on the terminal",
-        detail: `${agentName} is stopped at a prompt that only the terminal can answer, as read from the screen.`,
         action: "Open Terminal",
       };
     case "question":
@@ -30,7 +29,6 @@ function footerWords(status: Exclude<ChatFooterStatus, { view: "none" }>, agentN
     case "unknown":
       return {
         title: "Input state unknown",
-        detail: `The feed cannot tell whether ${agentName} is working or waiting.`,
         action: "Open Terminal",
       };
   }
@@ -39,18 +37,16 @@ function footerWords(status: Exclude<ChatFooterStatus, { view: "none" }>, agentN
 /** The pinned slot under the messages: the agent's live status from the feed, never a control that sends input. */
 export function ChatFooter({
   status,
-  agentName,
   onShowTerminal,
 }: {
   status: ChatFooterStatus;
-  agentName: string;
   onShowTerminal?: (() => void) | undefined;
 }): React.JSX.Element | null {
   if (status.view === "none") {
     return null;
   }
   const { view } = status;
-  const words = footerWords(status, agentName);
+  const words = footerWords(status);
   const needsHuman = view === "blocked" || view === "question" || view === "input-unknown";
   return (
     <div
