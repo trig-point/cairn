@@ -11,7 +11,7 @@ export type MapTask = Readonly<{
   task: string;
   /** The key of the ticket proven to map to this task or known to be elsewhere; null when none is. */
   ticket: string | null;
-  /** Present only on a task the page says has no ticket, never on one whose ticket is not read yet. */
+  /** Present only on a task the page says has no ticket, never on one whose ticket has not been read yet. */
   title?: string;
   /** Present when the ticket is outside this project: who holds it, and its live state when known. */
   elsewhere?: Readonly<{ owner: string; state: string | null }>;

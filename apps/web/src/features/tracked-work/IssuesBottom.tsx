@@ -75,7 +75,7 @@ function WaitsFor({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.waitsFor === undefined ? null : <span className="tw-muted tw-waits">{MAP_STYLE.waitsFor(task.waitsFor)}</span>;
 }
 
-/** Only for a task the page says has no ticket; one whose ticket is not read yet shows nothing. */
+/** Only for a task the page says has no ticket; one whose ticket has not been read yet shows nothing. */
 function NoTicket({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.ticket === null ? <span className="tw-muted">{MAP_STYLE.noTicket}</span> : null;
 }

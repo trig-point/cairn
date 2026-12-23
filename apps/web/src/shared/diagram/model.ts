@@ -49,7 +49,7 @@ type ChipTone = "neutral" | "info" | "success" | "warning" | "critical";
 export type DiagramNode = {
   readonly id: string;
   readonly label: string;
-  /** The hover text of a label that may be cut. */
+  /** Hover text for a label that may be truncated. */
   readonly title?: string;
   /** Drawn under the title and clamped to four lines, so a preset that shows it needs a taller nodeHeight. */
   readonly description?: string;
