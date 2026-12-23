@@ -393,6 +393,10 @@ void test("a refresh keeps a half-written answer and Send, and a failed one keep
     assert.equal(await card(page).getByText("No exit code yet").count(), 1);
     assert.equal(await send.isDisabled(), false);
     assert.equal(await reply.inputValue(), "Half an answer");
+    const stale = page.getByRole("status").filter({ hasText: "Ask store unreadable" });
+    assert.equal(await stale.count(), 1);
+    await page.evaluate(() => window.storyAsks!.reads("answer"));
+    await stale.waitFor({ state: "detached" });
   }));
 
 void test("a going run links its terminal and Close closes that terminal", () =>

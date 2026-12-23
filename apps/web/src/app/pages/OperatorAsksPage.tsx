@@ -284,6 +284,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   return <AskPage back={OPERATOR_ASKS_PATH} title={ask?.title ?? "Operator ask"}>
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : ask === undefined ? detail.isError ? <p role="alert">{detail.error.message}</p> : <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
+        {detail.isError && <p role="status">{detail.error.message}</p>}
         {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} githubRepo={ask.githubRepo} /><AskCommand ask={ask} changed={changed} /></> : <AskContent ask={ask} />}
         {ask.status === "open" && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}

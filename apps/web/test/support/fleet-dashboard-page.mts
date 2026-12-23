@@ -525,8 +525,9 @@ export async function openDashboardPage(
       return (children: ReactNode) => harness.createElement(popover.GlossaryProvider, { source: client.source },
         harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
     })();
+    const terminalViews = await import(`${harnessOrigin}/src/shared/fleet/terminals.ts`) as typeof import("../../src/shared/fleet/terminals.ts");
     await harness.act(async () => {
-      const story = harness.createElement(
+      const page = harness.createElement(
         chat.ChatTranscriptProvider,
         { value: chatTransport },
         harness.createElement(RailGroupsContext.Provider, { value: railGroups }, harness.createPageStory(route, "allLive", {
@@ -537,11 +538,13 @@ export async function openDashboardPage(
           ...(realSizeWork === undefined ? {} : { trackedWork: realSizeWork }),
           restartTransport,
           ...(operatorAsks === undefined ? {} : { operatorAsks }),
-          ...(terminalBridge === undefined ? {} : { terminals: terminalBridge.client }),
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
         })),
       );
+      // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
+      const story = terminalBridge === undefined ? page
+        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
       harness.createRoot(container).render(hoverProviders === undefined ? story : hoverProviders(story));
       await Promise.resolve();
     });
