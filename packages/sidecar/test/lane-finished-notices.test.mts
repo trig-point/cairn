@@ -876,7 +876,7 @@ void test("a prompt answered within 3 seconds gives no notice", () => {
 });
 
 void test("a prompt notice neither closes the finished notice nor is closed by it", () => {
-  const live = world();
+  const live = world({ reopens: false });
   try {
     live.list(blockedAt(0)); live.list(blockedAt(3)); live.list(turn(2, second(4)));
     assert.equal(live.sent.length, 2, "the finished notice still goes out after a prompt notice");
