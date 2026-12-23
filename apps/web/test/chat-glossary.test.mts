@@ -13,8 +13,9 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
 /**
- * Each test mounts agent messages through the real chat markdown renderer and the real glossary client. The client's
- * send is a recorder, replies are handed to its receive, and its clock is stepped by hand, so no test waits on time.
+ * How the chat shows agent text: which links, paths and terms its rules find, the glossary popover through the real
+ * renderer and client, and the reader's place in the whole chat with its real controller. What the client or the
+ * controller sends is recorded, the test hands in the replies and steps the clocks, so no test waits on time.
  */
 interface HarnessModules {
   readonly act: (callback: () => void | Promise<void>) => Promise<void>;
@@ -39,14 +40,20 @@ interface GlossaryHarness {
   shown(): Shown;
 }
 
+interface ChatProps {
+  readonly active: boolean;
+  readonly sessionId: string;
+  readonly toolCalls: boolean;
+}
+
 interface ChatHarness {
   /** The direction and cursor of every read sent, oldest first. */
   readonly sent: string[];
   advance(milliseconds: number): Promise<void>;
   /** Answers the read in flight, after the agent wrote this many more messages. */
   answer(newMessages?: number): Promise<void>;
-  /** Shows or hides the chat, and returns once the browser has painted the change. */
-  show(shown: boolean): Promise<void>;
+  /** Changes what the agent page passes; an inactive chat is hidden. Returns once the browser has painted it. */
+  change(next: Partial<ChatProps>): Promise<void>;
   /** Sets the height of the chat's own scroll area. */
   resize(height: number): void;
   /** Runs a change that scrolls the chat, and returns once the chat has handled that scroll. */
@@ -801,8 +808,10 @@ async function mountChat(): Promise<Page> {
         return () => { timers = timers.filter((other) => other !== timer); };
       },
     };
+    // Two of every five messages are tool calls; every session holds the same IDs.
     const message = (index: number) => ({
-      kind: "agent" as const, itemId: `message-${String(index)}`, revision: 1, recordedAt: null,
+      ...(index % 5 < 2 ? { kind: "tool" as const, toolName: "Bash", inputSummary: "ls" } : { kind: "agent" as const }),
+      itemId: `message-${String(index)}`, revision: 1, recordedAt: null,
       text: `Message ${String(index)} ${"word ".repeat((index * 37) % 200)}`, clip: { clipped: false as const }, abandoned: false,
     });
     const messages = (from: number, to: number) => Array.from({ length: to - from }, (_, position) => message(from + position));
@@ -843,11 +852,8 @@ async function mountChat(): Promise<Page> {
           settle({ kind: "page", items: messages(cursor === undefined ? newest - 50 : at - 1, newest), cursor: String(newest), reachedEnd: false });
         }
       }),
-      show: async (shown) => {
-        await settled(() => {
-          host.style.display = shown ? "flex" : "none";
-          render(shown);
-        });
+      change: async (next) => {
+        await settled(() => render(next));
         await painted();
       },
       resize: (height) => {
@@ -868,9 +874,16 @@ async function mountChat(): Promise<Page> {
         return `read-${String(harness.sent.length)}`;
       },
     } satisfies import("../src/features/chat/transport.ts").ChatTranscriptTransport;
-    const render = (active: boolean) => root.render(createElement(transport.ChatTranscriptProvider, { value },
-      createElement(chat.AgentChat, { active, agentName: "agent", bare: true, clock, nodeId: "orbit", paneId: "pane", sessionId: "session-a", vendor: "claude" })));
-    await settled(() => render(true));
+    let props: ChatProps = { active: true, sessionId: "session-a", toolCalls: true };
+    const render = (next: Partial<ChatProps>) => {
+      props = { ...props, ...next };
+      host.style.display = props.active ? "flex" : "none";
+      root.render(createElement(transport.ChatTranscriptProvider, { value }, createElement(chat.AgentChat, {
+        ...props, agentName: "agent", bare: true, clock, nodeId: "orbit", paneId: "pane", vendor: "claude",
+        onShowToolCalls: () => render({ toolCalls: true }),
+      })));
+    };
+    await settled(() => render({}));
     window.chatHarness = harness;
   }, sharedWebTestServerUrl());
   return page;
@@ -879,17 +892,25 @@ async function mountChat(): Promise<Page> {
 const chat = {
   advance: (page: Page, milliseconds: number) => page.evaluate((step) => window.chatHarness.advance(step), milliseconds),
   answer: (page: Page, newMessages = 0) => page.evaluate((count) => window.chatHarness.answer(count), newMessages),
-  show: (page: Page, shown: boolean) => page.evaluate((on) => window.chatHarness.show(on), shown),
+  change: (page: Page, next: Partial<ChatProps>) => page.evaluate((props) => window.chatHarness.change(props), next),
   olderReads: (page: Page) => page.evaluate(() => window.chatHarness.sent.filter((read) => /^before \d/u.test(read))),
   scrollTo: (page: Page, top: number) => page.evaluate((to) => window.chatHarness.scrolledBy(() => {
     (document.querySelector("[data-chat-log]") as HTMLElement).scrollTop = to;
   }), top),
-  /** The message at the top edge, or the named one, with its distance from that edge once the page has painted. */
+  /** Scrolls the newest session's message to just above the top edge. */
+  scrollToMessage: (page: Page, itemId: string) => page.locator(`[data-chat-item="${itemId}"]`).last().evaluate((row) => (
+    window.chatHarness.scrolledBy(() => {
+      const log = row.closest("[data-chat-log]") as HTMLElement;
+      log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top + 5;
+    }))),
+  /** The message at the top edge, or the newest session's named one, with its distance from that edge once the page has painted. */
   reading: (page: Page, itemId?: string) => page.evaluate(async (wanted) => {
     await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
     const top = (document.querySelector("[data-chat-log]") as HTMLElement).getBoundingClientRect().top;
-    const row = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-item]"))
-      .find((element) => (wanted === undefined ? element.getBoundingClientRect().bottom > top : element.dataset["chatItem"] === wanted));
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-item]"));
+    const row = wanted === undefined
+      ? rows.find((element) => element.getBoundingClientRect().bottom > top)
+      : rows.findLast((element) => element.dataset["chatItem"] === wanted);
     return { itemId: row?.dataset["chatItem"] ?? "none", offset: (row?.getBoundingClientRect().top ?? Number.NaN) - top };
   }, itemId),
 };
@@ -924,6 +945,8 @@ void test("the message being read stays in place when older pages load", async (
     assert.deepEqual(await chat.olderReads(page), ["before 350"]);
     await chat.scrollTo(page, 400);
     const first = await chat.reading(page);
+    await page.evaluate(() => { (document.body.firstElementChild as HTMLElement).style.width = "500px"; });
+    await assertStillReading(page, first, "after the log got narrower");
     await chat.answer(page);
     await assertStillReading(page, first, "after the first page");
     for (let poll = 0; poll < 4; poll += 1) {
@@ -944,11 +967,41 @@ void test("the message being read stays in place when older pages load", async (
     await chat.advance(page, 500);
     await chat.scrollTo(page, 0);
     const third = await chat.reading(page);
-    await chat.show(page, false);
+    await chat.change(page, { active: false });
     await chat.answer(page);
-    await chat.show(page, true);
+    await chat.change(page, { active: true });
     await assertStillReading(page, third, "after a page landed while the log was hidden");
     assert.deepEqual(await chat.olderReads(page), ["before 350", "before 300", "before 250"]);
+
+    // A new session starts below. Fifty messages arrive between its two opening reads, which leaves a gap marker
+    // with nothing missing: the older page that closes the gap only removes the marker.
+    await chat.change(page, { sessionId: "session-b" });
+    await chat.answer(page);
+    await chat.advance(page, 500);
+    await chat.answer(page, 50);
+    await chat.advance(page, 500);
+    await chat.scrollToMessage(page, "message-423");
+    const belowGap = await chat.reading(page);
+    assert.equal(await page.locator("[data-chat-missing]").count(), 1);
+    await chat.answer(page);
+    assert.equal(await page.locator("[data-chat-missing]").count(), 0);
+    await assertStillReading(page, belowGap, "after the gap marker above went away");
+
+    // The first session's older page lands while the reader is at a message whose ID is in both sessions.
+    await chat.scrollTo(page, 0);
+    await chat.scrollToMessage(page, "message-383");
+    const inBoth = await chat.reading(page);
+    await chat.answer(page);
+    assert.equal((await chat.olderReads(page)).at(-1), "before 200");
+    await assertStillReading(page, inBoth, "after an older page of the session above");
+
+    await chat.change(page, { toolCalls: false });
+    await chat.scrollToMessage(page, "message-384");
+    const showCalls = page.locator("[data-chat-item=message-384] + [data-chat-hidden-calls] button").last();
+    const clickedAt = await showCalls.evaluate((element) => (
+      element.getBoundingClientRect().top - (element.closest("[data-chat-log]") as HTMLElement).getBoundingClientRect().top));
+    await showCalls.click();
+    await assertStillReading(page, { itemId: "message-385", offset: clickedAt }, "after Show calls");
   } finally {
     await page.context().close();
   }

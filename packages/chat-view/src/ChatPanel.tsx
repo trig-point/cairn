@@ -440,16 +440,29 @@ function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace): st
   return null;
 }
 
-/** The first message whose bottom is below the log's top edge: the one the reader is looking at. */
+/**
+ * The first message whose bottom is below the log's top edge: the one the reader is looking at. The rows
+ * are in order from top to bottom, so halving the search measures only a few of them.
+ */
 function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[]): SeenRow | null {
   const logTop = log.getBoundingClientRect().top;
-  for (const row of log.querySelectorAll<HTMLElement>("[data-chat-item]")) {
-    if (row.getBoundingClientRect().bottom > logTop) {
-      const place = rowPlace(log, row);
-      return { ...place, above: contentAbove(segments, place) };
+  const rows = log.querySelectorAll<HTMLElement>("[data-chat-item]");
+  let first = 0;
+  let end = rows.length;
+  while (first < end) {
+    const middle = Math.floor((first + end) / 2);
+    if ((rows[middle] as HTMLElement).getBoundingClientRect().bottom > logTop) {
+      end = middle;
+    } else {
+      first = middle + 1;
     }
   }
-  return null;
+  const row = rows[first];
+  if (row === undefined) {
+    return null;
+  }
+  const place = rowPlace(log, row);
+  return { ...place, above: contentAbove(segments, place) };
 }
 
 /** Scrolls the log, noting where it went so the scroll event that follows is not mistaken for the reader's. */
@@ -635,7 +648,8 @@ const ChatThread = memo(function ChatThread({
   }, [segments, echoes, tailKey, toolCalls, githubRepo, teamKeys]);
 
   // Any row growing below the log (status line, attachments, a taller composer) shrinks it without a
-  // scroll event, so a follower is pinned on the log's own size change rather than on each cause.
+  // scroll event, so a follower is pinned on the log's own size change rather than on each cause. A new
+  // width rewraps the messages above, so any other reader's row is put back then too.
   useEffect(() => {
     const log = logRef.current;
     if (log === null) {
@@ -648,7 +662,7 @@ const ChatThread = memo(function ChatThread({
       }
       if (followRef.current) {
         scrollLog(log, log.scrollHeight, ownScrollTopRef);
-      } else if (wasHiddenRef.current && seenRef.current !== null) {
+      } else if (seenRef.current !== null) {
         putRowBack(log, seenRef.current, ownScrollTopRef);
       }
       wasHiddenRef.current = false;
