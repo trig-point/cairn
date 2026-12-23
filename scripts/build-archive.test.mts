@@ -13,7 +13,7 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, commitCount, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
 import { pageStep } from "./build-release-rules.mts";
 
 void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {
@@ -65,7 +65,7 @@ void test("the release manifest reports the built protocol ranges and tracked wo
   symlinkSync(join(checkout, "packages", "contract"), join(stage, "node_modules", "@cairn", "contract"), "junction");
   symlinkSync(join(checkout, "packages", "sidecar"), join(stage, "packages", "sidecar"), "junction");
   const commit = "b".repeat(40);
-  stampBuildCapabilities(stage, commit);
+  stampBuildCapabilities(stage, commit, 42);
   const manifest: unknown = JSON.parse(readFileSync(join(stage, "BUILD_CAPABILITIES.json"), "utf8"));
   assert.deepEqual(manifest, {
     build: commit,
@@ -74,7 +74,29 @@ void test("the release manifest reports the built protocol ranges and tracked wo
     browserProtocol: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
     connectorProtocol: { min: CONNECTOR_PROTOCOL_VERSION_MIN, max: CONNECTOR_PROTOCOL_VERSION },
     trackedWorkStoreVersion: SCHEMA_VERSION,
+    commitCount: 42,
   });
+});
+
+void test("packing counts a shallow clone's full history, and refuses when it cannot", () => {
+  const commit = "c".repeat(40);
+  const clone = ({ shallow = true, unshallows = true, onMain = true, count = "442\n" } = {}) => {
+    let stillShallow = shallow;
+    return (args: readonly string[]) => {
+      if (args[0] === "rev-parse") return `${stillShallow}\n`;
+      if (args[2] === `origin/main..${commit}`) return onMain ? "0\n" : "2\n";
+      if (args[0] === "rev-list") return stillShallow ? "1\n" : count;
+      assert.deepEqual(args, ["fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+      stillShallow = !unshallows;
+      return "";
+    };
+  };
+  assert.equal(commitCount(".", commit, clone()), 442);
+  assert.equal(commitCount(".", commit, clone({ shallow: false })), 442);
+  assert.equal(commitCount(".", commit, clone({ onMain: false })), undefined);
+  assert.throws(() => commitCount(".", commit, clone({ unshallows: false })), /still shallow/u);
+  assert.throws(() => commitCount(".", commit, clone({ count: "\n" })), /count is empty/u);
+  assert.throws(() => commitCount(".", commit, () => { throw new Error("no origin"); }), /full history is unavailable/u);
 });
 
 void test("the archive web revision must match the root stamp", context => {

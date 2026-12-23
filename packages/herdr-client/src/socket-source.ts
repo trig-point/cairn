@@ -7,6 +7,8 @@ import {
   parseHerdrAgentAndPaneListResponses,
   parseHerdrAgentListResponse,
   parseHerdrFeedEvent,
+  parseHerdrListedPanes,
+  type ListedPane,
 } from "./events.ts";
 import type {
   DaemonFeedSource,
@@ -38,6 +40,8 @@ export type HerdrSocketFeedSourceOptions = Readonly<{
   }>;
   onConnectionGenerationChange?: (generation: number | undefined) => void;
   onDiagnostic?: (message: string) => void;
+  /** Called before each agent list with the panes read beside it, or undefined if not all were readable. */
+  onPaneList?: (panes: readonly ListedPane[] | undefined) => void;
   /** The widths this process applied, which give a pane its columns while its rows still match. */
   appliedPaneGeometry?: AppliedPaneGeometry;
 }>;
@@ -70,6 +74,7 @@ export class HerdrSocketFeedSource implements DaemonFeedSource {
   private readonly retryForProcessLifetime: boolean;
   private readonly reconnectBackoff: FeedReconnectBackoff;
   private readonly timer: HerdrSocketFeedSourceTimer;
+  private readonly onPaneList: HerdrSocketFeedSourceOptions["onPaneList"];
   private readonly onConnectionGenerationChange:
     | ((generation: number | undefined) => void)
     | undefined;
@@ -129,6 +134,7 @@ export class HerdrSocketFeedSource implements DaemonFeedSource {
     this.timer = options.timer ?? REAL_TIMER;
     this.socketPath = decodeUnixSocketPath(options.stateFeedUrl);
     this.onConnectionGenerationChange = options.onConnectionGenerationChange;
+    this.onPaneList = options.onPaneList;
     const sink = options.onDiagnostic;
     // A sink that throws must not cut a cycle's teardown short and leave the feed wedged.
     this.onDiagnostic = (message) => {
@@ -203,6 +209,7 @@ export class HerdrSocketFeedSource implements DaemonFeedSource {
       this.onConnectionGenerationChange?.(cycle);
       // FeedConsumer treats repeated opens as status no-ops until silence marks the source unavailable.
       this.requireLifecycle().open(cycle);
+      this.onPaneList?.(parseHerdrListedPanes(paneListResponse));
       this.requireListener()({ event: "agent.list", agents });
       if (initial) {
         this.openInitialEventStream(agents, cycle);

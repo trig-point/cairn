@@ -87,7 +87,7 @@ import type { AgentParentLinks } from "./agent-parent-links.ts";
 import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
-import { stampFeedEvent } from "./agent-identity-binder.ts";
+import { stampFeedEvent, type GoneSince, type ListedPane } from "./agent-identity-binder.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
   TranscriptReaderRegistry,
@@ -572,6 +572,9 @@ export class FleetConnector {
   private judgeHistoryAckLink: OwnedSocket | undefined;
   private feedUnsubscribe: FeedUnsubscribe | undefined;
   private daemonGeneration: number | undefined;
+  /** The pane list read with the newest agent list; absent when it could not be read whole. */
+  private listedPanes: readonly ListedPane[] | undefined;
+  private goneSince: GoneSince = new Map();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
   private readonly unroutedGemini: UnroutedGemini | undefined;
@@ -1722,6 +1725,7 @@ export class FleetConnector {
     this.daemonGeneration = generation;
     if (changed) {
       this.latestAgentList = undefined;
+      this.goneSince = new Map();
       this.unroutedGemini?.generationChanged();
     }
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
@@ -1843,9 +1847,9 @@ export class FleetConnector {
     return legacy === undefined ? {} : { launchModels: legacy };
   }
 
-  private advertisedGeminiHello(control: boolean): { geminiKind?: true; geminiGateway?: true } {
+  private advertisedGeminiHello(control: boolean): { geminiKind?: true } {
     if (!control) return {};
-    return { geminiKind: true, geminiGateway: true };
+    return { geminiKind: true };
   }
 
   private managedStartHello(control: boolean, supported: boolean) {
@@ -1975,12 +1979,19 @@ export class FleetConnector {
     }, delayMs);
   }
 
+  /** Told by the feed source just before the agent list it was read with. */
+  public panesListed(panes: readonly ListedPane[] | undefined): void {
+    this.listedPanes = panes;
+  }
+
   /** Isolated like a release, because a feed that will not let go must not strand a leg. */
   private unsubscribeFromFeed(): void {
     const unsubscribe = this.feedUnsubscribe;
     const unsubscribeSlashCommands = this.slashCommandsUnsubscribe;
     this.feedUnsubscribe = undefined;
     this.latestAgentList = undefined;
+    this.listedPanes = undefined;
+    this.goneSince = new Map();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2051,10 +2062,10 @@ export class FleetConnector {
   }
 
   /** Stamps before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
-  private decorateFeedEvent(event: RawFeedEvent): RawFeedEvent {
+  private decorateFeedEvent(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
     const checked = event.event === "agent.list" && this.daemonGeneration !== undefined && this.unroutedGemini !== undefined
       ? { ...event, agents: this.unroutedGemini.observe(event.agents, this.daemonGeneration) } : event;
-    const stamped = this.stampIdentities(checked);
+    const stamped = this.stampIdentities(checked, panes);
     const tickets = this.laneTickets;
     const ticketed = tickets === undefined ? stamped : stampLaneTickets(stamped, ids => tickets.read(ids), this.onDiagnostic);
     const withRoster = this.dispatchRoster?.apply(ticketed) ?? ticketed;
@@ -2066,7 +2077,8 @@ export class FleetConnector {
     return this.options.activeRuns?.apply(withCommands) ?? withCommands;
   }
 
-  private stampIdentities(event: RawFeedEvent): RawFeedEvent {
+  /** Only a fresh list passes its panes; a republished one changes no attached mark. */
+  private stampIdentities(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
     const identities = this.options.agentIdentities;
     if (identities === undefined) {
       return event;
@@ -2079,12 +2091,13 @@ export class FleetConnector {
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
+      panes === undefined ? undefined : { panes, goneSince: this.goneSince, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
-    if (stamped.hints.length > 0) {
-      identities.hintWriter.write(stamped.hints);
-    }
-    if (stamped.launchProcesses.length > 0) {
-      processes?.writer.write(stamped.launchProcesses);
+    this.goneSince = stamped.goneSince ?? this.goneSince;
+    // One batch, so hints, marks and launch processes land in one store write.
+    const updates = [...stamped.hints, ...stamped.attachments, ...(processes === undefined ? [] : stamped.launchProcesses)];
+    if (updates.length > 0) {
+      identities.hintWriter.write(updates);
     }
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations);
@@ -2114,7 +2127,7 @@ export class FleetConnector {
           } else if (this.latestAgentList !== undefined && event.event === "pane.agent_status_changed") {
             this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.map((agent) => agent.pane_id === event.data.pane_id ? { ...agent, agent_status: event.data.agent_status, ...(event.data.agent === undefined ? {} : { agent: event.data.agent }) } : agent) };
           }
-          const decorated = this.decorateFeedEvent(event);
+          const decorated = this.decorateFeedEvent(event, this.listedPanes);
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,

@@ -14,6 +14,7 @@ import {
   parseHerdrFeedEvent,
 } from "../src/index.ts";
 import { EventStreamReceiver } from "../src/event-stream-receiver.ts";
+import { parseHerdrListedPanes } from "../src/events.ts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 
 const AGENT_LIST_METHOD = "agent.list";
@@ -456,6 +457,16 @@ void test("smoke: the socket source reaches a live daemon socket and reports its
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(temporaryDirectory, { force: true, recursive: true });
   }
+});
+
+void test("a pane list gives every pane's IDs, or nothing when one is missing", async () => {
+  const captured = JSON.parse(await readFile(new URL("./fixtures/read-345-r2-pane-list.json", import.meta.url), "utf8")) as
+    { result: { panes: Record<string, unknown>[] } };
+  const ids = captured.result.panes.map((pane) => ({ paneId: pane.pane_id, terminalId: pane.terminal_id }));
+  assert.ok(ids.length > 1);
+  assert.deepEqual(parseHerdrListedPanes(captured), ids);
+  delete captured.result.panes[1]!.terminal_id;
+  assert.equal(parseHerdrListedPanes(captured), undefined);
 });
 
 void test("the internal event stream receiver dispatches acknowledgement, blank line, and event in one chunk", () => {

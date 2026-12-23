@@ -8,7 +8,7 @@ import {
   AgentIdentityCache,
   readAgentIdentities,
   recordAgentIdentity,
-  recordLaunchProcesses,
+  rewriteIdentityHints,
   recordSessionRotations,
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
@@ -37,8 +37,8 @@ void test("a launch process is written once and survives a write and a read", as
   const path = await scratchStore(t);
   assert.deepEqual(await recordAgentIdentity(path, bypassRecord(), []), { kind: "recorded" });
   const launched = { cairnAgentId: FIRST_ID, launchId: undefined, launchTerminalId: "term-1", tuple: bypassRecord().tuple };
-  await recordLaunchProcesses(path, [{ ...launched, launchProcess: LAUNCH_PROCESS }]);
-  await recordLaunchProcesses(path, [{ ...launched, launchProcess: { pid: 9, startedAtMs: 1 } }]);
+  await rewriteIdentityHints(path, [{ ...launched, launchProcess: LAUNCH_PROCESS }]);
+  await rewriteIdentityHints(path, [{ ...launched, launchProcess: { pid: 9, startedAtMs: 1 } }]);
   assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [bypassRecord({ launchProcess: LAUNCH_PROCESS })] });
 });
 
@@ -221,7 +221,7 @@ void test("a launch-process update read before a relaunch cannot fill the relaun
   const relaunched = defaultRecord({ launchId: "launch-2" });
   const path = await seeded(t, [relaunched]);
   const stale = { cairnAgentId: FIRST_ID, launchProcess: LAUNCH_PROCESS, launchId: "launch-1", launchTerminalId: "term-1", tuple: relaunched.tuple };
-  await recordLaunchProcesses(path, [stale, { ...stale, launchId: "launch-2", tuple: tupleOf(NEXT_SESSION) }]);
+  await rewriteIdentityHints(path, [stale, { ...stale, launchId: "launch-2", tuple: tupleOf(NEXT_SESSION) }]);
   assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [relaunched] });
 });
 
@@ -250,7 +250,7 @@ void test("one process across lists: the read starts, a later list queues the wr
     const store = cache.current();
     world.reader.observe(event, store, "default");
     const stamped = stampFeedEvent(event, store, "default", (terminal) => world.reader.readingFor(terminal));
-    await recordLaunchProcesses(path, stamped.launchProcesses);
+    await rewriteIdentityHints(path, stamped.launchProcesses);
     await recordSessionRotations(path, stamped.sessionRotations);
     world.pending[world.pending.length - 1]?.settle(world.leading(4242));
     await settled();

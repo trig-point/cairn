@@ -50,7 +50,6 @@ export {
   readAgentIdentities,
   registerAgentIdentity,
   recordAgentIdentity,
-  recordLaunchProcesses,
   recordSessionRotations,
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,

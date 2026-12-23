@@ -29,8 +29,14 @@ import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { receiptSite } from "../src/install-receipt-writes.ts";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { runMemberInstall } from "./support/isolated-install-commands.mts";
-import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { runInstall, runMemberInstall } from "./support/isolated-install-commands.mts";
+import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import { runSetupCommand } from "../src/setup-command.ts";
+import { setupHostRequest } from "../src/setup-host.ts";
+import { checkSetupHost } from "../src/setup-host-runtime.ts";
+import { createWindowsConfigWriteOperations, withSharedPowerShell } from "@cairn/host-service";
+import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { readInstallRecord, writeInstallRecord } from "../src/host-install-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupMemberSteps } from "../src/setup-member.ts";
@@ -40,7 +46,7 @@ import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyUrl } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
 import { hash } from "bcryptjs";
-import { ConfigPublicationError } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 
 const PRIVATE_KEY_MARKER = ["PRIVATE", "KEY"].join(" ");
 const PRIVATE_KEY_BEGIN_MARKER = ["-----BEGIN", `${PRIVATE_KEY_MARKER}-----`].join(" ");
@@ -2492,6 +2498,45 @@ void test("Gemini retries install after a failed container record write or start
   assert.equal(docker.containers.get("cliproxyapi")?.running, true);
   assert.equal(state.secret === secret && state.config === config, true);
 });
+
+void test("setup install does not report a gateway installed while CLIProxyAPI cannot start", async () => withSharedPowerShell(async () => {
+  const root = await privateTempDirectory(join(tmpdir(), "cairn-gemini-setup-"));
+  try {
+    const repositoryRoot = join(root, "repository");
+    await mkdir(repositoryRoot);
+    await writeFile(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
+    const home = join(root, "home");
+    await mkdir(home, { mode: 0o700 });
+    const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), PATH: "" };
+    const { adapter, state } = fakeGemini("darwin");
+    state.blockedPort = true;
+    const { context } = await prepareHostFixture({ environment, platform: fixtureInstallPlatform, repositoryRoot, runningNodeVersion: "v22.23.4", docker: adapter,
+      modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) }, host: { modelRelayDigest: () => "fixture-relay-runtime" } });
+    const domain = ["example", "test"].join(".");
+    const answersPath = join(root, "answers-file.json");
+    await writeConfigFileAtomically(answersPath, JSON.stringify({ confirmed: true, answers: { version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds: ["gemini"],
+      destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${domain}/connector`, reviewResearchHost: "host-node", modelGatewayMachine: "host-node" },
+      cloudflare: { domain, browserHostname: `cairn.${domain}`, uplinkHostname: `uplink.${domain}`, relayHostname: `relay.${domain}`, allowedEmail: `op@${domain}` } } }),
+      { replaceExisting: false }, process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
+    let installs = 0;
+    for (const run of [1, 2]) {
+      const lines: string[] = [];
+      const exit = await runSetupCommand(["install", "--answers", answersPath], { docker: adapter, environment, platform: context.platform, repositoryRoot, isTTY: true,
+        print: (line) => { lines.push(line); }, prompt: () => Promise.resolve(""),
+        partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
+          check: (step) => checkSetupHost(setupHostRequest(step.answers, undefined), { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal),
+          action: async (step) => {
+            installs += 1;
+            const outcome = await runInstall(setupHostRequest(step.answers, undefined), context);
+            assert.match(outcome.status === "refused" ? outcome.reason : outcome.status, /could not start container/u);
+            throw new Error("Host install refused.");
+          } } }] });
+      assert.notEqual(exit, 0, lines.join("\n"));
+      assert.doesNotMatch(lines.join("\n"), /host-install: Checked/u);
+      assert.equal(installs, run, lines.join("\n"));
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+}));
 
 void test("a refused CLIProxyAPI record write removes the new container and an unconfirmed one keeps it", async () => {
   for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
