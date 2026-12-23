@@ -665,7 +665,7 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
   if (selected.balancers.includes("claude") && recordedCaPath !== undefined && recordedCaPath !== selected.publicCaPath) {
     return { reason: "Model gateway install record names a different TeamClaude CA path." };
   }
-  const inspected = await inspectPlannedContainers(inputs, selected);
+  const inspected = await inspectPlannedContainers(inputs, selected, check);
   if ("reason" in inspected) return inspected;
   const { plan, starting, existingContainers } = inspected;
   const claude = plan.balancers.includes("claude");
@@ -739,13 +739,8 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   }
   const volumeProblem = await installWait(inputs, "preparing gateway volumes", inputs.clock ?? admissionClock, () => ensureGatewayVolumes(inputs, plan));
   if (volumeProblem !== undefined) return volumeProblem;
-  // Only the sign-in runs on an earlier pin: the container is used as it is.
-  const running = existingContainers.get(plan.codexLb.name);
-  const asItIs = !inputs.everyKind && !inputs.record.modelGateway?.unfinished?.includes("codex")
-    && earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined && running?.exists === true && running.running && !running.restarting
-    ? { id: running.id } : undefined;
   const codexContainer = plan.balancers.includes("codex")
-    ? asItIs ?? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
+    ? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
   if (codexContainer !== undefined && "reason" in codexContainer) return codexContainer.reason;
   if (plan.balancers.includes("claude")) {
     const problem = await provisionTeamClaude(inputs, preflight);
@@ -806,7 +801,24 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
   }
 }
 
+/** A sign-in on an earlier pin that fails or is cancelled leaves the server running, as it found it. */
 async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
+  const server = preflight.existingContainers.get(preflight.plan.teamClaude.name);
+  const restore = server?.exists === true && (server.running || server.restarting)
+    && earlierGatewayPinLine("claude", preflight.plan.teamClaude.image) !== undefined ? server.id : undefined;
+  let finished = false;
+  try {
+    const problem = await signInAndServeTeamClaude(inputs, preflight);
+    finished = problem === undefined;
+    return problem;
+  } finally {
+    if (!finished && restore !== undefined && await runDiscardingOutput(inputs.adapter, ["container", "start", restore]) !== undefined) {
+      inputs.print(`Docker could not start container ${preflight.plan.teamClaude.name}.`);
+    }
+  }
+}
+
+async function signInAndServeTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
   const { plan, existingContainers } = preflight;
   const server = existingContainers.get(plan.teamClaude.name);
   const addCompany = await confirmCompanySetup(inputs);
@@ -874,6 +886,11 @@ function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolea
 
 async function configureTeamClaudeAccounts(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
   loginId: string, accountState: "configured" | "missing", addCompany: boolean): Promise<string | undefined> {
+  // The stop comes next, so an earlier pin's account is read again: with one there by now, the server keeps running.
+  if (!inputs.everyKind && server?.exists && accountState === "missing" && earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined) {
+    const live = server.running && !server.restarting;
+    if (!await claudeSignInMissing(inputs, live ? server.id : loginId, live)) return undefined;
+  }
   const signInPersonal = accountState === "missing"
     && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
   if (signInPersonal) {
@@ -1481,9 +1498,8 @@ async function containerCarriesLabel(adapter: ModelGatewayDockerAdapter, id: str
 }
 
 type InspectedPlan = Pick<ModelGatewayInstallPreflight, "plan" | "starting" | "existingContainers">;
-type ContainerInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "clock" | "signal" | "dashboardSessionTransport">;
 
-async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGatewayPlan): Promise<InspectedPlan | Readonly<{ reason: string }>> {
+async function inspectPlannedContainers(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, check: boolean): Promise<InspectedPlan | Readonly<{ reason: string }>> {
   const existingContainers = new Map<string, ExistingContainer>();
   for (const container of selectedContainers(plan)) {
     const inspected = await inspectPlannedContainer(inputs, container);
@@ -1494,7 +1510,7 @@ async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGate
       upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath);
     }
   }
-  const { balancers, starting } = await balancersToProvision(inputs, plan, existingContainers);
+  const { balancers, starting } = await balancersToProvision(inputs, plan, existingContainers, check);
   if (balancers.includes("claude")) {
     const helper = await inspectPlannedContainer(inputs, plan.teamClaudeLogin);
     if ("reason" in helper) return helper;
@@ -1507,19 +1523,16 @@ async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGate
  * While a kind is missing or its setup is unfinished, a run leaves alone every other kind that is recorded and running.
  * The saved list of selected kinds cannot decide this: it is written early.
  */
-async function balancersToProvision(inputs: ContainerInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>): Promise<Pick<InspectedPlan, "starting"> & Pick<ModelGatewayPlan, "balancers">> {
+async function balancersToProvision(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>, check: boolean): Promise<Pick<InspectedPlan, "starting"> & Pick<ModelGatewayPlan, "balancers">> {
   const { record, everyKind } = inputs;
-  const codex = existingContainers.get(plan.codexLb.name);
-  // Signing in runs inside the running container, so an owed sign-in keeps codex-lb in the run.
-  const signingIn = codex?.exists === true && codex.running && !codex.restarting
-    && earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined && await codexSignInMissing(inputs, plan, codex.id);
+  const signingIn = await earlierPinSignIns(inputs, plan, existingContainers, check);
   const unfinished = plan.balancers.filter((kind) => record.modelGateway?.unfinished?.includes(kind));
   const servers = selectedContainers(plan).map((container) => {
     const live = existingContainers.get(container.name);
     const installed = findResource(record, "container", container.name) !== undefined && live?.exists === true;
     const kind = BALANCER_OF[container.kind];
     // An upgrade changes nothing for a finished balancer on an earlier pin, not even to start it.
-    const kept = !everyKind && installed && !unfinished.includes(kind) && !(kind === "codex" && signingIn)
+    const kept = !everyKind && installed && !unfinished.includes(kind) && !signingIn.includes(kind)
       && earlierGatewayPinLine(kind, container.image) !== undefined;
     return { kind, installed, kept, running: installed && live.running && !live.restarting };
   });
@@ -1528,7 +1541,7 @@ async function balancersToProvision(inputs: ContainerInputs, plan: ModelGatewayP
     return { balancers: plan.balancers.filter((kind) => !servers.some((server) => server.kind === kind && server.kept)), starting };
   }
   // A member's retry command is this install, so an owed Codex sign-in has no other way to finish.
-  const needed = [...starting, ...unfinished, ...(signingIn ? ["codex"] : []), ...(record.member !== undefined && codexSignInOwed(record) ? ["codex"] : [])];
+  const needed = [...starting, ...unfinished, ...signingIn, ...(record.member !== undefined && codexSignInOwed(record) ? ["codex"] : [])];
   return { balancers: plan.balancers.filter((kind) => needed.includes(kind)), starting };
 }
 
@@ -1536,8 +1549,36 @@ function codexSignInOwed({ modelGateway }: InstallRecord): boolean {
   return modelGateway !== undefined && (modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS).includes("codex") && modelGateway.codexOnboarding === undefined;
 }
 
+/** The kinds on an earlier pin that owe a sign-in and can finish it. A stopped balancer stays stopped, so it is not one. */
+async function earlierPinSignIns(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>,
+  check: boolean): Promise<ModelBalancerId[]> {
+  const kinds: ModelBalancerId[] = [];
+  const codex = existingContainers.get(plan.codexLb.name);
+  if (plan.balancers.includes("codex") && codex?.exists && codex.running && !codex.restarting
+    && earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined && await codexSignInMissing(inputs, plan, codex.id)) kinds.push("codex");
+  const claude = existingContainers.get(plan.teamClaude.name);
+  if (plan.balancers.includes("claude") && claude?.exists && earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined
+    && containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, claude.id)) {
+    if (claude.running && !claude.restarting) {
+      if (await claudeSignInMissing(inputs, claude.id, true)) kinds.push("claude");
+    } else if (claude.restarting && !check) {
+      // A server without an account restarts over and over, so only its volume can be read.
+      const read = await prepareTeamClaudeFromVolume(inputs, plan);
+      if (!("reason" in read) && read.accountState === "missing") kinds.push("claude");
+    }
+  }
+  return kinds;
+}
+
+/** No usable account of any type: none saved, or a running server rejects what it has. An unread answer owes nothing. */
+async function claudeSignInMissing(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "clock">, containerId: string, serving: boolean): Promise<boolean> {
+  const state = await inspectTeamClaudeAccountState(inputs.adapter, containerId, inputs.clock);
+  if (state !== "configured") return state === "missing";
+  return serving && await inspectTeamClaudeServing(inputs.adapter, containerId, inputs.clock) === "rejected";
+}
+
 /** The record owes a sign-in, or codex-lb answers that it has no account or no password. An unread answer owes nothing. */
-async function codexSignInMissing(inputs: ContainerInputs, plan: ModelGatewayPlan, containerId: string): Promise<boolean> {
+async function codexSignInMissing(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, containerId: string): Promise<boolean> {
   if (codexSignInOwed(inputs.record)) return true;
   const clock = inputs.clock ?? admissionClock;
   const deadline = clock.now() + 5_000;
@@ -1547,7 +1588,7 @@ async function codexSignInMissing(inputs: ContainerInputs, plan: ModelGatewayPla
   return dashboard.status === "fulfilled" && dashboard.value !== "configured";
 }
 
-async function inspectPlannedContainer(inputs: ContainerInputs, container: ContainerPlan): Promise<ExistingContainer | Readonly<{ reason: string }>> {
+async function inspectPlannedContainer(inputs: GatewayPreflightInputs, container: ContainerPlan): Promise<ExistingContainer | Readonly<{ reason: string }>> {
   const inspection = await inspectContainer(inputs.adapter, container);
   if ("reason" in inspection) return inspection;
   if (!inspection.exists) {
@@ -1630,7 +1671,9 @@ async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string
 async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, container: ContainerPlan, existing: ExistingContainer | undefined,
   publicCaPath: string, endLine: () => void): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
   if (existing === undefined) return { reason: `Docker state for ${container.name} could not be verified.` };
-  const creation = await createOrStartContainer(inputs, container, existing);
+  // An upgrade never changes the settings of a container on an earlier pin; a sign-in only starts it.
+  const keepSettings = !inputs.everyKind && existing.exists && earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) !== undefined;
+  const creation = await createOrStartContainer(inputs, container, existing, keepSettings);
   if ("reason" in creation) return creation;
   if (existing.exists && inputs.receipt !== undefined) {
     await recordInstallWrite(inputs.receipt, { kind: "docker", object: "container", name: container.name }, creation.created ? "created" : "pre-existing");
@@ -1652,7 +1695,7 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
   if (!verified.exists) return { reason: `Docker container ${container.name} is missing after install.` };
   const compared = await compareContainer(inputs, container, verified.settings, { created: creation.created });
   if ("reason" in compared) return compared;
-  if (compared.differences.length > 0) return { reason: `Docker container ${container.name} differs after install: ${compared.differences.join("; ")}.` };
+  if (compared.differences.length > 0 && !(keepSettings && compared.onlyLegacyRestart)) return { reason: `Docker container ${container.name} differs after install: ${compared.differences.join("; ")}.` };
   if (!verified.running) return { reason: `Docker container ${container.name} is not running.` };
   if (creation.restartPolicyChanged) {
     endLine();
@@ -1756,7 +1799,7 @@ async function removeLoginHelper(inputs: ModelGatewayResourceInputs, plan: Model
 }
 
 async function createOrStartContainer({ adapter, record }: Pick<ModelGatewayResourceInputs, "adapter" | "record">,
-  container: ContainerPlan, existing: ExistingContainer): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
+  container: ContainerPlan, existing: ExistingContainer, keepSettings: boolean): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
   if (!existing.exists) {
     const appeared = await inspectContainer(adapter, container);
     if ("reason" in appeared) return appeared;
@@ -1773,7 +1816,7 @@ async function createOrStartContainer({ adapter, record }: Pick<ModelGatewayReso
   if (current.settings.id !== existing.id) return { reason: containerIdentityChanged(container.name) };
   const identityProblem = recordedContainerIdentityProblem(record, container.name, current.settings.id);
   if (identityProblem !== undefined) return { reason: identityProblem };
-  const restartPolicyChanged = container.restartPolicy === "always" && current.settings.restart === "unless-stopped";
+  const restartPolicyChanged = !keepSettings && container.restartPolicy === "always" && current.settings.restart === "unless-stopped";
   if (restartPolicyChanged) {
     if (await runDiscardingOutput(adapter, ["container", "update", "--restart", container.restartPolicy, current.settings.id]) !== undefined) {
       return { reason: `Docker could not change the restart policy of container ${container.name}.` };

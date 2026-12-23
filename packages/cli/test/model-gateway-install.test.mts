@@ -3637,7 +3637,8 @@ for (const [label, state] of [["running", {}], ["stopped", { running: false }], 
     adapter.pullFailure = new Error("registry unreachable");
     const output: string[] = [];
     assert.equal(await install(adapter, directory, record, output), undefined);
-    assert.deepEqual(adapter.calls.filter((call) => !readsOnly(call)).map((call) => call.argumentsList), []);
+    // A running server is read for its account; nothing is changed.
+    assert.deepEqual(adapter.calls.filter(changesDocker).map((call) => call.argumentsList), []);
     assert.ok(output.includes(`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}.`), output.join("\n"));
     assert.equal(output.some((line) => line.startsWith("Ready: none. Not checked: Claude.")), true);
     const saved = record.modelGateway!.resources.find((entry) => entry.kind === "container");
@@ -3729,3 +3730,38 @@ void test("setup reads the accounts of an earlier pin's codex-lb on the old rest
     dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) });
   assert.equal(reading.state, "done-and-ours", JSON.stringify(reading));
 }));
+
+type EarlierClaude = ReturnType<typeof earlierTeamClaude>;
+const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; appears?: boolean;
+  outcome?: string; server: readonly string[] }>[] = [
+  { label: "without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: true, server: ["stop", "start"] },
+  { label: "restarting without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restarting = true; }, signIn: true, server: ["stop", "start"] },
+  { label: "whose account is rejected", change: ({ adapter }) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; }, signIn: true, server: ["stop", "start"] },
+  { label: "whose sign-in is cancelled", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: false,
+    outcome: "TeamClaude login incomplete.", server: ["stop", "start"] },
+  { label: "whose account cannot be read", change: ({ adapter }) => { adapter.accountConfig = "not readable"; }, signIn: true, server: [] },
+  { label: "with a company account", change: ({ adapter }) => { adapter.accountConfig = JSON.stringify({ accounts: [{ type: "apikey", apiKey: "fixture-company-key" }] }); }, signIn: true, server: [] },
+  { label: "whose account appears before the stop", change: ({ adapter }) => { adapter.accountFileExists = false; }, signIn: true, appears: true, server: [] },
+];
+
+for (const { label, change, signIn, appears, outcome, server: expected } of earlierClaudeSignIns) {
+  void test(`a member's rerun on a TeamClaude ${label} on an earlier pin keeps the same server`, async (t) => withTemporaryDirectory(async (directory) => {
+    const gateway = earlierTeamClaude(t, directory);
+    const { pin, adapter, server, record } = gateway;
+    record.member = { nodeId: "test-member" } as NonNullable<InstallRecord["member"]>;
+    adapter.caFileExists = true;
+    change(gateway);
+    const problem = await installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
+      persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(),
+      confirmTeamClaudeCompany: () => { if (appears) adapter.accountFileExists = true; return Promise.resolve(false); },
+      confirmTeamClaudeLogin: () => { if (signIn) { adapter.accountFileExists = true; adapter.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS; } return Promise.resolve(signIn); } });
+    assert.equal(problem, outcome);
+    const onServer = adapter.calls.map((call) => call.argumentsList).filter(([command, verb, ...rest]) => command === "container"
+      && ["start", "stop", "update", "rm"].includes(verb!) && rest.includes(server.containerId));
+    assert.deepEqual(onServer.map(([, verb]) => verb), expected);
+    assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "pull" || call.argumentsList[0] === "create"), false);
+    assert.deepEqual([adapter.containers.get("teamclaude")?.containerId, adapter.containers.get("teamclaude")?.running], [server.containerId, true]);
+    const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container" && entry.name === "teamclaude");
+    assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+  }));
+}
