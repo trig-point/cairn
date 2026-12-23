@@ -18,7 +18,6 @@ import {
   deleteAgentIdentity,
   readAgentIdentities,
   recordAgentIdentity,
-  recordLaunchProcesses,
   recordSessionRotations,
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
@@ -393,7 +392,6 @@ export async function identityHarness(
         readProcessInfo: async (paneId) => (await world.request(IDENTITY_NODE_ID, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
         readStartedAtMs: (pid) => Promise.resolve(world.startTimes.get(pid)),
       }),
-      writer: new IdentityHintWriter(async (updates) => await recordLaunchProcesses(storePath, updates), () => undefined),
       rotations: new IdentityHintWriter(async (updates) => await recordSessionRotations(storePath, updates), () => undefined),
     },
   };
@@ -490,7 +488,6 @@ export async function identityHarness(
       consumer.close();
       await server.close();
       await agentIdentities.hintWriter.idle();
-      await agentIdentities.processes?.writer.idle();
       await agentIdentities.processes?.rotations.idle();
       await rm(directory, { recursive: true, force: true });
     },

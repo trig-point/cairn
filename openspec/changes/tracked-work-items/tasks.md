@@ -156,7 +156,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Every session lists the director's two tools today and the host refuses the others. Each tool names its roles in one place, and a lane no longer lists the director's tools. It is a display rule: the host still checks every call. An approach review comes before the build. Tests: a lane lists no director tool; an unknown role keeps its tools; a tool without a role does not register; the host still refuses a call by the wrong role.
 - [ ] 6.32 A Codex session that Cairn starts or resumes reaches Cairn's MCP server as its own pane, and one on Codex's shared server is refused by name (CAI-6698)
   Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
-- [ ] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718)
+- [x] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718) (merged: #447)
   Such a session has the pane of the session that started Claude's background process, so it can count as the director. Tests: a background session is refused and nothing is sent; a normal session in the same pane is accepted.
 - [ ] 6.34 `cairn director` refuses a session whose pane is not its own, by the same rule (CAI-6719)
   Tests: a session on a shared process is refused and nothing is sent; a Codex session that Cairn started is accepted.
