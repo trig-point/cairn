@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable,
-  resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
+  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -504,6 +504,11 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
+    let gatewayModels: ReadonlySet<string> | undefined;
+    if (context && !windows && routes.gateway && options.seats.some(seat => seat.kind === "gateway")) {
+      gatewayModels = await readGatewayModels(routes.gateway, signal, preparationGate, unverifiedDrain);
+      if (!gatewayModels) process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
+    }
     progress();
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
@@ -526,6 +531,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
+          : seat.kind === "gateway" && gatewayModels && !gatewayModels.has(seat.model)
+            ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
             : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text);
         if (result.unverifiedDrain) {

@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
+import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -207,17 +207,29 @@ function approvedEndpoint(input: ReviewSeatLaunch): URL {
   return endpoint;
 }
 
-/** Runs `review`; when it ends unavailable after a listener refusal, gives that refusal as the reason. */
-async function reportingListenerRefusal(
+/** Runs `review`; when it fails after a listener or gateway refusal, gives that refusal as the reason. */
+async function reportingRouteRefusal(
   fetchProvider: ReturnType<typeof openSeatTransport>,
+  gatewayModel: string | undefined,
   review: (fetchProvider: ReturnType<typeof openSeatTransport>) => Promise<ReviewSeatResult>,
 ): Promise<ReviewSeatResult> {
-  let refusal: string | undefined;
-  const result = await review((url, init) => fetchProvider(url, init).catch((error: unknown) => {
-    if (error instanceof SeatListenerUnconfirmed) refusal = error.message;
-    throw error;
-  }));
-  return refusal !== undefined && result.status === "unavailable" ? { ...result, reason: refusal } : result;
+  let listener: string | undefined;
+  let gateway: string | undefined;
+  const result = await review(async (url, init) => {
+    gateway = undefined;
+    const response = await fetchProvider(url, init).catch((error: unknown) => {
+      if (error instanceof SeatListenerUnconfirmed) listener = error.message;
+      throw error;
+    });
+    if (gatewayModel !== undefined && !response.ok) {
+      const body = await response.clone().text();
+      gateway = `Gateway answered HTTP ${response.status} for model ${gatewayModel}${gatewayRefusalCodes.has(body) ? `: ${body}` : ""}`;
+    }
+    return response;
+  });
+  if (listener !== undefined && result.status === "unavailable") return { ...result, reason: listener };
+  return gateway !== undefined && (result.status === "unavailable" || result.status === "config_error")
+    ? { ...result, reason: gateway } : result;
 }
 
 async function runHarness(
@@ -355,7 +367,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
       return { ...artifacts(null, null), status: "unavailable", reason };
     }
     const budget = retry ? deadlineAt - Date.now() : timeoutMs;
-    const result = await reportingListenerRefusal(fetchProvider,
+    const result = await reportingRouteRefusal(fetchProvider, input.route.kind === "gateway" ? input.model : undefined,
       guarded => runHarness(input, repo, baseCommit, budget, deadlineAt,
         guarded, attemptSignal, toolDiscovery, scratchRoot, () => {
           attemptSignal.throwIfAborted();

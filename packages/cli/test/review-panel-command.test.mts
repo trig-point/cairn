@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
+import { deflateSync } from "node:zlib";
 import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
-  refusePausedSeats, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+  refusePausedSeats, createCredentialDirectory, writeOwnerCredential, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -735,3 +739,84 @@ void test("Muse contributor changes withdraw calibration until the setting is re
   rmSync(settings);
   assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
 });
+
+// A one-commit repository over an empty tree, so the panel has a clean head and base without running git.
+function emptyRepository(root: string) {
+  const git = join(root, ".git");
+  const store = (type: string, body: string) => {
+    const content = Buffer.from(`${type} ${Buffer.byteLength(body)}\0${body}`);
+    const id = createHash("sha1").update(content).digest("hex");
+    mkdirSync(join(git, "objects", id.slice(0, 2)), { recursive: true });
+    writeFileSync(join(git, "objects", id.slice(0, 2), id.slice(2)), deflateSync(content));
+    return id;
+  };
+  const author = "fixture <fixture@example.invalid> 0 +0000";
+  const commit = store("commit", `tree ${store("tree", "")}\nauthor ${author}\ncommitter ${author}\n\nfixture\n`);
+  for (const ref of [join("heads", "main"), join("remotes", "fixture", "main")]) {
+    mkdirSync(dirname(join(git, "refs", ref)), { recursive: true });
+    writeFileSync(join(git, "refs", ref), `${commit}\n`);
+  }
+  writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(git, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
+}
+
+async function gatewayRound(context: TestContext, listing: { status: number; body: unknown }) {
+  const { scratch, prompt } = requestSandbox(context);
+  const repo = join(scratch, "repo");
+  mkdirSync(repo);
+  emptyRepository(repo);
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    void text(request).then(body => {
+      const models = request.url === "/v1/models";
+      requests.push(models ? "list" : (JSON.parse(body) as { model: string }).model);
+      response.writeHead(models ? listing.status : 400, { "content-type": "application/json" });
+      response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/v1`;
+  const header = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", new URL(`${base}/chat/completions`), "fixture-only");
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, header: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = base;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.header;
+  });
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const output: string[] = [];
+  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "gateway-round", "--repo", repo, "--base-remote", "fixture",
+    "--include", "qwen3.8,glm-5.3"], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.equal(output.length, 1, stderr.join(""));
+  const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+  const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
+  return { requests, seats, stderr: stderr.join("") };
+}
+
+const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
+
+void test("a gateway seat whose model is not on the list is named and makes no call", posix, async context => {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3", object: "model" }] } });
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), ["unavailable", "Gateway model list has no model qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
+  assert.deepEqual(round.requests, ["list", "glm-5.3"]);
+});
+
+for (const [name, listing] of [
+  ["refused", { status: 503, body: { error: "models-unavailable" } }],
+  ["unparsable", { status: 200, body: { object: "list", data: [{}] } }],
+] as const) {
+  void test(`an unreadable model list lets the gateway seats start: ${name}`, posix, async context => {
+    const round = await gatewayRound(context, listing);
+    assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+    assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
+    assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
+    assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
+  });
+}
