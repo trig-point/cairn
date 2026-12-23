@@ -748,7 +748,7 @@ void test("sidecar config takes the machines whose sent images are not kept, and
   const config = validConfigInput();
   const parse = (sentImages: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, sentImages } });
   assert.deepEqual(parse({ notKeptOn: ["laptop-a"] }).data?.sidecar.sentImages, { notKeptOn: ["laptop-a"] });
-  for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
+  for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptOn: [], notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
 });
 
 void test("sidecar config accepts only boolean auto-close switches", () => {
