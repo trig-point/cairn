@@ -66,8 +66,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 ## 5. The fleet's own machines
 
-- [ ] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
-  - Only the list of accounts that can unlock the disk is missing.
+- [x] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
+  - Closed without more work: the steps are written, and nobody needs them now.
 - [ ] 5.2 CAI-4909 Setup can take over a Herdr that Cairn does not manage yet, and keeps its agents
 - [ ] 5.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 5.2)
 - [ ] 5.4 CAI-4832 The Enroll machine form stores a pasted 1Password token on that machine
@@ -118,6 +118,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.13 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
 - [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
 - [ ] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
+- [ ] 7.16 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
 
 ## 8. Features that wait
 
@@ -220,6 +221,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "7.13", "ticket": "CAI-4483", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.14", "ticket": "CAI-3731", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.15", "ticket": "CAI-3723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.16", "ticket": "CAI-6752", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
