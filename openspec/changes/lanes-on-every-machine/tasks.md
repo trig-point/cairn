@@ -197,8 +197,6 @@ Tasks 2.1, 2.3, 2.4, 2.6, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is ca
 - [x] 2.17 CAI-5777 Both review round gate copies resolve the repository through one shared resolver that reads the stored origin URL
   - Builds on 1.15's stored-URL read; depends on 1.15.
 
-Related, not scheduled here: CAI-5477 (Herdr restores closed lanes' workspaces; 76 on the Windows host) holds CAI-4745 and CAI-6003 too. It belongs to another Linear project, which this board does not read. Scheduling it here would mean moving it into P-CAI-121 with its owner's agreement.
-
 ## 3. Wave 3: re-run the matrix
 
 - [x] 3.1 CAI-5722 OPS (no PR): re-run the lane matrix after the cell tasks and record every cell (depends on: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.6, 2.7, 2.9)
@@ -447,6 +445,10 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Waits for its trigger: an orchestrator that cannot take an "-orch" name.
 - [ ] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
+- [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.9)
+  - Holds CAI-4745 and CAI-6003. An approach gate first. It starts from the close that 12.9 turns on, because replacing the pane's shell with the agent (exec) would cover macOS only.
+- [ ] 12.22 CAI-4790 SPIKE (no PR): prove on macOS that a lane can start by replacing its pane's shell with the agent
+  - Starts only if the approach gate of 12.21 chooses that way. Otherwise it is closed as not needed.
 
 ## Keel
 
@@ -629,7 +631,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.17", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
+    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
