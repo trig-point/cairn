@@ -1,4 +1,5 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
+import { occurrenceLeaseKey } from "../lease/index.ts";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
@@ -784,8 +785,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         throw new SpawnAdapterFailure(`ownership cannot be proven for pane ${entry.paneId}`, { dispatch: "not dispatched" });
       }
       sent = false;
+      const holderKeys = closing ? this.paneLeaseKeys(entry) : undefined;
       return this.#authority.dispatch(entry.nodeId, entry.caller, action, payload as never, {
-        deadline, mutation, ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
+        deadline, mutation, ...(holderKeys === undefined ? {} : { holderKeys }), ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
         onSent: (requestId) => { sent = true; onSent?.(requestId); },
       });
     };
@@ -1067,6 +1069,16 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   /** The feed's current row for this start's terminal, or nothing once the machine's feed generation moved on. */
   private currentFeedRecord(watch: StartWatch): RawRecordObservation | undefined {
     return this.#feedGenerationFor(watch.nodeId) === watch.entry.feedGeneration ? this.currentRecord(watch.nodeId, watch.entry.terminalId) : undefined;
+  }
+
+  /** The lease keys of the pane's agent: none when it has no agent, undefined when the feed cannot say. */
+  private paneLeaseKeys(entry: RemoteEntry): readonly string[] | undefined {
+    const generation = this.#feedGenerationFor(entry.nodeId);
+    if (generation === undefined || generation !== entry.feedGeneration) return undefined;
+    const observed = this.currentRecord(entry.nodeId, entry.terminalId);
+    if (observed === undefined) return [];
+    const sessionId = usableSessionId(observed.record);
+    return [occurrenceLeaseKey(entry.nodeId, observed.occurrenceId).sessionId, ...(sessionId === undefined ? [] : [sessionId])];
   }
 
   /** The feed's retained record for a terminal now: subscribing replays the retained records synchronously. */

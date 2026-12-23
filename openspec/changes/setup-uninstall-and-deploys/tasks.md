@@ -8,12 +8,13 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - On Dec 21, 0 of 12 agents came back and setup said "Setup complete."; the wait is 15 seconds, and Herdr needed about 40.
 - [ ] 1.2 CAI-4914 A host install that restarts Herdr brings every agent back, as a member upgrade does (depends on: 1.1)
   - Left to do: the restore is skipped without a model gateway, and any Codex agent on Windows is refused. First find out why the gateway condition exists.
+  - Waits for CAI-5273 in the lanes project, where the connector itself brings agents back after a Herdr restart.
 - [ ] 1.3 CAI-5387 A Windows host install leaves Herdr's own session restore off until every agent has answered, also after a failure (depends on: 1.2)
-  - Uses the same code as 1.2. If one change solves both, one ticket is closed as a duplicate before work starts.
+  - Not to be built here: CAI-5273 replaces it. The ticket is closed when that work lands.
 - [x] 1.4 CAI-6480 A Windows member upgrade ends leftover hook processes in Herdr's job instead of refusing
   - Reproduce first: the check refuses only processes whose program path it cannot read.
-- [ ] 1.5 CAI-5025 A Windows member upgrade replaces a Herdr that still runs under the old packaged launcher (depends on: 1.4)
-  - The launcher that starts Herdr directly works. Only the old one still refuses.
+- [x] 1.5 CAI-5025 A Windows member upgrade replaces a Herdr that still runs under the old packaged launcher (depends on: 1.4)
+  - Closed without a change: no machine runs the old launcher any more.
 - [x] 1.6 CAI-4997 A Windows member upgrade repairs its own setup-check folder when that folder has an extra access entry
 
 ## 2. Host updates finish and can go back
@@ -35,10 +36,12 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
   - About 632 MB each. The Windows host already does this; use the same code.
 - [ ] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host
+- [ ] 2.10 CAI-6702 Deleting old releases reads all three launchers, and old Codex hook files no longer keep a release (depends on: 2.8)
+  - Waits for a Mac that keeps more than two release folders after an upgrade, or a process that lost its release folder.
 
 ## 3. Setup and install say what is wrong
 
-- [ ] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
+- [x] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
   - Covers CAI-4605.
 - [ ] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
   - A new person waited 9 minutes in silence on Dec 22.
@@ -46,6 +49,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - A member's last step then starts no agents on other machines.
 - [ ] 3.4 CAI-3494 A passing setup check records no false lease warning
 - [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
+- [ ] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 
 ## 4. The install pages
 
@@ -162,11 +166,13 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.4", "ticket": "CAI-3494", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-6705", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

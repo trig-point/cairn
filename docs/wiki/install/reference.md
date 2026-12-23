@@ -296,7 +296,8 @@ mistake in the command. Exit 3 prints `Plane applied and ready. Notifications un
 a `Retry record:` path. The fleet is up but the notification service didn't confirm, so rerun the
 install to try again.
 
-Exit 4 means the config was written but Claude corpus registration failed. If notifications are
+Exit 4 means the config was written but a corpus registration failed, and the line names Claude,
+Codex or both. If notifications are
 also unconfirmed, it keeps exit 3 and the retry record.
 
 The installer can't create the tunnel, the DNS records or the Access application for you. Those

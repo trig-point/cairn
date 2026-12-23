@@ -411,6 +411,8 @@ export type ActionExecutorOptions = Readonly<{
       seedTrust: (cwd: string, environment: NodeJS.ProcessEnv) => Promise<void>;
     }>): Promise<void>;
   }> | undefined;
+  /** True only on a machine known to run agents on its own logins. */
+  ownSignIn?: (() => boolean) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -741,6 +743,20 @@ type LocalResumeAttempt = {
   identityUnconfirmed?: true;
 };
 
+function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
+  if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
+  if (kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
+    && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
+      || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
+    return reason.cause;
+  }
+  if (reason.code === "gateway-unreachable") {
+    const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
+    return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
+  }
+  return `Session resume refused (${reason.code}).`;
+}
+
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
@@ -783,6 +799,7 @@ export class ActionExecutor {
   private readonly codexLaunches = new Map<string, { link: ActionControlLink; generation: number; terminalId: string; cwd: string; launch: CodexProfileLaunch; used: boolean }>();
   private pendingManagedCreates = 0;
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
+  private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly identities: ActionExecutorOptions["identities"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
@@ -865,6 +882,7 @@ export class ActionExecutor {
     this.corpusWriteResults = options.corpusWriteResults ?? new InMemoryRoutedWriteResults(options.corpusOperationCapacity);
     this.corpusMcpFlags = options.corpusMcpFlags;
     this.launchRoute = options.launchRoute;
+    this.ownSignIn = options.ownSignIn;
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
@@ -1030,6 +1048,8 @@ export class ActionExecutor {
     let unwritten: boolean | undefined;
     try {
       if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
+      // Read before the request is built: the permission check and the launch flags come from it.
+      else await this.readRecordedLaunch(local);
       this.receive({
         type: "connector.action.request", requestId, nodeId: this.nodeId, fence, daemonGeneration: generation,
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
@@ -1042,24 +1062,14 @@ export class ActionExecutor {
     } finally {
       this.localResumes.delete(requestId);
     }
-    if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) {
-      if (local.permissionNotice !== undefined) return local.permissionNotice;
-      return target.duringUpgrade === true && local.settings === undefined ? "launch-settings-unavailable" : undefined;
-    }
+    if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error("Session resume is unconfirmed.");
     const { reason } = reply;
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
-    if (reason.code === "codex-version-mismatch") throw new Error(codexVersionRefusalLine(reason.requiredVersion, reason.found));
-    if (target.kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
-      && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
-        || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
-      throw new Error(reason.cause);
-    }
-    if (reason.code === "gateway-unreachable") {
-      const name = target.kind.slice(0, 1).toUpperCase() + target.kind.slice(1);
-      throw new Error(reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`);
-    }
-    throw new Error(`Session resume refused (${reason.code}).`);
+    const refusal = resumeRefusalLine(target.kind, reason);
+    // A refusal never hides that the saved record may not be as it was.
+    throw new Error(local.identityUnconfirmed === true
+      ? `${/[.!?]$/u.test(refusal) ? refusal : `${refusal}.`} Its saved record could not be restored.` : refusal);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -3529,9 +3539,10 @@ export class ActionExecutor {
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
+    const needsGateway = this.resumeNeedsGateway(local, kind);
     const asksGateway = this.asksGeminiGateway(request.payload);
-    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined, asksGateway);
-    const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, asksGateway, resolveRoute);
+    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, needsGateway, asksGateway);
+    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -3563,12 +3574,12 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
-    if (!route.accepted) throw launchRouteRefusal(route, local !== undefined);
+    if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
     let releaseProfile: (() => void) | undefined;
     try {
-      if (local !== undefined && route.managedRoute === undefined) {
+      if (needsGateway && route.managedRoute === undefined) {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
       assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
@@ -3595,6 +3606,12 @@ export class ActionExecutor {
     if (expectedRepository === undefined) return;
     await this.githubWorktreeStep(() => requireExpectedRepository(workingDirectory, this.githubLaneCommands,
       expectedRepository, entry.abort.signal));
+  }
+
+  /** A resume in a pane takes the gateway, except on a machine known to use its own logins; an upgrade always does. */
+  private resumeNeedsGateway(local: LocalResume | undefined, kind: string): boolean {
+    if (local === undefined) return false;
+    return local.duringUpgrade === true || kind === "gemini" || this.ownSignIn?.() !== true;
   }
 
   private async checkStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -3716,6 +3733,17 @@ export class ActionExecutor {
   private releaseUnwrittenProfile(release: (() => void) | undefined): void {
     try { release?.(); }
     catch (error) { this.onDiagnostic("Could not release an unwritten Codex profile claim", error); }
+  }
+
+  private async readRecordedLaunch(local: LocalResumeAttempt): Promise<void> {
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") this.onDiagnostic(`Launch settings unreadable for ${local.target.name}: ${stored.reason}`);
+    const matches = stored?.kind === "ok" ? sessionRecords(stored.records, local.target) : [];
+    const record = matches.length === 1 ? matches[0] : undefined;
+    if (record === undefined) return;
+    // The launch writes only over the record its settings came from.
+    local.priorLaunch = record;
+    if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
 
   private async readUpgradeLaunch(local: LocalResumeAttempt): Promise<void> {
@@ -4106,7 +4134,7 @@ export class ActionExecutor {
       keepGit = true;
     } catch (error: unknown) {
       keepGit = launchMayHaveStarted(launch, error);
-      await this.restoreRefusedLaunch(entry, launch, identity, pinned !== undefined, keepGit);
+      await this.restoreRefusedLaunch(entry, launch, identity, pinned !== undefined || resume !== undefined, keepGit);
       throw error;
     } finally {
       await this.finishGitHubWorktree(finishGit, keepGit);
@@ -5222,8 +5250,9 @@ export class ActionExecutor {
   }
 
   private async restoreRefusedLaunch(entry: PendingAction, launch: LaunchProgress, identity: LaunchIdentity,
-    pinned: boolean, mayHaveStarted: boolean): Promise<void> {
-    if (pinned && !mayHaveStarted) launch.written = false;
+    undoable: boolean, mayHaveStarted: boolean): Promise<void> {
+    // A pinned or resumed start that had no effect puts back what it wrote.
+    if (undoable && !mayHaveStarted) launch.written = false;
     if (!launch.written) await this.restoreUnwrittenStart(entry, identity);
   }
 
@@ -6515,6 +6544,11 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
     && typeof listedSession.value === "string" && listedSession.value.trim().length > 0 ? listedSession.value : null;
 }
 
+function resumeNotice(local: LocalResumeAttempt): LocalResumeNotice | undefined {
+  if (local.permissionNotice !== undefined) return local.permissionNotice;
+  return local.settings === undefined ? "launch-settings-unavailable" : undefined;
+}
+
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
   return records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
@@ -6831,6 +6865,10 @@ function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse"): A
     return error;
   }
   if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  // agy has no status command; its "Authentication required" reply to session/new is the signed-out answer.
+  if (kind === "gemini" && error instanceof MuseSessionError && error.rpcCode === -32000) {
+    return new ActionRefusalError("gemini-signed-out", "gemini is not signed in");
+  }
   const reason = error instanceof MuseSessionError ? error.reason : "malformed-reply";
   // Category only: provider and child text never reach the log.
   const message = `${kind} session was not created: ${reason}`;

@@ -15,8 +15,9 @@ export function installCommandResult(outcome: InstallOutcome | CheckedHostInstal
     const line = outcome.reasonCode === undefined ? `cairn: ${outcome.reason}` : codedReason(outcome.reasonCode, `cairn: ${outcome.reason}`);
     return { exitCode: outcome.usage === true ? 2 : 1, stdout: "", stderr: `${line}\n${notice}${resumes}` };
   }
+  const agents = outcome.failedAgents?.map(agent => agent === "codex" ? "Codex" : "Claude").join(" and ") ?? "corpus";
   if (outcome.claudeRegistrationFailed === true) return { exitCode: retry === undefined ? 4 : 3, stdout: "",
-    stderr: `Install written; Claude registration failed.\n${notice}${resumes}` };
+    stderr: `Install written; ${agents} registration failed.\n${notice}${resumes}` };
   if (retry !== undefined) return { exitCode: 3, stdout: "", stderr: `Plane applied and ready. ${notice}${resumes}` };
   return { exitCode: resumes === "" ? 0 : HERDR_MANUAL_RESUME_EXIT_CODE, stdout: `${describeInstallOutcome(outcome)}\n`, stderr: resumes };
 }

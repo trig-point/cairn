@@ -1,18 +1,19 @@
 /*
- * The two Tracked work tools for the named director. They stay outside registerCorpusTools because
- * they never touch the corpus: each call is one message to the host over the machine's lane socket.
+ * The director's tools. They stay outside registerCorpusTools because they never touch the corpus:
+ * each call is one message to the host over the machine's lane socket.
  */
 import {randomUUID} from "node:crypto";
 
-import {CORPUS_READER_MCP_CLIENT_NAME, trackedWorkDirectorRequestSchema, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {CORPUS_READER_MCP_CLIENT_NAME, MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
+import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed";
+type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 
@@ -30,6 +31,10 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"host-unreachable": "Could not reach the host, so nothing changed.",
 	"host-too-old": "Update Cairn on the host to use this tool.",
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
+	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
+	"no-answer": "The host did not answer the usage request.",
+	"usage-unreadable": "The host could not read the usage.",
+	"invalid-reply": "The host's usage answer could not be read.",
 	"pane-not-found": "The host does not see this session's pane.",
 	"not-the-director": "This session is not the named director.",
 	"no-director-named": "No director is named on the Operator asks page.",
@@ -74,26 +79,54 @@ function answer(reply: ServerMessage) {
 	}
 }
 
-async function askHost(operation: Operation, {environment, clock}: DirectorToolOptions) {
-	const paneId = environment.HERDR_PANE_ID?.trim();
-	if (paneId === undefined || paneId === "") return failure("no-pane-id");
-	const signal = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + REPLY_MILLISECONDS);
+type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal}>;
+
+/** The caller closes the connection it gets. A string names why there is none. */
+async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
+	const signal = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
 	let endpoint: PlaneEndpoint;
-	try { endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_REPLY_BYTES); }
+	try { endpoint = await loadLanePlaneEndpoint(environment, signal, maxReplyBytes); }
 	catch (error) {
 		// The message can quote the credential file, so only the kind of error is logged.
 		console.error("[cairn-mcp] Cairn connection not loaded:", error instanceof Error ? error.name : typeof error);
-		return failure("not-configured");
+		return "not-configured";
 	}
-	let connection: PlaneConnection;
-	try { connection = await openPlaneConnectionWithRetry(endpoint, signal, clock === undefined ? {} : {clock}); }
-	catch (error) { return failure(connectFailure(error)); }
+	try { return {connection: await openPlaneConnectionWithRetry(endpoint, signal, clock === undefined ? {} : {clock}), signal}; }
+	catch (error) { return connectFailure(error); }
+}
+
+async function askHost(operation: Operation, options: DirectorToolOptions) {
+	const paneId = options.environment.HERDR_PANE_ID?.trim();
+	if (paneId === undefined || paneId === "") return failure("no-pane-id");
+	const link = await connectHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS);
+	if (typeof link === "string") return failure(link);
 	try {
-		return answer(await sendAndWait(connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}, signal));
+		return answer(await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}, link.signal));
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a tracked work request:", error instanceof Error ? error.name : typeof error);
 		return failure("unconfirmed");
-	} finally { connection.close("terminate"); }
+	} finally { link.connection.close("terminate"); }
+}
+
+function usageAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		// The router answers an unsupported usage version as an unknown type, whichever side is older.
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
+		return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
+	}
+	const snapshot = reply.type === "usage.snapshot" ? decodeUsageSnapshot(reply.snapshot) : undefined;
+	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));
+}
+
+async function readUsage(options: DirectorToolOptions) {
+	const link = await connectHost(options, MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS);
+	if (typeof link === "string") return failure(link);
+	try {
+		return usageAnswer(await sendAndWait(link.connection, {type: "usage.get", requestId: randomUUID(), version: PROVIDER_USAGE_VERSION}, link.signal));
+	} catch (error) {
+		console.error("[cairn-mcp] no answer to a usage request:", error instanceof Error ? error.name : typeof error);
+		return failure("no-answer");
+	} finally { link.connection.close("terminate"); }
 }
 
 export function registerDirectorTools(server: McpServer, options: DirectorToolOptions): void {
@@ -113,6 +146,12 @@ export function registerDirectorTools(server: McpServer, options: DirectorToolOp
 				"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
 			inputSchema: setOrchestrator.omit({action: true}),
 		}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, options)),
+		server.registerTool("account_usage_read", {
+			title: "Read every account's usage",
+			description: `[${TOOL_ROLE}] Returns the host's account usage snapshot as JSON, the same as cairn usage --json: ` +
+				"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read.",
+			annotations: {readOnlyHint: true},
+		}, () => readUsage(options)),
 	];
 	server.server.oninitialized = () => {
 		if (server.server.getClientVersion()?.name !== CORPUS_READER_MCP_CLIENT_NAME) return;

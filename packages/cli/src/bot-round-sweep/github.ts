@@ -8,7 +8,8 @@ import type {PullRequestEvidence, Comparison, ReviewComment} from './recorder.ts
 
 const execute = promisify(execFile);
 type Json = Record<string, unknown>;
-type Request = (endpoint: string) => Promise<string>;
+type Request = (endpoint: string, query?: string) => Promise<string>;
+export interface Entry {repo: string; number: number; mergedAt?: string}
 interface Pull {number: number; merged_at: string | null; updated_at: string; head: {sha: string}}
 interface RestComment {
   id: number; user: {login: string} | null; body: string; path: string; line: number | null;
@@ -17,6 +18,69 @@ interface RestComment {
 }
 interface RestReaction {content: string; user: {login: string} | null}
 interface RestCommit {sha: string; commit: {committer: {date: string}}}
+// Ten is measured: a batch of twenty exceeds GitHub's resource limits for one query.
+export const BATCH_SIZE = 10;
+const WHO = 'author{__typename login}';
+// Reaction groups, not reactions: a nested reactions list costs ten times the points of the whole batch.
+const EVIDENCE = `fragment Evidence on PullRequest{mergedAt headRefOid
+files(first:100){pageInfo{hasNextPage} nodes{path}}
+comments(first:50){pageInfo{hasNextPage} nodes{${WHO} createdAt body}}
+reviews(first:50){pageInfo{hasNextPage} nodes{${WHO} submittedAt body commit{oid}}}
+reviewThreads(first:50){pageInfo{hasNextPage} nodes{comments(first:20){pageInfo{hasNextPage} nodes{fullDatabaseId state ${WHO} body path line originalLine createdAt originalCommit{oid} commit{oid} replyTo{fullDatabaseId} reactionGroups{reactors{totalCount}}}}}}
+commits(first:100){pageInfo{hasNextPage} nodes{commit{oid committedDate}}}
+head:commits(last:1){nodes{commit{oid checkSuites(first:30){pageInfo{hasNextPage} nodes{app{slug} checkRuns(first:50,filterBy:{checkType:LATEST}){pageInfo{hasNextPage} nodes{conclusion startedAt completedAt}}}}}}}}`;
+interface List<Node> {pageInfo: {hasNextPage: boolean}; nodes: Node[]}
+type Author = {__typename: string; login: string} | null;
+interface Oid {oid: string}
+interface ThreadNode {
+  fullDatabaseId: string; state: string; author: Author; body: string; path: string; line: number | null; originalLine: number | null; createdAt: string;
+  originalCommit: Oid | null; commit: Oid | null; replyTo: {fullDatabaseId: string} | null; reactionGroups: {reactors: {totalCount: number}}[];
+}
+interface SuiteNode {app: {slug: string} | null; checkRuns: List<{conclusion: string | null; startedAt: string | null; completedAt: string | null}>}
+interface PullNode {
+  mergedAt: string | null; headRefOid: string; files: List<{path: string}>;
+  comments: List<{author: Author; createdAt: string; body: string}>;
+  reviews: List<{author: Author; submittedAt: string; body: string; commit: Oid | null}>;
+  reviewThreads: List<{comments: List<ThreadNode>}>;
+  commits: List<{commit: Oid & {committedDate: string}}>;
+  head: {nodes: {commit: Oid & {checkSuites: List<SuiteNode> | null}}[]};
+}
+interface GraphqlAnswer {data?: Record<string, {pullRequest: PullNode | null} | null>; errors?: {type?: string; message: string; path?: string[]}[]}
+interface Lists {
+  reviews: RestComment[]; inline: RestComment[]; issues: RestComment[]; files: {filename: string}[];
+  commits: RestCommit[]; checks: PullRequestEvidence['checkRuns'];
+}
+// GraphQL drops the suffix REST puts on a bot login, and answers null where REST names the ghost user.
+function restUser(author: Author): {login: string} {
+  if (!author) return {login: 'ghost'};
+  return {login: author.__typename === 'Bot' ? `${author.login}[bot]` : author.login};
+}
+function restInline(node: ThreadNode): RestComment {
+  return {id: Number(node.fullDatabaseId), user: restUser(node.author), body: node.body, path: node.path, line: node.line, original_line: node.originalLine,
+    created_at: node.createdAt, original_commit_id: node.originalCommit?.oid as string, commit_id: node.commit?.oid as string, submitted_at: '',
+    ...(node.replyTo ? {in_reply_to_id: Number(node.replyTo.fullDatabaseId)} : {})};
+}
+/** Undefined sends the pull request to detail(): a further page, a last commit that is not the head, or a reaction, whose author only REST reads here. */
+function restLists(pr: PullNode): Lists | undefined {
+  const head = pr.head.nodes[0]?.commit;
+  const suites = head?.checkSuites;
+  if (head?.oid !== pr.headRefOid || !suites) return undefined;
+  const lists = [pr.files, pr.comments, pr.reviews, pr.reviewThreads, pr.commits, suites,
+    ...pr.reviewThreads.nodes.map(thread => thread.comments), ...suites.nodes.map(suite => suite.checkRuns)];
+  if (lists.some(list => list.pageInfo.hasNextPage)) return undefined;
+  const reacted = pr.reviewThreads.nodes.some(thread => thread.comments.nodes.some(node => node.reactionGroups.some(group => group.reactors.totalCount > 0)));
+  if (reacted) return undefined;
+  return {
+    reviews: pr.reviews.nodes.map(review => ({user: restUser(review.author), body: review.body, submitted_at: review.submittedAt, commit_id: review.commit?.oid}) as RestComment),
+    // REST lists inline comments by id, across threads; the recorded finding order follows it.
+    // REST does not list the token owner's unsent drafts.
+    inline: pr.reviewThreads.nodes.flatMap(thread => thread.comments.nodes.filter(node => node.state !== 'PENDING').map(restInline)).sort((left, right) => left.id - right.id),
+    issues: pr.comments.nodes.map(comment => ({user: restUser(comment.author), body: comment.body, created_at: comment.createdAt}) as RestComment),
+    files: pr.files.nodes.map(file => ({filename: file.path})),
+    commits: pr.commits.nodes.map(({commit}) => ({sha: commit.oid, commit: {committer: {date: commit.committedDate}}})),
+    checks: suites.nodes.flatMap(suite => suite.checkRuns.nodes.map(run => ({app: suite.app, conclusion: run.conclusion?.toLowerCase() ?? null, head_sha: head.oid, started_at: run.startedAt, completed_at: run.completedAt}))),
+  };
+}
 function object(value: unknown): Json {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Malformed GitHub object');
   return value as Json;
@@ -30,8 +94,11 @@ function checkRestCap(endpoint: string, length: number): void {
   if (/\/pulls\/\d+\/files(?:\?|$)/.test(endpoint) && length >= 3000) throw new Error('Incomplete GitHub files at REST cap 3000');
   if (/\/pulls\/\d+\/commits(?:\?|$)/.test(endpoint) && length >= 250) throw new Error('Incomplete GitHub commits at REST cap 250');
 }
-function enforceRateLimit(headers: string, status: number): void {
-  if ((status === 403 || status === 429) && /^retry-after:/im.test(headers)) throw new Error('STOP: GitHub retry-after rate limit');
+function enforceRateLimit(headers: string, status: number, body: string): void {
+  const refused = status === 403 || status === 429;
+  if (refused && /^retry-after:/im.test(headers)) throw new Error('STOP: GitHub retry-after rate limit');
+  // A secondary limit can come with quota left and no retry-after.
+  if (refused && /rate limit/i.test(body)) throw new Error('STOP: GitHub rate limit in a ' + status + ' answer');
   const remaining = headers.match(/^x-ratelimit-remaining:\s*(\d+)/im);
   if (!remaining) throw new Error('Missing GitHub rate-limit remaining header');
   const resource = headers.match(/^x-ratelimit-resource:\s*(\S+)/im)?.[1];
@@ -62,7 +129,7 @@ export class GithubClient {
     if (boundary < 0) throw new Error('Missing GitHub response headers');
     const headers = stdout.slice(0, boundary);
     const status = Number(headers.match(/^HTTP\/\S+ (\d+)\b/)?.[1]);
-    enforceRateLimit(headers, status);
+    enforceRateLimit(headers, status, stdout.slice(boundary));
     if (status !== 200) throw new GithubStatusError(status);
     const link = headers.match(/^link:\s*(.+)$/im)?.[1];
     const next = link?.split(',').map(part => part.trim()).find(part => /;\s*rel="next"/.test(part))?.match(/^<([^>]+)>/)?.[1];
@@ -70,21 +137,27 @@ export class GithubClient {
     if (next && new URL(next).origin !== GITHUB_API_ORIGIN) throw new Error('Unexpected GitHub pagination host');
     return JSON.parse(stdout.slice(boundary).trim());
   }
-  async request(endpoint: string): Promise<unknown> {
-    if (this.stopped) throw new Error('GitHub requests stopped after an earlier failure');
+  async request(endpoint: string, query?: string): Promise<unknown> {
+    if (this.stopped) throw new Error('STOP: GitHub requests stopped after an earlier failure');
     try {
       this.reserveRequest(endpoint);
-      const stdout = this.transport ? await this.transport(endpoint) : (await this.runGh(['api', '--include', endpoint], {maxBuffer: 64 * 1024 * 1024, timeout: 60000, killSignal: 'SIGKILL'})).stdout;
+      const args = ['api', '--include', endpoint, ...(query ? ['-f', `query=${query}`] : [])];
+      const stdout = this.transport ? await this.transport(endpoint, query) : (await this.runGh(args, {maxBuffer: 64 * 1024 * 1024, timeout: 60000, killSignal: 'SIGKILL'})).stdout;
       return this.parseResponse(stdout);
     } catch (error) {
-      const failure = this.responseFailure(error);
+      const failure = this.responseFailure(error, query !== undefined);
+      if (failure && typeof failure === 'object' && 'answer' in failure) return failure.answer;
       if (failure instanceof Error && failure.message.startsWith('STOP:')) this.stopped = true;
       throw failure;
     }
   }
-  private responseFailure(error: unknown): unknown {
+  private responseFailure(error: unknown, graphql: boolean): unknown {
     if (!error || typeof error !== 'object' || !('stdout' in error) || typeof error.stdout !== 'string') return error;
-    try {this.parseResponse(error.stdout);}
+    // gh exits non-zero on a GraphQL answer with errors, which may still hold other pull requests.
+    try {
+      const answer = this.parseResponse(error.stdout);
+      if (graphql && answer && typeof answer === 'object' && 'errors' in answer) return {answer};
+    }
     catch (parsed) {
       if (parsed instanceof GithubStatusError) return parsed;
       if (parsed instanceof Error && parsed.message.startsWith('STOP:')) return parsed;
@@ -125,22 +198,26 @@ export class GithubClient {
     return rows;
   }
 
-  async inventory(repo: string, since: string, until?: string): Promise<{repo: string; number: number}[]> {
+  async inventory(repo: string, since: string, until?: string): Promise<Entry[]> {
     const query = `repo:${repo} is:pr is:merged merged:${until === undefined ? `>=${since}` : `${since}..${until}`}`;
-    const rows: {number: number}[] = [];
+    const rows: {number: number; pull_request?: {merged_at?: string | null}}[] = [];
     let total: number | undefined;
     for (let page = 1; ; page++) {
       const data = object(await this.request(`search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=100&page=${page}`));
       if (data.incomplete_results || !Array.isArray(data.items) || typeof data.total_count !== 'number' || !Number.isInteger(data.total_count)) throw new Error('Incomplete GitHub merged PR search');
       total ??= data.total_count;
       if (total > 1000 || total !== data.total_count) throw new Error('GitHub search range is too large or changed while paging; narrow --since');
-      rows.push(...data.items as {number: number}[]);
+      rows.push(...data.items as typeof rows);
       if (rows.length >= total) break;
       if (!data.items.length) throw new Error('Empty page in merged PR search');
     }
     if (!rows.length) {await this.verifyEmpty(repo, since, until); return [];}
     if (rows.length !== total || new Set(rows.map(row => row.number)).size !== total) throw new Error('Incomplete or duplicate merged PR search results');
-    return rows.map(row => ({repo, number: row.number}));
+    return rows.map(row => {
+      const mergedAt = row.pull_request?.merged_at;
+      if (!mergedAt || !Number.isFinite(Date.parse(mergedAt))) throw new Error(`Merged PR search omitted the merge time of ${repo}#${row.number}`);
+      return {repo, number: row.number, mergedAt};
+    });
   }
   private async verifyEmpty(repo: string, since: string, until?: string): Promise<void> {
       let next: string | undefined = `repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1`;
@@ -167,6 +244,39 @@ export class GithubClient {
     const files = await this.pages<{filename: string}>(`${root}/pulls/${entry.number}/files`);
     const commits = await this.pages<RestCommit>(`${root}/pulls/${entry.number}/commits`);
     const checks = await this.pages<PullRequestEvidence['checkRuns'][number]>(`${root}/commits/${pr.head.sha}/check-runs`, 'check_runs');
+    return this.evidence(entry, {headRefOid: pr.head.sha, mergedAt: pr.merged_at}, {reviews, inline, issues, files, commits, checks});
+  }
+  /** One GraphQL request for up to BATCH_SIZE pull requests. Null means read that one with detail(). */
+  async batch(entries: Entry[]): Promise<(PullRequestEvidence | Error | null)[]> {
+    const aliases = entries.map((entry, index) => {
+      const [owner, name] = entry.repo.split('/');
+      return `p${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){pullRequest(number:${entry.number}){...Evidence}}`;
+    });
+    const {data, errors = []} = object(await this.request('graphql', `${EVIDENCE} query{${aliases.join(' ')}}`)) as GraphqlAnswer;
+    const unplaced = errors.filter(error => !/^p\d+$/.test(String(error.path?.[0])));
+    // A secondary limit can arrive without the type.
+    const limited = errors.find(error => error.type === 'RATE_LIMITED') ?? unplaced.find(error => /rate limit/i.test(error.message));
+    if (limited) {this.stopped = true; throw new Error(`STOP: GitHub rate limit: ${limited.message}`);}
+    if (!data || unplaced.length) throw new Error(`GitHub GraphQL failed: ${errors.map(error => error.message).join('; ') || 'no data'}`);
+    const results: (PullRequestEvidence | Error | null)[] = [];
+    for (const [index, entry] of entries.entries()) {
+      const own = errors.filter(error => error.path?.[0] === `p${index}`);
+      const pr = data[`p${index}`]?.pullRequest;
+      if (own.length || !pr?.mergedAt || !pr.headRefOid) {
+        results.push(new Error(`GitHub GraphQL failed: ${own.map(error => error.message).join('; ') || 'missing, unmerged or malformed PR'}`));
+        continue;
+      }
+      try {
+        const lists = restLists(pr);
+        results.push(lists ? await this.evidence(entry, {headRefOid: pr.headRefOid, mergedAt: pr.mergedAt}, lists) : null);
+      } catch (error) {
+        results.push(new Error(`Batch evidence failed: ${String(error)}`, {cause: error}));
+      }
+    }
+    return results;
+  }
+  private async evidence(entry: Entry, pull: {headRefOid: string; mergedAt: string}, {reviews, inline, issues, files, commits, checks}: Lists): Promise<PullRequestEvidence> {
+    const root = `repos/${entry.repo}`;
     const threads = new Map<number, ReviewComment[]>();
     for (const comment of inline) {
       const reactions = comment.reactions && comment.reactions.total_count > 0 ? await this.pages<RestReaction>(`${root}/pulls/comments/${comment.id}/reactions`) : [];
@@ -176,7 +286,7 @@ export class GithubClient {
       thread.push(mapped);
       threads.set(threadId, thread);
     }
-    return {repo: entry.repo, number: entry.number, headRefOid: pr.head.sha, mergedAt: pr.merged_at,
+    return {repo: entry.repo, number: entry.number, ...pull,
       reviews: reviews.map(review => ({author: review.user, body: review.body, submittedAt: review.submitted_at, commit: {oid: review.commit_id}})),
       comments: issues.map(comment => ({author: comment.user, body: comment.body, createdAt: comment.created_at})),
       reviewThreads: [...threads.values()].map(comments => ({comments})), files: files.map(file => ({path: file.filename})),

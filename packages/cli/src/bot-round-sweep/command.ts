@@ -19,10 +19,11 @@ async function sweepResult(args: readonly string[], context: SweepContext): Prom
   if (args[0] === "install") { await installSweepJob(args.slice(1), context.print); return 0; }
   const options = parseArgs([...args]);
   const store = context.store ?? new ReviewStore(routeCall(await configuredHistory()));
-  const cancelDeadline = runDeadline(() => { context.warn("Sweep exceeded the 30-minute run limit"); process.exit(1); });
+  const unreached: Record<string, number> = {};
+  const cancelDeadline = runDeadline(() => { context.warn(`Sweep exceeded the 30-minute run limit; pull requests not reached: ${JSON.stringify(unreached)}`); process.exit(1); });
   try {
     const result = await installWait({ progress: context.progress, elapsed: true }, "Sweeping bot review rounds", installProgressClock,
-      endLine => runSweep(options, context.source ?? new GithubClient(), store, value => { endLine(); context.print(JSON.stringify(value)); }));
+      endLine => runSweep(options, context.source ?? new GithubClient(), store, value => { endLine(); context.print(JSON.stringify(value)); }, unreached));
     if (!result.unreachable.length) return 0;
     context.warn(`Unreachable repos: ${result.unreachable.map(entry => entry.repo).join(", ")}`);
     return 1;

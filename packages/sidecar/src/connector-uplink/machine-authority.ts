@@ -888,7 +888,9 @@ export class MachineAuthorityRegistry {
     ) {
       return undefined;
     }
-    if (state.holders.size === 0 && action === "pane.close") {
+    // Without the pane's lease keys, any lease on the machine could be its own.
+    const paneUnheld = holderKeys === undefined ? state.holders.size === 0 : holderKeys.every(key => !state.holders.has(key));
+    if (paneUnheld && action === "pane.close") {
       const paneId = (payload as Readonly<{ paneId?: unknown }>).paneId;
       const evidence = typeof paneId === "string" ? state.evidenceByPane.get(paneId) : undefined;
       if (evidence?.spawnCaller !== undefined && sameCaller(evidence.spawnCaller, caller)) {
