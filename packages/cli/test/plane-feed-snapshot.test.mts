@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentFeedStatusMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import { awaitFeedSnapshot } from "../src/plane-feed-snapshot.ts";
-import type { PlaneConnection } from "../src/setup-plane-client.ts";
+import type { PlaneConnection } from "@cairn/host-service/plane-client";
 
 const MACHINE = "machine-a";
 const OPEN = new AbortController().signal;

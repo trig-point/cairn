@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentFeedStatusMessage, AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import { connectLanePlane, runLaneSetParentCommand, type LaneSetParentRuntime } from "../src/lane-set-parent.ts";
-import type { PlaneConnection, PlaneEndpoint } from "../src/setup-plane-client.ts";
+import type { PlaneConnection, PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const THIS_MACHINE = "machine-a";
 const AGENT_MACHINE = "machine-b";

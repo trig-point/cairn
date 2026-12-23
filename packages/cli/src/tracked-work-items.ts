@@ -7,7 +7,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
