@@ -227,6 +227,8 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.69 The daily bot-round sweep reads many pull requests per GitHub request, so a two-day window of 435 pull requests finishes within its limits (CAI-6678, #416 merged, a32df529f)
 - [x] 10.70 A Cairn review round that stops early says what stopped it, instead of leaving every open seat at "Seat stopped" (CAI-6695, #422 merged, 446ac1e1d)
 - [x] 10.71 One review seat's failed network request ends only that seat, instead of stopping the whole Cairn review round (CAI-6708, #441 merged, 503eb0410)
+- [ ] 10.72 On native Windows, `cairn review-panel` accepts a clean checkout whose files have CRLF line endings, instead of refusing it as not clean (CAI-6759)
+  - Waits for a trigger: a crew round on native Windows that is refused for this reason. Until then a clone with `core.autocrlf=false` works.
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31, 10.32 and 10.66, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -388,7 +390,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.68", "ticket": "CAI-6675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.69", "ticket": "CAI-6678", "noPr": null, "dependsOn": ["10.68"], "complexity": "standard", "gate": "none"},
     {"task": "10.70", "ticket": "CAI-6695", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.71", "ticket": "CAI-6708", "noPr": null, "dependsOn": ["10.70"], "complexity": "standard", "gate": "none"}
+    {"task": "10.71", "ticket": "CAI-6708", "noPr": null, "dependsOn": ["10.70"], "complexity": "standard", "gate": "none"},
+    {"task": "10.72", "ticket": "CAI-6759", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
