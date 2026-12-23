@@ -131,8 +131,8 @@ void test("every fenced block has a Copy button that writes exactly the block's 
 });
 
 // The full row between the half rows makes one unbroken bar, if and only if the three rows touch.
-// Wide enough to overflow a phone.
-const HALF_BLOCK_ROWS = ["▄", "█", "▀"].map((glyph) => glyph.repeat(120));
+// Wide enough to overflow every width tried.
+const HALF_BLOCK_ROWS = ["▄", "█", "▀"].map((glyph) => glyph.repeat(200));
 
 /** Ink pixels down one column through the second character of the block: their count, and the height they span. */
 async function inkColumn(page: Page): Promise<{ readonly ink: number; readonly span: number }> {
