@@ -130,6 +130,14 @@ function requirePublisherAnswers(publisher: unknown, answers: SetupAnswers): voi
   requireSetup(canonical !== null && typeof canonical === "object" && "authoringRoot" in canonical
     && canonical.authoringRoot === answers.corpus.authoringRoot, "Corpus paths disagree with the installed publisher.");
 }
+export async function writeSetupAnswers(answers: SetupAnswers, context: Pick<SetupContext<SetupAnswers>, "environment" | "platform" | "writeOperations">,
+  replaceExisting: boolean): Promise<void> {
+  const path = resolveSetupAnswersPath(context.environment);
+  const windows = context.writeOperations === undefined && context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
+  const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
+  await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting }, operations);
+}
 export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers | undefined, preflight?: (line: string) => void): SetupStep<SetupAnswers> {
   return {
     id: "setup-answers",
@@ -150,11 +158,7 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
       requireSetup(isDeepStrictEqual(current, expected), "Saved answers changed; rerun setup.");
       await installedAnswers(answers, context.environment, current);
       signal.throwIfAborted();
-      const path = resolveSetupAnswersPath(context.environment);
-      const windows = context.writeOperations === undefined && context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
-      if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
-      const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
-      await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting: current !== undefined }, operations);
+      await writeSetupAnswers(answers, context, current !== undefined);
     },
   };
 }

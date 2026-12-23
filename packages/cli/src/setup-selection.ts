@@ -4,13 +4,15 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, rmdir, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+import type { ModelBalancerId } from "@cairn/contract/config";
 import type { SetupAgent } from "./setup-agent-types.ts";
 
 export type SetupSelection = Readonly<{
   role: "host" | "member"; nodeId: string; agents: SetupAgent[];
   modelGatewayMachine: string | null; gatewayKinds?: ModelBalancerId[]; join?: string;
 }>;
+// The bootstrap loads this file before any package is installed, so the list cannot be imported.
+const GATEWAY_KINDS = { claude: true, codex: true, gemini: true } satisfies Record<ModelBalancerId, true>;
 type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
 
 export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
@@ -117,7 +119,7 @@ export function readSetupSelection(raw: unknown): SetupSelection {
     || (value.join !== undefined && typeof value.join !== "string")) throw new Error("Invalid setup selection.");
   if (value.gatewayKinds !== undefined && !Array.isArray(value.gatewayKinds)) throw new Error("Invalid gateway selection.");
   const gatewayKinds: ModelBalancerId[] = value.gatewayKinds ?? (value.modelGatewayMachine === null ? [] : ["claude", "codex"]);
-  if (gatewayKinds.some(kind => !MODEL_BALANCER_IDS.includes(kind))
+  if (gatewayKinds.some(kind => !Object.hasOwn(GATEWAY_KINDS, kind))
     || new Set(gatewayKinds).size !== gatewayKinds.length
     || (value.role === "host" && (gatewayKinds.length === 0) !== (value.modelGatewayMachine === null))) throw new Error("Invalid gateway selection.");
   return { role: value.role, nodeId: value.nodeId, agents: [...value.agents], modelGatewayMachine: value.modelGatewayMachine,

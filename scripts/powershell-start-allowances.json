@@ -43,6 +43,10 @@
     "count": 2,
     "reason": "measured when this guard was added; not reduced yet"
   },
+  "packages/cli/test/fleet-model-gateway.test.mts": {
+    "count": 12,
+    "reason": "the saved-answers cases read and write setup answers through the real Windows file rights"
+  },
   "packages/cli/test/host-admission-completion.test.mts": {
     "count": 48,
     "reason": "measured when this guard was added; not reduced yet"

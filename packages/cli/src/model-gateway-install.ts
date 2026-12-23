@@ -1183,6 +1183,7 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
+  onError?: (error: unknown) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1210,11 +1211,24 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     if (hasOnlyLegacyRestartPolicy(container, observed.settings, defaults, inactiveOwned)) return { state: "absent" };
     if (containerDifferences(container, observed.settings, defaults, inactiveOwned).length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
     if (!observed.running || observed.settings.restarting) return { state: "absent" };
-    // Setup has no Gemini sign-in step; add keys with `model-gateway login gemini`.
-    if (inputs.balancer === "gemini") return { state: "done-and-ours" };
+    if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
   finally { inputs.signal.throwIfAborted(); }
+}
+
+// Setup has no Gemini sign-in step, so an answering management API is enough, even with no keys.
+async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: ModelGatewayDockerAdapter, name: string): Promise<import("./setup-types.ts").SetupCheck> {
+  const { openInstalledGeminiPool } = await import("./cliproxy-install.ts");
+  try {
+    await withinGatewayReadiness(admissionClock, admissionClock.now() + 5_000, async (signal) =>
+      (await openInstalledGeminiPool(adapter, inputs.record.modelGateway, signal, name)).list(signal), true, inputs.signal);
+    return { state: "done-and-ours" };
+  } catch (error) {
+    inputs.signal.throwIfAborted();
+    inputs.onError?.(error);
+    return { state: "absent" };
+  }
 }
 
 async function readGatewayPublicCa(path: string): Promise<string | undefined> {

@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { writeClientKey, type WindowsPrivacy } from "@cairn/connector";
 import { BACKUP_GITHUB_SSH_HOST, configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { readSavedSetupAnswers, writeSetupAnswers } from "../src/setup-answers.ts";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "@cairn/sidecar/registry-install";
 import type WebSocket from "ws";
 import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
@@ -124,6 +125,43 @@ void test("a host rerun with setup's saved answers keeps claude, codex and gemin
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, kinds);
   assert.equal(await readFile(host.configPath, "utf8"), installed);
+}));
+
+async function saveAnswers(host: HostSandbox, gatewayKinds: readonly string[], gatewayMachine = "gateway-node"): Promise<void> {
+  await writeSetupAnswers(parseSetupAnswers({ version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds,
+    destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${TEST_DOMAIN}/connector`, reviewResearchHost: "chosen-node", modelGatewayMachine: gatewayMachine },
+    cloudflare: { domain: TEST_DOMAIN, browserHostname: `cairn.${TEST_DOMAIN}`, uplinkHostname: `uplink.${TEST_DOMAIN}`, relayHostname: RELAY_HOSTNAME, allowedEmail: `op@${TEST_DOMAIN}` } }),
+  host.context, false);
+}
+const savedAnswers = (host: HostSandbox) => readSavedSetupAnswers(host.context.environment, host.context.platform);
+/** The upgrade setup runs: the install request built from the saved answers, with no --overwrite. */
+const rerunFromAnswers = async (host: HostSandbox) =>
+  runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: setupHostRequest((await savedAnswers(host))!, undefined).modelGatewayKinds! }), host.context);
+const installedKinds = async (host: HostSandbox) => (await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers;
+
+void test("an install by flags updates setup's saved gateway kinds, so the next upgrade neither drops nor restores one", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  await saveAnswers(host, ["claude", "codex"]);
+  for (const [kinds, overwrite] of [[["claude", "codex", "gemini"], false], [["claude", "codex"], true]] as const) {
+    assert.equal((await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: kinds, overwrite }), host.context)).status, "written");
+    assert.deepEqual((await savedAnswers(host))?.gatewayKinds, kinds);
+    const upgraded = await rerunFromAnswers(host);
+    assert.equal(upgraded.status, "written", upgraded.status === "refused" ? upgraded.reason : "");
+    assert.deepEqual(await installedKinds(host), kinds);
+  }
+}));
+
+void test("an install leaves absent or foreign saved answers alone and still finishes over unreadable ones", async () => withHost(async (host) => {
+  const all = hostRequest({ ...gatewayFlags, modelGatewayKinds: ["claude", "codex", "gemini"] });
+  assert.equal((await runInstall(all, host.context)).status, "written");
+  assert.equal(await savedAnswers(host), undefined);
+  await saveAnswers(host, ["claude"], "other-node");
+  assert.equal((await runInstall(all, host.context)).status, "written");
+  assert.deepEqual((await savedAnswers(host))?.gatewayKinds, ["claude"]);
+  await writeFile(resolveSetupAnswersPath(host.context.environment), "{");
+  const lines: string[] = [];
+  assert.equal((await runInstall(all, { ...host.context, print: (line) => { lines.push(line); } })).status, "written");
+  assert.equal(lines.filter((line) => line.startsWith("Setup's saved answers were not updated")).length, 1);
 }));
 
 void test("a gateway host records the fleet choice, writes the relay, and routes its own agents through the gateway", async () => withHost(async (host) => {

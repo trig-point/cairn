@@ -212,7 +212,8 @@ async function probe(port: number, launch?: MemberLaunchExpectation, secret = GA
   } finally { socket.terminate(); }
 }
 
-void test("legacy members receive readable gateway replies and keep Claude and Codex health", () =>
+// Test contract corrected because: the operator ruled that old versions never count, so no peer gets a shortened list.
+void test("a member that declared no Gemini support receives the whole gateway list and keeps all health", () =>
   withBoundedUplinkFixture(async register => {
     const gateway = { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] } as const;
     const registry = new RevocableMachineRegistry();
@@ -226,20 +227,15 @@ void test("legacy members receive readable gateway replies and keep Claude and C
     const capable = await openRawLeg(port, GATEWAY, { ...baseHello, geminiGateway: true }, register);
     return { gateway, server, port, legacy, capable };
   }, async ({ gateway, server, port, legacy, capable }) => {
-    const legacyBalancers = (balancers: readonly string[] | undefined) => balancers !== undefined && balancers.length > 0
-      && new Set(balancers).size === balancers.length && balancers.every(kind => kind === "claude" || kind === "codex")
-      ? balancers : undefined;
-    assert.equal(legacyBalancers(gateway.balancers), undefined);
-    for (const [leg, credential, supportsGemini] of [[legacy, CLIENT, false], [capable, GATEWAY, true]] as const) {
+    for (const [leg, credential] of [[legacy, CLIENT], [capable, GATEWAY]] as const) {
       const ack = leg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway;
       assert.ok(ack?.mode === "gateway");
-      const expected = supportsGemini ? gateway.balancers : ["claude", "codex"];
-      assert.deepEqual(supportsGemini ? ack.balancers : legacyBalancers(ack.balancers), expected);
+      assert.deepEqual(ack.balancers, gateway.balancers);
       const feedAvailable = { type: ["connector", "feed", "status"].join("."), status: "feed-available" };
       await leg.exchange(feedAvailable, () => server.hasControlLeg(credential.nodeId));
       const qualification = await probe(port, undefined, credential.secret);
       assert.ok(qualification.modelGateway?.mode === "gateway");
-      assert.deepEqual(legacyBalancers(qualification.modelGateway.balancers), ["claude", "codex"]);
+      assert.deepEqual(qualification.modelGateway.balancers, gateway.balancers);
       await leg.exchange({ type: "connector.heartbeat", nonce: "mixed-health", sentAtMilliseconds: 1,
         gatewayHealth: { binding: gatewayHealthBinding(ack), routes: gateway.balancers,
           claude: { reachable: true, ageMs: 0 }, codex: { reachable: true, ageMs: 0 }, gemini: { reachable: true, ageMs: 0 } },
@@ -249,9 +245,9 @@ void test("legacy members receive readable gateway replies and keep Claude and C
       feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined }, feedTtlMs: 20_000,
       gateway: () => gateway, gatewayEvidence: (nodeId, choice) => server.gatewayHealthFor(nodeId, 1, choice) });
     const rows = await read();
-    for (const [credential, routes] of [[CLIENT, ["claude", "codex"]], [GATEWAY, ["claude", "codex", "gemini"]]] as const) {
+    for (const credential of [CLIENT, GATEWAY]) {
       assert.deepEqual(rows.filter(row => row.nodeId === credential.nodeId && row.kind === "inference-gateway")
-        .map(row => [row.route, row.state]), routes.map(route => [route, "live"]));
+        .map(row => [row.route, row.state]), ["claude", "codex", "gemini"].map(route => [route, "live"]));
     }
   }));
 
@@ -411,12 +407,12 @@ void test("gateway trust uses the install state directory independently of a rel
       assert.ok(composed.connectorUplink);
       const leg = await openRawLeg(composed.connectorUplink.address().port, GATEWAY, { ...baseHello, gatewayCa: CA });
       assert.deepEqual(leg.received.find((frame) => frame.type === "connector.hello.ack")?.modelGateway,
-        { ...GATEWAY_FLEET, balancers: ["claude", "codex"], claudeCa: normalizedCaBundle(CA) });
+        { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"], claudeCa: normalizedCaBundle(CA) });
       assert.deepEqual(readGatewayCaFile(fleetGatewayCaPath(cairnState)), { gatewayNodeId: GATEWAY.nodeId, bundle: normalizedCaBundle(CA) });
     } finally { await composed.close(); }
   }));
 
-void test("composed gateway acknowledgments preserve all balancers only for capable members", () =>
+void test("composed gateway acknowledgments carry the whole list to every member", () =>
   withComposedGateway(async config => {
     const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
     try {
@@ -424,7 +420,7 @@ void test("composed gateway acknowledgments preserve all balancers only for capa
       const capable = await openRawLeg(port, GATEWAY, { ...baseHello, geminiGateway: true });
       const legacy = await openRawLeg(port, CLIENT, baseHello);
       assert.deepEqual(legacy.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
-        { ...GATEWAY_FLEET, balancers: ["claude", "codex"] });
+        { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
       assert.deepEqual(capable.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
     } finally { await composed.close(); }
@@ -532,7 +528,7 @@ void test("composed close removes the capability temporary file after a rejected
     assert.deepEqual((await readdir(dirname(paths.capability))).filter(name => name.endsWith(".tmp")), []);
   }));
 
-void test("qualification projects Gemini out for a capable member without a control leg", () =>
+void test("qualification carries Gemini for a member without a control leg", () =>
   withGatewayCapabilityHost(async ({ start }) => {
     const host = await start();
     try {
@@ -540,7 +536,7 @@ void test("qualification projects Gemini out for a capable member without a cont
       await waitForUplinkCondition(() => gatewayCapability(host)?.state === "capable", "persisted capability");
       const offline = await probe(host.connectorUplink!.address().port);
       assert.equal(offline.controlLegId, null);
-      assert.deepEqual(offline.modelGateway, { ...GATEWAY_FLEET, balancers: ["claude", "codex"] });
+      assert.deepEqual(offline.modelGateway, { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
     } finally { await host.close(); }
   }));
 
