@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One watcher owns each night's slot
-A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing that starts the nightly Install check; the workflow's own schedule trigger SHALL be removed in the same change that turns the watcher on. Each night has one slot identifier, the night's date in Eastern time. At 2:00 AM Eastern time the watcher SHALL select the head of main, wait for that commit's published build until 2:30 AM, and dispatch the Install check with that commit and the slot identifier as inputs. The workflow SHALL show the slot identifier in its run name, SHALL hold one concurrency group per slot identifier, and SHALL end as a duplicate, before any machine starts, when an earlier run for the same slot identifier exists.
+A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing that starts the nightly Install check; the workflow's own schedule trigger SHALL be removed in the same change that turns the watcher on. Each night has one slot identifier, the night's date in Eastern time. At 2:00 AM Eastern time the watcher SHALL select the newest commit of main whose build is published completely, and dispatch the Install check with that commit and the slot identifier as inputs. It SHALL look through main's newest commits, the head first, up to one named limit (`newestBuildsLimit`). Before 2:30 AM it SHALL NOT pass over a commit whose build may still come or whose state could not be read: it asks again on its next tick. From 2:30 AM it SHALL take the newest one read as published. When it takes an older commit and read that the head had no build, it SHALL record that in the slot. The workflow SHALL show the slot identifier in its run name, SHALL hold one concurrency group per slot identifier, and SHALL end as a duplicate, before any machine starts, when an earlier run for the same slot identifier exists.
 
 #### Scenario: A dispatch has been attempted
 - **WHEN** the watcher has claimed the slot's one dispatch attempt
@@ -12,11 +12,15 @@ A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing th
 - **THEN** the second run ends as a duplicate before any machine starts, and the watcher keeps the first
 
 ### Requirement: Each platform gets exactly one final outcome per night
-For each night and platform the watcher SHALL record exactly one final outcome, decided in this order: "not tested" when main's head has no published build by 2:30 AM Eastern time, naming the missing build, with no run started against an older build; "missing" when a build was selected and no run exists for the slot at 2:45 AM; "missing" when the run has no final result for the platform at 5:00 AM, naming the last stage that wrote a receipt, or "before the first stage" when none did; otherwise the result the run computed. The watcher SHALL write a final outcome and its queued alert in one durable write, so an outcome that needs an alert is never recorded without one. The three times are stored in one place and tuned from measured runs. A record without a final outcome for every platform is not a complete record.
+For each night and platform the watcher SHALL record exactly one final outcome, decided in this order: "not tested" when no commit within that limit has a published build by 2:30 AM Eastern time; "missing" when a build was selected and no run exists for the slot at 2:45 AM; "missing" when the run has no final result for the platform at 5:00 AM, naming the last stage that wrote a receipt, or "before the first stage" when none did; otherwise the result the run computed. The watcher SHALL write a final outcome and its queued alert in one durable write, so an outcome that needs an alert is never recorded without one. The three times are stored in one place and tuned from measured runs. A record without a final outcome for every platform is not a complete record.
 
 #### Scenario: The build is not published in time
-- **WHEN** main's head has no published build by 2:30 AM Eastern time
+- **WHEN** neither main's head nor an older commit within the limit has a published build by 2:30 AM Eastern time
 - **THEN** each platform's final outcome is "not tested", and the 2:45 AM rule does not apply
+
+#### Scenario: The newest commit has no build
+- **WHEN** main's head has no published build and an older commit within the limit has one
+- **THEN** the run installs that older build, and every phone message about the night says that the newest main has no build
 
 #### Scenario: The run never starts
 - **WHEN** a build was selected and a complete listing confirms no run for the slot at 2:45 AM ET

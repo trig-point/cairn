@@ -105,6 +105,12 @@ export function stopReviewGroup(pid: number): () => void {
   return () => clearTimeout(escalation);
 }
 
+/** A number is the CLI's exit code; null means a signal ended it. */
+export function seatFailureReason(detail: number | string | null): string {
+  const named = typeof detail === "number" ? `exit code ${detail}` : detail ?? "no exit code";
+  return `CLI seat reported a failure (${named})`;
+}
+
 export async function runGatewayReview(launch: CliSeatCommand, signal: AbortSignal, gate: SeatProcessGate,
   capture: CliSeatCapture): Promise<SignedInReviewResult & { canRemoveScratch: boolean }> {
   let canRemoveScratch = true;
@@ -122,7 +128,7 @@ export async function runGatewayReview(launch: CliSeatCommand, signal: AbortSign
     const outcome: SeatOutcome = (error as NodeJS.ErrnoException).code === "ENOBUFS"
       ? { status: "truncated", reason: "CLI output exceeded the stream limit", usage: null }
       : signal.aborted ? { status: "no_output", reason: "CLI seat stopped", usage: null }
-        : { status: "harness_error", reason: "CLI seat reported a failure" };
+        : { status: "harness_error", reason: seatFailureReason(code ?? "the run threw an exception") };
     return { outcome, timedOut, canRemoveScratch };
   }
 }
