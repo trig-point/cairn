@@ -35,8 +35,8 @@ type Step = Partial<Pick<RawAgentSnapshot, "agent_status" | "completion_seq" | "
 type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] }>;
 
 /** A real FeedConsumer over scripted daemon lists, a stepped clock, and a report queue that records notices. */
-function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, timersFire = true, checkpoint, subscribed = true, reopens = true }:
-  { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; timersFire?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean } = {}) {
+function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true }:
+  { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
@@ -45,18 +45,10 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
   const consumer = new FeedConsumer([laneSource, parentSource], { heartbeatSilenceMs: 3_600_000, now: () => listAt,
     ...(store === undefined ? {} : { turnCheckpoint: store }) });
   const clock = new SteppedClock();
-  let armed = 0;
-  const timer: typeof clock.timer = (callback, delay) => {
-    armed += 1;
-    let pending = true;
-    const end = () => { if (pending) { pending = false; armed -= 1; } };
-    const cancel = timersFire ? clock.timer(() => { end(); callback(); }, delay) : () => undefined;
-    return () => { end(); cancel(); };
-  };
   const sent: { text: string; to: string; receipts: NoticeReceipts | undefined }[] = [];
   let attempts: ReportAttemptListener | undefined;
   const subscribe = (): LaneFinishedNotices => new LaneFinishedNotices({
-    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer,
+    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer,
     reports: {
       onReportAttempts: (listener) => { attempts = listener; return () => { attempts = undefined; }; },
       submitNotice: (target, text, receipts) => {
@@ -87,7 +79,6 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
     get notices(): LaneFinishedNotices { assert.ok(notices !== undefined, "the notices are subscribed"); return notices; },
     subscribe() { notices = subscribe(); },
     texts: () => sent.map(({ text }) => text),
-    armedTimers: () => armed,
     indexedAttempts: () => (notices as unknown as { attempts: Map<string, unknown> }).attempts.size,
     list(step: Step, extra: Partial<RawAgentSnapshot> = {}, fresh?: false, others: readonly RawAgentSnapshot[] = []) {
       const { at, ...fields } = step;
@@ -266,22 +257,61 @@ void test("a lane's turns send one notice until a message is delivered to it, an
   } finally { live.close(); }
 });
 
-void test("a message that arrives while the lane works on its report keeps the next turn open, whenever it settles", () => {
-  for (const settled of ["before the finish", "after the finish"]) {
+void test("a message written after the report was queued stays owed, whichever side of the finish it settles", () => {
+  for (const [settled, counts] of [["before the finish", [1, 1]], ["after the finish", [0, 1]]] as const) {
     const live = world({ reopens: false });
     try {
       live.list(turn(1)); live.list(busy);
-      const report = live.report();
       const message = live.message("pending");
+      const report = live.report();
       if (settled === "before the finish") live.settle(message, "written");
       live.settle(report, "written");
       live.list(turn(2));
       if (settled === "after the finish") live.settle(message, "written");
-      assert.deepEqual(live.texts(), [], settled);
+      const first = live.sent.length;
       live.list(busy); live.list(turn(3));
-      assert.equal(live.sent.length, 1, settled);
+      assert.deepEqual([first, live.sent.length], counts, settled);
     } finally { live.close(); }
   }
+});
+
+void test("a notice still pending or refused in the queue is not sent again until another unreported turn", () => {
+  const live = world({ settleNotices: false, reopens: false });
+  try {
+    live.list(turn(1)); live.list(busy); live.list(turn(2));
+    const counts = [live.sent.length];
+    live.sent[0]?.receipts?.settled("not-written"); counts.push(live.sent.length);
+    live.list(busy); live.list(turn(3)); counts.push(live.sent.length);
+    live.sent[1]?.receipts?.settled("written");
+    live.list(busy); live.list(turn(4)); counts.push(live.sent.length);
+    assert.deepEqual(counts, [1, 1, 2, 2]);
+  } finally { live.close(); }
+});
+
+void test("a report that fails while a newer finish is held wakes the parent once", () => {
+  const live = world({ reopens: false });
+  try {
+    live.list(turn(1)); live.list(busy);
+    const report = live.report();
+    live.list(turn(2)); live.list(busy);
+    live.list({ ...turn(3), claude_session_status: "shell" });
+    live.settle(report, "not-written");
+    const early = live.sent.length;
+    live.clock.advance(SHELL_HOLD_MS);
+    assert.deepEqual([early, live.sent.length], [0, 1]);
+  } finally { live.close(); }
+});
+
+void test("a report that fails after a later message wakes nobody for the old turn", () => {
+  const live = world({ reopens: false });
+  try {
+    live.list(turn(1)); live.list(busy);
+    const report = live.report();
+    live.list(turn(2));
+    live.message();
+    live.settle(report, "not-written");
+    assert.deepEqual(live.texts(), []);
+  } finally { live.close(); }
 });
 
 void test("a report queued during the turn silences it, and the next unreported turn names the report's time", () => {
