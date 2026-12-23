@@ -31,6 +31,10 @@ export type LegacyReader = {
 };
 
 const cairnOwnedTables: Record<string, Table> = {
+  review_judge_account: {
+    key: ["judge_run_id"],
+    columns: { judge_run_id: "text", account: "text" },
+  },
   review_judge_claim_owner: {
     key: ["round_key"],
     columns: {

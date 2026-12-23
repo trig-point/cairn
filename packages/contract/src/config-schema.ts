@@ -909,6 +909,7 @@ export const configSchemaForHome = (home?: string) => zod
         fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+        account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
       }).optional(),
     }).optional(),
     paths: zod
