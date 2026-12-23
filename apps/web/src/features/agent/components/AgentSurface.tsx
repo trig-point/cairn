@@ -93,7 +93,8 @@ import {
   composerRequestsSubmit,
   composerRequestsStop,
   keyboardOutcomeNotice,
-  KEYBOARD_OUTCOME_VISIBLE_MS,
+  NOTICE_VISIBLE_MS,
+  noticeExpired,
   visibleKeyboardOutcome,
 } from "../stopControl.ts";
 
@@ -216,6 +217,8 @@ interface PromptInputProps {
   submitLabel?: string | undefined;
   successNotice?: string | undefined;
   sentToPane: boolean;
+  /** The send's own outcome already shows, so the composer adds no second "Sent". */
+  outcomeShown: boolean;
   noticeTarget: HTMLElement | null;
   unavailableReason?: string | undefined;
   keyboardOutcome: KeyboardOutcome | null;
@@ -600,11 +603,13 @@ function SurfaceTopBar({
   backCount,
   wide,
   commands,
+  notices,
 }: SurfaceTopBarProps & {
   onBack?: (() => void) | undefined;
   backCount?: number | undefined;
   wide: boolean;
   commands: ReactNode;
+  notices: ReactNode;
 }): React.JSX.Element {
   const quietLabel = isReadyWithoutSession(agent) && agent.feed === "live"
     ? "no session yet"
@@ -638,6 +643,7 @@ function SurfaceTopBar({
           />
         </div>
       }
+      notices={notices}
     />
   );
 }
@@ -839,14 +845,49 @@ function composerHeightStyle(height: number): CSSProperties {
   return { "--composer-text-height": `${String(height)}px` } as CSSProperties;
 }
 
+/** The current time, read again once a notice from `at` has been shown long enough. */
+function useNoticeClock(at: string | undefined): number {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (at === undefined) {
+      return undefined;
+    }
+    setNowMs(Date.now());
+    const endMs = Date.parse(at) + NOTICE_VISIBLE_MS;
+    const remainingMs = endMs - Date.now();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      return undefined;
+    }
+    // A timer can fire a moment early, and nothing would ask again.
+    const timeout = setTimeout(() => setNowMs(Math.max(Date.now(), endMs)), remainingMs);
+    return () => clearTimeout(timeout);
+  }, [at]);
+  return nowMs;
+}
+
+/** Where the composer's own notice shows: a success beside the phone's Send button for a while, the rest with the other notices. */
+function useSubmissionSlots({ notice, successNotice, submittedAt, phone, outcomeShown }: {
+  notice: string | null;
+  successNotice: string | undefined;
+  submittedAt: string | undefined;
+  phone: boolean;
+  outcomeShown: boolean;
+}): { sentInBox: boolean; rowNotice: string | null } {
+  const expired = noticeExpired(submittedAt, useNoticeClock(submittedAt));
+  if (notice === null || notice !== successNotice) {
+    return { sentInBox: false, rowNotice: notice };
+  }
+  return { sentInBox: phone && !expired, rowNotice: phone || expired || outcomeShown ? null : notice };
+}
+
 function composerStatusNotice(
   unavailableReason: string | undefined,
   submissionNotice: string | null,
 ): React.JSX.Element | null {
   if (unavailableReason !== undefined) {
-    return <span className="text-step--1 text-caution" data-composer-status="" role="status">{unavailableReason}</span>;
+    return <span className="text-step--1 text-caution" data-composer-status="" role="status" title={unavailableReason}>{unavailableReason}</span>;
   }
-  return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" role="status">{submissionNotice}</span>;
+  return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" role="status" title={submissionNotice}>{submissionNotice}</span>;
 }
 
 function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): ReactNode {
@@ -856,6 +897,7 @@ function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): 
       className={pending ? "text-ink-3" : "text-ok"}
       data-stop-status=""
       role="status"
+      title={text}
     >
       {text}
     </span>
@@ -878,6 +920,7 @@ function PromptInput({
   submitLabel,
   successNotice,
   sentToPane,
+  outcomeShown,
   noticeTarget,
   unavailableReason,
   keyboardOutcome,
@@ -889,6 +932,7 @@ function PromptInput({
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [submittedAt, setSubmittedAt] = useState<string>();
   const [prompt, setPrompt] = useState(draft.text);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
@@ -959,6 +1003,7 @@ function PromptInput({
       return;
     }
     setSubmissionNotice(successNotice ?? null);
+    setSubmittedAt(new Date().toISOString());
     onDraftEdit();
     draft.route = null;
     replacePrompt("");
@@ -988,9 +1033,9 @@ function PromptInput({
     submitPrompt();
   };
 
-  const sentLocally = phone && unavailableReason === undefined && submissionNotice === "Sent";
-  const showSent = sentToPane || sentLocally;
-  const statusNotice = composerStatusNotice(unavailableReason, sentLocally ? null : submissionNotice);
+  const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
+  const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
+  const statusNotice = composerStatusNotice(unavailableReason, rowNotice);
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
     <div className="absolute inset-x-0 bottom-[calc(100%+var(--spacing-2))] z-20">
       <SlashCommandPicker
@@ -1183,16 +1228,16 @@ function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): 
   const compact = useLayoutRange() !== "desktop";
   if (terminal.notConnected === true && terminal.onRetry !== undefined) {
     return (
-      <span data-terminal-state-line="" data-terminal-not-connected="" role="status" className="text-caution" title={terminal.protocolError ?? NOT_CONNECTED_REASON}>
-        Terminal not connected{" "}
-        <Button className="ms-1" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
+      <span data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex items-center text-caution" title={terminal.protocolError ?? NOT_CONNECTED_REASON}>
+        <span className="min-w-0 truncate">Terminal not connected</span>
+        <Button className="ms-1 shrink-0" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
       </span>
     );
   }
   const reconnectDot = compact && (terminal.frameState === "resyncing" || terminal.frameState === "backing-off");
   const terminalState = terminalStateLine(reconnectDot ? "attached" : terminal.frameState, terminal.droppedOutput);
   return (
-    <span data-terminal-state-line="" role="status" className="text-caution" title={reconnectDot ? "Reconnecting" : undefined}>
+    <span data-terminal-state-line="" role="status" className="text-caution" title={reconnectDot ? "Reconnecting" : terminalState ?? undefined}>
       {reconnectDot ? (
         <>
           <span aria-hidden className={`inline-block size-2 rounded-full bg-caution ${terminalState === null ? "" : "me-1.5"}`} />
@@ -1204,16 +1249,22 @@ function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): 
   );
 }
 
-function sendNoticeSlots(sends: readonly RecentSend[], { phone, showPrompt }: { phone: boolean; showPrompt: boolean }): {
+function useSendNoticeSlots(sends: readonly RecentSend[], { phone, showPrompt }: { phone: boolean; showPrompt: boolean }): {
   rowNotice: SendOutcomeLine | null;
   sentInComposer: boolean;
 } {
-  const sendOutcome = latestSendOutcomeLine(sends);
+  const latestOutcome = latestSendOutcomeLine(sends);
+  const sendOutcome = noticeExpired(latestOutcome?.seenAt, useNoticeClock(latestOutcome?.seenAt)) ? null : latestOutcome;
   const sentInComposer = phone && showPrompt && sendOutcome?.text === "Sent";
   return { rowNotice: sentInComposer ? null : sendOutcome, sentInComposer };
 }
 
-function SurfaceNotices(props: AgentSurfaceProps & { sendOutcome: SendOutcomeLine | null }): React.JSX.Element {
+function SurfaceNotices(props: AgentSurfaceProps & {
+  sendOutcome: SendOutcomeLine | null;
+  phone: boolean;
+  /** Receives the row, where the composer and the question box put their notices too. */
+  targetRef: (row: HTMLDivElement | null) => void;
+}): React.JSX.Element {
   const {
     agent, currentUser, leaseOwner, leaseState, takeoverAvailable = true, killAvailable = true,
     killState = "idle", killStatus = null, sendOutcome, terminal,
@@ -1224,20 +1275,21 @@ function SurfaceNotices(props: AgentSurfaceProps & { sendOutcome: SendOutcomeLin
     ? killControlState(agent.occurrenceId).notice
     : null;
   return (
-    <>
+    <div className={`${props.phone ? PHONE_NOTICES : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
+      aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
       <InputReadingNotice agent={agent} />
-      <span data-send-outcome-line="" role="status" className="text-caution" title={sendOutcome?.detail ?? sendOutcome?.text}>
+      <span data-send-outcome-line="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
       <TerminalConnectionNotice terminal={terminal} />
       <span data-epoch-reason={terminal.resetReason} role="status" className="text-caution" title={terminal.resetReason}>
         {terminal.resetReason === undefined ? null : "Screen reset"}
       </span>
-      <span data-terminal-scrollback-label={terminal.scrollbackLabel === undefined ? undefined : ""} role="status" className="text-ink-3">
+      <span data-terminal-scrollback-label={terminal.scrollbackLabel === undefined ? undefined : ""} role="status" className="text-ink-3" title={terminal.scrollbackLabel}>
         {terminal.scrollbackLabel}
       </span>
       <FeedNotice machineFeed={props.machineFeed} />
-      {agent.feed === "live" ? null : <span role="status" className="text-caution">Controls unavailable</span>}
+      {agent.feed === "live" ? null : <span role="status" className="text-caution" title="Controls unavailable">Controls unavailable</span>}
       {terminal.frameState === "detached" && terminal.protocolError !== null && terminal.notConnected !== true ? (
         <span role="alert" className="text-caution" title={terminal.protocolError}>Terminal stream unavailable</span>
       ) : null}
@@ -1255,7 +1307,7 @@ function SurfaceNotices(props: AgentSurfaceProps & { sendOutcome: SendOutcomeLin
         feedState={agent.feed}
         evidence={props.killState === "did-not-take" ? props.killEvidence : undefined}
       />
-    </>
+    </div>
   );
 }
 
@@ -1312,20 +1364,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     unavailableReason: controlsUnavailableReason,
     takeoverAvailable,
   });
-  const [outcomeClockMs, setOutcomeClockMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (keyboardOutcome === null) {
-      return;
-    }
-    setOutcomeClockMs(Date.now());
-    const remainingMs = Date.parse(keyboardOutcome.at) + KEYBOARD_OUTCOME_VISIBLE_MS - Date.now();
-    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
-      return;
-    }
-    const timeout = setTimeout(() => setOutcomeClockMs(Date.now()), remainingMs);
-    return () => clearTimeout(timeout);
-  }, [keyboardOutcome]);
-  const activeKeyboardOutcome = visibleKeyboardOutcome(keyboardOutcome, outcomeClockMs);
+  const activeKeyboardOutcome = visibleKeyboardOutcome(keyboardOutcome, useNoticeClock(keyboardOutcome?.at));
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
   const stopIsVisible = stopsWithInterrupt(agent)
     && effectiveFeedState === "live"
@@ -1342,19 +1381,15 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         : null,
   };
 
-  const { rowNotice, sentInComposer } = sendNoticeSlots(sends, { phone, showPrompt });
+  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt });
 
-  // Keep space for alerts so a reconnect notice cannot trigger another refit.
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
+  // The phone's row and the header's line have a fixed height, so a notice that comes or goes cannot refit the terminal.
+  const notices = <SurfaceNotices {...props} terminal={effectiveTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
   const terminalFrame = (
     <TerminalFrame
       {...effectiveTerminal}
-      notices={(
-        <div className={`${phone ? "px-3 pointer-coarse:h-[44px] " : "pointer-coarse:h-[52px] "}invisible flex h-7 min-w-0 items-center gap-x-3 overflow-x-auto overscroll-x-contain whitespace-nowrap text-step--1 [scrollbar-width:thin] has-[>:not(:empty)]:visible [&>*]:m-0 [&>*]:shrink-0 [&>:empty]:hidden`}
-          aria-label="Agent notices" role="region" data-agent-notices="" ref={setNoticeTarget} tabIndex={0}>
-          <SurfaceNotices {...props} terminal={effectiveTerminal} sendOutcome={rowNotice} />
-        </div>
-      )}
+      notices={phone ? notices : null}
       phone={phone}
       viewState={viewState}
       regionRef={regionRef}
@@ -1366,6 +1401,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       draft={composerDraft}
       noticeTarget={noticeTarget}
       sentToPane={sentInComposer}
+      outcomeShown={rowNotice !== null}
       onDraftEdit={() => claimComposerDraft(agent)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
@@ -1437,6 +1473,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
               />
             ) : null}
             identity={identity}
+            notices={phone ? null : notices}
             onBack={phone ? onBack : undefined}
             phone={phone}
             viewState={viewState}
@@ -1486,6 +1523,10 @@ interface SurfaceClasses {
   readonly composerSlot: string;
 }
 
+const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0";
+// The rest of the header's line: a long notice is cut, and its tooltip has the full text.
+const WIDE_NOTICES = "flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:truncate";
+
 const WIDE_SURFACE_CLASSES: SurfaceClasses = {
   outer: "h-full min-h-0 overflow-hidden bg-bg px-6 pt-4 pb-6 text-ink has-[[data-terminal-key-row]]:pb-0",
   grid: "grid h-full min-h-0 w-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-4 in-data-[agent-surface-compact=true]:gap-1",
@@ -1519,6 +1560,7 @@ function SurfaceHeadSlots({
   classes,
   effortControls,
   identity,
+  notices,
   onBack,
   phone,
   viewState,
@@ -1528,6 +1570,7 @@ function SurfaceHeadSlots({
   classes: SurfaceClasses;
   effortControls: ReactNode;
   identity: SurfaceTopBarProps;
+  notices: ReactNode;
   onBack: (() => void) | undefined;
   phone: boolean;
   viewState: AgentViewState;
@@ -1539,6 +1582,7 @@ function SurfaceHeadSlots({
         onBack={onBack}
         backCount={backCount}
         wide={!phone}
+        notices={notices}
         commands={
           <>
             {chat === null ? null : (

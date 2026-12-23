@@ -11,6 +11,7 @@ import {
   type KillEvidence,
   type RecentSend,
 } from "../src/features/agent/surfaceState.ts";
+import { NOTICE_VISIBLE_MS, noticeExpired } from "../src/features/agent/stopControl.ts";
 import type { AnswerRecord } from "../src/features/answer/state.ts";
 import type { LeaseState } from "../src/features/lease/state.ts";
 
@@ -254,4 +255,13 @@ void test("the send line names the latest send's outcome when it went wrong or i
     );
   }
   assert.equal(latestSendOutcomeLine([]), null, "no sends, no line");
+});
+
+void test("a notice expires once its time is up, and one without a time stays", () => {
+  const at = "2026-09-03T16:42:00.000Z";
+  const endMs = Date.parse(at) + NOTICE_VISIBLE_MS;
+  assert.deepEqual(
+    [noticeExpired(at, endMs - 1), noticeExpired(at, endMs), noticeExpired(undefined, endMs)],
+    [false, true, false],
+  );
 });

@@ -39,6 +39,11 @@ export function AgentEffortControls({ send, disabled, noticeTarget }: {
     }
   };
 
+  const noticeText = notice === "sent" ? "Effort change sent"
+    : notice === "not-sent" ? "Effort change not sent"
+      : notice === "unknown" ? "Effort delivery unknown"
+        : "Sending effort change";
+
   return (
     <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden" role="group" aria-label="Effort">
       <span className="text-step--1">Effort</span>
@@ -49,12 +54,7 @@ export function AgentEffortControls({ send, disabled, noticeTarget }: {
         ↑
       </Button>
       {noticeTarget === null || notice === null ? null : createPortal(
-        <span role="status" data-effort-delivery="">
-          {notice === "sent" ? "Effort change sent"
-            : notice === "not-sent" ? "Effort change not sent"
-              : notice === "unknown" ? "Effort delivery unknown"
-                : "Sending effort change"}
-        </span>,
+        <span role="status" data-effort-delivery="" title={noticeText}>{noticeText}</span>,
         noticeTarget,
       )}
     </div>
