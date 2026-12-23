@@ -173,13 +173,13 @@ export class GatewayKeyCoordinator {
     }
     for (const nodeId of this.#lastGeminiIssue.keys()) if (!admitted.includes(nodeId)) this.#lastGeminiIssue.delete(nodeId);
     if (!this.#options.isReady(gateway)) {
-      this.#failures.unlisted("no-answer", admitted, this.#options.timer.now());
+      this.#failures.unlisted("no-answer", admitted, this.#readyReports(admitted), this.#options.timer.now());
       return;
     }
     const listed = await this.#options.dispatch(gateway, "gateway.keys.reconcile", { admitted: [...admitted], ...(snapshot === undefined ? {} : { generation: snapshot.generation }) });
     if (listed.kind === "failed") {
       this.#options.onDiagnostic(`gateway key pass incomplete (${listed.reason}); the next pass retries`);
-      this.#failures.unlisted(listed.refused === true ? "refused" : "no-answer", admitted, this.#options.timer.now());
+      this.#failures.unlisted(listed.refused === true ? "refused" : "no-answer", admitted, this.#readyReports(admitted), this.#options.timer.now());
       return;
     }
     this.#failures.answered(listed.result, admitted, this.#readyReports(admitted), this.#options.timer.now());

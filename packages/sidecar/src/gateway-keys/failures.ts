@@ -5,6 +5,8 @@ export type GatewayKeyFailure = NonNullable<FleetHealthSnapshotMessage["gatewayK
 type Reason = GatewayKeyFailure["reason"];
 type Available = Extract<GatewayBalancerListing, { available: true }>;
 type Failing = Readonly<{ reason: Reason; removedNodeIds: readonly string[]; since: number }>;
+/** A machine without an accepted key, with the report that the balancer did not accept. */
+type Lacking = Readonly<{ since: number; report: GatewayKeyReport }>;
 /** Removed machines whose key is still there, and those whose removal the balancer has not confirmed. */
 type Removals = Readonly<{ left: readonly string[]; unconfirmed: readonly string[] }>;
 
@@ -24,7 +26,7 @@ export class GatewayKeyFailures {
   // Kept past a balancer that stops answering: its own report then lists every machine ever removed.
   readonly #removals = new Map<ModelBalancerId, Removals>();
   // Since when each machine has had no accepted key, so that machines joining in turn do not add up.
-  readonly #withoutKey = new Map<ModelBalancerId, ReadonlyMap<string, number>>();
+  readonly #withoutKey = new Map<ModelBalancerId, ReadonlyMap<string, Lacking>>();
   #expected: readonly ModelBalancerId[];
   #admitted: readonly string[] = [];
   #checked = false;
@@ -39,8 +41,13 @@ export class GatewayKeyFailures {
   }
 
   /** The pass got no listing: the gateway machine refused it, or nothing came back. */
-  public unlisted(reason: "no-answer" | "refused", admitted: readonly string[], now: number): void {
-    this.#begin(admitted);
+  public unlisted(
+    reason: "no-answer" | "refused",
+    admitted: readonly string[],
+    judged: ReadonlyMap<string, GatewayKeyReport>,
+    now: number,
+  ): void {
+    this.#begin(admitted, judged);
     for (const balancer of this.#expected) this.#record(balancer, reason, now);
   }
 
@@ -50,7 +57,7 @@ export class GatewayKeyFailures {
     judged: ReadonlyMap<string, GatewayKeyReport>,
     now: number,
   ): void {
-    this.#begin(admitted);
+    this.#begin(admitted, judged);
     const listed = (["claude", "codex", "gemini"] as const).filter((balancer) => result[balancer] !== undefined);
     // The gateway machine leaves `expected` out only when it could not look up its Gemini install.
     const lookupFailed = result.expected === undefined;
@@ -76,8 +83,9 @@ export class GatewayKeyFailures {
     return this.#expected.flatMap((balancer) => {
       const failing = this.#failing.get(balancer);
       const shown = failing !== undefined && lasted(failing.since) ? failing : undefined;
+      // A balancer's own failure that goes on as a missing key names its machines at once.
       const withoutKeyNodeIds = [...this.#withoutKey.get(balancer) ?? []]
-        .filter(([nodeId, since]) => this.#admitted.includes(nodeId) && lasted(since))
+        .filter(([, lacking]) => shown?.reason === "key-not-given" || lasted(lacking.since))
         .map(([nodeId]) => nodeId).sort();
       if (shown === undefined && withoutKeyNodeIds.length === 0) return [];
       return [{ nodeId: gatewayNodeId, balancer, reason: shown?.reason ?? "key-not-given",
@@ -85,23 +93,30 @@ export class GatewayKeyFailures {
     });
   }
 
-  #begin(admitted: readonly string[]): void {
+  /** `judged` holds the reports of the admitted, ready machines; a name stays only while its report does. */
+  #begin(admitted: readonly string[], judged: ReadonlyMap<string, GatewayKeyReport>): void {
     this.#checked = true;
     this.#admitted = [...admitted];
+    for (const [balancer, machines] of this.#withoutKey) {
+      this.#withoutKey.set(balancer, new Map([...machines]
+        .filter(([nodeId, { report }]) => JSON.stringify(judged.get(nodeId)) === JSON.stringify(report))));
+    }
   }
 
   #judgeKeys(balancer: ModelBalancerId, listing: Available, judged: ReadonlyMap<string, GatewayKeyReport>, now: number): void {
     const before = this.#withoutKey.get(balancer);
     this.#withoutKey.set(balancer, new Map([...judged]
       .filter(([nodeId, report]) => !acceptsKey(listing, nodeId, report))
-      .map(([nodeId]) => [nodeId, before?.get(nodeId) ?? now])));
+      .map(([nodeId, report]) => [nodeId, { since: before?.get(nodeId)?.since ?? now, report }])));
   }
 
   #record(balancer: ModelBalancerId, listingFailure: Reason | undefined, now: number): void {
     const { left, unconfirmed } = this.#removals.get(balancer) ?? NONE;
     const removed = (nodeIds: readonly string[]) => nodeIds.filter((nodeId) => !this.#admitted.includes(nodeId));
     const reason = listingFailure ?? (removed(left).length > 0 ? "key-left"
-      : removed(unconfirmed).length > 0 ? "delete-unconfirmed" : undefined);
+      : removed(unconfirmed).length > 0 ? "delete-unconfirmed"
+        // A running failure ends only once every key is accepted; a missing key alone starts none.
+        : this.#failing.has(balancer) && (this.#withoutKey.get(balancer)?.size ?? 0) > 0 ? "key-not-given" : undefined);
     if (reason === undefined) this.#failing.delete(balancer);
     else this.#failing.set(balancer, { reason, since: this.#failing.get(balancer)?.since ?? now,
       removedNodeIds: [...new Set(removed([...left, ...unconfirmed]))].sort() });

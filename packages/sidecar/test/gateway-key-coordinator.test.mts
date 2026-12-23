@@ -84,23 +84,24 @@ class ScriptedFleet {
   }
 }
 
-type Rig = Readonly<{ keys: GatewayKeyCoordinator; fleet: ScriptedFleet; timer: SteppedTimer; diagnostics: string[]; admitted: string[] }>;
+type Rig = Readonly<{ keys: GatewayKeyCoordinator; fleet: ScriptedFleet; timer: SteppedTimer; diagnostics: string[]; admitted: string[]; offline: Set<string> }>;
 
 function rig(balancers?: readonly ("claude" | "codex" | "gemini")[]): Rig {
   const fleet = new ScriptedFleet();
   const timer = new SteppedTimer();
   const diagnostics: string[] = [];
   const admitted = ["gateway", "alpha"];
+  const offline = new Set<string>();
   const keys = new GatewayKeyCoordinator({
     gatewayNodeId: "gateway",
     balancers,
     dispatch: fleet.dispatch,
     admittedNodeIds: () => admitted,
-    isReady: () => true,
+    isReady: (nodeId) => !offline.has(nodeId),
     timer,
     onDiagnostic: (message) => diagnostics.push(message),
   });
-  return { keys, fleet, timer, diagnostics, admitted };
+  return { keys, fleet, timer, diagnostics, admitted, offline };
 }
 
 async function turns(count = 8): Promise<void> {
@@ -250,6 +251,49 @@ void test("a balancer shows each kind of key work that has stayed unconfirmed fo
     const shown = rigged.keys.failures();
     assert.deepEqual(shown, row.shows, row.name);
     assert.ok(!JSON.stringify(shown ?? []).includes(fingerprintOf(OLD).slice(0, 12)), row.name);
+    rigged.keys.stop();
+  }
+});
+
+const unreadable = lists(listing({ available: false, failure: "store-unreadable" }));
+
+/** Runs each step and its pass, the first at once and each later one an interval on. */
+async function play(rigged: Rig, steps: readonly Step[], first = true): Promise<void> {
+  for (const [index, step] of steps.entries()) {
+    step(rigged);
+    if (first && index === 0) rigged.keys.requestPass();
+    else rigged.timer.fireNext();
+    await turns();
+  }
+}
+
+void test("a balancer failure that ends with a machine still without a key goes on until the key is accepted", options, async () => {
+  const rigged = rig(LEGACY);
+  await play(rigged, [unreadable, waits, waits, (current) => { lists(listing())(current); joins("alpha")(current); }]);
+  // Claude never failed, so there the new machine has only its own young clock.
+  assert.deepEqual(rigged.keys.failures(), [failed("codex", "key-not-given", [], ["alpha"])]);
+  await play(rigged, [({ keys, fleet }) => {
+    fleet.listing = { expected: LEGACY, claude: { available: true, keys: [listedKey("alpha")] }, codex: { available: true, keys: [listedKey("alpha")] } };
+    keys.reportReceived("alpha", present(OLD));
+  }], false);
+  assert.deepEqual(rigged.keys.failures(), []);
+  rigged.keys.stop();
+});
+
+void test("a missing-key name goes when the machine goes offline or reports another key while the balancer cannot be listed", options, async () => {
+  for (const [change, then] of [
+    ["offline", ({ offline }: Rig) => { offline.add("alpha"); }],
+    ["another key", ({ fleet, keys }: Rig) => {
+      // Claude can be listed and accepts the new key, so only Codex is left unchecked.
+      fleet.listing = { ...fleet.listing, claude: { available: true, keys: [{ ...listedKey("alpha"), fingerprint: fingerprintOf(KEY) }] } };
+      keys.reportReceived("alpha", present(KEY));
+    }],
+  ] as const) {
+    const rigged = rig(LEGACY);
+    await play(rigged, [(current) => { lists(listing())(current); joins("alpha")(current); }, waits, waits]);
+    assert.deepEqual(rigged.keys.failures(), noKey, change);
+    await play(rigged, [(current) => { unreadable(current); then(current); }, waits, waits], false);
+    assert.deepEqual(rigged.keys.failures(), [failed("codex", "store-unreadable")], change);
     rigged.keys.stop();
   }
 });
