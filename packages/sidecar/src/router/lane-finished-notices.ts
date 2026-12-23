@@ -17,9 +17,9 @@ export const SHELL_HOLD_MS = 10 * 60_000;
 /** The longest a notice waits for the parent's machine to report a complete roster. */
 export const PARENT_WAIT_MS = 5 * 60_000;
 /** How long a lane stays blocked before its parent hears of it: a prompt that is answered at once pages nobody. */
-export const PROMPT_WAIT_MS = 3_000;
+const PROMPT_WAIT_MS = 3_000;
 /** The wait before a prompt notice that was surely not written is sent again. */
-export const PROMPT_RETRY_MS = 30_000;
+const PROMPT_RETRY_MS = 30_000;
 /** Lists showing busy or unread before a shell hold gives up waiting for a clear answer. */
 const UNDECIDED_LISTS = 3;
 
