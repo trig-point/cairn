@@ -96,6 +96,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [x] 4.9 Add a layout setting per repository
   Landed in #249, merged as `5b4eca33e`. Force is ELK's stress layout with its overlap pass, not the fCoSE that the research named: it needs no new library.
   Each repository has one layout setting, Layered or Force, default Layered, applied to each section of its programs and parts levels, or to the whole level when it is one screen; switching keeps the same boxes, groups and connections. Tests: the setting is kept per repository; Force lays out the same boxes and connections.
+- [ ] 4.10 The director onboards a repository with an MCP tool
+  The same fields as the page's dialog, and the check that Tracked work task 6.26 builds (CAI-6660). Low need: placed, not started. Tests: the director starts one lane; a second start while one runs is refused; an orchestrator and a lane are refused and nothing starts.
 
 ## Keel
 
@@ -133,7 +135,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
     { "task": "4.8g", "ticket": "CAI-6600", "noPr": null, "dependsOn": ["4.8b"], "complexity": "standard", "gate": "none" },
     { "task": "4.8e", "ticket": "CAI-6565", "noPr": null, "dependsOn": ["4.8c", "4.8d", "4.8f"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7", "4.8b", "4.8e"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" }
+    { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" },
+    { "task": "4.10", "ticket": "CAI-6664", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
