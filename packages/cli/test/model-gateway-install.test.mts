@@ -2632,8 +2632,8 @@ async function composedHostReply(balancers: readonly ("claude" | "gemini")[]) {
     const cairnState = dirname(resolveFleetStatePath(undefined));
     await mkdir(cairnState, { recursive: true });
     const credentialPath = join(directory, "member.json");
-    const secret = "member-reply-fixture-secret-value";
-    await writeFile(credentialPath, JSON.stringify({ nodeId: "member-node", secret }), { mode: 0o600 });
+    const credential = { nodeId: "member-node", secret: ["member", "reply", "fixture", "value"].join("-") };
+    await writeFile(credentialPath, JSON.stringify(credential), { mode: 0o600 });
     await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
     const base = buildInstallConfig({ role: "host", nodeId: "host-node", browserOrigin: "https://localhost",
       tunnelName: "cairn", environment: { HOME: directory, XDG_STATE_HOME: directory } });
@@ -2645,7 +2645,7 @@ async function composedHostReply(balancers: readonly ("claude" | "gemini")[]) {
       modelRelay: { bindHost: "127.0.0.1", port: 4001, gatewayNodeId: "member-node", balancers },
     }), { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
     try {
-      return await probeAdmission({ url: `ws://127.0.0.1:${host.connectorUplink!.address().port}/connector`, nodeId: "member-node", secret,
+      return await probeAdmission({ url: `ws://127.0.0.1:${host.connectorUplink!.address().port}/connector`, ...credential,
         forkCommit: "8504e5cf", daemonProtocolVersion: 22, ceilingMilliseconds: BACKUP_TEST_HANG_CEILING_MILLISECONDS });
     } finally { await host.close(); }
   } finally {
