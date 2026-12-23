@@ -291,6 +291,7 @@ type AskDisposition = AskHandler & {
   openStartupAsks(): StartupAsk[];
   postStartupAsk(post: StartupAskPost): string | undefined;
   withdrawStartupAsk(id: string): void;
+  moveStartupAsk(id: string, occurrenceId: string): void;
 };
 
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
@@ -498,10 +499,14 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   }
 
   function withdrawStartupAsk(id: string): void {
-    if (!closed) withdrawStoredStartupAsk(store(), id);
+    if (!closed) changeStartupAsk(store(), id, () => ({ status: "withdrawn" }));
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, postStartupAsk, withdrawStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  function moveStartupAsk(id: string, occurrenceId: string): void {
+    if (!closed) changeStartupAsk(store(), id, startup => ({ startup: { ...startup, occurrenceId } }));
+  }
+
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, postStartupAsk, withdrawStartupAsk, moveStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
@@ -542,7 +547,7 @@ async function verifyReviewPost(operation: Extract<AskOperation, { action: "post
   return "error" in result ? { code: "validation-failed", message: result.error } : result;
 }
 
-// Only the sidecar creates and withdraws start-up asks, so these three have no caller to check.
+// Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
   return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL").all()
     .map(row => { const ask = readAsk(row.record); return { id: ask.id, ...ask.startup! }; });
@@ -561,13 +566,14 @@ function insertStartupAsk(db: DatabaseSync, { machine, owner, crew, title, body,
   });
 }
 
-function withdrawStoredStartupAsk(db: DatabaseSync, id: string): void {
+function changeStartupAsk(db: DatabaseSync, id: string,
+  change: (startup: NonNullable<OperatorAsk["startup"]>) => Partial<StoredAsk>): void {
   askTransaction(db, () => {
     const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(id);
     if (row === undefined) return;
     const ask = readAsk(row.record);
     if (ask.startup === undefined || ask.status !== "open") return;
-    saveAsk(db, { ...ask, status: "withdrawn", updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
+    saveAsk(db, { ...ask, ...change(ask.startup), updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
   });
 }
 

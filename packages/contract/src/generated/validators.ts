@@ -615,6 +615,12 @@ export const operatorAskResultSchema = zod.object({
         "terminalId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       }).strip().optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
+      "startup": zod.object({
+        "nodeId": zod.string().min(1),
+        "agentId": zod.string().min(1),
+        "occurrenceId": zod.string().min(1),
+        "cairnAgentId": zod.string().min(1),
+      }).strip().optional(),
       "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
       "deliveryPane": zod.string().min(1).optional(),
       "deliveryAgent": zod.string().min(1).optional(),

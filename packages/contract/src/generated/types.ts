@@ -635,6 +635,12 @@ export type OperatorAskResultMessage = {
         terminalId?: string | undefined;
       } | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
+      startup?: {
+        nodeId: string;
+        agentId: string;
+        occurrenceId: string;
+        cairnAgentId: string;
+      } | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
       deliveryPane?: string | undefined;
       deliveryAgent?: string | undefined;

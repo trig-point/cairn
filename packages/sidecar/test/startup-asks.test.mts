@@ -11,13 +11,13 @@ import type { RawAgentSnapshot } from "../src/feed/types.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { StartupAsks } from "../src/router/startup-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { agentList, paneClosed, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
 const orchestrator = rawAgent("orch", { role: "orchestrator" });
 const stuck = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => rawAgent("lane", {
   agent_session: undefined, agent_status: "blocked", role: "lane", parent_node: "parent", parent_name: "agent-orch",
-  cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", ...overrides,
+  cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", cairn_agent_id_status: "bound", ...overrides,
 });
 const SECRET = "sk-test-not-a-real-key";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
@@ -25,12 +25,16 @@ const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
 
 async function world(context: TestContext, { screen = TRUST_SCREEN as string | Error } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "startup-asks-"));
-  const lanes = new ScriptedFeedSource("lanes");
-  const parents = new ScriptedFeedSource("parent");
-  const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000 });
-  lanes.open(1);
-  parents.open(1);
-  parents.emit(agentList([orchestrator]));
+  function connect() {
+    const lanes = new ScriptedFeedSource("lanes");
+    const parents = new ScriptedFeedSource("parent");
+    const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000 });
+    lanes.open(1);
+    parents.open(1);
+    parents.emit(agentList([orchestrator]));
+    return { lanes, feed };
+  }
+  let { lanes, feed } = connect();
   const clock = new SteppedClock();
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
   const errors: string[] = [];
@@ -54,9 +58,9 @@ async function world(context: TestContext, { screen = TRUST_SCREEN as string | E
     return reply.result.ask;
   };
   return {
-    directory, lanes, feed, clock, asks, errors, request, detail, reads: () => reads,
+    directory, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
     list: (agent: RawAgentSnapshot | undefined) => lanes.emit(agentList(agent === undefined ? [] : [agent])),
-    restartSidecar: () => { watcher.close(); watcher = start(); },
+    restartSidecar: () => { watcher.close(); feed.close(); ({ lanes, feed } = connect()); watcher = start(); },
     removeMachine: (nodeId: string) => watcher.removeMachine(nodeId),
     /** Runs the clock, then lets the screen read settle. */
     async pass(milliseconds: number) {
@@ -88,13 +92,13 @@ void test("an agent still stuck after 120 seconds raises one ask that names the 
 
 void test("an agent that is ready in time, or that Cairn did not start, raises no ask", async context => {
   for (const [name, agent] of [
-    ["a session", rawAgent("lane", { cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", agent_status: "idle" })],
+    ["a session", rawAgent("lane", { cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", cairn_agent_id_status: "bound", agent_status: "idle" })],
     ["ready without a session", stuck({ agent_status: "idle", interactive_ready: true })],
-    ["no Cairn agent ID", stuck({ cairn_agent_id: undefined })],
+    ["no Cairn agent ID", stuck({ cairn_agent_id: undefined, cairn_agent_id_status: undefined })],
     ["a setup check", stuck({ name: `setup-check-${"0".repeat(20)}` })],
   ] as const) {
     const live = await world(context);
-    live.list(stuck({ name: agent.name, cairn_agent_id: agent.cairn_agent_id }));
+    live.list(stuck({ name: agent.name, cairn_agent_id: agent.cairn_agent_id, cairn_agent_id_status: agent.cairn_agent_id_status }));
     live.list(agent);
     await live.pass(600_000);
     assert.equal(live.open().length, 0, name);
@@ -142,34 +146,77 @@ void test("the ask is withdrawn once the agent is ready or proven gone, and a fe
     ["session", (live: Awaited<ReturnType<typeof world>>) => live.list(rawAgent("lane", { agent_status: "idle" }))],
     ["empty prompt", (live: Awaited<ReturnType<typeof world>>) => live.list(stuck({ agent_status: "idle", interactive_ready: true }))],
     ["left the list", (live: Awaited<ReturnType<typeof world>>) => live.list(undefined)],
+    ["pane closed", (live: Awaited<ReturnType<typeof world>>) => {
+      live.list(stuck());
+      live.lanes().emit(paneClosed("pane-lane"));
+    }],
     ["machine left", (live: Awaited<ReturnType<typeof world>>) => live.removeMachine("lanes")],
   ] as const) {
     const live = await world(context);
     live.list(stuck());
     await live.pass(120_000);
     const id = live.open()[0]!.id;
-    live.lanes.close("feed lost");
+    live.lanes().close("feed lost");
     assert.equal(live.open().length, 1, `${name}: a gap`);
-    live.lanes.open(2);
+    live.lanes().open(2);
     end(live);
     assert.equal(live.open().length, 0, name);
     assert.equal((await live.detail(id)).status, "withdrawn", name);
   }
 });
 
-void test("a new start in the same pane replaces the ask, and a sidecar restart adds none", async context => {
+void test("an agent that comes back from a feed gap keeps its one ask", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!;
+  live.lanes().close("feed lost");
+  live.lanes().open(2);
+  live.list(stuck());
+  await live.pass(600_000);
+  assert.deepEqual(live.open().map(ask => ask.id), [first.id]);
+  assert.notEqual(live.open()[0]!.occurrenceId, first.occurrenceId);
+});
+
+void test("a feed gap before the ask does not restart its two minutes", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(60_000);
+  live.lanes().close("feed lost");
+  live.lanes().open(2);
+  live.list(stuck());
+  await live.pass(60_000);
+  assert.equal(live.open().length, 1);
+});
+
+void test("a sidecar restart keeps the one ask and points it at the new occurrence", async context => {
   const live = await world(context);
   live.list(stuck());
   await live.pass(120_000);
   const first = live.open()[0]!;
   live.restartSidecar();
+  live.list(stuck());
   await live.pass(600_000);
-  assert.deepEqual(live.open().map(ask => ask.id), [first.id]);
-  live.list(stuck({ terminal_id: "terminal-lane", cairn_agent_id: "7c1d2a90-5b44-4c2e-8f21-3e9d6a1b2c33" }));
-  await live.pass(120_000);
-  const [next, ...others] = live.open();
+  const [kept, ...others] = live.open();
   assert.equal(others.length, 0);
-  assert.notEqual(next!.occurrenceId, first.occurrenceId);
+  assert.equal(kept!.id, first.id);
+  assert.notEqual(kept!.occurrenceId, first.occurrenceId);
+});
+
+void test("a new start in the same pane withdraws the ask and raises its own, also over a sidecar restart", async context => {
+  for (const restart of [false, true]) {
+    const live = await world(context);
+    live.list(stuck());
+    await live.pass(120_000);
+    const first = live.open()[0]!;
+    if (restart) live.restartSidecar();
+    live.list(stuck({ cairn_agent_id: "7c1d2a90-5b44-4c2e-8f21-3e9d6a1b2c33" }));
+    assert.equal((await live.detail(first.id)).status, "withdrawn");
+    await live.pass(120_000);
+    const [next, ...others] = live.open();
+    assert.equal(others.length, 0);
+    assert.notEqual(next!.id, first.id);
+  }
 });
 
 void test("no client can answer, change, withdraw or take over a start-up ask", async context => {
