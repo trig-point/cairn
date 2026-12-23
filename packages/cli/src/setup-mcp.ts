@@ -31,9 +31,6 @@ const SERVER_BUNDLE = ["packages", "mcp", "dist", "server.mjs"];
 
 /** The lookup confirmed there is no such CLI, which is not a failure to look. */
 class AgentNotInstalled extends Error {}
-function notInstalled(error: unknown): boolean {
-  return error instanceof AgentNotInstalled || (error instanceof Error && notInstalled(error.cause));
-}
 
 async function execute(context: McpContext, agent: Agent | "cairn", args: readonly string[], signal: AbortSignal): Promise<ToolProcessResult> {
   const tool = { ...context, signal, architecture: process.arch };
@@ -300,7 +297,7 @@ function registrations(run: Execute, keepSpelling = false) {
         return item.enabled === true ? await matching(context, item.transport, await desired(context, agent, keepSpelling)) : { check: conflict };
       } catch (error) {
         if (error instanceof SetupCancelled || signal.aborted) throw error;
-        return { check: { state: "unknown", reason: publicSetupFailureReason(error, unknown.reason) }, ...(notInstalled(error) ? { uninstalled: true } : {}) };
+        return { check: { state: "unknown", reason: publicSetupFailureReason(error, unknown.reason) }, ...(error instanceof Error && error.cause instanceof AgentNotInstalled ? { uninstalled: true } : {}) };
       }
     };
     const apply = async (context: McpContext, signal: AbortSignal): Promise<void> => {
@@ -347,7 +344,6 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
       repointed.push(agent);
     } catch (error) {
       if (error instanceof SetupCancelled || signal.aborted) throw error;
-      if (notInstalled(error)) continue;
       failed.push(agent);
       reasons.push(publicSetupFailureReason(error, `${agent} MCP registration unconfirmed.`));
     }
