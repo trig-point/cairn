@@ -150,6 +150,7 @@ function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | 
     case "in-review":
       return reviewChip(joined, issueRef);
     case "working":
+    case "waiting-on-run":
     case "idle":
     case "unknown":
       return laneChip(lane);
