@@ -18,6 +18,7 @@ import { pathLeadProblem, serviceName, servicePathLead, SERVICE_ENVIRONMENT_KEYS
   type ServiceInspectionOptions, type ServiceManager, type ServiceResult, type ServiceSpec, type ServiceTarget } from "./service.ts";
 
 import type { ServiceToolRunner, ToolRun } from "./command-policy.ts";
+import { missingLaunchdService } from "@cairn/contract";
 export type { ToolRun, ToolRunner } from "./command-policy.ts";
 
 /** The filesystem calls that write job definitions; `read` answers undefined for a missing file. */
@@ -995,11 +996,6 @@ function confirmAgentWinners(job: PreparedJob): void {
 
 function rememberPid(pids: Set<number>, job: Readonly<{ loaded: boolean; pid?: number }>): void {
   if (job.loaded && job.pid !== undefined) pids.add(job.pid);
-}
-
-function missingLaunchdService(printed: ToolRun, missingGui: boolean): boolean {
-  return (printed.exitCode === 113 && /could not find service/iu.test(printed.stderr))
-    || (missingGui && [112, 113, 125].includes(printed.exitCode) && /could not find domain for user gui: \d+\s*$/imu.test(printed.stderr));
 }
 
 function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGui = false): Readonly<{ loaded: false; running: false }> | Readonly<{ loaded: true; running: boolean; path: string; pid?: number; program?: string }> | string {
