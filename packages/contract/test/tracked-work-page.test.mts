@@ -367,6 +367,12 @@ void test("CAI-6641: refused reads beside good ones leave the source connected w
   assert.deepEqual(statuses({ ...base, merges }).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
 });
 
+void test("CAI-6641: a source with nothing but refused reads is not read yet, with no time and nothing to count", () => {
+  const base = evidence([1, 2]);
+  const merges = base.merges.map((row) => ({ ...row, observation: refusedLater(row.observation) }));
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 });
+});
+
 void test("CAI-6641: a real failure beside a refused read still makes the source partial and counts once", () => {
   const base = evidence([1, 2, 3]);
   const [good, refused, broken] = base.merges;

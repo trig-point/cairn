@@ -559,6 +559,11 @@ void test("CAI-6641: refused PR reads name each owner once and list no failed re
 void test("CAI-6641: a refused plan read names its owner and adds no failed read", () => {
   const body = keelOf([member("CAI-1", "todo")], [failed(row(keelScope, KEEL_SNAPSHOT), "no-access")]);
   assert.deepEqual([body.noAccess, body.failedReads], [["trig-point"], undefined]);
+  const done = member("CAI-2", "done");
+  const base = evidence([done], [["CAI-2", ["trig-point/cairn#7"]]]);
+  const merges = [{ subject: ref("trig-point/cairn#7", "github"), rows: [failed(row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, "absent"), "no-access")] }];
+  const both = detail(page([{ item: keeled, evidence: { ...base, merges, keel: [failed(row(keelScope, KEEL_SNAPSHOT), "no-access")] } }]));
+  assert.deepEqual([both.noAccess, both.failedReads], [["trig-point"], undefined]);
 });
 
 void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or another project's, so the footer's count can differ", () => {
