@@ -150,6 +150,14 @@ void test("an installed release is ordered by the commit count packed with it, o
   for (const stamp of [{ build: "c".repeat(40), commitCount: 19 }, { build: "b".repeat(40) }, { build: "b".repeat(40), commitCount: 0 }, { build: "b".repeat(40), commitCount: 1.5 }]) {
     assert.deepEqual(await drift(stamp), { state: "differs" }, JSON.stringify(stamp));
   }
+  const root = scratch();
+  const head = checkout(root);
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.0.0" }));
+  writeFileSync(join(root, "BUILD_CAPABILITIES.json"), JSON.stringify({ build: head, commitCount: 99 }));
+  const { probe } = probeIn(root, { releaseBuild: head });
+  await probe.refresh();
+  assert.deepEqual(probe.sample()?.cairn, { status: "read", value: { version: "1.0.0", build: head, generation: 1 } });
 });
 
 void test("plain config files are not tracked and a restored checkout is read on refresh", async () => {

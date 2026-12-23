@@ -80,18 +80,20 @@ void test("the release manifest reports the built protocol ranges and tracked wo
 
 void test("packing counts a shallow clone's full history, and refuses when it cannot", () => {
   const commit = "c".repeat(40);
-  const clone = ({ shallow = true, unshallows = true, count = "442\n" } = {}) => {
+  const clone = ({ shallow = true, unshallows = true, onMain = true, count = "442\n" } = {}) => {
     let stillShallow = shallow;
     return (args: readonly string[]) => {
       if (args[0] === "rev-parse") return `${stillShallow}\n`;
+      if (args[2] === `origin/main..${commit}`) return onMain ? "0\n" : "2\n";
       if (args[0] === "rev-list") return stillShallow ? "1\n" : count;
-      assert.deepEqual(args, ["fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", commit]);
+      assert.deepEqual(args, ["fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
       stillShallow = !unshallows;
       return "";
     };
   };
   assert.equal(commitCount(".", commit, clone()), 442);
   assert.equal(commitCount(".", commit, clone({ shallow: false })), 442);
+  assert.equal(commitCount(".", commit, clone({ onMain: false })), undefined);
   assert.throws(() => commitCount(".", commit, clone({ unshallows: false })), /still shallow/u);
   assert.throws(() => commitCount(".", commit, clone({ count: "\n" })), /count is empty/u);
   assert.throws(() => commitCount(".", commit, () => { throw new Error("no origin"); }), /full history is unavailable/u);
