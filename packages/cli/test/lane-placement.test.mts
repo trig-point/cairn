@@ -124,7 +124,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   await placementContext.test("the CLI says an unreadable MCP list is safe to retry", () => {
     assert.deepEqual([retryable.exit, retryable.stderr.includes("Nothing started. Safe to retry.")], [1, true]);
   });
-  // Same reply as the relay test "managed relay returns an unreadable MCP list or another Codex version as a refusal" produces with the real recovery reader.
+  // Same reply as the relay test "managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal" produces with the real recovery reader.
   refusal = { relay: 1, outcome: "refused", code: "codex-version-mismatch", message: "Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)" };
   const mismatch = await callCli(managed, command);
   const mismatchId = lastPlacement().placement.startId;

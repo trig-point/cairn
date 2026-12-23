@@ -1473,7 +1473,7 @@ void test("a conversation the machine cannot find is refused session-not-found, 
   }
 });
 
-void test("a Codex conversation recorded elsewhere is refused with its folder, which is neither stored nor logged", async (t) => {
+void test("a Codex conversation recorded elsewhere is refused with its folder, which the connector neither stores nor logs", async (t) => {
   for (const [folder, lastFolder] of [["/srv/work/elsewhere", "/srv/work/elsewhere"], ["/srv/work/two\nlines", undefined]] as const) {
     const harness = await world(t, { startAttempts: true, admitted: true, find: new CodexSessionElsewhere(folder) });
     const pane = { workspaceId: "work", paneId: "w1:p1", terminalId: "term-w1:p1" };
