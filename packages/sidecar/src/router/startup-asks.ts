@@ -18,7 +18,7 @@ const BRIEF_WORDS: Readonly<Record<LostBrief, string>> = {
   "delivery-unconfirmed": "Brief delivery unconfirmed",
 };
 
-/** A starting screen is read this early to tell whether it still moves when the ask is due. */
+/** A starting screen is read this early to tell whether it is still changing when the ask is due. */
 const EARLY_READ_SECONDS = 90;
 /** The longest a moving start-up screen holds its ask back. */
 const MOVING_LIMIT_SECONDS = 300;
@@ -111,9 +111,8 @@ export class StartupAsks {
   /** Asks whose end is proven and whose withdrawal the store has not recorded, by ask ID. */
   private readonly withdrawing = new Set<string>();
   /**
-   * What was proven before the open asks could be read, which says nothing yet about which asks it ends.
-   * `listed` holds, for each machine, the agents no complete list has lacked. Undefined once the asks are read:
-   * until then a post could be a terminal's second ask.
+   * Ends proven before the open asks could be read; `listed` is, per machine, the agents every complete list held.
+   * Undefined once the asks are read: until then a post could be a terminal's second ask.
    */
   private unread: { ended: Set<string>; listed: Map<string, ReadonlySet<string>>; left: Set<string> } | undefined =
     { ended: new Set(), listed: new Map(), left: new Set() };
@@ -142,10 +141,10 @@ export class StartupAsks {
     this.rows.clear();
   }
 
-  /** The relay's word that a start's brief did not arrive for certain, before or after its ask. */
+  /** The relay's word that a start's brief may not have arrived, before or after its ask. */
   public briefLost(nodeId: string, occurrenceId: string, brief: LostBrief): void {
     this.briefs.set(key(nodeId, occurrenceId), brief);
-    // A start that never gets a clock or an ask has nothing that would drop its entry.
+    // A start that never gets a clock or an ask has nothing to drop its entry.
     if (this.briefs.size > BRIEFS_KEPT) this.briefs.delete(this.briefs.keys().next().value!);
     for (const ask of this.open.values()) if (ask.nodeId === nodeId && ask.occurrenceId === occurrenceId) this.tell(ask);
   }
@@ -174,11 +173,11 @@ export class StartupAsks {
         this.withdraw(ask.id);
         continue;
       }
-      // A withdrawal lost with an earlier process can leave the terminal two asks.
+      // A withdrawal lost with an earlier process can leave the terminal with two asks.
       const twin = this.open.get(terminal);
       if (twin !== undefined) this.withdraw(twin.id);
       this.open.set(terminal, ask);
-      // A clock started while unread would post a second ask for this terminal.
+      // A clock started before the asks were read would post a second ask for this terminal.
       this.drop(terminal);
     }
   }

@@ -154,7 +154,7 @@ export const startupClassifiers: readonly Readonly<{ code: StartupReason; matche
 function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, source: AbortSignal, lease: AbortSignal): boolean {
   return !sent && timeout.aborted && !source.aborted && !lease.aborted && cause instanceof Error && cause.message === "spawn-relay-feed-ended";
 }
-/** How a relayed start's brief ended where it did not arrive for certain. */
+/** How a relayed start's brief ended when it may not have arrived. */
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
 // Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
