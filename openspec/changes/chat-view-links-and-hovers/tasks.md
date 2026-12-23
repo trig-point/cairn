@@ -79,13 +79,14 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
 - [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
   The cause is not proven; a long history in a real browser comes first. Tests: the message being read stays where it was; one scroll to the top loads one page.
-- [ ] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
+- [x] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
+  No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
 - [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
-- [ ] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
+- [x] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
   After the footer has moved into the package. Tests: each status in its short form.
 - [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
   Only in Chat View, not on asks and answers. Tests: the command arrives whole and unsent changes nothing; the button is absent elsewhere.
