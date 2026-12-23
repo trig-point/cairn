@@ -7,7 +7,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 1.1 Publish `build-<sha>` tarballs to GitHub Releases without requiring Cloudflare R2
 - [x] 1.2 Add free nightly ephemeral install and uninstall check on GitHub-hosted `macos-latest` and `windows-latest`
 - [x] 1.3 Fix setup `cloudflared` download 403 when GitHub's anonymous API limit is exhausted on a shared IP
-- [ ] 1.4 Distinguish a gui-probe error from a missing gui domain and enforce per-stage time limits in the hosted install check
+- [x] 1.4 Distinguish a gui-probe error from a missing gui domain and enforce per-stage time limits in the hosted install check
 - [x] 1.5 Fix macOS `cairn uninstall` leaving setup services running after a `--cli-only` install followed by `cairn setup`
 
 ## 2. Hosted CI speed and green `windows-latest`
