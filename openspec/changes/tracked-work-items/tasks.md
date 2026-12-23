@@ -105,6 +105,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Main covers part of the scope: #2853 for the row-state behaviour. #2860's contribution against the original acceptance is unverified. The open bullets conflicted with #2853's reviewed state rules and were closed.
 - [ ] 6.4 The operator names the orchestrator that works on a tracked project (CAI-5428)
   Closed on Dec 11, 2026, and reopened smaller on Dec 22, when the operator asked to say which orchestrator works on a project: no director field and no filter. The stored name wins over the guess from running lanes, and only the operator changes it. Tests: a stored name wins; without one the guess stays; a lane cannot write it; an older store opens; a named orchestrator that is not running says so.
+  The approach was approved on Dec 22 with requirements: one answer for the page, the summary and the notices; the states running, ambiguous, unknown and not running; a notice for an orchestrator that is not running goes to the director and says why; the other orchestrator of a lane shows on its ticket.
 - [ ] 6.5 A tracked project's status is a roll-up of its tickets' rows and lanes, and no screen, CLI line or mirror shows a project as In review (CAI-5429)
 - [ ] 6.6 agent-config: lane-start refuses a ticket that is not in its project's keel, except the fixed admit cases, and the keel skill gets the re-keel rule (CAI-5432)
 - [ ] 6.7 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
@@ -121,7 +122,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [x] 6.18 agent-config: the hourly sync's macOS LaunchAgent writes its stderr to a log in its own state folder, instead of discarding every diagnostic (CAI-5764) (merged: agent-config #498)
 - [x] 6.19 agent-config: the orchestrator project pass stops sending the 'split wave N' line, which asks crews to add fake dependency links (CAI-5780) (merged: agent-config #490)
 - [x] 6.20 agent-config: the orchestrator skill posts an operator ask about one ticket with `cairn ask post --ticket <KEY>` (CAI-5792) (merged: agent-config #510)
-- [ ] 6.21 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620)
+- [x] 6.21 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620) (merged: agent-config #679, #687)
 - [ ] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
   The host remembers when a task became ready, across a restart, and forgets it when the task stops being ready. A lane that Cairn recorded or an open pull request ends the wait; a machine that is not connected gives no verdict. Tests: the time survives a restart; blocked and ready again starts a new time; a lane or a pull request ends it; the longest wait comes first.
 - [ ] 6.23 Specify how work without a Linear ticket starts, ships and is recorded through a Markdown file (CAI-4714)
