@@ -80,6 +80,8 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
 - [ ] 3.29 Settings shows that GitHub rejected a saved key (CAI-6668)
   Settings already says when a key has expired. A key that is revoked still reads "Can read repositories" until it is saved again. Start it when that happens on a host, or with the next change to GitHub keys in Settings. Tests: a rejected key changes its row in Settings; a new key clears it; an owner without a key keeps its line.
+- [ ] 3.31 OPS (no PR): the check status reads are seen live with the saved GitHub key before a label uses them (CAI-6715)
+  Three checks after the first install that carries 3.22, read from the host's own results: a pull request that goes from draft to ready on the same commit, a repository the key may not read, and the cost of a call with many pull requests. 3.23 waits for it.
 - [ ] 3.30 Projects whose pull request status reads are due together share one GitHub call (CAI-6694)
   Each project sends its own call every 2 minutes, so the share for status reads fits about 3 projects of one owner; the host tracks 13. After that every row reads "unknown" until the hour resets. An approach review comes before the build. Tests: one hour with 13 projects stays inside the share and no row turns unknown; stopping one project leaves the others' read alone; a pull request linked by two projects is read once.
 
@@ -223,8 +225,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.20", "ticket": "CAI-5907", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.21", "ticket": "CAI-6312", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.22", "ticket": "CAI-6316", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22", "3.30"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22", "3.30", "3.31"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.30", "ticket": "CAI-6694", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.31", "ticket": "CAI-6715", "noPr": "OPS", "dependsOn": ["3.22"], "complexity": "standard", "gate": "none" },
     { "task": "3.24", "ticket": "CAI-6188", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.25", "ticket": "CAI-6174", "noPr": null, "dependsOn": ["3.24"], "complexity": "standard", "gate": "none" },
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
