@@ -10,8 +10,8 @@ type NamedRow = Pick<AgentRow, "name" | "publishedName" | "agentName" | "feed" |
 
 /**
  * The names the operator can pick: every live group leader, plus agents a restart left without a role whose restored
- * name marks an orchestrator. Only real names count, so an unnamed agent offers nothing, nor does a row still
- * starting or waiting for its roster after a reconnect, whose agent may have ended.
+ * name marks an orchestrator. Only real names count, so an unnamed agent offers nothing. Neither does a row
+ * still starting, or one waiting for its roster after a reconnect, since its agent may have ended.
  */
 export function orchestratorNames(leaders: readonly NamedRow[], agents: readonly NamedRow[]): readonly string[] {
   const restored = agents.filter((row) => row.publishedName !== undefined && row.role === undefined && row.feed === "live" && roleForAgentName(row.name) === "orchestrator");
@@ -31,7 +31,7 @@ export interface OrchestratorChoice {
 const NOT_SET = "";
 const byName = (left: string, right: string) => left.localeCompare(right);
 
-/** The last choice made here. `over` is the page it was saved over: a saved choice, or the doubt about one, stays shown until the next page answers. */
+/** The last choice made here. `over` is the page it was saved over: a saved or uncertain choice counts only until the next page answers. */
 export type OrchestratorPick =
   | { readonly kind: "none" }
   | { readonly kind: "saving"; readonly name: string | null }
