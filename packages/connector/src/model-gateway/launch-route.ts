@@ -13,7 +13,7 @@ import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import type { WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
-import { teamClaudeVerdict } from "./acceptance.ts";
+import { teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
 /** What the spawn form shows for a CLI the gateway serves. */
 const GATEWAY_ROUTE_LABEL = "model gateway";
@@ -31,17 +31,19 @@ export type ReviewClaudeRoute =
   | Readonly<{ env: Readonly<Record<string, string>>; release: () => void }>
   | Readonly<{ refusal: string }>;
 
+export type ReviewClaudeRouteOptions = Readonly<{ platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number }>;
+
 /** Writes nothing: the route directory is never created, so a restarted connector has nothing to adopt. */
 export async function openReviewClaudeRoute(
   connector: Readonly<{ modelGateway?: GatewayConfig | undefined; paths: Readonly<{ stateRoot: string }> }>,
-  platform: NodeJS.Platform = process.platform,
+  options: ReviewClaudeRouteOptions = {},
 ): Promise<ReviewClaudeRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.claude === undefined) return { refusal: "This machine's config has no Claude gateway route" };
   return await new GatewayLaunchRoute({
     ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath,
-    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
-  }).openReviewClaudeRoute();
+    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform: options.platform ?? process.platform,
+  }).openReviewClaudeRoute(options);
 }
 
 /** Where each production Claude gateway route writes its settings files. */
@@ -251,8 +253,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return current.kind === "read" && this.cachedWindowsKeyReason() === undefined ? current.key : undefined;
   };
 
-  private async openIngress(upstreamPort: number, port?: number): Promise<LaneIngress> {
-    return await openLaneIngress({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey });
+  private async openIngress(upstreamPort: number, port?: number, onUnreachable?: () => void): Promise<LaneIngress> {
+    return await openLaneIngress({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey,
+      ...(onUnreachable && { onUnreachable }) });
   }
 
   /** One listener for every Codex lane, opened at gateway start or by the first Codex launch. */
@@ -280,7 +283,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     } catch { return { refusal: "gateway-unqualified" }; }
   }
 
-  public async openReviewClaudeRoute(): Promise<ReviewClaudeRoute> {
+  public async openReviewClaudeRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewClaudeRoute> {
     if (this.gatewayPlatform === "win32") return { refusal: "Pool review seats are unavailable on Windows" };
     const upstreamPort = this.gatewayOptions.ports.claude;
     const unusable = this.unusable("claude");
@@ -288,14 +291,15 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
     }
     let ingress: LaneIngress;
-    try { ingress = await this.openIngress(upstreamPort); }
+    let unreachable = false;
+    try { ingress = await this.openIngress(upstreamPort, undefined, () => { unreachable = true; }); }
     catch (error: unknown) { return { refusal: `The pool listener could not open: ${String(error)}` }; }
     const { env } = this.claudeSettings(ingress.port);
     // A bound port proves nothing: only an accepted tunnel does. No model request is made.
-    const verdict = await teamClaudeVerdict(ingress.port, env.ANTHROPIC_AUTH_TOKEN);
-    if (verdict === "accepted") return { env, release: ingress.close };
+    const reply = await teamClaudeTunnel(ingress.port, env.ANTHROPIC_AUTH_TOKEN, options.timeoutMs, options.signal);
+    if (reply === 200) return { env, release: ingress.close };
     ingress.close();
-    return { refusal: verdict === "rejected" ? "The gateway refused this machine's key" : "The gateway did not answer" };
+    return { refusal: unreachable ? "This machine's gateway listener is not reachable" : tunnelRefusal(reply) };
   }
 
   private async listenForCodex(upstreamPort: number): Promise<LaneIngress> {
@@ -437,6 +441,12 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       "-c", `model_provider='${GATEWAY_CODEX_PROVIDER}'`,
     ];
   }
+}
+
+function tunnelRefusal(reply: TunnelReply): string {
+  if (reply === "timeout") return "The gateway gave no answer in time";
+  if (reply === "aborted") return "The round stopped before the gateway answered";
+  return reply === "closed" ? "The gateway closed the connection without answering" : `The gateway answered HTTP ${String(reply)}`;
 }
 
 function carriesKey(env: Readonly<Record<string, unknown>> | undefined): boolean {

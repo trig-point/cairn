@@ -30,20 +30,28 @@ export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[]): Sea
   }
 }
 
+export type SeatLoginRoute = Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute }>;
 export type SeatLogins = Readonly<{
-  for(seat: Readonly<{ kind: string }>): Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute }>;
-  release(): void;
+  /** True while the round owns a listener, which no seat may then stall by blocking the event loop. */
+  stallable(seat: Readonly<{ kind: string }>): boolean;
+  for(seat: Readonly<{ kind: string }>): Promise<SeatLoginRoute>;
+  release(): Promise<void>;
 }>;
 
-/** One listener for all the round's Claude seats, opened only when one will start. */
-export async function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[]): Promise<SeatLogins> {
-  const route = login.kind === "pool" && seats.some(usesClaude) ? await openReviewClaudeRoute(login.connector) : undefined;
+/** One listener for all the round's Claude seats. Only they wait for it to open. */
+export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
+  const opening = login.kind === "pool" && seats.some(usesClaude) ? openReviewClaudeRoute(login.connector, { signal }) : undefined;
   return {
-    for(seat) {
+    stallable: seat => opening !== undefined && usesOwnOrPoolLogin(seat),
+    async for(seat) {
       if (login.kind === "unreadable") return usesOwnOrPoolLogin(seat) ? { refusal: login.reason } : {};
-      if (route === undefined || !usesClaude(seat)) return {};
+      if (opening === undefined || !usesClaude(seat)) return {};
+      const route = await opening;
       return "refusal" in route ? { refusal: route.refusal } : { claudeRoute: { env: route.env } };
     },
-    release() { if (route !== undefined && "release" in route) route.release(); },
+    async release() {
+      const route = await opening;
+      if (route !== undefined && "release" in route) route.release();
+    },
   };
 }

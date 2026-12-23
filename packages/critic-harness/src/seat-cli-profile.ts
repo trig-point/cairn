@@ -309,6 +309,11 @@ function claudeConfig(env: NodeJS.ProcessEnv, scratch: string, isolated: boolean
   Object.assign(env, { CLAUDE_CONFIG_DIR: config }, route?.env);
 }
 
+// Repeated in the settings, which Claude Code applies over what a wrapper on PATH exported. It holds no key.
+function seatSettings(route: ClaudeGatewayRoute | undefined): string {
+  return route ? JSON.stringify({ ...JSON.parse(claudeSettings) as Json, env: route.env }) : claudeSettings;
+}
+
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
   discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute, claudeRoute?: ClaudeGatewayRoute): CliProfile {
@@ -360,7 +365,7 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
       "-p", "--model", model, "--effort", effort, "--permission-mode", "plan",
       "--restricted", ...(view === undefined ? ["--safe-mode"] : []), "--tools", "", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: mcpConfig }),
       ...(view === undefined ? [] : ["--allowedTools", base.toolSurface.join(",")]),
-      "--setting-sources", "", "--disable-slash-commands", "--settings", claudeSettings,
+      "--setting-sources", "", "--disable-slash-commands", "--settings", seatSettings(claudeRoute),
       "--no-session-persistence", "--output-format", "stream-json", "--verbose",
     ] }) };
   }

@@ -566,6 +566,7 @@ const tunnel = (name, next) => {
 };
 if (options[0] === "--version") console.log("2.1.333 (Claude Code)");
 else if (options[0] === "auth") {
+  if (proxy) fs.writeFileSync(__dirname + "/port", new URL(proxy).port);
   const report = () => emit({ loggedIn: !fs.existsSync(__dirname + "/signed-out"),
     authMethod: proxy ? "oauth_token" : ["claude", "ai"].join("."), apiProvider: "firstParty" });
   if (proxy) tunnel("auth.${modelHost}", socket => { socket.destroy(); report(); });
@@ -585,6 +586,34 @@ else if (options[0] === "auth") {
 }
 `;
 
+// Tells the gateway fixture that it started, and in one round first needs the event loop that serves the pool listener.
+const panelCodex = `#!/usr/bin/env node
+const fs = require("node:fs");
+const net = require("node:net");
+const options = process.argv.slice(2);
+const read = name => fs.readFileSync(__dirname + "/" + name, "utf8");
+const loggedIn = () => console.log("Logged in using ChatGPT");
+if (options[0] === "--version") console.log("codex-cli 999.0.0");
+else if (options.includes("debug")) console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (options.includes("login")) {
+  if (!fs.existsSync(__dirname + "/needs-listener")) loggedIn();
+  else {
+    const tunnel = () => {
+      watcher?.close();
+      const socket = net.connect(Number(read("port")), "127.0.0.1", () => socket.write(["CONNECT", "codex.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
+      socket.once("data", () => { socket.destroy(); loggedIn(); });
+    };
+    let watcher;
+    if (fs.existsSync(__dirname + "/port")) tunnel();
+    else watcher = fs.watch(__dirname, () => { if (fs.existsSync(__dirname + "/port") && read("port")) tunnel(); });
+  }
+} else {
+  fs.appendFileSync(__dirname + "/codex-reviews", "started\\n");
+  const socket = net.connect(Number(read("gateway-port")), "127.0.0.1", () => socket.write("CODEX\\r\\n\\r\\n"));
+  socket.once("data", () => process.exit(1));
+}
+`;
+
 void test("Claude seats take the login the config picks, and the pool listener closes however the round ends", posix, async context => {
   const { scratch, prompt } = requestSandbox(context);
   const directory = await admissionFixture(context);
@@ -593,6 +622,14 @@ void test("Claude seats take the login the config picks, and the pool listener c
   emptyCommitCheckout(repo);
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  writeFileSync(join(bin, "codex"), panelCodex, { mode: 0o700 });
+  const priorCodexHome = process.env.CODEX_HOME;
+  context.after(() => {
+    if (priorCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = priorCodexHome;
+  });
+  process.env.CODEX_HOME = join(scratch, "codex-home");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "{}", { mode: 0o600 });
   process.env.PATH = [bin, process.env.PATH].join(delimiter);
 
   const key = "fixture-gateway-key";
@@ -603,14 +640,24 @@ void test("Claude seats take the login the config picks, and the pool listener c
   const heads: string[] = [];
   let status = "200 Connection Established";
   let onReview = () => {};
+  let onProbe: ((answer: () => void) => void) | undefined;
+  let codexStarted = Promise.withResolvers<void>();
   const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    if (head.toString("latin1").startsWith("CODEX")) {
+      codexStarted.resolve();
+      socket.end("seen");
+      return;
+    }
     heads.push(head.toString("latin1"));
-    socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+    const answer = () => socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+    if (onProbe && head.includes(`api.${modelHost}`)) onProbe(answer);
+    else answer();
     if (head.includes(`review.${modelHost}`)) onReview();
   }));
   context.after(() => gateway.close());
   gateway.listen(0, "127.0.0.1");
   await once(gateway, "listening");
+  writeFileSync(join(bin, "gateway-port"), String((gateway.address() as AddressInfo).port));
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
   config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
@@ -620,11 +667,12 @@ void test("Claude seats take the login the config picks, and the pool listener c
     mkdirSync(join(scratch, name, "cairn"), { recursive: true });
     writeFileSync(join(scratch, name, "cairn", "config.json"), text, { mode: 0o600 });
   };
-  const run = async (id: string, signal?: AbortSignal) => {
+  const panelArgs = (id: string, seats: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", repo,
+    "--base-remote", "fixture", "--include", seats];
+  const run = async (id: string, signal?: AbortSignal, seats = "sonnet,conventions") => {
     const output: string[] = [];
     rmSync(join(bin, "launches"), { force: true });
-    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
-      "--include", "sonnet,conventions"], line => output.push(line),
+    await runReviewPanelCommand(panelArgs(id, seats), line => output.push(line),
     { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), ...(signal && { signal }) });
     const envelope = JSON.parse(output[0]!) as PanelEnvelope;
     const launches = existsSync(join(bin, "launches")) ? readFileSync(join(bin, "launches"), "utf8") : "";
@@ -653,6 +701,29 @@ void test("Claude seats take the login the config picks, and the pool listener c
   assert.doesNotMatch(pooled.launches + JSON.stringify(pooled.envelope), new RegExp(key, "u"));
   assert.equal(existsSync(loginRecord), false);
   await closed(pooled.launches);
+  assert.deepEqual(calibrationPanelIdentity(panelArgs("calibration", "sonnet,conventions")).seats.map(seat => seat.route), ["pool", "pool"]);
+
+  const withCodex = "sonnet,conventions,codex-gpt-6.2-sol";
+  const claudeStates = (seats: unknown[][]) => seats.slice(0, 3).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
+  const reviewed = [["reviewed", undefined], ["reviewed", undefined]];
+  // The gateway answers the pool check only once the Codex review runs: a Codex seat that waited for the check never would.
+  onProbe = answer => { void codexStarted.promise.then(answer); };
+  assert.deepEqual(claudeStates((await run("codex-does-not-wait", undefined, withCodex)).seats), reviewed);
+  onProbe = undefined;
+
+  codexStarted = Promise.withResolvers<void>();
+  rmSync(join(bin, "codex-reviews"));
+  rmSync(join(bin, "port"));
+  writeFileSync(join(bin, "needs-listener"), "");
+  assert.deepEqual(claudeStates((await run("codex-shares-loop", undefined, withCodex)).seats), reviewed);
+  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  rmSync(join(bin, "needs-listener"));
+
+  const stopOpening = new AbortController();
+  onProbe = () => stopOpening.abort();
+  assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
+    both("unavailable", "The round stopped before the gateway answered"));
+  onProbe = undefined;
 
   writeFileSync(join(bin, "signed-out"), "");
   const refused = await run("seat-refused");
@@ -669,7 +740,7 @@ void test("Claude seats take the login the config picks, and the pool listener c
   rmSync(join(bin, "hang"));
 
   status = "407 Proxy Authentication Required";
-  assert.deepEqual((await run("not-answering")).seats, both("unavailable", "pool", "The gateway refused this machine's key"));
+  assert.deepEqual((await run("not-answering")).seats, both("unavailable", "pool", "The gateway answered HTTP 407"));
 
   configure("broken", "{");
   const broken = await run("unreadable");

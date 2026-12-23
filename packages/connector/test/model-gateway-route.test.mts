@@ -110,7 +110,7 @@ void test("a Claude review route is opened only through an accepted tunnel, and 
   let status = "200 Connection Established";
   const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
     heads.push(head.toString("latin1"));
-    socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+    if (status !== "") socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
   }));
   context.after(() => gateway.close());
   gateway.listen(0, "127.0.0.1");
@@ -128,12 +128,21 @@ void test("a Claude review route is opened only through an accepted tunnel, and 
   opened.release();
   await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
 
+  const refusal = async (options?: Parameters<typeof openReviewClaudeRoute>[1], target = connector) => {
+    const route = await openReviewClaudeRoute(target, options);
+    return "refusal" in route ? route.refusal : "opened";
+  };
   status = "407 Proxy Authentication Required";
-  assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The gateway refused this machine's key" });
+  assert.equal(await refusal(), "The gateway answered HTTP 407");
   status = "502 Bad Gateway";
-  assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The gateway did not answer" });
+  assert.equal(await refusal(), "The gateway answered HTTP 502");
+  assert.equal(await refusal({ signal: AbortSignal.abort() }), "The round stopped before the gateway answered");
+  status = "";
+  assert.equal(await refusal({ timeoutMs: 1 }), "The gateway gave no answer in time");
+  const unreachable = { ...connector, modelGateway: { ...connector.modelGateway, claude: { port: await freePort(), caCertPath: paths.caPath } } };
+  assert.equal(await refusal({}, unreachable), "This machine's gateway listener is not reachable");
   const before = heads.length;
-  assert.deepEqual(await openReviewClaudeRoute(connector, "win32"), { refusal: "Pool review seats are unavailable on Windows" });
+  assert.deepEqual(await openReviewClaudeRoute(connector, { platform: "win32" }), { refusal: "Pool review seats are unavailable on Windows" });
   assert.deepEqual(await openReviewClaudeRoute({ paths: connector.paths }), { refusal: "This machine's config has no Claude gateway route" });
   rmSync(paths.keyPath);
   assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });

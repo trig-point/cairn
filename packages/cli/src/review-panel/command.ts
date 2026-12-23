@@ -17,7 +17,7 @@ import { buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSea
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readSeatLogin, usesClaude, type SeatLogin, type SeatLogins } from "./seat-login.ts";
+import { openSeatLogins, readSeatLogin, usesClaude, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -144,7 +144,7 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
 }
 
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
-  operatorRules?: string, login: ReturnType<SeatLogins["for"]> = {}): Promise<PanelLaunchResult> {
+  operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
   if (process.platform === "win32" && seat.kind === "muse") {
     return { timedOut: false, outcome: { status: "unavailable", reason: "Muse is not qualified on Windows" } };
   }
@@ -242,9 +242,11 @@ export function calibrationPanelIdentity(args: string[]) {
   const options = parseReviewPanelOptions(args);
   if (options === "help") throw new Error("Expected calibration panel options");
   const billing = requestedBilling() ?? "work";
-  const profile = panelProfile(options, billing, providerRoutes(), readSeatLogin(options.seats));
+  const login = readSeatLogin(options.seats);
+  const routes = providerRoutes();
+  const profile = panelProfile(options, billing, routes, login);
   return { identity: profile.key, complete: profile.complete, billing, seats: options.seats.map(seat => ({ id: seat.id,
-    route: seat.kind === "direct" || seat.kind === "gateway" ? seat.kind : "host" } as const)) };
+    route: recordedSeatRoute(seat, routes, login).kind })) };
 }
 
 export async function runCalibrationPanel(args: string[], identity: string, execution: ReviewExecution & {
@@ -521,7 +523,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     progress();
-    const logins = await openSeatLogins(login, context ? options.seats : []);
+    const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {
@@ -532,18 +534,18 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
-      const seatLogin = logins.for(seat);
       const preparation = {
         ...(calibration || windows ? { preparationGate: seatPreparation }
           : seat.kind === "muse" ? { qualificationGate: seatPreparation } : {}),
         // Checked off the event loop that serves the pool listener; without a seat ID a failed check stops only this seat.
-        ...(seatLogin.claudeRoute && { qualificationGate: admitPreparation() }),
+        ...(logins.stallable(seat) && { qualificationGate: admitPreparation() }),
       };
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
       let result: PanelLaunchResult;
       try {
-        const remaining = Math.floor(options.timeoutMs - (seatStart - started));
+        const seatLogin = await logins.for(seat);
+        const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1

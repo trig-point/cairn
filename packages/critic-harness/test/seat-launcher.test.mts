@@ -516,13 +516,16 @@ else console.log(JSON.stringify({ loggedIn: true, authMethod: require("node:fs")
     const profile = prepareCli("claude", command, dirname(process.execPath), repo, join(scratch, "home"), seat, join(scratch, "workspace"),
       false, repo, [], false, undefined, discoverSeatTools(repo, undefined), undefined, pooled ? { env: { ANTHROPIC_AUTH_TOKEN: "placeholder" } } : undefined);
     await qualifyCli(profile, "claude-sonnet-5-6", Date.now() + 10_000, AbortSignal.timeout(10_000), admitted ?? undefined);
-    return profile.review("claude-sonnet-5-6", "high", "prompt").env;
+    const { env, args } = profile.review("claude-sonnet-5-6", "high", "prompt");
+    return Object.assign({ settings: JSON.parse(args[args.indexOf("--settings") + 1]!) as { env?: unknown; disableAllHooks: boolean } }, env);
   };
   const own = ["claude", "ai"].join(".");
   const pooled = await qualify("oauth_token", true);
   assert.equal(pooled.ANTHROPIC_AUTH_TOKEN, "placeholder");
   assert.equal(pooled.CLAUDE_CONFIG_DIR, join(scratch, "seat-1", "claude"));
-  assert.equal((await qualify(own, false)).CLAUDE_CONFIG_DIR, undefined);
+  assert.deepEqual([pooled.settings.env, pooled.settings.disableAllHooks], [{ ANTHROPIC_AUTH_TOKEN: "placeholder" }, true]);
+  const ownSeat = await qualify(own, false);
+  assert.deepEqual([ownSeat.CLAUDE_CONFIG_DIR, ownSeat.settings.env], [undefined, undefined]);
   await assert.rejects(qualify(own, true), /subscription login check failed/u);
   await assert.rejects(qualify("oauth_token", false), /subscription login check failed/u);
   await assert.rejects(qualify("oauth_token", true, null), /requires review admission/u);
