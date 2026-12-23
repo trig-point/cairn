@@ -43,6 +43,7 @@ The operator's Nov 3 decisions are in design.md: Web V1 ships before 3.11 (CAI-3
 - [x] 1.31 The Windows CI and nightly "Test by package" step runs no tests and reports success (CAI-3674); merged as #1577, Done Nov 4
 - [x] 1.32 CI gives the Linux build server runners only to the build-test jobs that will run, so rest-only PRs stop spilling to Ubicloud (CAI-3672); merged as #1572, Done Nov 4
 - [ ] 1.33 The nightly keeps its duration report when an Actions jobs request returns HTTP 502 (CAI-3710); follow-up to 1.25 from nightly 42050434536
+- [x] 1.34 The macOS PR job tests only the packages the PR changed, not every package (CAI-6630)
 
 ## 2. Source cut
 
@@ -313,6 +314,7 @@ The package Test diet work ran as these per-file validity passes, three diet ste
     { "task": "1.31", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.32", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.33", "ticket": "CAI-3710", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.34", "ticket": "CAI-6630", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": null, "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": null, "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": null, "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },

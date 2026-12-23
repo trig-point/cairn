@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { packageJob, readPackages, selectNightlyTouched, selectPackages, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -82,6 +82,12 @@ void test("a knowledge model source or test change alone selects Windows CI", ()
 void test("an unrelated web diff skips Windows CI", () => {
   const paths = ["apps/web/src/features/fleet/dashboard/FleetDashboard.tsx"];
   assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
+});
+
+void test("a journeys-only change does not start macOS CI, while a macOS-named file in another package does", () => {
+  const macos = ["packages/journeys/test/macos-adopt.test.mts", "packages/journeys/pages/install.plist", "packages/journeys/src/launchd.ts", "packages/cli/src/launchd.ts"]
+    .map(path => selectPlatforms([path]).macos);
+  assert.deepEqual(macos, [false, false, false, true]);
 });
 
 void test("a touched nightly-only test turns the Windows job on and names the file for it", () => {
