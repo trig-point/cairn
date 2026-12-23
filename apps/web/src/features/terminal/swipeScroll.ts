@@ -1,25 +1,35 @@
 /** How far, in px, each part can still move in the swipe's direction. */
 export type SwipeRooms = Readonly<{ screen: number; box: number; history: number; page: number }>;
 
-export type SwipeShares = SwipeRooms & Readonly<{ reachedHistory: number }>;
+export type SwipeShares = SwipeRooms & Readonly<{ unspent: number }>;
+
+const SWIPE_ORDER = ["screen", "history", "box", "page"] as const;
 
 /**
- * Shares out a finger's travel, positive downwards, which is towards older output. Going older it
- * moves the terminal's screen, the held pane box, history and then the page; coming back, history
- * first, so the reader is live again before the box moves. `reachedHistory` asks for older rows.
+ * Shares out a finger's travel, positive downwards, which is towards older output. History comes
+ * before the held pane box, so the box stays on the line in use while the reader has history to read.
  */
 export function shareSwipe(distance: number, rooms: SwipeRooms): SwipeShares {
-  const order = distance >= 0 ? ["screen", "box", "history", "page"] as const : ["history", "box", "screen", "page"] as const;
-  const shares = { screen: 0, box: 0, history: 0, page: 0, reachedHistory: 0 };
+  const shares = { screen: 0, history: 0, box: 0, page: 0, unspent: 0 };
   const sign = distance < 0 ? -1 : 1;
   let left = Math.abs(distance);
-  for (const part of order) {
-    if (part === "history") shares.reachedHistory = sign * left || 0;
+  for (const part of SWIPE_ORDER) {
     const taken = Math.min(left, Math.max(0, rooms[part]));
     shares[part] = sign * taken || 0;
     left -= taken;
   }
+  shares.unspent = sign * left || 0;
   return shares;
+}
+
+/** The nearest element outside `inner` that scrolls up and down, whichever page it is on. */
+function scrollingAncestor(inner: Element): Element | null {
+  for (let element = inner.parentElement; element !== null; element = element.parentElement) {
+    if (element.scrollHeight > element.clientHeight && /auto|scroll/u.test(getComputedStyle(element).overflowY)) {
+      return element;
+    }
+  }
+  return null;
 }
 
 /** A finger that rests this long before it moves is selecting or pasting. */
@@ -42,6 +52,8 @@ export function watchSwipeScroll(
     const finger = start.touches[0];
     const target = start.target;
     if (start.touches.length !== 1 || finger === undefined || target === null) return;
+    // xterm's own scrollbar is dragged, not swiped.
+    if (target instanceof Element && target.closest(".scrollbar") !== null) return;
     let last = finger.clientY;
     let swiping = false;
     let partLine = 0;
@@ -68,7 +80,7 @@ export function watchSwipeScroll(
       const room = (element: Element | null): number => element === null ? 0
         : older ? element.scrollTop : element.scrollHeight - element.clientHeight - element.scrollTop;
       const box = host.closest("[data-soft-keyboard] > *");
-      const page = host.closest("[data-agent-surface-layout]");
+      const page = scrollingAncestor(box ?? host);
       const screenHeight = host.querySelector(".xterm-screen")?.getBoundingClientRect().height ?? 0;
       const rowHeight = screenHeight / history.rows();
       if (!(rowHeight > 0)) return;
@@ -79,7 +91,8 @@ export function watchSwipeScroll(
       host.scrollTop -= shares.screen;
       if (box !== null) box.scrollTop -= shares.box;
       if (page !== null) page.scrollTop -= shares.page;
-      if (shares.reachedHistory !== 0) onIntent(shares.reachedHistory / rowHeight);
+      // Asks for older rows once the screen is at its top; only what nothing else took scrolls them later.
+      if (distance !== shares.screen) onIntent((shares.history + shares.unspent) / rowHeight);
       partLine += shares.history / rowHeight;
       const whole = Math.trunc(partLine);
       partLine -= whole;

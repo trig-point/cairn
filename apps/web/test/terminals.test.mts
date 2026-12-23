@@ -440,7 +440,11 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const transport = createTerminalTransport((text: string) => {
       const message = JSON.parse(text) as Wire;
       if (message.type === "terminal.list.subscribe") listRequestId = message.requestId;
-      if (message.type === "terminal.recent.read") sent.push(message);
+      if (message.type === "terminal.recent.read") {
+        sent.push(message);
+        const text = Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n");
+        queueMicrotask(() => transport.receive({ type: "terminal.recent", requestId: message.requestId, id: "one", text, truncated: false }));
+      }
       return true;
     });
     transport.connect();
@@ -484,7 +488,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
       paneRecentTransport: answeringRecentTransport(() => {
         sent.push({ type: "agent.recent", requestId: "" });
-        return { kind: "rows", text: "older\n", truncated: false };
+        return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
       }),
       // An agent's keys leave through the send path, not the pane's socket.
       sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
@@ -1132,6 +1136,8 @@ async function swipe(page: Page, by: number): Promise<void> {
 
 async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   const page = await mountTerminalPage(undefined, { path, touch: true });
+  let shownPane = "";
+  let shownGeometry: unknown;
   if (path === "/terminals/one") {
     await page.evaluate((row) => window.terminalPage.list(row), ROW);
     await answerAttach(page, 1);
@@ -1140,6 +1146,8 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
     const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
     await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
       epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    shownPane = paneId as string;
+    shownGeometry = geometry;
     await page.getByText("ready").first().waitFor();
   }
   const reads = () => page.evaluate(() => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length);
@@ -1150,11 +1158,41 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   await swipe(page, 200);
   await page.waitForFunction((count) => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length > count, before);
   assert.equal(await reads(), before + 1, path);
+  await page.getByText(/^older-\d+/u).first().waitFor();
   assert.equal(await focused(), false, `${path}: a swipe opens no keyboard`);
   assert.deepEqual(await textSent(page), [], path);
   await swipe(page, 0);
   await page.waitForFunction(() => document.activeElement?.classList.contains("xterm-helper-textarea") === true);
   assert.equal(await reads(), before + 1, `${path}: a tap reads nothing`);
+  // With the keyboard open over a screen whose cursor stands high, the way back stays in sight.
+  await page.setViewportSize({ width: 390, height: 424 });
+  const back = page.getByRole("button", { name: "Back to live" });
+  const inSight = () => page.waitForFunction(() => {
+    const button = document.querySelector("[data-terminal-back-to-live]")?.getBoundingClientRect();
+    const box = document.querySelector("[data-soft-keyboard] > *")?.getBoundingClientRect();
+    return button !== undefined && box !== undefined && button.bottom <= box.bottom + 1 && button.top >= box.top;
+  });
+  await inSight();
+  // Output that arrives while the reader is up in history moves neither the box nor the reader.
+  const boxTop = () => page.locator("[data-soft-keyboard] > *").first().evaluate((box) => box.scrollTop);
+  await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 30; });
+  await inSight();
+  const held = await boxTop();
+  await emit(page, path === "/terminals/one"
+    ? { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: false, epochReason: "resubscribe",
+      geometry: { width: 80, height: 24 }, data: Buffer.from("\r\n".repeat(30) + "later-line").toString("base64") }
+    : { type: "pane.output", paneId: shownPane, epoch: 1, sequence: 1, full: false, epochReason: "resubscribe",
+      geometry: shownGeometry, data: Buffer.from("\r\n".repeat(30) + "later-line").toString("base64") });
+  await page.locator(".xterm-rows").getByText(/older-/u).first().waitFor();
+  assert.equal(await boxTop(), held, `${path}: output moved a reader`);
+  await back.tap();
+  await back.waitFor({ state: "detached" });
+  await page.waitForFunction(() => {
+    const line = [...document.querySelectorAll(".xterm-rows > div")].findLast((row) => row.textContent?.includes("later-line"))
+      ?.getBoundingClientRect();
+    const box = document.querySelector("[data-soft-keyboard] > *")?.getBoundingClientRect();
+    return line !== undefined && box !== undefined && line.bottom <= box.bottom + 1 && line.top >= box.top - 1;
+  });
   await page.close();
 }
 
