@@ -77,6 +77,8 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Needs a design: older hosts read the keel block strictly. Until then such a task needs a blocker in Linear, or 6.22 calls it forgotten.
 - [ ] 3.27 Show one line for a GitHub owner the host may not read, not one failed read for each pull request (CAI-6641)
   Seen on Dec 22: a project listed 226 failed reads of one owner without access. Tests: many refused reads of one owner give one line and no failed read; a real failure beside them stays listed; the plan of that owner adds no line of its own.
+- [ ] 3.28 Show a lane that waits for its own running job as "Waiting on run", not as idle (CAI-6644)
+  Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
 
@@ -204,6 +206,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.25", "ticket": "CAI-6174", "noPr": null, "dependsOn": ["3.24"], "complexity": "standard", "gate": "none" },
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.27", "ticket": "CAI-6641", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.28", "ticket": "CAI-6644", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
