@@ -29,6 +29,7 @@ import {
   ConnectorStartupError,
   buildConnector,
   createConnectorDirectoryListing,
+  createModelGateway,
   createTrustSeeder,
   requireConnectorConfig,
   closeOperationStore,
@@ -47,7 +48,7 @@ import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { canonicalCorpus } from "./support/canonical-corpus.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
-import { SteppedClock } from "./support/gateway-balancers.mts";
+import { FakeBalancers, SteppedClock } from "./support/gateway-balancers.mts";
 import { ShutdownBudget } from "../src/shutdown.ts";
 import { UplinkTestGuard } from "./support/uplink-test-guard.mts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
@@ -2186,6 +2187,25 @@ function connectorConfigInput(
     },
   };
 }
+
+void test("the config's codexGatewayImage reaches the gateway machine's key admin", async () => {
+  const containers = { claude: "gw-teamclaude", codex: "gw-codex-lb" };
+  const imageId = `sha256:${"c".repeat(64)}`;
+  // A file stands where the key records' folder would, so an accepted image stops there, before any PowerShell or write.
+  const stateRoot = join(fileURLToPath(import.meta.url), "state");
+  const windowsPrivacy = { makePrivateDirectory: () => Promise.resolve(false), fileIsPrivate: () => Promise.resolve(false), writePrivateFile: () => Promise.resolve(false) };
+  const modelGateway = { mode: "gateway" as const, relayUrl: "wss://127.0.0.1", clientKeyPath: join(stateRoot, "client-key"), codex: { port: 2455 } };
+  for (const [codexGatewayImage, code] of [[imageId, "gateway-key-unwritable"], [undefined, "gateway-container-mismatch"]] as const) {
+    const fake = new FakeBalancers(containers);
+    fake.containerInspect.codex = [fake.containerId("codex"), true, "codex-lb:local", imageId].map((field) => JSON.stringify(field)).join(" ") + "\n";
+    fake.imageInspect.codex = "[]\n";
+    const input = connectorConfigInput(0, "/credentials/machine.json", 20, undefined, stateRoot);
+    const config = configSchema.parse({ ...input, connector: { ...input.connector, modelGateway, ...(codexGatewayImage === undefined ? {} : { codexGatewayImage }) } });
+    const gateway = createModelGateway(config, "fixture-secret", "gateway", { clock: new SteppedClock(), windowsPrivacy, keyAdmin: { docker: fake.docker, containers } });
+    const issued = await gateway!.keys.issue("alpha");
+    assert.equal(issued.kind === "refused" ? issued.code : issued.kind, code);
+  }
+});
 
 void test("the trust seeder completes onboarding only with a Claude gateway", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-seeder-gate-")));
