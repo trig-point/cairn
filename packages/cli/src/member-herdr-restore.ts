@@ -39,7 +39,7 @@ type RestoredPane = Readonly<{
   agent_session?: RawAgentSnapshot["agent_session"];
 }>;
 
-export function daemonReader(config: CairnConfig, connector: NonNullable<CairnConfig["connector"]>): MemberHerdrRead {
+function daemonReader(config: CairnConfig, connector: NonNullable<CairnConfig["connector"]>): MemberHerdrRead {
   const nodeId = config.daemon.nodeId;
   const client = new HerdrDaemonClient({
     nodeId, stateFeedUrl: config.daemon.stateFeedUrl, callDeadlineMs: HERDR_READ_MILLISECONDS,

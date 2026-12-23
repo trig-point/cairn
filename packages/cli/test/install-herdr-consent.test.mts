@@ -520,7 +520,7 @@ async function upgradeSlowRestore(fixture: HostFixture, restoreMilliseconds: num
   } finally { await relay?.(); }
 }
 
-void test("CAI-6477: a host Herdr that answers agent.list only after 30 seconds resumes every agent", () => hostSandbox(async fixture => {
+void test("CAI-6477: a host Herdr that lists its agents only after 30 seconds resumes every agent", () => hostSandbox(async fixture => {
   const { outcome, resumed, readinessWait } = await upgradeSlowRestore(fixture, 30_000);
   written(outcome);
   assert.deepEqual(resumed.sort(), ["other", "worker"]);
