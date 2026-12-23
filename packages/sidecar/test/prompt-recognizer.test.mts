@@ -299,8 +299,8 @@ void test("Claude's exit draft is recognised while its command menu stands in pl
 void test("a command menu that would run another command or does not end the screen is no draft", () => {
   const otherMarked = CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f /exit ", "  /exit ").replace("  /context", "\u276f /context");
   // Only the menu's paints swap, so the typed command keeps the highlight's colour.
-  const [box = "", menu = ""] = CLAUDE_COLOUR_ONLY_EXIT_MENU.split(/(?=  \u001b\[0m\u001b\[38;2;177;185;249m  \/)/u);
-  const otherPainted = box + menu.replaceAll("38;2;177;185;249", "PAINT")
+  const menuStart = CLAUDE_COLOUR_ONLY_EXIT_MENU.lastIndexOf("\u2500") + 1;
+  const otherPainted = CLAUDE_COLOUR_ONLY_EXIT_MENU.slice(0, menuStart) + CLAUDE_COLOUR_ONLY_EXIT_MENU.slice(menuStart).replaceAll("38;2;177;185;249", "PAINT")
     .replaceAll("38;2;168;168;168", "38;2;177;185;249").replaceAll("PAINT", "38;2;168;168;168");
   assert.notEqual(otherPainted, CLAUDE_COLOUR_ONLY_EXIT_MENU);
   const [upperRule = "", draftRow = ""] = CLAUDE_WINDOWS_EXIT_MENU.split("\n");
