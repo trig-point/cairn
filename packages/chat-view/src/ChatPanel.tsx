@@ -423,18 +423,20 @@ function rowPlace(log: HTMLElement, row: HTMLElement): RowPlace {
   };
 }
 
-/** Counts the items and the gap markers above a row over every segment; null when the row is gone. */
+/** The items and gap markers above a row across every segment; null when the row is gone. A filling marker is lower. */
 function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace): string | null {
   let items = 0;
-  let gaps = 0;
+  const markers: string[] = [];
   for (const segment of segments) {
     const holdsRow = segmentKeyOf(segment) === place.segmentKey;
     for (const item of segment.state.items) {
       if (holdsRow && item.itemId === place.itemId) {
-        return `${String(items)} items, ${String(gaps)} gaps`;
+        return `${String(items)} items, markers ${markers.join(" ")}`;
       }
       items += 1;
-      gaps += segment.state.gapsAfter.includes(item.itemId) ? 1 : 0;
+      if (segment.state.gapsAfter.includes(item.itemId)) {
+        markers.push(segment.state.fillingGaps ? "filling" : "waiting");
+      }
     }
   }
   return null;

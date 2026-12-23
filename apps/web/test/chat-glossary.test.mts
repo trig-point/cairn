@@ -982,7 +982,14 @@ void test("the message being read stays in place when older pages load", async (
     await chat.advance(page, 500);
     await chat.scrollToMessage(page, "message-423");
     const belowGap = await chat.reading(page);
-    assert.equal(await page.locator("[data-chat-missing]").count(), 1);
+    // The older page gets no answer in time, so the marker offers its button, which makes it higher.
+    await chat.advance(page, 10_000);
+    const loadMissing = page.locator("[data-chat-missing] button");
+    assert.equal(await loadMissing.count(), 1);
+    await assertStillReading(page, belowGap, "after filling the gap above stopped");
+    await loadMissing.evaluate((button: HTMLElement) => button.click());
+    await assertStillReading(page, belowGap, "after Load them");
+    await chat.advance(page, 1_000);
     await chat.answer(page);
     assert.equal(await page.locator("[data-chat-missing]").count(), 0);
     await assertStillReading(page, belowGap, "after the gap marker above went away");
