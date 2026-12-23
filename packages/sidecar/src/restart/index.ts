@@ -32,11 +32,6 @@ import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission
 /** The prompt a working agent gets before it is stopped. */
 export const WRAP_UP_PROMPT = "Cairn is restarting you to change your permission mode. Finish your current step, then stop and wait.";
 
-/** How long a working agent has to finish its step; the operator's switch waits, never interrupts. */
-export const RESTART_WRAP_UP_WAIT_MS = 600_000;
-/** How long an agent has to leave the feed after its exit command, session-end hooks included. */
-export const RESTART_STOP_WAIT_MS = 60_000;
-
 export type RestartableKind = "claude" | "gemini";
 type ObservedRestartProcess = RestartProcess & Readonly<{
   permissionMode?: AgentPermissionMode;
