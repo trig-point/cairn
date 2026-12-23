@@ -35,8 +35,10 @@ export function createAgentRolesTransport(send: (text: string) => boolean) {
   const listWhenShown = (): void => {
     if (!listDue || listeners.size === 0) return;
     listDue = false;
-    request({ action: "list" }).catch(() => {
-      if (view.kind === "loading") publish({ kind: "unavailable" });
+    request({ action: "list" }).catch((error: unknown) => {
+      if (view.kind !== "loading") return;
+      console.error("Agent roles did not load", error);
+      publish({ kind: "unavailable" });
     });
   };
   const client: AgentRolesClient = {

@@ -35,7 +35,7 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
   const blockedBy = blockedReason(row, refs, view, saving);
   const change = async (role: StoredAgentRole | null): Promise<string | null> => {
     if (client === undefined) return null;
-    // A clear covers every ref, the one in effect last: a refusal midway then changes no role.
+    // A clear covers every ref, the Cairn ID last: a refusal midway then keeps the role stored under it.
     const targets = role === null ? [...refs].reverse() : refs.slice(0, 1);
     try {
       for (const ref of targets) await client.change(ref, role);
