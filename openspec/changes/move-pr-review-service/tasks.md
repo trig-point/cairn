@@ -134,7 +134,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 ## 10. Open tickets added to the keel on Dec 19
 
 - [ ] 10.1 Cairn's review panel adds an opt-in Codex seat on the M1 test Mac and records its verdict, route and pins like a local seat (CAI-5598 PR 2b) (CAI-6191)
-- [ ] 10.2 A Muse review seat on native Windows runs a Muse build qualified from a trusted artifact reference (CAI-6199)
+- [ ] 10.2 The Muse review and approach seats run on native Windows with the installed Muse from a lowest version up, after a measurement there (CAI-6199)
 - [x] 10.3 A Windows member's LOCALAPPDATA Cairn folder is left protected and user-only by install and repair, so native review jobs can stage on the Windows test machine (CAI-6221, trig-point/cairn-private-archive#3165 merged, 5565e95d1)
 - [x] 10.4 The panel runner's driver writes one stage lifecycle record, and the restage guard refuses to remove a stage only while that record says the round is live (CAI-6211) (container, closed when 10.5 to 10.7 finished)
 - [x] 10.5 One shared process identity check, the stage lifecycle record module, and the restage guard with its mark-ended way out (CAI-6211 PR 1) (CAI-6226, agent-config #606 merged, c43fbae5d)
@@ -176,12 +176,14 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [ ] 10.35 A live calibration of the review slots is not blocked by unrelated background jobs (CAI-6589)
   - Waits for its trigger: a calibration step that stays stopped because of an unrelated process.
 - [x] 10.36 agent-config: approach gates check what code does, acceptance runs keep out of live review state, and a review runner reports the votes as cast (CAI-6593, agent-config #675 merged, 286a35c)
-- [ ] 10.37 agent-config: the review texts say which seats a full panel really starts on each machine, and which pull requests are not reviewed on Windows (CAI-6604)
-- [ ] 10.38 The Muse review seat keeps starting after a Muse update, instead of being missing from every Cairn review panel (CAI-6606)
+- [x] 10.37 agent-config: the review texts say which seats a full panel really starts on each machine, and which pull requests are not reviewed on Windows (CAI-6604, agent-config #681 merged, fac58d3)
+- [x] 10.38 The Muse review seat keeps starting after a Muse update, instead of being missing from every Cairn review panel (CAI-6606, #318 merged, 31cc91356)
   - Judgment. Muse deletes the one build that Cairn accepts at its next update. The first panel with all nine chosen seats waits on this.
 - [ ] 10.39 agent-config: a review seat on a Mac cannot read Cairn's machine credential or the sign-in files, instead of being denied only the Linear keys (CAI-6615)
+  - Waits for its trigger: an agent reviews a pull request that the operator did not tell it to review. The approach is approved.
   - Judgment. Native Windows is CAI-6605, in Public open-source cutover.
 - [ ] 10.40 agent-config: the review launcher refuses a pull request on a public repository that our own accounts did not open (CAI-6621)
+  - Waits for its trigger, the same as 10.39. agent-config #680 has a finished version, closed unmerged with its branch kept.
   - Standard. 10.39 decides whether the refusal stays.
 - [ ] 10.41 agent-config: a Mac starts `cairn review-panel` with its gateway credential, so the gateway seats run instead of being unavailable (CAI-3073)
   - Judgment. The first full panel on the M5 after the fleet update shows what is missing.
@@ -202,6 +204,8 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - Container. 10.41 and 10.42 are what is left.
 - [ ] 10.52 agent-config: review and approach seats read the canonical corpus on every machine, instead of a stale or missing local copy (CAI-6010)
 - [ ] 10.53 Cairn's Codex review seat starts without helper agents and goals, instead of still offering them although its launcher switches them off (CAI-6632)
+- [x] 10.54 Review seats and the judge of `cairn review-panel` stop accepting an old Cairn version as a reason to block (CAI-6634, #319 merged, 16d0dcac2)
+- [x] 10.55 agent-config: the review and approach texts stop asking for compatibility with an old Cairn version, and the exception for a missing update message is gone (CAI-6635, agent-config #688 merged, eeac6cd)
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31 and 10.32, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -294,7 +298,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "9.5", "ticket": "CAI-6108", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "9.6", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.1", "ticket": "CAI-6191", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none"},
-    {"task": "10.2", "ticket": "CAI-6199", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.2", "ticket": "CAI-6199", "noPr": null, "dependsOn": ["10.38"], "complexity": "judgment", "gate": "none"},
     {"task": "10.3", "ticket": "CAI-6221", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.4", "ticket": "CAI-6211", "noPr": null, "dependsOn": ["10.5", "10.6", "10.7"], "complexity": "judgment", "gate": "none"},
     {"task": "10.5", "ticket": "CAI-6226", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
@@ -345,7 +349,9 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.51", "ticket": "CAI-2718", "noPr": null, "dependsOn": ["10.41", "10.42"], "complexity": "judgment", "gate": "none"},
     {"task": "10.52", "ticket": "CAI-6010", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.53", "ticket": "CAI-6632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.53", "ticket": "CAI-6632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.54", "ticket": "CAI-6634", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
+    {"task": "10.55", "ticket": "CAI-6635", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"}
   ]
 }
 ```
