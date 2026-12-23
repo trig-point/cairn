@@ -23,6 +23,7 @@ import {
   type MessageDefinition,
   type RefinementCondition,
 } from "../src/index.ts";
+import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
 function captureParseError(parseMessage: () => unknown): ZodError {
   try {
@@ -88,6 +89,7 @@ function validValueForField(fieldDefinition: FieldDefinition): unknown {
   }
   switch (fieldDefinition.kind) {
     case "string":
+      if (fieldDefinition.pattern === LANE_TICKET_PATTERN) return "CAI-1";
       return fieldDefinition.pattern === undefined ? "value" : "a0000000-0000-4000-8000-000000000000";
     case "base64":
       return "AQ==";
@@ -666,6 +668,7 @@ void test("the action capability list is exactly the connector actions the sidec
     "transcript.item.read",
     "agent.rename",
     "agent.parent.set",
+    "agent.ticket.set",
     "agent.sessions.list",
     "gateway.key.issue",
     "gateway.key.store",

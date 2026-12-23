@@ -758,6 +758,7 @@ export class FleetConnector {
           ...(options.actionClock === undefined ? {} : { clock: options.actionClock }),
           ...(options.actionTimer === undefined ? {} : { timer: options.actionTimer }),
           ...this.parentActionOptions(),
+          laneIdentity: this.laneIdentity(),
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
@@ -1910,7 +1911,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -1925,6 +1926,7 @@ export class FleetConnector {
       ...agentRename,
       ...terminals,
       ...agentParentSet,
+      ...this.ticketHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2010,6 +2012,24 @@ export class FleetConnector {
       ...(this.options.rosterMutation === undefined ? {} : { rosterMutation: this.options.rosterMutation }),
       ...(this.options.parentLinks === undefined || this.options.feedSource.refresh === undefined ? {} : { parentAssignment: (event, terminalId, parent, check) => this.assignParent(event, terminalId, parent, check) }),
     };
+  }
+
+  /** Present only where the start store, the agent identities and a fresh list all exist. */
+  private laneIdentity(): ActionExecutorOptions["laneIdentity"] {
+    const { feedSource, agentIdentities, startAttemptStateRoot } = this.options;
+    if (agentIdentities === undefined || startAttemptStateRoot === undefined || feedSource.refresh === undefined) return undefined;
+    return {
+      boundAgentId: (event, terminalId) => {
+        const stamped = this.stampIdentities(event);
+        const lane = stamped.event === "agent.list" ? stamped.agents.find(agent => agent.terminal_id === terminalId) : undefined;
+        return lane?.cairn_agent_id_status === "bound" ? lane.cairn_agent_id ?? undefined : undefined;
+      },
+      refresh: () => feedSource.refresh?.(),
+    };
+  }
+
+  private ticketHello(): Readonly<{ agentTicketSet?: true }> {
+    return this.options.daemonClient === undefined || this.laneIdentity() === undefined ? {} : { agentTicketSet: true };
   }
 
   private async assignParent(event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>): Promise<void> {
