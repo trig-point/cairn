@@ -230,8 +230,8 @@ its account volume.
 
 ### Gemini on the gateway
 
-The gateway's Gemini is for small apps and the review judge. Antigravity lanes keep their
-machine's own login. No default includes it, and setup doesn't ask about it.
+Gemini on the gateway is for small apps and the review judge. Antigravity lanes keep their
+own login on each machine. No default includes it, and setup does not ask about it.
 
 To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
 have, as described above. Then add a Google API key on the gateway machine with

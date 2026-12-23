@@ -7,7 +7,6 @@ import { scheduledReviewRepositorySchema } from "@cairn/contract/config";
 
 import type { GatewayClientPorts } from "./fleet-model-gateway.ts";
 import type { SetupAgent } from "./setup-agent-types.ts";
-export type { SetupAgent } from "./setup-agent-types.ts";
 export interface SetupDestination {
   hostNodeId: string;
   uplinkUrl: string;
