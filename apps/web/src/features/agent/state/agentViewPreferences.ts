@@ -1,11 +1,14 @@
 import { webConfig } from "../../../app/config.ts";
 import type { AgentView } from "../components/AgentViewRow.tsx";
 
+/** A start-up ask's address has to land on the terminal, and leaves the saved choice alone. */
+export function openingView(search: string, saved: string | null): AgentView {
+  return saved === "terminal" || new URLSearchParams(search).get("view") === "ask-terminal" ? "terminal" : "chat";
+}
+
 export function readAgentView(): AgentView {
   try {
-    // A start-up ask's link has to land on the terminal, and leaves the saved choice alone.
-    if (new URLSearchParams(window.location.search).get("view") === "ask-terminal") return "terminal";
-    return window.localStorage.getItem(webConfig.agentViewStorageKey) === "terminal" ? "terminal" : "chat";
+    return openingView(window.location.search, window.localStorage.getItem(webConfig.agentViewStorageKey));
   } catch {
     return "chat";
   }
