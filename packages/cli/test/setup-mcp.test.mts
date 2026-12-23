@@ -405,6 +405,8 @@ void test("a repoint that changes only the Node path or an earlier registration'
     ["linux", "node", "It still names the earlier Node path."],
     ["darwin", "mux", "The earlier registration is still there."],
   ] as const) {
+    // The mux is a macOS form, and its paths are not absolute to a macOS host on a Windows runner.
+    if (form === "mux" && process.platform === "win32") continue;
     for (const failing of ["remove", "read-back"] as const) {
       const { sample, selected, environment, state, run } = await registrationFixture(platform, "claude", NEW_POSIX);
       context.after(sample.cleanup);
