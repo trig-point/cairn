@@ -69,7 +69,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupAnswers>, op
   let report: SetupPlaneReport | undefined;
   let failure: string | undefined;
   const progress = options.progress === false ? undefined : options.progress ?? bindInstallProgress();
-  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal }, label, options.clock ?? admissionClock, operation);
+  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal, heartbeat: options.machine !== undefined }, label, options.clock ?? admissionClock, operation);
   try {
     report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine)),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);

@@ -31,7 +31,7 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   const { answers, print, signal } = options;
   const progress = options.machineOnly || options.finalCheck?.progress === false ? undefined : options.finalCheck?.progress ?? bindInstallProgress();
   const unattended = options.machineOnly || options.machine !== undefined;
-  const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal }, label, options.finalCheck?.clock ?? admissionClock, operation);
+  const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: options.machine !== undefined }, label, options.finalCheck?.clock ?? admissionClock, operation);
   requireSetup(unattended || options.interactive, "check: Run this in a terminal, or add --machine-only.");
   requireSetup(answers?.role !== "member", "check: Run this on the host.");
   const checked = (await wait("reading setup state", () => readSetupParts(options))).parts;

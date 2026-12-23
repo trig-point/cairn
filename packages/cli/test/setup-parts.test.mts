@@ -106,11 +106,12 @@ await test("CAI-3910 a failed or cancelled run leaves its parts unrecorded, even
 
 // The probe prints lane-start's own sign-in refusal; check adds no second sign-in test.
 const REFUSAL = "spawn not started on host: Codex is not signed in on host; run codex login", SIGNED_OUT = `host codex start: ${REFUSAL}`;
-function probe(ok: boolean) {
+function probe(ok: boolean, nodeId = "host") {
   let runs = 0;
-  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId: "host", kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
-    results: [{ machine: "host", kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
-  return { runs: () => runs, finalCheck: { runtime: () => ({ plane: () => { runs += 1; return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
+  const asked: (string | undefined)[] = [];
+  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId, kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
+    results: [{ machine: nodeId, kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
+  return { runs: () => runs, asked, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string) => { runs += 1; asked.push(only); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
 }
 
 async function legacyCheckFixture(context: TestContext, canonical: boolean, snapshot?: "store" | "marker") {
@@ -184,15 +185,12 @@ await test("CAI-3918 only a person's yes on an unchanged setup records check wit
 await test("a named check is unattended, names the machine and saves no confirmation", options, async context => withWindowsFixturePowerShell(async () => {
   const setup = await machine(context, host, seeded("install", "agents"), true), before = await setup.tree();
   for (const extra of [[], ["--machine-only"]]) {
-    const asked: (string | undefined)[] = [], written: string[] = [];
-    const report: SetupPlaneReport = { version: 1, ok: true, machines: [{ nodeId: "member", kinds: ["codex"] }],
-      results: [{ machine: "member", kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
-    const finalCheck = { runtime: () => ({ plane: (_signal: AbortSignal, only?: string) => { asked.push(only); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }),
-      progress: { isTerminal: true, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
+    const written: string[] = [], fake = probe(true, "member");
+    const finalCheck = { ...fake.finalCheck, progress: { isTerminal: false, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
     assert.equal(await setup.run(["check", "--machine", "member", ...extra], undefined, undefined, { finalCheck, isTTY: true, prompt: () => assert.fail("must not ask") }), 0, setup.lines.join("\n"));
-    assert.deepEqual([asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
+    assert.deepEqual([fake.asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
     assert.deepEqual(written.filter(text => text.startsWith("cairn:")), extra.length > 0 ? []
-      : ["cairn: reading setup state (0s)", "cairn: checking plane agents (0s)", "cairn: saving check output (0s)"]);
+      : ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
   }
   for (const argumentsList of [["check", "--machine"], ["check", "--machine="], ["agents", "--machine", "member"]]) {
     const fake = probe(true);

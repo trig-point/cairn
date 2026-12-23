@@ -35,7 +35,7 @@ If something fails, see [Day two](day-two.md) and [Troubleshooting](troubleshoot
 ## One machine
 
 After you add or reinstall a member, you can check just that machine. On the host, run it
-with the member's node ID, as the last line of the member's install shows it:
+with the member's node ID, as the member's install shows it:
 
 ```text
 cairn setup check --machine <node ID>

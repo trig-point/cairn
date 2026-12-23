@@ -224,7 +224,8 @@ for (const paired of [false, true]) void test(`real helper progress names its ag
   let announced: string | undefined;
   let spawnedName: string | undefined;
   const items: TranscriptPageMessage["items"][number][] = [];
-  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" } })],
+  // The offline second machine fails the run unless the helper passes --only on.
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" } }), status("other", { status: "feed-unavailable" })],
     transcript: { items }, onRequest: message => {
       if (message.type === "agent.spawn") { assert.equal(message.setupCheck, true); announced = lines[0]; spawnedName = message.name; }
       if (message.type === "session.prompt" && message.prompt.startsWith("Reply with exactly ")) {
@@ -237,7 +238,7 @@ for (const paired of [false, true]) void test(`real helper progress names its ag
     await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
       port: Number(new URL(plane.endpoint.url).port), authToken: token } }), { mode: 0o600 });
     const input = new PassThrough();
-    assert.equal(await runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, ...(paired ? ["--cancel-via-stdin"] : [])], host.environment, line => lines.push(line), { input }), 0);
+    assert.equal(await runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, "--only", REMOTE_NODE, ...(paired ? ["--cancel-via-stdin"] : [])], host.environment, line => lines.push(line), { input }), 0);
     assert.equal(input.listenerCount("end"), 0); assert.equal(input.listenerCount("error"), 0);
     if (paired) assert.equal(input.readableFlowing, false);
     const result = JSON.parse(lines.at(-1)!) as { ok: boolean; results: { name: string; evidence: unknown[] }[] };
