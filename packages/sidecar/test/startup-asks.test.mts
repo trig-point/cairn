@@ -35,7 +35,8 @@ const SECRET = "screen only marker violet heron";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
 const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
 
-type Setup = { screen?: string | Error; feedScreen?: string; failing?: Set<"post" | "withdraw"> };
+type Failure = "load" | "director" | "post" | "withdraw";
+type Setup = { screen?: string | Error; feedScreen?: string; failing?: Set<Failure> };
 
 async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen = CLAUDE_APPROVAL_SCREEN, failing = new Set() }: Setup = {}) {
   const directory = await mkdtemp(join(tmpdir(), "startup-asks-"));
@@ -56,8 +57,9 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   const clock = new SteppedClock();
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
   const errors: string[] = [];
-  const fails = (write: "post" | "withdraw"): void => { if (failing.delete(write)) throw new Error("disk full"); };
+  const fails = (call: Failure): void => { if (failing.delete(call)) throw new Error("disk full"); };
   const store = { ...asks,
+    openStartupAsks: () => { fails("load"); return asks.openStartupAsks(); },
     postStartupAsk: (post: Parameters<typeof asks.postStartupAsk>[0]) => { fails("post"); return asks.postStartupAsk(post); },
     withdrawStartupAsk: (id: string) => { fails("withdraw"); asks.withdrawStartupAsk(id); },
   };
@@ -66,7 +68,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   const start = (): StartupAsks => new StartupAsks({
     feed, asks: store, timer: clock.timer, onError: error => errors.push(error.message),
     readScreen: () => { reads += 1; return shown instanceof Error ? Promise.reject(shown) : Promise.resolve(shown); },
-    owner: nodeId => `owner-${nodeId}`, crew: () => "build", directorNode: () => undefined, inFleet: () => true,
+    owner: nodeId => `owner-${nodeId}`, crew: () => "build", directorNode: () => { fails("director"); return undefined; }, inFleet: () => true,
   });
   let watcher = start();
   context.after(() => { watcher.close(); asks.close(); feed.close(); return rm(directory, { recursive: true, force: true }); });
@@ -323,7 +325,7 @@ void test("a restart in place after work, stopped at the trust screen, raises an
 });
 
 void test("a store that throws is reported and tried again", async context => {
-  const failing = new Set<"post" | "withdraw">(["post"]);
+  const failing = new Set<Failure>(["post"]);
   const live = await world(context, { failing });
   live.list(stuck());
   await live.pass(120_000);
@@ -336,6 +338,35 @@ void test("a store that throws is reported and tried again", async context => {
   assert.equal(live.errors.at(-1), "Start-up ask not withdrawn: disk full");
   live.list(undefined);
   assert.equal(live.open().length, 0);
+});
+
+void test("asks that cannot be loaded do not stop the start, and no second ask is posted", async context => {
+  const failing = new Set<Failure>();
+  const live = await world(context, { failing });
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!;
+  failing.add("load");
+  live.restartSidecar();
+  failing.add("load");
+  live.list(stuck());
+  await live.pass(600_000);
+  assert.deepEqual(live.errors, Array(2).fill("Start-up asks not loaded: disk full"));
+  assert.deepEqual(live.open().map(ask => ask.id), [first.id]);
+  live.list(stuck());
+  await live.pass(600_000);
+  assert.deepEqual(live.open().map(ask => [ask.id, ask.occurrenceId]), [[first.id, live.occurrence()]]);
+  live.list(undefined);
+  assert.equal((await live.detail(first.id)).status, "withdrawn");
+});
+
+void test("a director that cannot be read is reported, and the ask is posted later", async context => {
+  const live = await world(context, { failing: new Set<Failure>(["director"]) });
+  live.list(stuck({ parent_node: undefined, parent_name: undefined }));
+  await live.pass(120_000);
+  assert.deepEqual([live.open().length, live.errors], [0, ["Start-up ask not posted: disk full"]]);
+  await live.pass(30_000);
+  assert.equal(live.open().length, 1);
 });
 
 void test("a failed screen read is logged with its machine and cause", async context => {

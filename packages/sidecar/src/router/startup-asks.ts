@@ -88,6 +88,8 @@ export class StartupAsks {
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
+  /** False until the open asks have been read once. Until then a post could be a terminal's second ask. */
+  private loaded = false;
   /** Occurrences seen working or waiting: a later screen of theirs is never a start-up screen. */
   private readonly worked = new Set<string>();
 
@@ -99,8 +101,7 @@ export class StartupAsks {
       const timer = setTimeout(callback, delay).unref();
       return () => clearTimeout(timer);
     });
-    for (const ask of options.asks.openStartupAsks()) this.open.set(key(ask.nodeId, ask.agentId), ask);
-    this.endWhere(nodeId => !options.inFleet(nodeId));
+    this.load();
     this.subscriptions = [
       options.feed.onRosterComplete(nodeId => this.rosterComplete(nodeId)),
       options.feed.subscribe(message => this.received(message)),
@@ -116,6 +117,20 @@ export class StartupAsks {
 
   public removeMachine(nodeId: string): void {
     this.endWhere(node => node === nodeId);
+  }
+
+  // The sidecar starts even when its ask database cannot be opened.
+  private load(): boolean {
+    try {
+      for (const ask of this.options.asks.openStartupAsks()) this.open.set(key(ask.nodeId, ask.agentId), ask);
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up asks not loaded: ${cause}`, { cause: error }));
+      return false;
+    }
+    this.loaded = true;
+    this.endWhere(nodeId => !this.options.inFleet(nodeId));
+    return true;
   }
 
   // A departure, a feed gap or a new dial says nothing certain about the agent: the next complete list decides.
@@ -135,6 +150,7 @@ export class StartupAsks {
     }
     const ask = this.open.get(terminal);
     if (ask !== undefined) {
+      this.drop(terminal);
       if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
       return;
     }
@@ -170,6 +186,10 @@ export class StartupAsks {
     // Unlisted means the feed is down or the agent left; the next word about it decides.
     if (!this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
     if (needsMatchedScreen(row.message) && row.settled) return;
+    if (!this.loaded) {
+      this.arm(row, RETRY_MS);
+      return;
+    }
     row.raising = true;
     const screen = await this.readStartupScreen(row);
     row.raising = false;
@@ -216,32 +236,33 @@ export class StartupAsks {
   }
 
   private post(row: Row, screen: string): string | undefined {
-    const { nodeId, message } = row;
-    const parent = message.parentRef === undefined ? undefined : resolveFleetParentRef(
-      this.options.feed.getRoster({ completedOnly: true }).map(entry => ({ ...entry.message, nodeId: entry.nodeId })),
-      fleetParentRefFromWire(message.parentRef));
-    const ownerNode = parent?.nodeId ?? this.options.directorNode() ?? nodeId;
-    const named = `${message.agentName ?? message.name} on ${nodeId}`;
-    const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
-    let refusal: string | undefined;
     try {
-      refusal = this.options.asks.postStartupAsk({
-      id: ask.id,
-      machine: nodeId,
-      owner: this.options.owner(ownerNode),
-      crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
-      title: `${named} needs you`,
-      body: screen,
-      startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
+      const { nodeId, message } = row;
+      const parent = message.parentRef === undefined ? undefined : resolveFleetParentRef(
+        this.options.feed.getRoster({ completedOnly: true }).map(entry => ({ ...entry.message, nodeId: entry.nodeId })),
+        fleetParentRefFromWire(message.parentRef));
+      const ownerNode = parent?.nodeId ?? this.options.directorNode() ?? nodeId;
+      const named = `${message.agentName ?? message.name} on ${nodeId}`;
+      const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
+      const refusal = this.options.asks.postStartupAsk({
+        id: ask.id,
+        machine: nodeId,
+        owner: this.options.owner(ownerNode),
+        crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
+        title: `${named} needs you`,
+        body: screen,
+        startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
       });
+      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), ask);
+      return refusal;
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);
     }
-    if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), ask);
-    return refusal;
   }
 
   private rosterComplete(nodeId: string): void {
+    // A late load has missed what the feed said about these terminals, so it hears it again.
+    if (!this.loaded && this.load()) for (const entry of this.options.feed.getRoster()) this.received(entry);
     for (const row of this.rows.values()) {
       if (row.nodeId !== nodeId || !row.retry) continue;
       row.retry = false;
