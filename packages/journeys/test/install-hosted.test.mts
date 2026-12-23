@@ -156,12 +156,17 @@ async function stopsChildAtLimit(context: TestContext, detached: boolean, before
   const stopped = assert.rejects(run(process.execPath, ["-e", parent, marker], { signal: limit.signal }), /time limit/u);
   let written = "";
   while (!written.endsWith("\n") && !context.signal.aborted) { written = await readFile(marker, "utf8").catch(() => ""); await nextTurn(); }
-  const pid = Number(written);
+  // Signalling 0, which an unfinished file reads as, would end the test runner's own process group.
+  const pid = Number(written), started = written.endsWith("\n") && Number.isInteger(pid) && pid > 0;
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  context.after(() => { if (alive()) process.kill(pid, "SIGKILL"); });
+  context.after(() => { if (started && alive()) process.kill(pid, "SIGKILL"); });
+  // Printed too: after a test timeout the runner drops the assertion below.
+  const missing = "the child never started: no pid was written";
+  if (!started) console.error(missing);
   beforeLimit();
   limit.abort();
   await stopped;
+  assert.ok(started, missing);
   while (alive() && !context.signal.aborted) await nextTurn();
 }
 
