@@ -17,7 +17,7 @@ export const MAP_STALE_MS = 15 * 60_000;
 /** Doubled for each further failed read, up to the maximum. */
 export const MAP_RETRY_MS = 60_000;
 const MAP_RETRY_MAX_MS = 60 * 60_000;
-/** An open pull request is looked up again this soon; other repositories wait MAP_STALE_MS. */
+/** A repository with an open pull request or a current lane is looked up again this soon; other repositories wait MAP_STALE_MS. */
 export const MAP_OPEN_PULL_MS = 5 * 60_000;
 export const MAP_PULLS_PER_CALL = 50;
 
@@ -52,8 +52,23 @@ export type RepositoryMapSource = Readonly<{
   files(repository: string, commit: string, paths: readonly string[], signal: AbortSignal): Promise<Readonly<{ kind: "read"; files: ReadonlyMap<string, string> }> | CouldNotRead>;
 }>;
 
+/** The onboarding starts of this host, as a row needs them. */
+export type OnboardingView = Readonly<{
+  isStarting(names: readonly string[]): boolean;
+  /** The step of the unfinished start that carries this pull request number, under any of the repository's names. */
+  laneStep(names: readonly string[], newestPullRequest: number | null): string | undefined;
+  lastFailure(repository: string): RepositoryRow["startFailure"];
+}>;
+
+export type StartRefusal = "onboarding-unavailable" | "repository-unlisted" | "ships-with-cairn" | "map-accepted" | "pull-request-open"
+  | "github-not-ready" | "pull-requests-unread" | "map-unread";
+export type StartCheck =
+  | Readonly<{ kind: "refused"; code: StartRefusal }>
+  /** `invalidMap` is why the default branch's map, which has no accepted copy, is refused. */
+  | Readonly<{ kind: "ready"; newestPullRequest: number | null; invalidMap?: string }>;
+
 type View = Readonly<{
-  row: Pick<RepositoryRow, "onboarding" | "map" | "lastReadAt" | "closedPullRequest" | "outdatedLinks">;
+  row: Pick<RepositoryRow, "onboarding" | "map" | "lastReadAt" | "closedPullRequest" | "outdatedLinks" | "startFailure">;
   copy: Readonly<{ model: NonNullable<RepositoryMapResponse["model"]>; commit: string; outdated?: OutdatedLink[] }> | typeof NO_COPY;
   refreshable: boolean;
 }>;
@@ -127,22 +142,38 @@ function storedView(stored: StoredMap | undefined): View {
 
 const retryWait = (failures: number): number => Math.min(MAP_RETRY_MS * 2 ** (failures - 1), MAP_RETRY_MAX_MS);
 
+/** A repository's present name first, then the old names that lead to it. */
+function namesOf(repository: string, moved: ReadonlyMap<string, string>): [string, ...string[]] {
+  return [repository, ...[...moved].flatMap(([old, name]) => name === repository ? [old] : [])];
+}
+
 /** The one place that orders a row's state; the first that applies wins. */
-function onboardingRow(row: View["row"], looked: Looked | undefined): View["row"] {
-  if (row.onboarding.state === "onboarded") return row;
+function onboardingRow(names: readonly [string, ...string[]], view: View["row"], looked: Looked | undefined, starts: OnboardingView | undefined): View["row"] {
+  if (view.onboarding.state === "onboarded") return view;
+  const startFailure = starts?.lastFailure(names[0]);
+  const row = startFailure === undefined ? view : { ...view, startFailure };
+  if (starts?.isStarting(names)) return { ...row, onboarding: { state: "onboarding", step: "Starting lane" } };
   const open = looked?.found?.open;
   if (open !== undefined) return { ...row, onboarding: { state: "onboarding", step: "Pull request open", pullRequest: open } };
   if (looked?.unreadMerge !== undefined) return { ...row, onboarding: { state: "onboarding", step: "Reading map" } };
+  const step = looked?.found === undefined ? undefined : starts?.laneStep(names, newestPullRequest(looked.found));
+  if (step !== undefined) return { ...row, onboarding: { state: "onboarding", step } };
   const closed = looked?.found?.closed;
   if (closed !== undefined) return { ...row, onboarding: { state: "not-onboarded" }, closedPullRequest: closed };
   return row;
 }
 
-function isLookupDue(looked: Looked | undefined, now: number): boolean {
+/** The highest number among the pull requests a lookup found, which names the current attempt. */
+function newestPullRequest({ open, merged, closed }: NonNullable<Looked["found"]>): number | null {
+  const numbers = [open, merged, closed].flatMap(url => url === undefined ? [] : [Number(url.slice(url.lastIndexOf("/") + 1))]);
+  return numbers.length === 0 ? null : Math.max(...numbers);
+}
+
+function isLookupDue(looked: Looked | undefined, now: number, hasLane = false): boolean {
   if (looked === undefined) return true;
   const retry = looked.failures > 0 ? retryWait(looked.failures) : undefined;
   // A failure must not bring an open pull request's next lookup closer.
-  const wait = looked.found?.open !== undefined ? Math.max(MAP_OPEN_PULL_MS, retry ?? 0) : retry ?? MAP_STALE_MS;
+  const wait = hasLane || looked.found?.open !== undefined ? Math.max(MAP_OPEN_PULL_MS, retry ?? 0) : retry ?? MAP_STALE_MS;
   return now - looked.checkedAt >= wait;
 }
 
@@ -189,14 +220,17 @@ function limitAsFault(read: Awaited<ReturnType<typeof readAt>>) {
 /** Every recorded repository's stored map, the one refresh each may have running, and the one pull request lookup. */
 export class RepositoryMaps {
   readonly #options: RepositoryMapsOptions;
-  readonly #running = new Map<string, Promise<void>>();
+  readonly #running = new Map<string, Promise<boolean>>();
   readonly #looked = new Map<string, Looked>();
   #lookup: Promise<void> | undefined;
+  #starts: OnboardingView | undefined;
   readonly #stop = new AbortController();
 
   public constructor(options: RepositoryMapsOptions) {
     this.#options = options;
   }
+
+  public useOnboardingStarts(starts: OnboardingView): void { this.#starts = starts; }
 
   /** Answers from what is known and leaves a due pull request lookup running in the background. */
   public async list(): Promise<(RepositoryList & Readonly<{ kind: "read" }>) | Readonly<{ kind: "unreadable" }>> {
@@ -209,24 +243,50 @@ export class RepositoryMaps {
     // An old name is still asked about, so that its move is dropped once a repository of that name exists.
     for (const repository of listing.moved.keys()) if (isLookupDue(this.#looked.get(repository), now)) due.push(repository);
     const repositories = listing.repositories.map(({ repository, lastSeenAt }) => {
+      const names = namesOf(repository, listing.moved);
       const { row } = this.#load(repository, maps.get(repository));
       const looked = this.#looked.get(repository);
       if (!this.#hasMap(repository, maps.get(repository))) {
-        if (isLookupDue(looked, now)) due.push(repository);
+        const hasLane = looked?.found !== undefined && this.#starts?.laneStep(names, newestPullRequest(looked.found)) !== undefined;
+        if (isLookupDue(looked, now, hasLane)) due.push(repository);
         if (looked?.unreadMerge !== undefined) {
           this.#readAfterMerge(repository, maps.get(repository));
           reading ||= this.#running.has(repository);
         }
       }
-      return { repository, lastSeenAt, ...onboardingRow(row, looked) };
+      return { repository, lastSeenAt, ...onboardingRow(names, row, looked, this.#starts) };
     });
     const { source } = this.#options;
-    if (source !== undefined && this.#lookup === undefined && due.length > 0 && !this.#stop.signal.aborted) {
-      this.#lookup = this.#lookUp(source, due, new Set(listing.moved.keys()))
-        .catch((error: unknown) => this.#options.diagnostics(`Repository pull request lookup failed: ${String(error)}`))
-        .finally(() => { this.#lookup = undefined; });
-    }
+    if (source !== undefined && this.#lookup === undefined && due.length > 0 && !this.#stop.signal.aborted) void this.#startLookup(source, due, new Set(listing.moved.keys()));
     return { kind: "read", repositories, refreshing: this.#lookup !== undefined || reading };
+  }
+
+  /** Every name of the asked repository, its present one first. Undefined when the store cannot be read. */
+  public async names(asked: string): Promise<[string, ...string[]] | undefined> {
+    const listing = await this.#options.store.list();
+    return listing.kind === "read" ? namesOf(listing.moved.get(asked) ?? asked, listing.moved) : undefined;
+  }
+
+  /** Reads the map and the pull requests now, and says whether an onboarding lane may start. */
+  public async checkForStart(repository: string): Promise<StartCheck> {
+    const refused = (code: StartRefusal): StartCheck => ({ kind: "refused", code });
+    const { known } = await this.#known(repository);
+    if (known === undefined) return refused("onboarding-unavailable");
+    if (!known) return refused("repository-unlisted");
+    if (!this.#load(repository, undefined).refreshable) return refused("ships-with-cairn");
+    const { source, accessReady } = this.#options;
+    if (source === undefined || await accessReady?.(repository.split("/")[0]!) === false) return refused("github-not-ready");
+    let row = await this.#readNow(repository);
+    if (row === undefined) return refused("map-unread");
+    if (row.onboarding.state === "onboarded") return refused("map-accepted");
+    const looked = await this.#lookUpNow(source, repository);
+    if (looked?.found === undefined) return refused("pull-requests-unread");
+    if (looked.found.open !== undefined) return refused("pull-request-open");
+    // A pull request merged since the read above may have brought the map.
+    if (looked.unreadMerge !== undefined) row = await this.#readNow(repository);
+    if (row === undefined) return refused("map-unread");
+    if (row.onboarding.state === "onboarded") return refused("map-accepted");
+    return { kind: "ready", newestPullRequest: newestPullRequest(looked.found), ...(row.map.state === "invalid" ? { invalidMap: row.map.reason } : {}) };
   }
 
   /** Answers from the stored copy and leaves any refresh running in the background. */
@@ -284,6 +344,31 @@ export class RepositoryMaps {
 
   #now(): Date { return this.#options.now?.() ?? new Date(); }
 
+  /** The row after a read that began now, or undefined when that read did not finish. */
+  async #readNow(repository: string): Promise<View["row"] | undefined> {
+    // One that runs already may have asked for an older commit.
+    await this.#running.get(repository);
+    this.#startRefresh(repository);
+    if (await this.#running.get(repository) !== true) return undefined;
+    const maps = await this.#options.store.maps();
+    return maps === undefined ? undefined : this.#load(repository, maps.get(repository)).row;
+  }
+
+  /** What a lookup that began now learned, or undefined when it did not finish. */
+  async #lookUpNow(source: RepositoryMapSource, repository: string): Promise<Looked | undefined> {
+    while (this.#lookup !== undefined) await this.#lookup;
+    const before = this.#looked.get(repository);
+    await this.#startLookup(source, [repository], new Set());
+    const looked = this.#looked.get(repository);
+    return looked === before || looked?.failures !== 0 ? undefined : looked;
+  }
+
+  #startLookup(source: RepositoryMapSource, due: readonly string[], moved: ReadonlySet<string>): Promise<void> {
+    return this.#lookup = this.#lookUp(source, due, moved)
+      .catch((error: unknown) => this.#options.diagnostics(`Repository pull request lookup failed: ${String(error)}`))
+      .finally(() => { this.#lookup = undefined; });
+  }
+
   /** At most one refresh runs per repository. */
   #startRefresh(repository: string): void {
     const { source } = this.#options;
@@ -291,13 +376,17 @@ export class RepositoryMaps {
     // Only a read that starts after a merge was seen can end its wait.
     const merge = this.#looked.get(repository)?.unreadMerge;
     this.#running.set(repository, this.#refresh(source, repository)
-      .catch((error: unknown) => this.#options.diagnostics(`Repository map refresh failed for ${repository}: ${String(error)}`))
-      .then(async () => {
+      .catch((error: unknown) => {
+        this.#options.diagnostics(`Repository map refresh failed for ${repository}: ${String(error)}`);
+        return false;
+      })
+      .then(async finished => {
         this.#running.delete(repository);
         const looked = this.#looked.get(repository);
-        if (looked?.unreadMerge === undefined) return;
+        if (looked?.unreadMerge === undefined) return finished;
         if (looked.unreadMerge === merge) looked.unreadMerge = undefined;
         else this.#readAfterMerge(repository, (await this.#options.store.maps())?.get(repository));
+        return finished;
       }));
   }
 
@@ -378,7 +467,8 @@ export class RepositoryMaps {
     this.#options.diagnostics(`Repository pull request lookup could not check ${repository}: ${safeText(reason)}`);
   }
 
-  async #refresh(source: RepositoryMapSource, repository: string): Promise<void> {
+  /** Whether the read reached a decision. */
+  async #refresh(source: RepositoryMapSource, repository: string): Promise<boolean> {
     const { store } = this.#options;
     const before = (await store.maps())?.get(repository);
     const signal = this.#stop.signal;
@@ -395,7 +485,7 @@ export class RepositoryMaps {
       && (before.decided.outcome !== "accepted" || before.accepted === undefined || storedCopy(before.accepted.model).problem === undefined);
     const read = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal).catch(thrown);
     const found = read === undefined ? undefined : limitAsFault(read);
-    if (signal.aborted) return;
+    if (signal.aborted) return false;
     const at = this.#now().toISOString();
     const { failure, ...kept } = before ?? { checkedAt: at };
     if (found?.kind === "could-not-check") {
@@ -413,6 +503,7 @@ export class RepositoryMaps {
       });
     }
     await store.written();
+    return found?.kind !== "could-not-check";
   }
 }
 
@@ -420,6 +511,8 @@ export type RepositoryMapsOptions = Readonly<{
   store: ArchitectureStore;
   /** Without one, stored copies are served and nothing is read. */
   source?: RepositoryMapSource | undefined;
+  /** Whether the host holds a working GitHub key for this owner. */
+  accessReady?: (owner: string) => Promise<boolean>;
   /** The repository served from the bundle; when it is set to undefined, every repository is read. */
   bundled?: string | undefined;
   diagnostics: (message: string) => void;

@@ -177,6 +177,8 @@ const askCommandField = { kind: "object", optional: true, fields: {
 const askRunFields = {
   id: askIdField, state: { kind: "enum", values: ["opening", "sending", "running", "exited", "ended", "not-started"] },
   exitCode: { kind: "integer", optional: true }, note: { ...nonEmptyStringField, optional: true },
+  // For an operator only.
+  terminalId: { ...askIdField, optional: true },
 } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */

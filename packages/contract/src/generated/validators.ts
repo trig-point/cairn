@@ -612,6 +612,7 @@ export const operatorAskResultSchema = zod.object({
         "state": zod.enum(["opening", "sending", "running", "exited", "ended", "not-started"]),
         "exitCode": zod.number().int().optional(),
         "note": zod.string().min(1).optional(),
+        "terminalId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       }).strip().optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
       "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
@@ -688,6 +689,7 @@ export const operatorAskResultSchema = zod.object({
       "state": zod.enum(["opening", "sending", "running", "exited", "ended", "not-started"]),
       "exitCode": zod.number().int().optional(),
       "note": zod.string().min(1).optional(),
+      "terminalId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
     }).strip(),
   }).strict(), zod.object({
     "kind": zod.literal("output"),

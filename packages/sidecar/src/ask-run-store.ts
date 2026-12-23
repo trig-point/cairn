@@ -41,5 +41,5 @@ export function saveRun(db: DatabaseSync, run: AskRun): void {
     .run(run.askId, run.runId, run.terminalId, JSON.stringify(run));
 }
 
-export const runView = ({ runId, state, exitCode, note }: AskRun): RunView =>
-  ({ id: runId, state, ...(exitCode === undefined ? {} : { exitCode }), ...(note === undefined ? {} : { note }) });
+export const runView = ({ runId, state, exitCode, note, terminalId }: AskRun): RunView =>
+  ({ id: runId, state, terminalId, ...(exitCode === undefined ? {} : { exitCode }), ...(note === undefined ? {} : { note }) });

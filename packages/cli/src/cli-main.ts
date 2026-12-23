@@ -39,9 +39,9 @@ import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
 import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
-import { RULING_USAGE, runRulingCommand } from "./ruling-command.ts";
+import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
-import { DIRECTOR_USAGE, runDirectorCommand } from "./director-command.ts";
+import { DIRECTOR_USAGE } from "./director-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
 import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
@@ -289,19 +289,6 @@ async function runModelGatewayUsageCli(argumentList: readonly string[], adapter:
   });
 }
 
-async function runPlaneJsonCommand(command: "director" | "ruling", args: readonly string[]): Promise<never> {
-  const io = {
-    stdin: process.stdin, environment: process.env,
-    print: (text: string) => new Promise<void>(resolve => { process.stdout.write(text, () => { resolve(); }); }),
-    warn: (line: string) => { process.stderr.write(`${line}\n`); },
-  };
-  const run = command === "director" ? runDirectorCommand : runRulingCommand;
-  const exitCode = await run(args, io);
-  // A hook waits for exit, so a stalled stdin writer or pending DNS lookup must not outlive the output.
-  await new Promise<void>(resolve => { process.stderr.write("", () => { resolve(); }); });
-  return process.exit(exitCode);
-}
-
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -310,8 +297,6 @@ async function runCli(): Promise<number> {
   switch (argumentList[0]) {
     case "ask": return runAskCommand(argumentList.slice(1), bindInstallProgress());
     case "answer": return runAskCommand(argumentList.slice(1), bindInstallProgress(), "answer");
-    case "director":
-    case "ruling": return runPlaneJsonCommand(argumentList[0], argumentList.slice(1));
     case "usage": return runUsageCommand(argumentList.slice(1), {
       progress: bindInstallProgress(),
       environment: process.env,

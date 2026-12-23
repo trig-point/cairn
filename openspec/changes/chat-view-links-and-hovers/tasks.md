@@ -70,6 +70,35 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   Landed in #246, merged as `64a0d5930`. An ask escalated from the director inbox keeps none, because its text is the sender's and the pane is the director's.
   The host saves the repository that the posting agent's current launch verified (1.3c), or none, and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links; an agent relaunched without a verified repository posts none, not the earlier one.
 
+## 5. What the chat shows and sends
+
+Older tickets of the project, checked against the code on Dec 22 and placed in this order: first what loses a prompt or the reader's place, then what reads wrong, then what is new.
+
+- [ ] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553)
+  The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. Tests: a prompt sent during the gap arrives once after the reconnect; a lane that was restarted meanwhile still refuses it.
+- [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
+  The cause is not proven; a long history in a real browser comes first. Tests: the message being read stays where it was; one scroll to the top loads one page.
+- [ ] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
+  Tests: the record gives no message; a message that only mentions the command stays.
+- [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
+  Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
+- [ ] 5.5 Draw block characters in code without gaps (CAI-3497)
+  A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
+- [ ] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
+  After the footer has moved into the package. Tests: each status in its short form.
+- [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
+  Only in Chat View, not on asks and answers. Tests: the command arrives whole and unsent changes nothing; the button is absent elsewhere.
+- [ ] 5.8 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
+  Needs an approach review and more than one pull request.
+- [ ] 5.9 Show tool calls and step results of an agy lane (CAI-5687)
+  Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
+- [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
+  The files are deleted after a day today, so storage is part of it. Needs an approach review.
+- [ ] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443)
+  Replay the recorded seeds first; if the store is wrong, the case joins the property.
+- [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
+  Waits for the operator: part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
+
 ## Keel
 
 ```json keel
@@ -95,7 +124,19 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
     { "task": "4.4", "ticket": "CAI-6499", "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" },
     { "task": "4.5", "ticket": "CAI-6531", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
     { "task": "4.5b", "ticket": "CAI-6540", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
-    { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" }
+    { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.3", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

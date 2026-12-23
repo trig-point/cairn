@@ -30,6 +30,19 @@ Production cutover requires admitted target members (CAI-4171) and live backup p
 - [ ] 4.4 Qualify Gemini against the profile contract. Demonstrate native discovery and hook behavior, then record supported surfaces and any gaps.
 - [ ] 4.5 Add the web profile editor against the CLI-backed revision operations. Prove the operator can review the exact diff and an agent with proposal authority is denied publication.
 
+## 5. What leaves the shared agent configuration
+
+The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves before its new place works. Published text stays public for good, so only tools that serve building Cairn come into this repository.
+
+- [x] 5.1 Every Claude model compacts at one default size, a new one included (CAI-6619) (merged: agent-config #678)
+- [ ] 5.2 Two private tools leave for places of their own (CAI-6622)
+- [ ] 5.3 The tools that only serve building Cairn move into this repository (CAI-6623)
+- [ ] 5.4 A private model gateway leaves once provider settings carry it (CAI-6624)
+- [ ] 5.5 One team's own skills get a private place of their own (CAI-6626)
+- [ ] 5.6 The operator's personal skills, programs and rules move into the host profile (CAI-6625)
+- [ ] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629)
+- [ ] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
+
 ## Keel
 
 ```json keel
@@ -51,7 +64,15 @@ Production cutover requires admitted target members (CAI-4171) and live backup p
     { "task": "4.2", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": "none" },
     { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.5", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": "none" }
+    { "task": "4.5", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-6619", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-6622", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.3", "ticket": "CAI-6623", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-6624", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.5", "ticket": "CAI-6626", "noPr": null, "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
+    { "task": "5.6", "ticket": "CAI-6625", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
+    { "task": "5.7", "ticket": "CAI-6629", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.8", "ticket": "CAI-5842", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

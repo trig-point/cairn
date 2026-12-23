@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { architectureModelSchema } from "./architecture/model-check.ts";
+import { agentSpawnManagedSchema } from "./generated/validators.ts";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 export const REPOSITORY_LIST_PATH = "/api/architecture/repositories";
@@ -8,6 +9,11 @@ export const REPOSITORY_MAP_PATH = "/api/architecture/map";
 
 /** Takes a repository and its layout as a JSON body. */
 export const REPOSITORY_LAYOUT_PATH = "/api/architecture/layout";
+
+/** Starts one lane that drafts a repository's map. Answers before the lane runs. */
+export const REPOSITORY_ONBOARDING_PATH = "/api/architecture/onboarding";
+/** Frees a repository whose onboarding lane will not come back. */
+export const REPOSITORY_ONBOARDING_RELEASE_PATH = "/api/architecture/onboarding/release";
 
 const repositoryLayoutSchema = z.enum(["layered", "force"]);
 
@@ -38,6 +44,8 @@ const repositoryRowSchema = z.strictObject({
   lastSeenAt: z.iso.datetime(),
   outdatedLinks: z.number().int().positive().exactOptional(),
   closedPullRequest: z.url({ protocol: /^https$/ }).exactOptional(),
+  /** Why the last onboarding start gave no working lane, until the next start or a host restart. */
+  startFailure: z.strictObject({ code: z.string().min(1), message: z.string().min(1) }).exactOptional(),
 });
 
 /** `refreshing` says the host is still looking for pull requests, or reading a map after a merge. */
@@ -50,6 +58,12 @@ export const repositoryLayoutSaveSchema = z.strictObject({ repository: repositor
 /** `repository` is set when the asked name is an old one of that repository. */
 const mapReply = { refreshing: z.boolean(), layout: repositoryLayoutSchema, repository: repositoryKeySchema.exactOptional() };
 
+const { model, effort, permissionMode } = agentSpawnManagedSchema.shape;
+export const repositoryOnboardingStartSchema = z.strictObject({
+  repository: repositoryKeySchema, machine: z.string().min(1), folder: z.string().min(1), kind: z.enum(["claude", "codex"]), model, effort, permissionMode,
+});
+export const repositoryOnboardingReleaseSchema = z.strictObject({ repository: repositoryKeySchema });
+
 /** The model and its commit are both null when the host holds no copy to draw. */
 export const repositoryMapResponseSchema = z.union([
   z.strictObject({ model: architectureModelSchema, commit: commitSchema, ...mapReply, outdated: z.array(outdatedLinkSchema).exactOptional() }),
@@ -57,6 +71,7 @@ export const repositoryMapResponseSchema = z.union([
 ]);
 
 export type RepositoryLayout = z.infer<typeof repositoryLayoutSchema>;
+export type RepositoryOnboardingStart = z.infer<typeof repositoryOnboardingStartSchema>;
 export type RepositoryRow = z.infer<typeof repositoryRowSchema>;
 export type RepositoryList = z.infer<typeof repositoryListResponseSchema>;
 export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;

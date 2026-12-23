@@ -66,7 +66,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 3.18 Rebuild both Windows install guests before their 90-day Windows evaluation ends, about Feb 5, 2027
 - [ ] 3.19 Remove Codex's sandbox accounts from the remaining places in the UM870's user folder
 - [ ] 3.20 Run the moved install workflow test cases in private `trig-point/cairn-install-ops`
-- [ ] 3.21 Let the watcher silence check report a nightly install run that failed or did not finish, and end red whenever it sends a message
+- [x] 3.21 Let the watcher silence check report a nightly install run that failed or did not finish, and end red whenever it sends a message
 - [ ] 3.22 Check that only admin accounts can reach the UM870's runner folder after a sandboxed Codex session
 - [ ] 3.23 Repair the Windows member test guest's sign-in and register its runner to the private repository
 - [ ] 3.24 Run the install watcher on the M1, turn the silence check on, and take the fixed schedule out of the private install runs

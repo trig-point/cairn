@@ -371,14 +371,16 @@ void test("review settings resolve only the identity configured on each machine"
   assert.equal(configSchema.safeParse({ ...input, reviewHistory: { dataHostNodeId: input.daemon.nodeId } }).success, false);
 });
 
-void test("subscription scoring requires a pinned launcher on a separate executor", () => {
+void test("subscription scoring takes an optional launcher fingerprint and requires a separate executor", () => {
   const input = validConfigInput();
   const root = tmpdir();
-  const subscriptionJudge = { command: join(root, "claude"), profile: join(root, "judge"), registryPath: join(root, "judge.json"), fingerprint: "a".repeat(64) };
+  const unpinned = { command: join(root, "claude"), profile: join(root, "judge"), registryPath: join(root, "judge.json") };
+  const subscriptionJudge = { ...unpinned, fingerprint: "a".repeat(64) };
   const databasePath = join(root, "reviews.db");
   const parse = (reviewHistory: object) => configSchema.safeParse({ ...input, reviewHistory });
   assert.equal(configSchema.parse({ ...input, reviewHistory: { dataHostNodeId: "review-data-host" } }).reviewHistory?.subscriptionJudge, undefined);
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge }).success, true);
+  assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: unpinned }).success, true);
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...subscriptionJudge, fingerprint: "bad" } }).success, false);
   assert.equal(parse({ dataHostNodeId: input.daemon.nodeId, databasePath }).success, true);
   const onDataHost = parse({ dataHostNodeId: input.daemon.nodeId, databasePath, subscriptionJudge });
