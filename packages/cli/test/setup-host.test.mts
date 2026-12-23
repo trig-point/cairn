@@ -66,6 +66,21 @@ await test("Windows launcher ownership survives a differently cased LOCALAPPDATA
   assert.ok(hashes[join(environment.LOCALAPPDATA, "Cairn", "bin", "cairn.mjs")]?.includes(digest(await readFile(script, "utf8"))));
 });
 
+await test("cancelling host setup reaches the install that is waiting for Herdr", options, async context => {
+  const { root, environment } = await staleLauncher(context);
+  const controller = new AbortController();
+  let cancelled: boolean | undefined;
+  // The install operation stands in for runInstall, the boundary at which setup hands its signal over.
+  const runtime = createSetupHostRuntime({ answers, environment, docker: ABSENT_DOCKER, platform: "win32", repositoryRoot: root }, () => undefined, {
+    install: (_request, installation) => {
+      controller.abort();
+      cancelled = installation.host?.signal?.aborted;
+      return Promise.resolve({ status: "written", configPath: "config.json", role: "host", nodeId: answers.nodeId });
+    } });
+  await assert.rejects(runtime.install(setupHostRequest(answers, cloud), () => undefined, controller.signal), { name: "AbortError" });
+  assert.equal(cancelled, true);
+});
+
 await test("Windows setup retries a stale launcher even when host services are ready", options, async context => {
   const { root, environment } = await staleLauncher(context);
   const runtime = createSetupHostRuntime({ answers, environment, docker: ABSENT_DOCKER, platform: "win32", repositoryRoot: root }, () => undefined,
@@ -441,13 +456,15 @@ await test("setup sets the install's Herdr consent from its own option, keeps it
   const context = { answers: selected, environment: { HOME: tmpdir() }, platform: "win32" as const, repositoryRoot: tmpdir() };
   for (const consent of [true, false]) {
     const requests: Parameters<typeof runInstall>[0][] = [];
+    const lines: string[] = [];
     const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: () => undefined, printJoin: () => undefined, withoutCloudflare: true,
       ...(consent ? { restartHerdr: true } : {}),
-      runtime: (input) => createSetupHostRuntime({ ...input, docker: ABSENT_DOCKER }, () => undefined, { install: async (request, installation) => {
+      runtime: (input) => createSetupHostRuntime({ ...input, docker: ABSENT_DOCKER }, line => lines.push(line), { install: async (request, installation) => {
         requests.push(request);
         const deselected = await installation.host!.resolveCli!("claude");
         assert.equal(deselected.found === false && deselected.deselected === true, true, "setup resolves only its selected agent");
-        return consent ? { status: "written", configPath: "/fixture", role: "host", nodeId: "host" }
+        return consent ? { status: "written", configPath: "/fixture", role: "host", nodeId: "host",
+          herdrResume: [{ status: "defaulted", paneId: "w1:p1", name: "worker", reason: "bypass-denied" }] }
           : { status: "refused", reason: "Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.",
             reasonCode: { code: "herdr-change-needs-herdr-track", cause: "definition-changed" } };
       } }) });
@@ -459,6 +476,7 @@ await test("setup sets the install's Herdr consent from its own option, keeps it
         && error.message === "herdr-change-needs-herdr-track (definition-changed): Herdr would restart (definition changed), which ends its panes. Rerun cairn setup with --restart-herdr.");
     }
     assert.equal(requests[0]?.restartHerdr, consent ? true : undefined);
+    assert.deepEqual(lines, consent ? ["herdr-resume-defaulted (w1:p1): worker: bypass-denied"] : []);
   }
 });
 

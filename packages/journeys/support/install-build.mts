@@ -1,11 +1,18 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
+import { RELEASE_DOWNLOADS, bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 
 const SELECTION_BUDGET_MS = 120_000;
 const PUBLICATION_POLL_MS = 5_000;
 
-type Publisher = { repository: string; apiUrl: string; token: string };
-type ScheduledBuild = Publisher & { revision: string; wait?: (signal: AbortSignal) => Promise<void> };
+export const SCHEDULED_REVISION_REQUIRED = "Scheduled install requires the workflow revision";
+export const CAPTURE_BUILD_REQUIRED = "Mac capture requires an explicit published build";
+
+/** The build-archive.yml jobs that put a build on GitHub Releases and on the downloads host. */
+export const RELEASE_JOB = "release";
+export const PUBLISH_JOB = "publish";
+
+type Publisher = { repository: string; apiUrl: string; token: string; downloads: string };
+type ScheduledBuild = Omit<Publisher, "downloads"> & { revision: string; wait?: (signal: AbortSignal) => Promise<void> };
 
 export async function publisherState(build: string, schedule: Publisher, signal: AbortSignal, request: typeof fetch,
   readListing?: (endpoint: URL | string) => Promise<unknown>): Promise<"verified" | "pending" | "unavailable"> {
@@ -21,16 +28,18 @@ export async function publisherState(build: string, schedule: Publisher, signal:
   const { workflow_runs: runs } = await read(url) as {
     workflow_runs: { head_sha: string; head_branch: string; event: string; status: string; id: number; run_attempt: number }[];
   };
+  // The publish job is skipped while public downloads are off, so a Releases build is judged by the release job.
+  const publisher = schedule.downloads.replace(/\/$/u, "") === RELEASE_DOWNLOADS ? RELEASE_JOB : PUBLISH_JOB;
   let pending = false;
   for (const run of runs) {
     if (run.head_sha !== build || run.head_branch !== "main" || run.event !== "push") continue;
     const { jobs } = await read(`${actions}/runs/${run.id}/attempts/${run.run_attempt}/jobs`) as {
       jobs: { name: string; status: string; conclusion: string | null }[];
     };
-    // The publish job can fail its byte checks after the objects for a pair are visible.
-    const publish = jobs.find(job => job.name === "publish");
-    if (publish?.status === "completed") {
-      if (publish.conclusion === "success") return "verified";
+    // Either job can fail after some of its files are visible.
+    const job = jobs.find(({ name }) => name === publisher);
+    if (job?.status === "completed") {
+      if (job.conclusion === "success") return "verified";
     } else if (["queued", "requested", "waiting", "pending", "in_progress"].includes(run.status)) pending = true;
   }
   return pending ? "pending" : "unavailable";
@@ -46,7 +55,7 @@ async function readPublishedBuild(page: string, request: typeof fetch): Promise<
   return pageBuildMarker(await response.text());
 }
 
-export async function missingBuildFile(downloads: string, keys: string[], request: typeof fetch, poll?: { signal: AbortSignal; nonce: string }): Promise<string> {
+async function missingBuildFile(downloads: string, keys: string[], request: typeof fetch, poll?: { signal: AbortSignal; nonce: string }): Promise<string> {
   for (const key of keys) {
     const url = `${downloads.replace(/\/$/u, "")}/${key}`;
     const probe = poll ? `${url}?verify=${poll.nonce}` : url;
@@ -73,7 +82,7 @@ async function waitForPublication(build: string, downloads: string, request: typ
       signal.throwIfAborted();
       missing = await missingBuildFile(downloads, keys, request, { signal, nonce: `${Date.now()}-${attempt}` });
       signal.throwIfAborted();
-      if (publisher === "pending") publisher = await publisherState(build, schedule, signal, request);
+      if (publisher === "pending") publisher = await publisherState(build, { ...schedule, downloads }, signal, request);
       signal.throwIfAborted();
       if (publisher === "unavailable") throw new Error(`${missing ? `${missing}; ` : ""}no active or verified public publisher for ${build}`);
       if (!missing && publisher === "verified") return;
@@ -94,8 +103,8 @@ export async function selectInstallBuild(page: string, downloads: string, reques
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("Install downloads require an anonymous HTTPS URL");
   }
-  if (schedule && (!requested || requested !== schedule.revision)) throw new Error("Scheduled install requires the workflow revision");
-  if (capture && !requested) throw new Error("Mac capture requires an explicit published build");
+  if (schedule && (!requested || requested !== schedule.revision)) throw new Error(SCHEDULED_REVISION_REQUIRED);
+  if (capture && !requested) throw new Error(CAPTURE_BUILD_REQUIRED);
   const build = requested || await readPublishedBuild(page, request);
   if (!build || !/^[a-f0-9]{40}$/u.test(build)) throw new Error("Published install build is missing or invalid");
   if (schedule) await waitForPublication(build, downloads, request, schedule);

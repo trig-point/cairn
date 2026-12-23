@@ -19,8 +19,13 @@ decodeSocketText,
 machineSubprotocols
 } from "@cairn/contract/fleet";
 import WebSocket,{ type RawData } from "ws";
+import { REPOSITORY_LIST_PATH, repositoryListResponseSchema } from "@cairn/contract";
+import { SecretValue } from "@cairn/contract/config";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { VALID_TOKEN } from "./helpers.mts";
 import { runClientHello } from "../src/handshake/hello.ts";
-import { configSchema,type CairnConfig } from "@cairn/contract/config";
+import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
 import { composeSidecar as startSidecar,type ComposedSidecar } from "../src/compose.ts";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { INDETERMINATE_COMMIT_MARKER } from "../src/connector-uplink/revocation-store.ts";
@@ -77,6 +82,7 @@ void test("startup refuses a director row while management roles are off and adm
       fleet: { ...input.sidecar.fleet!, machines: [world.rowA, director], crews: [{ id: "ops", repositories: ["example/repo"] }] } } };
     const onDiagnostic = (message: unknown): void => { world.diagnostics.push(message); };
     await assert.rejects(composeSidecar(world, config, { onDiagnostic }), /fleet row machine-b has role director, which is turned off/u);
+    assert.deepEqual(world.diagnostics.filter((message) => String(message).startsWith("could not close the fleet state")), []);
     const composed = await composeSidecar(world, config, { onDiagnostic, allowManagementRoles: true });
     try {
       assert.notEqual(composed.connectorUplink, undefined);
@@ -220,7 +226,8 @@ async function composeSidecar(
   config: Parameters<typeof startSidecar>[0],
   options?: Parameters<typeof startSidecar>[1],
 ): Promise<ComposedSidecar> {
-  const composed = await startSidecar(config, options);
+  // The gateway folders resolve the default state home; keep them in this world's scratch folder.
+  const composed = await startSidecar(config, { stateEnvironment: { XDG_STATE_HOME: join(world.statePath, "..", "..", "state-home") }, ...options });
   if (composed.connectorUplink !== undefined) world.lastUplinkPort = composed.connectorUplink.address().port;
   return composed;
 }
@@ -535,6 +542,22 @@ void test("a second sidecar on one state directory refuses to start and names th
   });
 });
 
+void test("a start that fails after the fleet-state lock opens reports its own error and releases the lock", async () => {
+  await withFleetWorld(async (world) => {
+    // No XDG_STATE_HOME or HOME: the gateway folder cannot resolve, a step after the lock and lane store open.
+    let unexpected: ComposedSidecar | undefined;
+    try {
+      await assert.rejects(startSidecar(world.configWith([world.rowA]), { stateEnvironment: {} })
+        .then((composed) => { unexpected = composed; }), ConfigResolutionError);
+    } finally { await unexpected?.close(); }
+    const next = await composeSidecar(world, world.configWith([world.rowA]), {
+      onDiagnostic: (message) => world.diagnostics.push(message),
+    });
+    await next.close();
+    await rm(join(world.statePath, ".."), { recursive: true });
+  });
+});
+
 void test("a machine revoked before a restart is still revoked after it, and one removed while down is revoked at startup", async () => {
   await withFleetWorld(async (world) => {
     const first = await composeSidecar(world, world.configWith([world.rowA, world.rowB]), {
@@ -690,6 +713,31 @@ void test("a commit that cannot confirm itself stops admission rather than servi
       const reported = world.diagnostics.map((entry) => String(entry)).join("\n");
       assert.ok(reported.includes("admits no further connector"));
       assert.ok(reported.includes("Recovery:"));
+    } finally {
+      await composed.close();
+    }
+  });
+});
+
+void test("a composed host seeds the repository record from tracked work and serves it", async (context) => {
+  await withFleetWorld(async (world) => {
+    context.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: join(world.statePath, "..", "..", "state-home") });
+    await mkdir(join(world.statePath, ".."), { recursive: true });
+    const opened = TrackedWorkStore.open(trackedWorkStorePath(world.statePath));
+    assert.equal(opened.kind, "opened");
+    const begun = opened.store.beginRefresh({ connectionId: "linear", externalId: "project" }, { role: "project" }, "2026-12-01T00:00:00.000Z");
+    assert.equal(begun.kind, "begun");
+    opened.store.commitRefresh(begun.ticket, { outcome: "read", readAt: "2026-12-01T00:00:00.000Z", sourceChangedAt: null,
+      snapshot: { name: "Board", url: `${GITHUB_WEB_ORIGIN}/board`, keelSource: { repository: "octo/keel", changeId: "board" } } });
+    opened.store.close();
+    const base = world.configWith([world.rowA]);
+    const config = { ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN), linear: { connections: {
+      linear: { tokenPath: join(world.statePath, "..", "linear.key"), reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 } } } } };
+    const composed = await composeSidecar(world, config, { onDiagnostic: (message) => world.diagnostics.push(message) });
+    try {
+      const { host, port } = composed.address;
+      const answer = await fetch(`http://${host}:${port}${REPOSITORY_LIST_PATH}`, { headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+      assert.deepEqual(repositoryListResponseSchema.parse(await answer.json()).repositories.map((row) => row.repository), ["octo/keel"]);
     } finally {
       await composed.close();
     }

@@ -39,6 +39,8 @@ with it, the architecture map wins.
 - [Fleet grouping](fleet-grouping.md): what puts a lane under an orchestrator or a director, your
   own named groups, the row menu, what `no orchestrator` means, and why that label can flash after
   a spawn.
+- [Plain terminals](terminals.md): open your own shell on a machine, type, paste, scroll back and
+  close it.
 - [Session lease](session-lease.md): which browser tab types into a session, how typing takes
   over, and when automation borrows it.
 - [Terminal frame and history](terminal-view.md): how the browser sizes a terminal frame, who gets
@@ -57,3 +59,5 @@ with it, the architecture map wins.
   pull request and passing CI before a merge, and code-owner sign-off on workflow files.
 - [Operator access](install/operator-access.md): which email can type, take control and approve
   machines when Cloudflare Access is on.
+- [How Cairn tests itself](../TESTING.md): which checks a pull request starts, what only runs at
+  night, and what each package tests.

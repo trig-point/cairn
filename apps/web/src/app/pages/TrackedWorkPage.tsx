@@ -1,12 +1,13 @@
 import { Link, useLocation, useNavigate, useRouteContext, useRouter, useSearch } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FreeLanes, ProjectDetail, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkPageRequest, TrackedWorkSection, TrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
+import { listOrchestrators } from "../../features/parent/state.ts";
 import { LINEAR_ACCESS_ID } from "../../features/settings/linear-access/LinearAccessSection.tsx";
 import {
-  IssuesView, ProjectRail, ProjectView, SourceIndicators, TaskDetailPanel, TrackProjectForm, type TaskOpenRequest,
+  IssuesView, orchestratorNames, ProjectRail, ProjectView, SourceIndicators, TaskDetailPanel, TrackProjectForm, type OrchestratorChoice, type TaskOpenRequest,
 } from "../../features/tracked-work/index.ts";
 import { BlockedBy, CompletedIssues, OtherOpenIssues, PullRequests } from "../../features/tracked-work/IssuesBottom.tsx";
 import type { FleetAgent } from "../../features/tracked-work/issues/issuesModel.ts";
@@ -14,8 +15,9 @@ import { NotReportingLines } from "../../features/tracked-work/NotReportingLines
 import { mapInputOf, mapUnavailable } from "../../features/tracked-work/map/mapInput.ts";
 import { MapView } from "../../features/tracked-work/map/MapView.tsx";
 import { answersSelection, TRACKED_WORK_LIST_KEY, useProjectLists, type Paging } from "../../features/tracked-work/pagedLists.ts";
-import { projectNoteLines, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
-import { requestFromSearch } from "../../features/tracked-work/search.ts";
+import type { OpenProjectTicket } from "../../features/tracked-work/OtherProjectTicket.tsx";
+import { projectNoteLines, recordText, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
+import { requestFromSearch, ticketLookup, validateTrackedWorkSearch, withoutKeys } from "../../features/tracked-work/search.ts";
 import { pageFromSummary, withCompleted } from "../../features/tracked-work/summaryPage.ts";
 import { listenForPageWake, trackedWorkAccess, type SliceReader, type TrackedWorkAccess, type TrackedWorkFailure, type TrackedWorkReading, type TrackedWorkRegisterOutcome } from "../../features/transport/index.ts";
 import { easternTime } from "../../shared/easternTime.ts";
@@ -23,6 +25,12 @@ import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
+
+/** A ticket the URL asks to open in the selected project; `onUsed` runs once, when the lookup ends. */
+interface TicketArrival {
+  readonly ticket: string;
+  readonly onUsed: () => void;
+}
 
 export interface TrackedWorkPageViewProps {
   /** Null until a read answers; until then, the footer shows each source as not read yet. A summary pages its Completed issues and PRs through `readSlice`. */
@@ -41,6 +49,11 @@ export interface TrackedWorkPageViewProps {
   readonly selection?: TrackedWorkPageRequest | undefined;
   /** The Fleet agents a lane chip can open; null leaves lane chips unlinked. */
   readonly fleetAgents?: readonly FleetAgent[] | null;
+  /** Lets the operator name a project's orchestrator; without it the project header only shows it. */
+  readonly orchestrators?: OrchestratorChoice | undefined;
+  /** Opens a ticket in the project that holds it; without it such a key is plain text. */
+  readonly onOpenProjectTicket?: OpenProjectTicket | undefined;
+  readonly arrival?: TicketArrival | undefined;
 }
 const TOO_LARGE = "Too large to show";
 
@@ -63,7 +76,7 @@ function LinearAccessLink({ children }: { readonly children: string }): React.JS
 }
 
 /** The tracked work page: a director's projects on the rail, the selected project in the center, a status per source below. */
-export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, selection, fleetAgents = null }: TrackedWorkPageViewProps): React.JSX.Element {
+export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, selection, fleetAgents = null, orchestrators, onOpenProjectTicket, arrival }: TrackedWorkPageViewProps): React.JSX.Element {
   // The shell drops the rail on a phone, so the list sits above the selected project.
   const phone = useLayoutRange() === "phone";
   const statusLine = status === null ? null : <p role="status" className="tracked-work__empty">{status === FAILURE_TEXT["no-linear"] ? <LinearAccessLink>{status}</LinearAccessLink> : status}</p>;
@@ -84,6 +97,8 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   const tooLarge = page.selection.kind === "too-large" ? page.selection.itemId : null;
   const selectedId = detail?.itemId ?? tooLarge;
   const entry = page.rail.find((railEntry) => railEntry.itemId === selectedId);
+  const selected = selection === undefined || answersSelection(page.request, selection);
+  const ticketProps = { onOpenProjectTicket, arrival: selected ? arrival : undefined };
   const rail = (
     <>
       <ProjectRail page={page} selectedId={selectedId} onSelect={onSelectProject} onRemove={onRemove} />
@@ -93,10 +108,10 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   const view = entry === undefined
     ? <p className="tracked-work__empty">{page.selection.kind === "missing" ? "Project not found" : "No projects"}</p>
     : detail === null
-      ? <ProjectView entry={entry} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} notSetUp={notSetUp} />
+      ? <ProjectView entry={entry} orchestrators={orchestrators} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} notSetUp={notSetUp} />
       : summary !== null && readSlice !== undefined
-        ? <PagedProject key={detail.itemId} entry={entry} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={selection === undefined || answersSelection(page.request, selection)} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} />
-        : <ProjectTabs key={detail.itemId} entry={entry} detail={detail} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} />;
+        ? <PagedProject key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={selected} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...ticketProps} />
+        : <ProjectTabs key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...ticketProps} />;
   return (
     <Shell
       backToAgents
@@ -117,18 +132,19 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
 /** The Issues view with its lower sections. Every task and ticket opens through `onOpenTask`. */
 function projectIssues(
   detail: ProjectDetail, onOpenTask: (request: TaskOpenRequest | null) => void, notSetUp: ReadonlySet<TrackedWorkSection> = new Set(), paging?: Paging,
-  fleetAgents: readonly FleetAgent[] | null = null,
+  fleetAgents: readonly FleetAgent[] | null = null, namedOrchestrator?: string, onOpenProjectTicket?: OpenProjectTicket,
 ): React.JSX.Element {
   return (
     <IssuesView
       detail={detail}
+      namedOrchestrator={namedOrchestrator}
       fleetAgents={fleetAgents}
       onOpenTask={onOpenTask}
       lanesSetUp={!notSetUp.has("assignments")}
       {...(paging === undefined ? {} : { notInKeel: paging.summary.keelNotes.notInKeel })}
-      otherOpen={<OtherOpenIssues detail={detail} onOpenTask={onOpenTask} notSetUp={notSetUp} />}
-      completed={<CompletedIssues detail={detail} onOpenTask={onOpenTask} paging={paging} />}
-      blockedBy={<BlockedBy detail={detail} onOpenTask={onOpenTask} notSetUp={notSetUp} />}
+      otherOpen={<OtherOpenIssues detail={detail} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} notSetUp={notSetUp} />}
+      completed={<CompletedIssues detail={detail} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} paging={paging} />}
+      blockedBy={<BlockedBy detail={detail} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} notSetUp={notSetUp} />}
       pullRequests={<PullRequests detail={detail} notSetUp={notSetUp} paging={paging} />}
     />
   );
@@ -137,28 +153,51 @@ function projectIssues(
 /** A side panel showing `request`; it sits above both views, so a task opens the same way from either. */
 function projectTaskPanel(
   detail: ProjectDetail, request: TaskOpenRequest | null, onOpenTask: (request: TaskOpenRequest | null) => void, notSetUp: ReadonlySet<TrackedWorkSection> = new Set(),
+  onOpenProjectTicket?: OpenProjectTicket,
 ): React.JSX.Element {
-  return <TaskDetailPanel detail={detail} request={request} onClose={() => onOpenTask(null)} onOpen={onOpenTask} lanesSetUp={!notSetUp.has("assignments")} />;
+  return <TaskDetailPanel detail={detail} request={request} onClose={() => onOpenTask(null)} onOpen={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lanesSetUp={!notSetUp.has("assignments")} />;
 }
 
 interface ProjectTabsProps {
   readonly entry: RailEntry; readonly detail: ProjectDetail; readonly notSetUp: ReadonlySet<TrackedWorkSection>; readonly fleetAgents: readonly FleetAgent[] | null; readonly freeLanes: FreeLanes | undefined;
-  readonly notes: ReturnType<typeof projectNoteLines>;
+  readonly notes: ReturnType<typeof projectNoteLines>; readonly orchestrators: OrchestratorChoice | undefined;
+  readonly onOpenProjectTicket: OpenProjectTicket | undefined; readonly arrival: TicketArrival | undefined;
 }
 
 /** The project's tabs and task panel over one open-task state. Keyed by project, so an open task never carries over to another project. */
-function ProjectTabs({ entry, detail, notSetUp, paging, fleetAgents, freeLanes, notes }: ProjectTabsProps & { readonly paging?: Paging }): React.JSX.Element {
+function ProjectTabs({ entry, orchestrators, detail, notSetUp, paging, fleetAgents, freeLanes, notes, onOpenProjectTicket, arrival }: ProjectTabsProps & { readonly paging?: Paging }): React.JSX.Element {
   const [request, setRequest] = useState<TaskOpenRequest | null>(null);
+  const completed = paging?.completed;
+  // The URL drops a used ticket a moment later, so a render in between must not open it again.
+  const usedTicket = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (arrival === undefined) usedTicket.current = undefined;
+    if (arrival === undefined || usedTicket.current === arrival.ticket) return;
+    const next = ticketLookup(detail, arrival.ticket, completed);
+    if (next.kind === "wait") return;
+    if (next.kind === "show") return completed?.show();
+    if (next.kind === "more") return completed?.load();
+    usedTicket.current = arrival.ticket;
+    if (next.kind === "open") setRequest(next.request);
+    arrival.onUsed();
+  }, [arrival, detail, completed]);
+  // The old project stays on screen until the other one answers, so its panel closes here.
+  const openElsewhere: OpenProjectTicket | undefined = onOpenProjectTicket && ((itemId, ticket) => {
+    setRequest(null);
+    onOpenProjectTicket(itemId, ticket);
+  });
   const input = mapInputOf(detail, freeLanes);
   return (
     <ProjectView
       entry={entry}
+      orchestrators={orchestrators}
       notSetUp={notSetUp}
       notes={notes}
+      record={recordText(detail)}
       mapUnavailable={mapUnavailable(detail, notSetUp)}
-      issues={projectIssues(detail, setRequest, notSetUp, paging, fleetAgents)}
+      issues={projectIssues(detail, setRequest, notSetUp, paging, fleetAgents, entry.namedOrchestrator?.name, openElsewhere)}
       map={input === null ? null : <MapView input={input} notInKeel={paging?.summary.keelNotes.notInKeel ?? detail.keelNotes.notInKeel.length} freeLanes={freeLanes} onOpenTask={(task) => { setRequest({ kind: "task", task }); }} />}
-      taskPanel={projectTaskPanel(detail, request, setRequest, notSetUp)}
+      taskPanel={projectTaskPanel(detail, request, setRequest, notSetUp, openElsewhere)}
     />
   );
 }
@@ -166,12 +205,12 @@ function ProjectTabs({ entry, detail, notSetUp, paging, fleetAgents, freeLanes, 
 const noop = () => undefined;
 
 /** The same view for a summary: its Completed issues and PRs load as the reader asks, and the loaded rows join the detail. */
-function PagedProject({ entry, detail, summary, directors, readSlice, refresh, selected, notSetUp, fleetAgents, freeLanes, notes }: ProjectTabsProps & {
+function PagedProject({ detail, summary, directors, readSlice, refresh, selected, ...rest }: ProjectTabsProps & {
   readonly summary: SummaryDetail; readonly directors: TrackedWorkPageRequest["directors"];
   readonly readSlice: SliceReader; readonly refresh: () => void; readonly selected: boolean;
 }): React.JSX.Element {
   const paging = useProjectLists(summary, directors, readSlice, refresh, selected);
-  return <ProjectTabs entry={entry} detail={withCompleted(detail, paging.completed.rows)} notSetUp={notSetUp} paging={paging} fleetAgents={fleetAgents} freeLanes={freeLanes} notes={notes} />;
+  return <ProjectTabs {...rest} detail={withCompleted(detail, paging.completed.rows)} paging={paging} />;
 }
 
 const FAILURE_TEXT: Readonly<Record<TrackedWorkFailure, string>> = {
@@ -207,7 +246,9 @@ const subscribeNone = () => () => undefined;
 /** The /tracked-work route: the URL search picks the selection, and the reader answers it. */
 export function TrackedWorkRoute(): React.JSX.Element {
   const { trackedWork } = useRouteContext({ from: "/_authenticated/tracked-work" });
-  const search = useSearch({ from: "/_authenticated/tracked-work" });
+  // The router keeps the keys the validator refused beside the ones it returned, so the page reads only the validated ones.
+  const rawSearch = useSearch({ from: "/_authenticated/tracked-work" });
+  const search = useMemo(() => validateTrackedWorkSearch({ ...rawSearch }), [rawSearch]);
   const navigate = useNavigate({ from: "/tracked-work" });
   const router = useRouter();
   const location = useLocation();
@@ -243,6 +284,13 @@ export function TrackedWorkRoute(): React.JSX.Element {
     };
   }, [trackedWork, access]);
 
+  const answered = reading.kind === "ready" && answersSelection(reading.page.request, request) ? reading.page.selection.kind : null;
+  const { ticket } = search;
+  const dropTicket = useCallback(() => { void navigate({ replace: true, search: (previous) => withoutKeys(previous, "ticket") }); }, [navigate]);
+  // A refused key opens nothing, and a project that is missing or too large has no view that could use the ticket.
+  const ticketLost = rawSearch.ticket !== undefined && (ticket === undefined || answered === "missing" || answered === "too-large");
+  useEffect(() => { if (ticketLost) dropTicket(); }, [ticketLost, dropTicket]);
+
   if (access === "denied") {
     return (
       <UnauthenticatedState
@@ -256,7 +304,9 @@ export function TrackedWorkRoute(): React.JSX.Element {
   }
 
   const { page, status } = readingView(reading, access);
-  const selectProject = (project: string) => { void navigate({ search: (previous) => ({ ...previous, project }) }); };
+  const selectProject = (project: string) => { void navigate({ search: (previous) => ({ ...withoutKeys(previous, "ticket"), project }) }); };
+  const openProjectTicket: OpenProjectTicket = (project, key) => { void navigate({ search: (previous) => ({ ...previous, project, ticket: key }) }); };
+  const arrival = ticket === undefined ? undefined : { ticket, onUsed: dropTicket };
   const register = trackedWork === undefined ? undefined : async (project: string) => {
     const outcome = await trackedWork.register(project);
     if (outcome.kind === "registered" && outcome.initiative !== true) selectProject(outcome.itemId);
@@ -268,9 +318,11 @@ export function TrackedWorkRoute(): React.JSX.Element {
     // Read the route as it is when the reply lands: if the page was left or another project selected since, it stays as it is.
     const { pathname, search: live } = router.state.location;
     if (removed && pathname === "/tracked-work" && live.project !== undefined && (live.project === itemId || owned.has(live.project))) {
-      void navigate({ replace: true, search: (previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== "project")) });
+      void navigate({ replace: true, search: (previous) => withoutKeys(previous, "project", "ticket") });
     }
     return removed;
   };
-  return <TrackedWorkPageView page={page} status={status} onSelectProject={selectProject} onRegister={register} onRemove={remove} readSlice={trackedWork?.readSlice} onRefresh={trackedWork?.refresh} selection={request} fleetAgents={fleet.data?.agents ?? null} />;
+  const agents = fleet.data?.agents ?? [];
+  const orchestrators = trackedWork === undefined ? undefined : { names: orchestratorNames(listOrchestrators(agents), agents), onSet: trackedWork.setOrchestrator };
+  return <TrackedWorkPageView orchestrators={orchestrators} page={page} status={status} onSelectProject={selectProject} onRegister={register} onRemove={remove} readSlice={trackedWork?.readSlice} onRefresh={trackedWork?.refresh} selection={request} fleetAgents={fleet.data?.agents ?? null} onOpenProjectTicket={openProjectTicket} arrival={arrival} />;
 }

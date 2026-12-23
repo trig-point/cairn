@@ -1,4 +1,3 @@
-import { CORPUS_APPROVAL_PROTOCOL_VERSION_MIN } from "@cairn/contract";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -250,7 +249,7 @@ void test("policy saves refused before dispatch have a redacted refusal audit", 
     type: "corpus.approval", requestId: "save", nodeId: CANONICAL_NODE_ID, controlEpoch: "stale",
     request: { op: "save", saveId: "02b50986-2eb6-4bac-af29-d4b3906948c8", rootId: "a".repeat(64), approvalRequired: false },
   } as const;
-  const caller = { ownerId: "owner", version: CORPUS_APPROVAL_PROTOCOL_VERSION_MIN, signal: new AbortController().signal };
+  const caller = { ownerId: "owner", signal: new AbortController().signal };
   assert.equal((await route.handle(save, caller)).result.outcome, "operator-session-required");
   assert.equal((await route.handle(save, { ...caller, operatorAccess: OPERATOR.operatorAccess! })).result.outcome, "refused");
   assert.deepEqual(refusals.map((value) => JSON.parse(value) as unknown), [
@@ -272,7 +271,7 @@ void test("a full policy queue audits a refused save and still cancels the sent 
     request: { op: "save", saveId: "02b50986-2eb6-4bac-af29-d4b3906948c8", rootId: "a".repeat(64), approvalRequired: false },
   } as const;
   const browser = new AbortController();
-  const caller = { ...OPERATOR, version: CORPUS_APPROVAL_PROTOCOL_VERSION_MIN, signal: browser.signal };
+  const caller = { ...OPERATOR, signal: browser.signal };
   const first = route.handle(save, caller);
   assert.equal((await route.handle({ ...save, requestId: "second" }, caller)).result.outcome, "refused");
   assert.deepEqual(refusals.map((event) => (JSON.parse(event) as { reason: string }).reason), ["pending-set-full"]);
@@ -298,7 +297,7 @@ void test("an approval read waits for the connector's first acknowledgement", as
   });
   const pending = route.handle({ type: "corpus.approval", nodeId: CANONICAL_NODE_ID,
     requestId: "read", controlEpoch: "active", request: { op: "read" } },
-  { ...OPERATOR, version: CORPUS_APPROVAL_PROTOCOL_VERSION_MIN, signal: new AbortController().signal });
+  { ...OPERATOR, signal: new AbortController().signal });
   assert.deepEqual(sentFrames, []);
   acknowledge();
   const frame = await Promise.race([sent.promise, pending.then(() => undefined)]);

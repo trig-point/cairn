@@ -9,6 +9,8 @@ import {
   PROTOCOL_VERSION_MIN,
   SIDECAR_AUTH_SUBPROTOCOL,
   type ServerMessage,
+  type GlossaryDefinitionMessage,
+  GLOSSARY_TERM_MAX_CHARS,
   parseServerMessage,
 } from "@cairn/contract";
 import type { InventoryPosition } from "@cairn/contract/fleet";
@@ -836,14 +838,14 @@ class PropertyRegistryModel {
     if (message.type === "pane.attached" || message.type === "pane.snapshot") {
       return this.recordsByRequestId.get(propertyRequestKey(ownerIndex, message.requestId));
     }
-    if (message.type !== "pane.output" && message.type !== "pane.resync-required") {
+    if ((message.type !== "pane.output" && message.type !== "pane.resync-required") || !("paneId" in message)) {
       return undefined;
     }
     return this.recordsByEpoch.get(propertyEpochKey(ownerIndex, message.paneId, message.epoch));
   }
 
   public observeResync(ownerIndex: PropertyOwnerIndex, message: ServerMessage): void {
-    if (message.type !== "pane.resync-required") return;
+    if (message.type !== "pane.resync-required" || !("paneId" in message)) return;
     const targetIndex = PROPERTY_TARGETS.findIndex((target) => target.paneId === message.paneId) as PropertyTargetIndex;
     const record = this.current(ownerIndex, targetIndex);
     const epoch = this.nextEpochByTarget[targetIndex];
@@ -2655,10 +2657,52 @@ void test("the router table explicitly refuses operator ruling requests before a
   assert.deepEqual(table["operator.ruling.request"], { kind: "unsupported" });
 });
 
-void test("the router table answers glossary lookups as unsupported until the host handler lands", () => {
+void test("a glossary lookup answers only a live operator, never holds the socket's next request, and skips a closed socket", async () => {
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: 20_000 });
-  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
-  assert.deepEqual(controller.createDispositionTable()["glossary.define"], { kind: "unsupported" });
+  const leases = new LeaseRegistry({ ttlMs: 20_000 });
+  assert.deepEqual(new FeedLeaseRouterController(consumer, leases, () => undefined, {}).createDispositionTable()["glossary.define"],
+    { kind: "unsupported" }, "a host with no connector has no glossary route");
+  const held = new Map<string, (reply: GlossaryDefinitionMessage) => void>();
+  const asked: string[] = [];
+  const controller = new FeedLeaseRouterController(consumer, leases, () => undefined, { glossary: {
+    define: (message) => {
+      asked.push(message.term);
+      const reply: GlossaryDefinitionMessage = { type: "glossary.definition", requestId: message.requestId, definition: message.term,
+        learnMoreUrl: "https://example.com/", learnMoreLabel: "Learn more at example.com" };
+      return message.term === "slow" ? new Promise((resolve) => held.set(message.requestId, resolve)) : Promise.resolve(reply);
+    },
+  } });
+  const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: "test-host",
+    onConnectionOpen: (context) => controller.openConnection(context), onConnectionClose: (context) => controller.closeConnection(context) });
+  const connect = (operator: boolean) => {
+    const socket = new RouterTestSocket();
+    router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+      inputOrigin: operator ? "operator" : "automation", operatorAuthenticated: operator });
+    return socket;
+  };
+  const define = (socket: RouterTestSocket, requestId: string, term: string) => socket.emit("message",
+    Buffer.from(JSON.stringify({ type: "glossary.define", requestId, version: "1", term, context: "" })), false);
+  const replies = (socket: RouterTestSocket) => socket.sentFrames.map((frame) => parseServerMessage(JSON.parse(frame)));
+  try {
+    const automation = connect(false);
+    define(automation, "denied", "EBUSY");
+    const operator = connect(true);
+    define(operator, "slow-request", "slow");
+    define(operator, "fast-request", "fast");
+    define(operator, "oversized", "x".repeat(GLOSSARY_TERM_MAX_CHARS + 1));
+    await flushRouterDispatch();
+    assert.deepEqual(replies(automation).map((reply) => reply.type === "error" && reply.code), ["unauthorized"]);
+    assert.deepEqual(replies(operator).map((reply) => reply.type === "glossary.definition" ? reply.requestId : reply.type === "error" && reply.code), ["fast-request", "validation-failed"]);
+    assert.deepEqual(asked, ["slow", "fast"]);
+    operator.close();
+    held.get("slow-request")?.({ type: "glossary.definition", requestId: "slow-request", learnMoreUrl: "https://example.com/", learnMoreLabel: "Search the web" });
+    await flushRouterDispatch();
+    assert.equal(operator.sentFrames.length, 2, "no reply reaches a closed socket");
+  } finally {
+    router.close();
+    controller.close();
+    consumer.close();
+  }
 });
 
 void test("the router table refuses director inbox requests before a handler exists", () => {

@@ -35,16 +35,19 @@ import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
+import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
 import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
-import { RULING_USAGE, runRulingCommand } from "./ruling-command.ts";
-import { DIRECTOR_USAGE, runDirectorCommand } from "./director-command.ts";
+import { RULING_USAGE } from "./ruling-command.ts";
+import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
+import { DIRECTOR_USAGE } from "./director-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
 import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
 import { KEEL_USAGE, runKeelCommand } from "./keel-command.ts";
+import { ARCHITECTURE_USAGE, runArchitectureCommand } from "./architecture-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
 
 const USAGE = [
@@ -64,6 +67,7 @@ const USAGE = [
   REVOKE_USAGE,
   LANE_START_USAGE,
   LANE_STARTS_USAGE,
+  LANE_CANARY_USAGE,
   "  cairn agent report",
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
@@ -72,6 +76,7 @@ const USAGE = [
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
+  KNOWLEDGE_USAGE,
   UNINSTALL_USAGE,
   BACKUP_USAGE,
   SIGN_HERDR_USAGE,
@@ -79,12 +84,15 @@ const USAGE = [
   MCP_USAGE,
   SETUP_USAGE,
   MACHINE_RENAME_USAGE,
+  ARCHITECTURE_USAGE,
   KEEL_USAGE,
   TRACKED_WORK_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
+  "  cairn model-gateway remove gemini <fingerprint> [--yes]",
+  "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn review-request < request.json",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
@@ -281,19 +289,6 @@ async function runModelGatewayUsageCli(argumentList: readonly string[], adapter:
   });
 }
 
-async function runPlaneJsonCommand(command: "director" | "ruling", args: readonly string[]): Promise<never> {
-  const io = {
-    stdin: process.stdin, environment: process.env,
-    print: (text: string) => new Promise<void>(resolve => { process.stdout.write(text, () => { resolve(); }); }),
-    warn: (line: string) => { process.stderr.write(`${line}\n`); },
-  };
-  const run = command === "director" ? runDirectorCommand : runRulingCommand;
-  const exitCode = await run(args, io);
-  // A hook waits for exit, so a stalled stdin writer or pending DNS lookup must not outlive the output.
-  await new Promise<void>(resolve => { process.stderr.write("", () => { resolve(); }); });
-  return process.exit(exitCode);
-}
-
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -302,8 +297,6 @@ async function runCli(): Promise<number> {
   switch (argumentList[0]) {
     case "ask": return runAskCommand(argumentList.slice(1), bindInstallProgress());
     case "answer": return runAskCommand(argumentList.slice(1), bindInstallProgress(), "answer");
-    case "director":
-    case "ruling": return runPlaneJsonCommand(argumentList[0], argumentList.slice(1));
     case "usage": return runUsageCommand(argumentList.slice(1), {
       progress: bindInstallProgress(),
       environment: process.env,
@@ -336,6 +329,11 @@ async function runCli(): Promise<number> {
     }
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "architecture": return runArchitectureCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
@@ -402,6 +400,9 @@ async function runCli(): Promise<number> {
     repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line) => { process.stdout.write(`${line}\n`); },
   });
   if (argumentList[0] === "backup") return runBackup(argumentList.slice(1));
+  if (argumentList[0] === "knowledge") return runKnowledgeCommand(argumentList.slice(1), {
+    environment: process.env, print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+  });
   if (argumentList[0] === "sign-herdr") return runSignHerdrCommand(argumentList.slice(1), (line) => { process.stdout.write(`${line}\n`); }, undefined,
     { progress: bindInstallProgress(), signal: commandContext.signal });
   if (argumentList[0] === "admit") return runAdmitCli(argumentList.slice(1));
@@ -416,13 +417,13 @@ async function runCli(): Promise<number> {
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {
   if (args[0] === "starts") return runLaneStartsCommand(args.slice(1), options);
   if (!isLaneHelp(args)) return undefined;
-  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}` : LANE_START_USAGE);
+  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}` : LANE_START_USAGE);
   return 0;
 }
 
 function isLaneHelp(args: readonly string[]): boolean {
   if (args[0] === "direct") return args.length === 1 || args.at(-1) === "--help";
-  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent") && args[1] === "--help";
+  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "stop") && args[1] === "--help";
 }
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {

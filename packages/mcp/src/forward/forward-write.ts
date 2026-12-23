@@ -6,16 +6,14 @@ import {randomUUID} from "node:crypto";
 
 import type {CorpusWriteToolName, ForwardOutcome, ForwardWrite} from "@cairn/corpus-core";
 import {isCorpusOperationId} from "@cairn/contract";
-import {CORPUS_RELAY_LOCAL_VERSION, parseCorpusRelayLocalRequest, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
+import {CORPUS_RELAY_LOCAL_VERSION, KNOWLEDGE_NAME_RESUBMIT, KNOWLEDGE_RESUBMIT, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, parseCorpusRelayLocalRequest, type CorpusRelayLocalRequest, type CorpusWriteKind} from "@cairn/contract/fleet";
 
 import type {StalenessVerdict} from "../bundle-staleness.ts";
 import {exchangeCorpusRelay, type ExchangeResult} from "./relay-client.ts";
 import {resolveWriteRoute, type WriteRoute} from "./route.ts";
 
-type WireKind = "write" | "update" | "handoff-create" | "topic-proposal";
-
 interface ForwardedTool {
-	readonly kind: WireKind;
+	readonly kind: CorpusWriteKind;
 	/** Why this tool must run on the canonical machine; logged with every forward. */
 	readonly reason: string;
 }
@@ -38,14 +36,27 @@ const WIRE_KIND: Readonly<Record<CorpusWriteToolName, ForwardedTool>> = {
 		kind: "topic-proposal",
 		reason: "it stages a topic file, and the topic set is authored only on the canonical machine",
 	},
+	knowledge_record: {
+		kind: "knowledge-record",
+		reason: "the knowledge log lives on the corpus host",
+	},
+	knowledge_name_topic: {
+		kind: "knowledge-record",
+		reason: "the knowledge log lives on the corpus host",
+	},
 };
+
+type KnowledgeToolName = "knowledge_record" | "knowledge_name_topic";
+
+const isKnowledgeTool = (tool: CorpusWriteToolName): tool is KnowledgeToolName =>
+	tool === "knowledge_record" || tool === "knowledge_name_topic";
 
 /**
  * Tool argument name to wire field name, per tool. Arguments the tool left unset stay off the wire.
  * `source` and `allow_secrets` are absent: the host stamps the machine as the source, and a member
  * can never switch off the publisher's secret scan.
  */
-const WIRE_FIELDS: Readonly<Record<CorpusWriteToolName, Readonly<Record<string, string>>>> = {
+const WIRE_FIELDS: Readonly<Record<Exclude<CorpusWriteToolName, KnowledgeToolName>, Readonly<Record<string, string>>>> = {
 	aidb_write: {
 		relative_path: "relativePath",
 		content: "content",
@@ -85,6 +96,12 @@ function relayRequest(
 	operationId: string,
 	canonicalNodeId: string,
 ): CorpusRelayLocalRequest {
+	if (isKnowledgeTool(tool)) {
+		const statement = {...args};
+		delete statement.operation_id;
+		return parseCorpusRelayLocalRequest(JSON.stringify({relay: CORPUS_RELAY_LOCAL_VERSION, operationId, canonicalNodeId,
+			payload: {kind: WIRE_KIND[tool].kind, statement}}));
+	}
 	const payload = Object.create(null) as Record<string, unknown>;
 	payload.kind = WIRE_KIND[tool].kind;
 	for (const [argumentName, wireName] of Object.entries(WIRE_FIELDS[tool])) {
@@ -113,6 +130,8 @@ function outcomeFromExchange(exchange: ExchangeResult): Exclude<ForwardOutcome, 
 		return {outcome: "failed", code: "internal", message: `the write was not sent: ${exchange.message}`};
 	}
 	const reply = exchange.reply;
+	const receipted = RECEIPT_OUTCOMES.get(reply.type);
+	if (receipted !== undefined) return receipted(reply);
 	if (reply.type === "corpus.written") {
 		const writeResult = recordField(reply, "writeResult");
 		const updateResult = recordField(reply, "updateResult");
@@ -146,6 +165,23 @@ function outcomeFromExchange(exchange: ExchangeResult): Exclude<ForwardOutcome, 
 	return {outcome: "failed", code: "internal", message: `unexpected reply type ${String(reply.type)}`, reply};
 }
 
+function knowledgeOutcome(reply: Record<string, unknown>): Exclude<ForwardOutcome, {outcome: "local"}> {
+	const receipt = knowledgeRecordReceiptSchema.safeParse(reply.receipt);
+	return receipt.success ? {outcome: "knowledge-recorded", receipt: receipt.data, reply}
+		: {outcome: "failed", code: "delivery-unconfirmed", message: "The corpus host returned an unreadable knowledge receipt."};
+}
+
+function topicNamedOutcome(reply: Record<string, unknown>): Exclude<ForwardOutcome, {outcome: "local"}> {
+	const receipt = knowledgeNameReceiptSchema.safeParse(reply.receipt);
+	return receipt.success ? {outcome: "knowledge-topic-named", receipt: receipt.data, reply}
+		: {outcome: "failed", code: "delivery-unconfirmed", message: "The corpus host returned an unreadable knowledge receipt."};
+}
+
+const RECEIPT_OUTCOMES = new Map<unknown, (reply: Record<string, unknown>) => Exclude<ForwardOutcome, {outcome: "local"}>>([
+	["corpus.knowledge-recorded", knowledgeOutcome],
+	["corpus.knowledge-topic-named", topicNamedOutcome],
+]);
+
 export interface ForwardWriteDeps {
 	readonly resolveRoute: () => Promise<WriteRoute>;
 	readonly exchange: (target: Extract<WriteRoute, {route: "forward"}>["target"], request: CorpusRelayLocalRequest) => Promise<ExchangeResult>;
@@ -162,6 +198,12 @@ function localWriteOutcome(staleness: StalenessVerdict, callerOperationId: strin
 		outcome: "failed", code, message,
 		reply: {code, message, staleness, ...(callerOperationId === undefined ? {} : {operationId: callerOperationId})},
 	};
+}
+
+function unconfirmedMessage(tool: CorpusWriteToolName, message: string): string {
+	const resubmit = tool === "knowledge_name_topic" ? KNOWLEDGE_NAME_RESUBMIT : KNOWLEDGE_RESUBMIT;
+	return isKnowledgeTool(tool) ? `${message.replace(/\.$/u, "")}. ${resubmit}`
+		: `${message}. Retry with the same operation_id to get its recorded result; a new ID can repeat the change.`;
 }
 
 export function createForwardWrite(
@@ -200,9 +242,12 @@ export function createForwardWrite(
 		}
 		deps.log(`[cairn-mcp] ${tool}: relaying to canonical node ${route.target.canonicalNodeId} through this machine's connector, because ${WIRE_KIND[tool].reason}`);
 		const outcome = outcomeFromExchange(await deps.exchange(route.target, request));
+		if (outcome.outcome === "knowledge-recorded" || outcome.outcome === "knowledge-topic-named") {
+			return {...outcome, reply: {...outcome.receipt, operationId}};
+		}
 		if (outcome.outcome === "written") return {...outcome, reply: {...outcome.reply, operationId}};
 		const message = outcome.code === "delivery-unconfirmed"
-			? `${outcome.message}. Retry with the same operation_id to get its recorded result; a new ID can repeat the change.`
+			? unconfirmedMessage(tool, outcome.message)
 			: outcome.message;
 		return {...outcome, message, reply: {...outcome.reply, code: outcome.code, message, operationId}};
 	};

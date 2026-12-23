@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { createReplacingCommit, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -26,6 +26,8 @@ export type SavedLaunchSettings = Readonly<{
   model?: string;
   effort?: AgentEffortLevel;
   permissionMode: "default" | "bypass";
+  /** The start's role: null is a proven none, and an absent field is unknown. */
+  agentRole?: AgentRole | null;
 }>;
 
 /**
@@ -51,6 +53,8 @@ export type AgentIdentityRecord = Readonly<{
   permissionMode?: "bypass";
   codexProfileDigest?: string;
   githubRepo?: string;
+  /** The current launch checked githubRepo; if absent, only the resume check reads it. */
+  githubRepoVerified?: true;
 }>;
 
 /** A pid alone can be reused; with its start time it names one process. */
@@ -199,9 +203,11 @@ export async function registerAgentIdentity(
         && launchProcess !== undefined && launchProcess.pid === observedPid;
       const launch = { ...launchFieldsOf(candidate) };
       delete launch.launchProcess;
+      delete launch.githubRepoVerified;
       const refreshed = replaceLaunchFields(record, {
         ...launch, launchSettings: { ...record.launchSettings, ...candidate.launchSettings },
         ...(sameLaunch ? { launchId: observedLaunchId, launchProcess } : {}),
+        ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
       });
       registered = { ...refreshed, cairnAgentId };
       records.set(cairnAgentId, refreshed);
@@ -223,6 +229,7 @@ type LaunchFields = Readonly<{
   launchSettings?: SavedLaunchSettings;
   launchProcess?: ProcessIdentity;
   permissionMode?: "bypass";
+  githubRepoVerified?: true;
 }>;
 
 export type RelaunchIdentityRequest = Readonly<{
@@ -239,7 +246,7 @@ export type RelaunchIdentityOutcome =
   | Readonly<{ kind: "changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
-const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "permissionMode", "launchSettings"] as const;
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
 
 function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
   const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
@@ -255,6 +262,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchSettings === undefined ? {} : { launchSettings: record.launchSettings }),
     ...(record.launchProcess === undefined ? {} : { launchProcess: record.launchProcess }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
+    ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
   };
 }
 
@@ -488,11 +496,21 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
   const { model, effort } = value;
   if (model !== undefined && !isText(model)) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
+  const role = parseSavedRole(value);
+  if (role === undefined) return undefined;
   return {
     permissionMode: value.permissionMode,
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
+    ...role,
   };
+}
+
+/** The role is a value, null for a proven none, or absent for unknown; anything else rejects the settings. */
+function parseSavedRole(value: Record<string, unknown>): Pick<SavedLaunchSettings, "agentRole"> | undefined {
+  const { agentRole } = value;
+  if (agentRole === undefined) return {};
+  return agentRole === null || isAgentRole(agentRole) ? { agentRole } : undefined;
 }
 
 function storedLaunchSettings(value: Record<string, unknown>, kind: string): Pick<AgentIdentityRecord, "launchSettings"> {
@@ -550,6 +568,7 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...(launchProcess === undefined ? {} : { launchProcess }),
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
+    ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
   };
 }
 

@@ -86,6 +86,14 @@ function buildOutputProblems(buildOutputPath: string): string[] {
   return problems;
 }
 
+// Only the Chat View package uses this class, so the built styles include it only if Tailwind scanned the package.
+export function assertPackageStylesBuilt(buildOutputPath = defaultBuildOutput): void {
+  const built = listOutputFiles(buildOutputPath).filter((file) => file.endsWith(".css"));
+  if (!built.some((file) => readFileSync(file, "utf8").includes(".\\!border-transparent"))) {
+    throw new Error("built styles lack the Chat View package's classes: check the @source line in apps/web/src/styles.css");
+  }
+}
+
 export function assertWebStaticBuild(buildOutputPath = defaultBuildOutput): void {
   const problems = buildOutputProblems(buildOutputPath);
   if (problems.length > 0) {
@@ -100,6 +108,7 @@ export function assertWebStaticBuild(buildOutputPath = defaultBuildOutput): void
 if (isMainModule(process.argv[1], import.meta.url)) {
   try {
     assertWebStaticBuild();
+    assertPackageStylesBuilt();
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

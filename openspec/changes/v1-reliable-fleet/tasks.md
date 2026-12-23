@@ -14,6 +14,8 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 2.2 CAI-6026: route scheduled Install runs to home Tart and Hyper-V guests with a fast runner-online check
 - [ ] 2.3 CAI-6029: retire the dead AWS install workflows and recover-run44-windows-state.yml after home guests pass three nights
 - [x] 2.4 CAI-6045: repair the remaining Nightly failures
+- [x] 2.5 CAI-6432: the backup-init cases pass on an elevated windows-latest runner (#114, dc49eeca8)
+- [x] 2.6 CAI-6437: the sidecar compose-local-connector file finishes inside the 150 s limit in the Windows nightly
 
 ## 3. Clean upgrades and restarts
 
@@ -32,26 +34,29 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 
 - [x] 5.1 CAI-6256: a host deploy whose install is refused before it changes anything restarts the stopped Cairn tasks on the rollback release, and a FAILED deploy keeps its candidate release
 - [x] 5.2 CAI-6260: a refused/internal agent.start logs a redacted cause, and the wire reply stays internal
-- [ ] 5.3 CAI-6261: cairn install --role host --check plans a host install with zero writes, and the deploy runner runs it on the target and rollback before stopping anything
-- [ ] 5.4 CAI-6269: on a host install that replaces Herdr, a read-only restore preflight runs before anything stops, and unconfirmed lane resumes exit 5
-- [ ] 5.5 CAI-6262: a --track herdr host deploy leaves Herdr's stop and restore to install-host --restart-herdr, and its rollback never restarts Herdr a second time
-- [ ] 5.6 CAI-6268: before a host install reports ready, the connector checks it can start an agent
+- [x] 5.3 CAI-6261: cairn install --role host --check plans a host install with zero writes, and the deploy runner runs it on the target and rollback before stopping anything
+- [x] 5.4 CAI-6269: on a host install that replaces Herdr, a read-only restore preflight runs before anything stops, and unconfirmed lane resumes exit 5
+- [x] 5.5a CAI-6402: a --track herdr host deploy runner never stops or starts Herdr itself, and refuses a legacy start-guard launcher before crossing
+- [x] 5.5 CAI-6262: a --track herdr host deploy leaves Herdr's stop and restore to install-host --restart-herdr. A preserving rollback keeps Herdr's PID, creation time and every pane's terminal ID equal to the rollback-entry snapshot.
+- [x] 5.6 CAI-6268: before a host install reports ready, the connector checks it can start an agent
 - [x] 5.7 CAI-6270: the nightly workflow gets a windows-only dispatch mode
 - [x] 5.8 CAI-6264: the host deploy go script requires green native Windows CI and Windows spawn evidence before staging a Windows host deploy
 - [x] 5.9 CAI-6271: a native Windows spawn smoke on a test machine writes the spawn receipt the deploy gate reads
 - [x] 5.10 CAI-6272: a PR that changes packages/connector or packages/herdr-client runs the Windows CI job
-- [ ] 5.11 CAI-6280: cairn lane canary starts and stops one disposable agent with no prompt and no records
-- [ ] 5.12 CAI-6281: cairn tracked-work restore --if-unchanged refuses when the live stores took a durable write since the backup
-- [ ] 5.13 CAI-6263: before a host deploy reports DONE, a start-only spawn canary passes, and an outside outage gets its own non-DONE outcome
-- [ ] 5.14 CAI-6266: when the connector or control plane is degraded, a supported command starts or attaches to an agent directly in Herdr and registers its session
+- [x] 5.11 CAI-6280: cairn lane canary starts and stops one disposable agent with no prompt and no records
+- [x] 5.12 CAI-6281: cairn tracked-work restore --if-unchanged refuses when the live stores took a durable write since the backup
+- [x] 5.13a CAI-6412: a host deploy that cannot roll back safely ends ROLLBACK-UNSAFE, an outside outage ends EXTERNAL-OUTAGE, and the M5 holds both as alert-only without publishing
+- [x] 5.13 CAI-6263: before a host deploy reports DONE, a start-only spawn canary passes, and an outside outage gets its own non-DONE outcome
+- [x] 5.14 CAI-6266: when the connector or control plane is degraded, a supported command starts or attaches to an agent directly in Herdr and registers its session
+- [ ] 5.15 CAI-6426: OPS (no PR): a dedicated Windows VM on the UM870 runs the host deploy spawn smoke and stateful install tests
 
 ## 6. Connector reliability
 
-- [ ] 6.1 CAI-6299: the connector drops cached process readings when its Herdr feed unsubscribes, so a register during a control-link outage is not refilled with a dead process
+- [x] 6.1 CAI-6299: the connector drops cached process readings when its Herdr feed unsubscribes, so a register during a control-link outage is not refilled with a dead process
 
 ## 7. Tests safe on a live machine
 
-- [ ] 7.1 CAI-6311: sidecar compose tests that set a model gateway secure a temp state folder, not the live Cairn state folder
+- [x] 7.1 CAI-6311: sidecar compose tests that set a model gateway secure a temp state folder, not the live Cairn state folder
 
 ## Keel
 
@@ -68,18 +73,21 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "2.2", "ticket": "CAI-6026", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": null },
     { "task": "2.4", "ticket": "CAI-6045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
+    { "task": "2.5", "ticket": "CAI-6432", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
+    { "task": "2.6", "ticket": "CAI-6437", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.1", "ticket": "CAI-6019", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.2", "ticket": "CAI-5998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.3", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "3.4", "ticket": "CAI-6033", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.1", "ticket": "CAI-6002", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.2", "ticket": "CAI-6027", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "4.3", "ticket": "CAI-6030", "noPr": "OPS", "dependsOn": ["1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.4", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2"], "complexity": null, "gate": null },
+    { "task": "4.3", "ticket": "CAI-6030", "noPr": "OPS", "dependsOn": ["1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.4", "2.5", "2.6", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2"], "complexity": null, "gate": null },
     { "task": "5.1", "ticket": "CAI-6256", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.2", "ticket": "CAI-6260", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.3", "ticket": "CAI-6261", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.4", "ticket": "CAI-6269", "noPr": null, "dependsOn": ["5.3"], "complexity": "judgment", "gate": null },
-    { "task": "5.5", "ticket": "CAI-6262", "noPr": null, "dependsOn": ["5.3", "5.4"], "complexity": "judgment", "gate": null },
+    { "task": "5.5a", "ticket": "CAI-6402", "noPr": null, "dependsOn": ["5.4"], "complexity": "judgment", "gate": null },
+    { "task": "5.5", "ticket": "CAI-6262", "noPr": null, "dependsOn": ["5.3", "5.4", "5.5a"], "complexity": "judgment", "gate": null },
     { "task": "5.6", "ticket": "CAI-6268", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.7", "ticket": "CAI-6270", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.8", "ticket": "CAI-6264", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": null },
@@ -87,8 +95,10 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "5.10", "ticket": "CAI-6272", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.11", "ticket": "CAI-6280", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.12", "ticket": "CAI-6281", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
-    { "task": "5.13", "ticket": "CAI-6263", "noPr": null, "dependsOn": ["5.3", "5.8", "5.11", "5.12"], "complexity": "judgment", "gate": null },
+    { "task": "5.13a", "ticket": "CAI-6412", "noPr": null, "dependsOn": ["5.5"], "complexity": "judgment", "gate": null },
+    { "task": "5.13", "ticket": "CAI-6263", "noPr": null, "dependsOn": ["5.3", "5.8", "5.11", "5.12", "5.13a"], "complexity": "judgment", "gate": null },
     { "task": "5.14", "ticket": "CAI-6266", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
+    { "task": "5.15", "ticket": "CAI-6426", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": null },
     { "task": "6.1", "ticket": "CAI-6299", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "7.1", "ticket": "CAI-6311", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null }
   ]

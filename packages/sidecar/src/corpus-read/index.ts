@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import {KNOWLEDGE_READ_UPGRADE_REQUIRED} from "@cairn/contract/fleet";
 import type {
   ConnectorCorpusReadFrame,
   ConnectorCorpusServeFrame,
@@ -17,7 +18,7 @@ type CorpusReadTimer = Readonly<{
 }>;
 
 /** The canonical host's current control leg: the identity its reply must arrive on, and its sender. */
-export type CorpusReadHost = Readonly<{ leg: object; send(frame: ConnectorCorpusServeFrame): boolean }>;
+export type CorpusReadHost = Readonly<{ leg: object; readsKnowledge?: boolean; listsKnowledgeTopics?: boolean; send(frame: ConnectorCorpusServeFrame): boolean }>;
 
 type CorpusReadRouterOptions = Readonly<{
   canonicalNodeId: string;
@@ -58,7 +59,8 @@ export class CorpusReadRouter {
   }
 
   /** `hostFor` answers undefined while the canonical machine has no control leg that can serve reads. */
-  public relay(memberNodeId: string, frame: ConnectorCorpusReadFrame, hostFor: (canonicalNodeId: string) => CorpusReadHost | undefined): Promise<CorpusReadResult> {
+  public relay(memberNodeId: string, frame: ConnectorCorpusReadFrame, hostFor: (canonicalNodeId: string) => CorpusReadHost | undefined,
+    memberListsKnowledgeTopics = false): Promise<CorpusReadResult> {
     if (frame.canonicalNodeId !== this.#canonicalNodeId) {
       return Promise.resolve({
         outcome: "refused",
@@ -73,6 +75,19 @@ export class CorpusReadRouter {
     const canonical = hostFor(this.#canonicalNodeId);
     // Connection loss is distinct from the connected host's reader restarting.
     if (canonical === undefined) return Promise.resolve(this.#unreachable());
+    if (frame.tool === "knowledge_read" && canonical.readsKnowledge !== true) {
+      return Promise.resolve({ outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
+        message: `Upgrade the connector on corpus host ${this.#canonicalNodeId} to read knowledge. Nothing was sent.` });
+    }
+    if (frame.tool === "knowledge_read" && Object.hasOwn(frame.arguments, "list_topics")) {
+      // An older member connector forwards the key without checking, so its leg is checked here.
+      const component = !memberListsKnowledgeTopics ? "this machine's connector"
+        : canonical.listsKnowledgeTopics !== true ? `the connector on corpus host ${this.#canonicalNodeId}` : undefined;
+      if (component !== undefined) {
+        return Promise.resolve({ outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
+          message: `Upgrade ${component} to list topics. Nothing was sent.` });
+      }
+    }
     const requestId = randomUUID();
     this.#inFlight.set(memberNodeId, open + 1);
     return new Promise((resolve) => {

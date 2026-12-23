@@ -9,8 +9,12 @@ import { promisify } from "node:util";
 import { resolveAgentCliInLoginShell, securePrivateDirectory, type AgentCliResolution } from "@cairn/host-service";
 import { quote } from "@cairn/host-service/windows-powershell";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
+import { normalizeRepositoryKey } from "@cairn/contract";
+import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS } from "@cairn/contract/fleet";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
+import type { AgentRole } from "@cairn/contract";
+import { roleForAgentName } from "./dispatch-roster.ts";
 import { GIT_RELAY_PATH, githubRepositoryOwner } from "./github-git-relay.ts";
 import { installWindowsGitHubLauncher, windowsGitHubLauncherDirectory, writeWindowsLauncherManifest } from "./windows-gh-launcher.ts";
 
@@ -94,21 +98,64 @@ function recordedRepoMismatch(repo: string): GitHubWorktreeRefusal {
   return new GitHubWorktreeRefusal(`Git checkout does not match recorded GitHub repo ${repo}.`);
 }
 
+function gitProbeEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const windows = process.platform === "win32";
+  return Object.fromEntries(Object.entries(environment).filter(([key]) =>
+    !githubLaneGitOverride.test(windows ? key.toUpperCase() : key) && !/^GIT_(?:CONFIG|DIR|WORK_TREE|COMMON_DIR|TRACE.*)$/iu.test(key)));
+}
+
+function isNotGitRepository(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === 128 && "stderr" in error
+    && typeof error.stderr === "string" && /^fatal: not a git repository\b/u.test(error.stderr);
+}
+
+/** Reads the checkout's origin and writes nothing. Refusals carry no Git text, because an address can hold a token. */
+export async function requireExpectedRepository(cwd: string | undefined, directory: string | undefined, expected: string,
+  signal: AbortSignal, environment = process.env): Promise<void> {
+  if (directory === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noLaneSetup);
+  if (cwd === undefined || !isAbsolute(cwd)) throw new GitHubWorktreeRefusal(REFUSALS.notCheckout);
+  const laneBin = process.platform === "win32" ? dirname(directory) : directory;
+  const program = await findNativeGit(laneBin, environment);
+  if (program === undefined) throw new GitHubWorktreeRefusal(REFUSALS.unreadable);
+  const env = { ...gitProbeEnvironment(environment), LC_ALL: "C" };
+  const read = async (args: readonly string[], refusal: (error: unknown) => string) => {
+    try {
+      return (await execute(program, args, { cwd, env, signal, windowsHide: true })).stdout.trim();
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new GitHubWorktreeRefusal(refusal(error));
+    }
+  };
+  await read(["rev-parse", "--show-toplevel"], error => isNotGitRepository(error) ? REFUSALS.notCheckout : REFUSALS.unreadable);
+  const url = await read(["config", "--includes", "--get", originUrlKey],
+    error => error instanceof Error && "code" in error && error.code === 1 ? REFUSALS.noAddress : REFUSALS.unreadable);
+  // Judged after the comparison, so another repository keeps its own line whatever the relay's state.
+  let relayFailure: unknown;
+  const port = await readGitRelayRoute(join(laneBin, "gitconfig")).catch((cause: unknown) => {
+    relayFailure = cause;
+    return undefined;
+  });
+  const relay = typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined;
+  const relayPath = relay !== undefined && url.startsWith(relay) ? url.slice(relay.length) : undefined;
+  const repo = githubRepositoryFromOrigin(URL.parse(url), relayPath);
+  if (repo === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noAddress);
+  if (normalizeRepositoryKey(repo) !== expected) throw new GitHubWorktreeRefusal(REFUSALS.otherRepository);
+  if (relay === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noLaneSetup, { cause: relayFailure });
+}
+
 export async function probeGitHubWorktree(cwd: string, directory: string, signal: AbortSignal,
   savedRepo?: string, environment = process.env): Promise<GitHubWorktree | undefined> {
   if (!isAbsolute(cwd)) throw new Error("GitHub worktree path unavailable.");
   const windows = process.platform === "win32";
   const laneBin = windows ? dirname(directory) : directory;
-  const env = Object.fromEntries(Object.entries(environment).filter(([key]) =>
-    !githubLaneGitOverride.test(windows ? key.toUpperCase() : key) && !/^GIT_(?:CONFIG|DIR|WORK_TREE|COMMON_DIR|TRACE.*)$/iu.test(key)));
+  const env = gitProbeEnvironment(environment);
   const program = await findNativeGit(laneBin, environment);
   if (program === undefined) throw new Error("Git unavailable");
   const git = (args: readonly string[], activeSignal?: AbortSignal) =>
     execute(program, args, { cwd, env: { ...env, LC_ALL: "C" }, signal: activeSignal, windowsHide: true });
   const top = await git(["rev-parse", "--show-toplevel"], signal)
     .then(result => result.stdout.trim(), (error: unknown) => {
-      if (error instanceof Error && "code" in error && error.code === 128 && "stderr" in error
-        && typeof error.stderr === "string" && /^fatal: not a git repository\b/u.test(error.stderr)) return "";
+      if (isNotGitRepository(error)) return "";
       throw error;
     });
   if (top === "") {
@@ -394,6 +441,40 @@ export function githubLaneSetup(directory: string): string {
   ].join("; ");
 }
 
+/** What a start exports into its pane; undefined means the pane must not carry that name. */
+export type AgentStartEnvironment = Readonly<{
+  CAIRN_AGENT_KIND: AgentRole | undefined;
+  /** Never set: each session compacts at the number in the user's settings. */
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined;
+}>;
+
+// With no known role, a "-director" name stays unset: agent-config's hooks then look up the live name, so a rename is followed.
+export function agentStartEnvironment(start: Readonly<{
+  name: string; agentRole?: AgentRole | null | undefined;
+}>): AgentStartEnvironment {
+  const role = start.agentRole ?? (start.name.endsWith("-director") ? undefined : roleForAgentName(start.name));
+  return { CAIRN_AGENT_KIND: role, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined };
+}
+
+// The wire and the identity store accept only a known role.
+function startEnvironmentEntries(environment: AgentStartEnvironment): [string, string | undefined][] {
+  return Object.entries(environment);
+}
+
+export function posixAgentStartEnvironment(environment: AgentStartEnvironment): string {
+  return startEnvironmentEntries(environment)
+    .map(([name, value]) => value === undefined ? `unset ${name}` : `export ${name}=${quoteForPosixShell(value)}`).join("; ");
+}
+
+function powerShellStartEnvironment(environment: AgentStartEnvironment | undefined): string[] {
+  return environment === undefined ? [] : startEnvironmentEntries(environment)
+    .map(([name, value]) => `$env:${name} = ${value === undefined || value === "" ? "$null" : quote(value)}`);
+}
+
+function cmdStartEnvironment(environment: AgentStartEnvironment | undefined): string[] {
+  return environment === undefined ? [] : startEnvironmentEntries(environment).map(([name, value]) => `@set "${name}=${value ?? ""}"`);
+}
+
 export function githubLaneLaunchSetup(directory: string, repo: string, claude: boolean, announce: boolean): string {
   const hook = claude ? `; export CLAUDE_ENV_FILE=${quoteForPosixShell(join(directory, "claude-env"))}` : "";
   const notice = announce ? `; printf '%s\\n' ${quoteForPosixShell(`GitHub relay on for ${repo}`)}` : "";
@@ -423,7 +504,7 @@ const windowsGhConfigDirectoryCmd = '@if defined XDG_CONFIG_HOME if not defined 
   'if not exist "%XDG_CONFIG_HOME%\\gh" if exist "%APPDATA%\\GitHub CLI" set "GH_CONFIG_DIR=%APPDATA%\\GitHub CLI"';
 
 export async function prepareWindowsGitHubShell(directory: string, ready: string, shell: "ps" | "cmd",
-  repo: string | undefined, claude: boolean, announce = false): Promise<string> {
+  repo: string | undefined, claude: boolean, announce = false, environment?: AgentStartEnvironment): Promise<string> {
   if (directory.includes(";")) throw new Error("GitHub command directory unusable");
   const notice = repo === undefined ? "GitHub lane setup skipped" : announce ? `GitHub relay on for ${repo}` : undefined;
   const hook = join(directory, "claude-env");
@@ -431,6 +512,7 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
   // Herdr's Windows agent.start inherits the pane environment.
   if (shell === "ps") return [
     ...(notice === undefined ? [] : [`Write-Host ${quote(notice)}`]),
+    ...powerShellStartEnvironment(environment),
     useHook ? `$env:CLAUDE_ENV_FILE = ${quote(hook)}`
       : `if ($env:CLAUDE_ENV_FILE -ieq ${quote(hook)}) {Remove-Item Env:CLAUDE_ENV_FILE}`,
     ...(repo === undefined ? [windowsGhConfigDirectoryPowerShell, `[IO.File]::WriteAllText(${quote(ready)}, '')`] : [
@@ -449,6 +531,7 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
   if (/["%!\r\n]/u.test(script)) throw new Error("GitHub command directory unusable in cmd");
   await writeFile(script, [
     ...(notice === undefined ? [] : [`@echo ${notice}`]),
+    ...cmdStartEnvironment(environment),
     ...(useHook ? [`@for %%D in ("%~dp0..\\claude-env") do @set "CLAUDE_ENV_FILE=%%~fD"`] : [
       `@setlocal EnableDelayedExpansion`,
       `@for %%D in ("%~dp0..\\claude-env") do @if /i "!CLAUDE_ENV_FILE!"=="%%~fD" (endlocal & set "CLAUDE_ENV_FILE=") else endlocal`,

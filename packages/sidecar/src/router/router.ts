@@ -12,6 +12,7 @@ import {
   usageRequestId,
   wireMessageTable,
   JOIN_ANSWER_CAPABILITY,
+  JOIN_ANSWER_ROLE_CAPABILITY,
   type ClientMessage,
   type ClientMessageType,
   type ErrorMessage,
@@ -87,6 +88,8 @@ export type MessageRouterOptions = Readonly<{
   onConnectionOpen?: (context: RouterHandlerContext) => void;
   onConnectionClose?: (context: RouterHandlerContext) => void;
   clientMessageTypes?: ReadonlySet<string>;
+  /** Asked before every handler; a returned refusal is sent instead of running it. */
+  paneRefusal?: (message: ClientMessage, context: RouterHandlerContext) => Pick<ErrorMessage, "code" | "message"> | undefined;
   pendingJoins?: PendingJoinStore;
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
@@ -567,23 +570,7 @@ export class MessageRouter {
       return;
     }
     if (messageType === "fleet.join.answer") {
-      if (context.joinAnswersEligible !== true || !isLiveOperator(context)) {
-        context.send({ type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" });
-      } else if (!parseResult.success || parseResult.data.type !== "fleet.join.answer") {
-        context.send(validationError("Invalid join answer", "joinRequestId", requestId));
-      } else {
-        const message = parseResult.data;
-        let refused = false;
-        const current = () => {
-          refused = context.socketOpen?.() === false || !isLiveOperator(context);
-          return !refused;
-        };
-        const result = await (this.options.pendingJoins?.answer(message.joinRequestId, message.decision, current)
-          ?? Promise.resolve({ status: "failed" as const, reason: "Host unavailable" as const }));
-        context.send(!refused
-          ? { type: "fleet.join.result", requestId: message.requestId, joinRequestId: message.joinRequestId, ...result }
-          : { type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" });
-      }
+      await this.dispatchJoinAnswer(parseResult, requestId, context);
       return;
     }
     if (messageType === "director.inbox.request" && context.version < DIRECTOR_INBOX_PROTOCOL_VERSION_MIN) {
@@ -615,6 +602,11 @@ export class MessageRouter {
       message = laneSenderTagged(message, context.laneNodeId);
     }
     try {
+      const refusal = this.options.paneRefusal?.(message, context);
+      if (refusal !== undefined) {
+        context.send({ type: "error", requestId, ...refusal });
+        return;
+      }
       await disposition.handle(
         message,
         context,
@@ -629,6 +621,36 @@ export class MessageRouter {
         message: INTERNAL_ERROR_MESSAGE,
       });
     }
+  }
+
+  private async dispatchJoinAnswer(
+    parseResult: ReturnType<typeof clientMessageSchema.safeParse>,
+    requestId: string | undefined,
+    context: RouterHandlerContext,
+  ): Promise<void> {
+    if (context.joinAnswersEligible !== true || !isLiveOperator(context)) {
+      context.send({ type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" });
+      return;
+    }
+    if (!parseResult.success || parseResult.data.type !== "fleet.join.answer") {
+      context.send(validationError("Invalid join answer", "joinRequestId", requestId));
+      return;
+    }
+    const message = parseResult.data;
+    if ((message.role !== undefined || message.crew !== undefined) && !context.peerCapabilities.includes(JOIN_ANSWER_ROLE_CAPABILITY)) {
+      context.send(validationError("Join roles are unavailable", "role", requestId));
+      return;
+    }
+    let refused = false;
+    const current = () => {
+      refused = context.socketOpen?.() === false || !isLiveOperator(context);
+      return !refused;
+    };
+    const result = await (this.options.pendingJoins?.answer(message.joinRequestId, message.decision, current, message)
+      ?? Promise.resolve({ status: "failed" as const, reason: "Host unavailable" as const }));
+    context.send(!refused
+      ? { type: "fleet.join.result", requestId: message.requestId, joinRequestId: message.joinRequestId, ...result }
+      : { type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" });
   }
 }
 
@@ -664,12 +686,15 @@ function inputIngressFrameFrom(parsedValue: ParsedJsonFrame): InputIngressFrame 
     && message.type !== "session.prompt"
     && message.type !== "session.keys"
     && message.type !== "occurrence.keys"
+    && message.type !== "terminal.keys"
   ) {
     return undefined;
   }
   return {
     requestId: message.requestId,
-    inputTargetKey: message.type === "occurrence.keys"
+    inputTargetKey: message.type === "terminal.keys"
+      ? JSON.stringify(["terminal", message.id])
+      : message.type === "occurrence.keys"
       ? JSON.stringify(["occurrence", message.nodeId, message.occurrenceId])
       : JSON.stringify(["session", message.nodeId, message.sessionId]),
   };

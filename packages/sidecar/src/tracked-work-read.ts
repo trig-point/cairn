@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
-import type { ErrorMessage } from "@cairn/contract";
-import { externalRefSchema, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
+import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { externalRefSchema, keelSourceSchema, registrationSchema, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
@@ -18,13 +18,15 @@ import {
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
+import type { DirectorCheck, NamedDirector } from "./named-director.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
+import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
 import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
-import { claimsFromRoster, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
-import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
-import type { TrackedWorkStore } from "./tracked-work-store.ts";
+import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
+import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
 export type TrackedWorkAccess = Readonly<{
@@ -71,6 +73,34 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
   };
+}
+
+export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: () => TrackedWorkAccess | undefined }>;
+
+/**
+ * Whether a lookup may read this repository, given as a normalized key: a live agent was started in it, or a project
+ * tracked on a connected workspace names it as its Keel source or in a completed ticket's current pull request link.
+ */
+export function allowsRepository(repository: string, sources: RepositorySources): boolean {
+  const same = (other: string) => normalizeRepositoryKey(other) === repository;
+  if (sources.fleet().roster.some(({ message }) => message.githubRepo !== undefined && same(message.githubRepo))) return true;
+  const access = sources.tracked();
+  const store = access?.store();
+  if (access === undefined || store === undefined) return false;
+  const connected = new Set(access.connections.map(({ connectionId }) => connectionId));
+  return store.listItems().some((item) => {
+    if (!connected.has(item.projectRef.connectionId)) return false;
+    const evidence = loadItemEvidence(store, item);
+    const project = newestConfirmed(evidence.project);
+    if (project?.outcome === "absent") return false;
+    const keel = keelSourceOf(item, project);
+    if (keel !== null && same(keel.repository)) return true;
+    if (confirmedMembers(evidence) === null) return false;
+    return evidence.links.some(({ rows }) => {
+      const links = newestConfirmed(rows);
+      return links?.outcome === "read" && links.snapshot.links.some(({ prRef }) => same(prRef.externalId.split("#")[0]!));
+    });
+  });
 }
 
 type Reply = Parameters<RouterHandlerContext["send"]>[0];
@@ -197,14 +227,32 @@ const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || is
 export const LANE_READ_BUDGET_MS = 2_500;
 export const LANE_READ_WINDOW_MS = 10_000;
 
+/** Refused director writes logged in any window; one more line says that the rest are left out. */
+export const REFUSAL_LOG_LIMIT = 20;
+export const REFUSAL_LOG_WINDOW_MS = 60_000;
+
+const OPERATOR: TrackedActor = { kind: "operator" };
+type DirectorOperation = TrackedWorkDirectorRequestMessage["operation"];
+type DirectorResult = TrackedWorkDirectorResultMessage["result"];
+type DirectorErrorCode = Extract<DirectorResult, { kind: "error" }>["code"];
+const refuseDirector = (code: DirectorErrorCode): DirectorResult => ({ kind: "error", code });
+
+/** The add both callers share, after each caller's own check. A project stored now is read from Linear at once. */
+function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, registration: unknown, addedBy: TrackedActor): RegisterResult {
+  const result = store.register(registration, addedBy);
+  if (result.kind === "registered" && result.created) access.refreshItem(result.itemId);
+  return result;
+}
+
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove"> {
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck }> = {},
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const laneSpends: { finishedAt: number; cost: number }[] = [];
   const diagnostics = options.diagnostics ?? (() => {});
+  let refusalLog = { startedAt: Number.NEGATIVE_INFINITY, lines: 0 };
   const neglectWindowMs = neglectWindows();
   return {
     "tracked-work.page.get": { kind: "handler", handle({ requestId, request }, context) {
@@ -221,6 +269,14 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.remove": { kind: "handler", handle({ requestId, itemId }, context) {
       context.send(remove(requestId, itemId, context));
+    } },
+    "tracked-work.orchestrator.set": { kind: "handler", handle({ requestId, itemId, name }, context) {
+      context.send(setOrchestrator(requestId, itemId, name, context));
+    } },
+    "tracked-work.director.request": { kind: "handler", handle({ requestId, operation, paneId }, context) {
+      const result = directorWrite(operation, paneId, context);
+      if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      context.send({ type: "tracked-work.director.result", requestId, result });
     } },
   };
 
@@ -253,13 +309,13 @@ export function createTrackedWorkDispositions(
     return laneSpends.reduce((spent, { cost }) => spent + cost, 0);
   }
 
-  /** The roster as of this read; a read that throws leaves Lanes and Assignments not set up rather than failing the page. */
-  function readFleet(): FleetReading {
+  /** The roster as of this read, or undefined when there is none or the read throws, so nothing takes it for an empty fleet. */
+  function readFleet(): FleetReading | undefined {
     try {
-      return options.fleet?.() ?? NO_FLEET;
+      return options.fleet?.();
     } catch (error) {
       diagnostics(`Tracked work fleet read failed: ${error instanceof Error ? error.message : String(error)}`);
-      return NO_FLEET;
+      return undefined;
     }
   }
 
@@ -294,11 +350,12 @@ export function createTrackedWorkDispositions(
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
     return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
       const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
-      const fleet = readFleet();
+      const reading = readFleet();
+      const fleet = reading ?? NO_FLEET;
       const issueOf = ticketIndex(items);
       const asks = readAsks(context, issueOf);
       const input = {
-        request, evaluatedAt: now(), items, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
+        request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
         claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
         lostAttempts: store.lostAttempts(),
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
@@ -386,6 +443,78 @@ export function createTrackedWorkDispositions(
     }
   }
 
+  function logRefusal(line: string): void {
+    const at = monotonicNow();
+    if (at - refusalLog.startedAt >= REFUSAL_LOG_WINDOW_MS) refusalLog = { startedAt: at, lines: 0 };
+    refusalLog.lines += 1;
+    if (refusalLog.lines <= REFUSAL_LOG_LIMIT) diagnostics(line);
+    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director writes are left out of the log for up to a minute");
+  }
+
+  /** The named director's two writes. Check and write are one synchronous pass, so the director cannot change between them. */
+  function directorWrite(operation: DirectorOperation, paneId: string, context: RouterHandlerContext): DirectorResult {
+    try {
+      const director = options.checkDirector?.(context, paneId);
+      if (director === undefined) return refuseDirector("unavailable");
+      if ("refused" in director) return refuseDirector(director.refused);
+      const store = access?.store();
+      if (access === undefined || store === undefined) return refuseDirector("unavailable");
+      return operation.action === "add" ? directorAdd(store, access, operation.url, director) : directorSetOrchestrator(store, operation, director);
+    } catch (error) {
+      diagnostics(`Tracked work director ${operation.action} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuseDirector("unavailable");
+    }
+  }
+
+  /** A tracked project is left alone: a repeat never reaches the store's conflict branch, which would free it from its initiative. */
+  function directorAdd(store: TrackedWorkStore, access: TrackedWorkAccess, url: string, { ref, name }: NamedDirector): DirectorResult {
+    const target = parseLinearTarget(url);
+    if (target?.kind !== "project" || target.workspace === undefined) return refuseDirector("invalid-project-address");
+    const { workspace, ...fields } = projectRegistrationInput(target);
+    const items = store.listItems();
+    const resolved = resolveRegistration(items, fields, workspace, access);
+    if ("refused" in resolved) return refuseDirector("workspace-not-connected");
+    if ("repeat" in resolved) return { kind: "already-tracked", itemId: resolved.repeat };
+    const registration = registrationSchema.parse(resolved.registration);
+    const stored = items.find(({ projectRef }) => refKey(projectRef) === refKey(registration.projectRef));
+    if (stored !== undefined) return { kind: "already-tracked", itemId: stored.itemId };
+    const result = storeProject(store, access, registration, { kind: "director", ref, name });
+    switch (result.kind) {
+      case "registered": return { kind: "added", itemId: result.itemId, linear: "not-read-yet" };
+      case "busy": return refuseDirector("busy");
+      case "invalid": return refuseDirector("invalid-project-address");
+    }
+  }
+
+  function directorSetOrchestrator(store: TrackedWorkStore, { itemId, name }: Extract<DirectorOperation, { action: "set-orchestrator" }>, director: NamedDirector): DirectorResult {
+    const result = store.setOrchestratorName(itemId, name, { kind: "director", ref: director.ref, name: director.name });
+    switch (result.kind) {
+      case "saved": return name === null ? { kind: "orchestrator-cleared", itemId } : { kind: "orchestrator-set", itemId, state: findOrchestrator(name, readFleet()).state };
+      case "not-found": return refuseDirector("project-not-found");
+      case "invalid": return refuseDirector("invalid-name");
+      case "busy": return refuseDirector("busy");
+    }
+  }
+
+  /** Operator-only like register. The named director has a message of its own; no other agent may change who leads a project. */
+  function setOrchestrator(requestId: string, itemId: string, name: string | null, context: RouterHandlerContext): Reply {
+    if (!isLiveOperator(context)) return refuse(requestId, "unauthorized", "Tracked work orchestrator denied");
+    const store = access?.store();
+    if (store === undefined) return unavailable(requestId, access);
+    try {
+      const result = store.setOrchestratorName(itemId, name, OPERATOR);
+      switch (result.kind) {
+        case "saved": return { type: "tracked-work.orchestrator.saved", requestId, itemId };
+        case "not-found": return refuse(requestId, "not-found", "No tracked project has this ID", "itemId");
+        case "invalid": return refuse(requestId, "validation-failed", "Not an agent name", "name");
+        case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
+      }
+    } catch (error) {
+      diagnostics(`Tracked work orchestrator write failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Orchestrator not saved");
+    }
+  }
+
   /** The initiative registers on the connection its URL's workspace names; its projects arrive with the read that starts now. */
   function registerInitiative(requestId: string, fields: Record<string, unknown>, workspace: unknown, store: TrackedWorkStore, access: TrackedWorkAccess): Reply {
     try {
@@ -413,6 +542,12 @@ export function createTrackedWorkDispositions(
     }
   }
 
+  /** Called once the store took the registration, so a source present here has already passed its schema. */
+  function reportKeelSource(input: unknown): void {
+    const keel = keelSourceSchema.safeParse(input);
+    if (keel.success) options.onKeelSource?.(keel.data.repository);
+  }
+
   function register(requestId: string, registrationJson: string, context: RouterHandlerContext): Reply {
     if (!isLiveOperator(context)) return refuse(requestId, "unauthorized", "Tracked work registration denied");
     const store = access?.store();
@@ -429,11 +564,11 @@ export function createTrackedWorkDispositions(
       return refuse(requestId, "validation-failed", "tier: must be now, next or later", "registration.tier");
     }
     if (namesInitiative(fields)) return registerInitiative(requestId, fields, workspace, store, access);
-    let result: ReturnType<TrackedWorkStore["register"]>;
+    let result: RegisterResult;
     try {
       const resolved = resolveRegistration(store.listItems(), fields, workspace, access);
       if ("refused" in resolved) return refuse(requestId, "validation-failed", resolved.message, resolved.refused);
-      result = "repeat" in resolved ? store.keepItem(resolved.repeat) : store.register(resolved.registration);
+      result = "repeat" in resolved ? store.keepItem(resolved.repeat) : storeProject(store, access, resolved.registration, OPERATOR);
       if (result.kind === "registered" && !result.created && fields.keelSource !== undefined) {
         const updated = setKeelSource(store, result.itemId, fields.keelSource);
         if (updated.kind === "invalid") return refuseInvalid(requestId, updated.message);
@@ -448,9 +583,10 @@ export function createTrackedWorkDispositions(
         return refuseInvalid(requestId, result.message);
       case "busy":
         return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing stored. Try again.");
-      case "registered":
-        if (result.created) access.refreshItem(result.itemId);
+      case "registered": {
+        reportKeelSource(fields.keelSource);
         return { type: "tracked-work.registered", requestId, itemId: result.itemId, created: result.created };
+      }
     }
   }
 }

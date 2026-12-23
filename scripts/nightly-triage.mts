@@ -13,11 +13,11 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiJson, ghApiText, readPages } from "./ci-timing-report.mts";
 import { recentRuns, type ActionRun } from "./ci-timing.mts";
 import { parseCompletedFiles } from "./test-durations.mts";
-import { readTestTimeout } from "./run-package-tests.mts";
+import { readTestTimeout, testEnvironment } from "./run-package-tests.mts";
 import { isMainModule } from "./main-module.mts";
 
 type Execution = { code: number; log: string };
-type Launch = (args: string[], cwd: string) => Promise<Execution>;
+type Launch = (args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<Execution>;
 export type Failure = { file: string; step?: string; reason?: string; assertion?: string | undefined; expected?: string | undefined; actual?: string | undefined; command?: string[];
   rerun?: { outcome: "passed" | "failed"; commit: string; machine: string } };
 export type Job = { name: string; runner_name: string | null; conclusion: string | null;
@@ -37,8 +37,17 @@ type Proposal = { kind: "real" | "flake" | "infrastructure" | "incident"; cause:
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const marker = "NIGHTLY_TRIAGE_RESULT ";
 const diagnosticMarker = "NIGHTLY_TEST_DIAGNOSTICS ";
-const testJobs = new Set(["windows", "windows-restart", "macos", "checks", "journeys"]);
+const testJobs = new Set(["windows", "macos", "checks", "journeys"]);
 const prerequisiteJobs = new Set(["select", "route"]);
+// The nightly matrix: its job id is GITHUB_JOB inside a leg, and each leg is listed as "windows (<leg>)".
+const windowsLegsId = "windows-legs";
+const isWindowsLeg = (name: string): boolean => /^windows \(.+\)$/u.test(name);
+const isTestJob = (name: string): boolean => testJobs.has(name) || isWindowsLeg(name);
+/** The `windows` job only repeats the legs' result, so it is reported when no leg explains its failure. */
+function withoutExplainedAggregate<T extends { name: string; conclusion: string | null }>(jobs: readonly T[]): T[] {
+  const explained = jobs.some(job => isWindowsLeg(job.name) && job.conclusion !== null && !["success", "skipped"].includes(job.conclusion));
+  return jobs.filter(job => !explained || job.name !== "windows");
+}
 type TestFailure = { file?: string; test?: string; error: string };
 type FailureReport = { step: string; failures: unknown[] };
 type CurrentJob = Omit<Job, "failures">;
@@ -46,7 +55,7 @@ type CurrentAttempt = { run: ActionRun; jobs: CurrentJob[]; noTests?: NoTests };
 
 export function fingerprint(file: string, assertion: string): string {
   return `${file}: ${assertion}`.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/gu, "<time>")
-    .replace(/(?:[A-Za-z]:[\\/]Users[\\/][^\s'"<>]*[\\/]Temp[\\/]|\/(?:private\/)?(?:tmp|var\/folders)\/)[^\s'"<>]*/gu, "<temp>")
+    .replace(/(?:[A-Za-z]:(?:[\\/]+Users[\\/][^\s'"<>]*[\\/]+Temp|[\\/][^\s'"<>]*_temp)[\\/]+|\/(?:private\/)?(?:tmp|var\/folders)\/)[^\s'"<>]*/gu, "<temp>")
     .replace(/:\d{1,5}\b/gu, ":<port>");
 }
 export function failedFiles(log: string): string[] {
@@ -83,7 +92,7 @@ function assertionEvidence(log: string, file: string): Pick<Failure, "assertion"
     actual: /^\s*actual: (.+?),?$/mu.exec(section)?.[1]?.replace(/,$/u, "") };
 }
 export async function rerunFiles(job: string, log: string, launch: Launch = execute): Promise<{ failures: Failure[]; reason?: string }> {
-  if (!testJobs.has(job)) return { failures: [], reason: `${job} is not a rerunnable test job on main` };
+  if (!testJobs.has(job) && job !== windowsLegsId) return { failures: [], reason: `${job} is not a rerunnable test job on main` };
   const failures: Failure[] = [];
   for (const [index, file] of failedFiles(log).entries()) {
     if (index >= 3) { failures.push({ file, reason: "rerun limit reached" }); continue; }
@@ -99,7 +108,7 @@ export async function rerunFiles(job: string, log: string, launch: Launch = exec
     const args = ["--import", pathToFileURL(resolve(root, "scripts/test-process-guard.mts")).href, "--experimental-test-module-mocks", "--test",
       `--test-timeout=${readTestTimeout()}`, "--test-reporter=spec", local];
     process.stdout.write(`\n${marker}${JSON.stringify({ failures: [{ file, step: process.argv[3], reason: "rerun pending" }] })}\n`);
-    const result = await launch(args, directory);
+    const result = await launch(args, directory, testEnvironment());
     failures.push({ file, ...assertionEvidence(log, file), command: ["node", ...args],
       rerun: { outcome: result.code === 0 ? "passed" : "failed", commit: process.env.GITHUB_SHA ?? "", machine: process.env.RUNNER_NAME ?? "" } });
     process.stdout.write(`\n${marker}${JSON.stringify({ failures: [{ ...failures.at(-1), step: process.argv[3] }] })}\n`);
@@ -124,7 +133,7 @@ export function triage(input: TriageInput) {
   const notes: string[] = [];
   const unclassified: string[] = [];
   const register = input.register.filter((row) => input.recentRuns.slice(0, 7).includes(row.run));
-  for (const job of input.jobs) {
+  for (const job of withoutExplainedAggregate(input.jobs)) {
     if (job.reason) notes.push(`not rerun: ${job.name}: ${redactEvidence(job.reason)}`);
     if (job.conclusion === "success" || job.conclusion === "skipped") continue;
     const prerequisite = prerequisiteFailure(job);
@@ -301,7 +310,7 @@ async function execute(args: string[], cwd: string, env = process.env): Promise<
   });
 }
 function isReportedFailure(job: CurrentJob): boolean {
-  return (testJobs.has(job.name) || prerequisiteJobs.has(job.name))
+  return (isTestJob(job.name) || prerequisiteJobs.has(job.name))
     && job.conclusion !== null && !["success", "skipped"].includes(job.conclusion);
 }
 
@@ -317,11 +326,13 @@ function prerequisiteFailure(job: CurrentJob): string | undefined {
 }
 
 function noTestOutcome(run: ActionRun, jobs: readonly CurrentJob[]): NoTests | undefined {
-  const suites = jobs.filter(job => testJobs.has(job.name));
+  // Beside its legs, the `windows` job runs no test itself.
+  const hasLegs = jobs.some(job => isWindowsLeg(job.name));
+  const suites = jobs.filter(job => isTestJob(job.name) && !(hasLegs && job.name === "windows"));
   const ran = suites.some(job => job.conclusion != null && job.conclusion !== "skipped"
     && (job.conclusion !== "cancelled" || job.runner_name));
   if (ran) return undefined;
-  const cancelled = jobs.some(job => (testJobs.has(job.name) || prerequisiteJobs.has(job.name))
+  const cancelled = jobs.some(job => (isTestJob(job.name) || prerequisiteJobs.has(job.name))
     && job.conclusion === "cancelled");
   if (run.conclusion === "cancelled" || cancelled) {
     return { summary: "No test jobs ran. Nightly was cancelled.", exitCode: 1 };
@@ -340,7 +351,7 @@ async function collectCurrent(repository: string, runId: string): Promise<Curren
   if (source.length === 0) throw new Error("Actions returned no jobs for this nightly");
   const jobs: CurrentJob[] = [];
   for (const job of source.filter(isReportedFailure)) {
-    const logRead = testJobs.has(job.name) && job.runner_name && job.steps.length > 0
+    const logRead = isTestJob(job.name) && job.runner_name && job.steps.length > 0
       ? await outside(() => ghApiText(`repos/${repository}/actions/jobs/${job.id}/logs`, [], { allowEscapeSequences: true }))
       : undefined;
     const log = logRead?.kind === "found" ? logRead.value : "";
@@ -455,7 +466,7 @@ function jobDiagnostics(job: CurrentJob): string[] {
 }
 
 function summaryIntro(run: number, jobs: readonly CurrentJob[], noTests?: NoTests): string {
-  const lines = jobs.filter(isReportedFailure).flatMap(jobDiagnostics);
+  const lines = withoutExplainedAggregate(jobs).filter(isReportedFailure).flatMap(jobDiagnostics);
   const outcome = noTests ? `${noTests.summary}\n\n` : "";
   return `# Nightly triage: ${run}\n\n${outcome}${lines.length ? `## Nightly failures\n\n${lines.join("\n")}\n\n` : ""}`;
 }

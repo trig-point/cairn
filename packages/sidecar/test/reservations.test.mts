@@ -11,7 +11,7 @@ import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEven
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { decideStartReplay, LaneReservations, ReservationRefused, type LaneReservation, type LiveFleetInventory } from "../src/spawn/reservations.ts";
+import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, ReservationRefused, StartIdUsed, type LaneReservation, type LiveFleetInventory, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const nodeId = "node-reservations";
@@ -51,6 +51,25 @@ function beginStart(pool: LaneReservations, requestId?: string, identity: Parame
   return hold;
 }
 
+void test("a changed launch leaves management starts and member release available", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 8);
+    const member = claim(pool).reserve();
+    const target = { nodeId, generation: 7, management: false };
+    const record = { agentName: request.name, harness: request.kind };
+    member.beforeCreate(undefined, undefined, undefined, { target, record });
+    member.bind(binding);
+    member.beforeStart(start);
+    assert.equal(pool.launches.read(member.id)?.armed, 0);
+    member.finish();
+    const pending = beginStart(pool, "plain-member");
+    pending.finish();
+    assert.equal(pool.releaseStart(nodeId, pending.id, "operator"), true);
+    assert.ok(pool.beginLaunch({ ...target, generation: 8, management: true }, record));
+  } finally { pool.close(); }
+});
+
 void test("operator release requires a fresh preview and allows disconnected nodes", async (context) => {
   let occupiedSlots = 0;
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, occupiedSlots));
@@ -78,6 +97,9 @@ void test("operator release requires a fresh preview and allows disconnected nod
     return replies.pop()!;
   };
   assert.equal((await send({ nodeId: "different-node" })).type, "error");
+  pane = "live";
+  assert.partialDeepStrictEqual(await send({}), { type: "error", message: "Pane is still live" });
+  pane = "unknown";
   const preview = await send({});
   assert.equal(preview.type, "agent.spawn.release.result");
   assert.partialDeepStrictEqual(preview, { outcome: "confirm", nodeId, startAttemptId: pending.id,
@@ -284,6 +306,153 @@ void test("only the current matching fence releases an unobserved consumed slot"
       settlement: { kind: "no-write", attemptId: closing.id } }, isCurrent: () => true });
     assert.equal(pool.charge(nodeId), 0);
   } finally { pool.close(); }
+});
+
+void test("a management launch ignores cleanup for another launch or credential", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration?.(() => 7);
+    const hold = claim(pool).reserve();
+    hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+      record: { agentName: request.name, harness: request.kind } });
+    hold.bind(binding);
+    hold.beforeStart(start);
+    hold.finish();
+    const recover = (id: string, generation: number) => pool.recover(() => Promise.resolve({
+      outcome: { kind: "bound", pane: binding, start: "revoked", settlement: { kind: "no-write", attemptId: hold.id } },
+      isCurrent: () => true, launch: { id, nodeId, generation },
+    }));
+    await recover("other-launch", 7);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    await recover(hold.id, 6);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    await recover(hold.id, 7);
+    assert.equal(pool.previewStartRelease(nodeId, hold.id), undefined);
+    assert.equal(pool.launches.read(hold.id)?.held, 0);
+  } finally { pool.close(); }
+});
+
+void test("only the operator can confirm release of a management launch", async (context) => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  pool.useLaunchGeneration?.(() => 7);
+  const hold = claim(pool).reserve();
+  hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+    record: { agentName: request.name, harness: request.kind } });
+  hold.bind(binding);
+  hold.beforeStart(start);
+  hold.finish();
+  let pane: "unknown" | "missing" = "missing";
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
+    assert.ifError, { startRelease: pool, checkStartPane: () => Promise.resolve(pane) });
+  context.after(() => { controller.close(); consumer.close(); pool.close(); });
+  const route = controller.createDispositionTable()["agent.spawn.release"];
+  assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    nodeIdDefault: nodeId, version: 45, peerCapabilities: [], send: reply => replies.push(reply),
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+  const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: nodeId, laneCredentialCurrent: () => true };
+  const send = async (sender: RouterHandlerContext, confirmationToken?: string) => {
+    await route.handle({ type: "agent.spawn.release", requestId: "release", nodeId, startAttemptId: hold.id,
+      confirmed: confirmationToken !== undefined, ...(confirmationToken === undefined ? {} : { confirmationToken }) }, sender);
+    return replies.pop();
+  };
+  for (const sender of [operator, lane]) controller.openConnection(sender);
+  const offer = await send(lane);
+  assert.ok(offer?.type === "agent.spawn.release.result" && offer.confirmationToken !== undefined);
+  assert.partialDeepStrictEqual(await send(lane, offer.confirmationToken), { type: "error", code: "unauthorized" });
+  assert.equal(pool.releaseStart(nodeId, hold.id, "lane"), false);
+  await context.test("matching missing pane proof still requires operator confirmation", () => {
+    assert.equal(pool.releaseStart(nodeId, hold.id, "lane", {
+      paneId: binding.paneId, generation: 7, operatorConfirmed: false, pane: "missing",
+    }), false);
+    assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "uncertain", held: 1 });
+  });
+  pane = "unknown";
+  const operatorOffer = await send(operator);
+  assert.ok(operatorOffer?.type === "agent.spawn.release.result" && operatorOffer.confirmationToken !== undefined);
+  assert.partialDeepStrictEqual(await send(operator, operatorOffer.confirmationToken),
+    { outcome: "operator-release", message: "Launch slot is still held" });
+  assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "ended", held: 1 });
+  assert.deepEqual(pool.listStuckStarts(nodeId),
+    [{ startAttemptId: hold.id, name: request.name, paneId: binding.paneId, held: true }]);
+  // The write the plane's launch recovery makes once the pane is missing.
+  assert.equal(pool.launches.end(pool.launches.read(hold.id)!, binding.paneId, true), true);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
+});
+
+void test("operator release clears a current launch slot when the pane is missing", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const launch = pool.beginLaunch({ nodeId, generation: 7, management: true },
+      { agentName: request.name, harness: request.kind });
+    assert.ok(launch);
+    assert.equal(pool.launches.bind(launch, binding.paneId, binding.terminalId), true);
+    assert.equal(pool.launches.arm(launch, binding.paneId), true);
+    pool.launches.finish(launch);
+    assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "uncertain", held: 1 });
+    assert.equal(pool.releaseStart(nodeId, launch.id, "operator", {
+      paneId: binding.paneId, generation: 7, operatorConfirmed: true, pane: "missing",
+    }), true);
+    assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "ended", held: 0 });
+  } finally { pool.close(); }
+});
+
+void test("lane release refuses a management reservation when launches cannot be read", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-launch-release-"));
+  const path = join(directory, "attempts.sqlite");
+  const pool = LaneReservations.open(path, policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const hold = claim(pool).reserve();
+    hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+      record: { agentName: request.name, harness: request.kind } });
+    hold.bind(binding);
+    hold.beforeStart(start);
+    hold.finish();
+    const database = new DatabaseSync(path);
+    try { database.exec("DROP TABLE launches"); } finally { database.close(); }
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    assert.equal(pool.releaseStart(nodeId, hold.id, "lane", {
+      paneId: binding.paneId, generation: undefined, operatorConfirmed: false, pane: "missing",
+    }), false);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+  } finally {
+    pool.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("a failed management release leaves member reservations writable", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-launch-release-"));
+  const path = join(directory, "attempts.sqlite");
+  const pool = LaneReservations.open(path, policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const management = pool.beginLaunch({ nodeId, generation: 7, management: true },
+      { agentName: request.name, harness: request.kind });
+    assert.ok(management);
+    assert.equal(pool.launches.bind(management, binding.paneId, binding.terminalId), true);
+    assert.equal(pool.launches.arm(management, binding.paneId), true);
+    pool.launches.finish(management);
+    const member = beginStart(pool);
+    member.finish();
+    const database = new DatabaseSync(path);
+    try {
+      database.exec(`CREATE TRIGGER reject_launch_end BEFORE UPDATE ON launches WHEN NEW.phase = 'ended'
+        BEGIN SELECT RAISE(ABORT, 'launch update failed'); END`);
+      assert.throws(() => pool.releaseStart(nodeId, management.id, "operator", {
+        paneId: binding.paneId, generation: 7, operatorConfirmed: true, pane: "missing",
+      }), /storage unavailable/i);
+      assert.equal(pool.releaseStart(nodeId, member.id, "operator"), true);
+      assert.equal(database.prepare("SELECT held FROM launches WHERE id = ?").get(management.id)?.held, 1);
+    } finally { database.close(); }
+  } finally {
+    pool.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 void test("a ready start becomes live only on its exact row and releases only on proven exit before conversion", async () => {
@@ -1072,4 +1241,219 @@ void test("a start's row carries keepOpen only when the start set it", async (co
   } finally {
     database.close();
   }
+});
+
+const onboarding = { repository: "owner/name", newestPullRequest: null };
+
+function onboardingStart(pool: LaneReservations, sequence: number, claimed?: OnboardingClaim) {
+  const startId = `0d64dda8-17ab-4b62-85d7-726fb7ad72${String(sequence).padStart(2, "0")}`;
+  const logical = { requestId: startId, name: request.name, kind: request.kind };
+  const requester = { ...caller, ...(claimed === undefined ? {} : { onboarding: claimed }) };
+  const held = pool.claim(logical, requester, true);
+  assert.ok("reserve" in held);
+  return { logical, requester, held, reserve: () => held.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) }) };
+}
+
+function sendOnboarding(pool: LaneReservations, sequence: number, claimed = onboarding) {
+  const attempt = onboardingStart(pool, sequence, claimed);
+  const hold = attempt.reserve();
+  hold.beforeCreate();
+  hold.bind(binding);
+  hold.beforeStart({ resumeSessionId: "session", cairnAgentId: "identity" });
+  hold.finish();
+  return { ...attempt, hold };
+}
+
+const openOnboardingPool = (path = ":memory:") => {
+  const pool: LaneReservations = LaneReservations.open(path, undefined, () => reading(pool, 0));
+  return pool;
+};
+
+void test("of two onboarding starts for one repository at once, one is reserved", () => {
+  const pool = openOnboardingPool();
+  try {
+    const first = onboardingStart(pool, 1, onboarding);
+    const second = onboardingStart(pool, 2, onboarding);
+    first.reserve();
+    assert.throws(second.reserve, OnboardingAlreadyStarted);
+    // Nothing was sent for the first one, so giving it up gives the repository up too.
+    first.held.finish();
+    second.reserve();
+  } finally { pool.close(); }
+});
+
+void test("an onboarding claim blocks only its own repository and newest pull request", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    onboardingStart(pool, 2, { ...onboarding, repository: "owner/other" }).reserve();
+    onboardingStart(pool, 3, { ...onboarding, newestPullRequest: 7 }).reserve();
+    onboardingStart(pool, 4).reserve();
+    assert.throws(onboardingStart(pool, 5, { ...onboarding, newestPullRequest: 7 }).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
+});
+
+void test("a sent onboarding start keeps its claim after a lost reply and a host restart", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  sendOnboarding(pool, 1);
+  assert.throws(onboardingStart(pool, 2, onboarding).reserve, OnboardingAlreadyStarted);
+  pool.close();
+  pool = openOnboardingPool(path);
+  assert.throws(onboardingStart(pool, 3, onboarding).reserve, OnboardingAlreadyStarted);
+});
+
+void test("a proven ended or released onboarding start frees the repository", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    observe(pool, 2, false);
+    const unsent = onboardingStart(pool, 2, onboarding);
+    const hold = unsent.reserve();
+    hold.beforeCreate();
+    hold.finish();
+    assert.equal(pool.releaseStart(nodeId, hold.id, "operator"), true);
+    onboardingStart(pool, 3, onboarding).reserve();
+  } finally { pool.close(); }
+});
+
+void test("a stamped close time alone keeps the onboarding claim", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    assert.deepEqual(pool.recordClose(nodeId, { agentId: binding.terminalId, paneId: binding.paneId,
+      occurrenceId: agent.occurrenceId, sessionId: agent.sessionId }, "2026-12-09T14:05:00.000Z"), { ok: true, updated: true });
+    assert.throws(onboardingStart(pool, 2, onboarding).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
+});
+
+void test("a repeated start ID with another onboarding claim is a changed request", () => {
+  const pool = openOnboardingPool();
+  try {
+    const { logical, requester } = sendOnboarding(pool, 1);
+    assert.ok(pool.readManaged(logical, requester));
+    assert.throws(() => pool.readManaged(logical, { ...requester, onboarding: { ...onboarding, newestPullRequest: 7 } }), StartIdUsed);
+    assert.throws(() => pool.readManaged(logical, caller), StartIdUsed);
+  } finally { pool.close(); }
+});
+
+void test("an onboarding claim that could not be read back is not saved", () => {
+  const pool = openOnboardingPool();
+  try {
+    const attempt = onboardingStart(pool, 1, { ...onboarding, repository: "Owner/Name" });
+    assert.throws(attempt.reserve, ReservationRefused);
+    assert.equal(attempt.held.finish(), undefined);
+    assert.deepEqual(pool.readSavedAttempts(0), { kind: "rows", rows: [] });
+  } finally { pool.close(); }
+});
+
+void test("a saved onboarding claim that does not parse stops the store from opening", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-invalid-"));
+  context.after(async () => { await rm(folder, { recursive: true, force: true }); });
+  for (const [index, invalid] of [null, { repository: "Owner/Name", newestPullRequest: null },
+    { ...onboarding, newestPullRequest: 0 }, { ...onboarding, newestPullRequest: "7" }].entries()) {
+    const path = join(folder, `${index}.sqlite`);
+    const seed = new DatabaseSync(path);
+    seed.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+    seed.prepare("INSERT INTO lane_attempts VALUES (?, ?)").run("saved", JSON.stringify({
+      request: { requestId: "saved", nodeId, name: "lane", kind: "codex" }, principal: "p", digest: "d", id: "id", phase: "done", onboarding: invalid,
+    }));
+    seed.close();
+    assert.throws(() => openOnboardingPool(path), /Invalid lane attempt record/u, JSON.stringify(invalid));
+  }
+});
+
+function newSessionInPane(pool: LaneReservations, sequence: number) {
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence }, panes: new Set([binding.paneId]), deferred: undefined,
+    agents: [{ ...anonymous, sessionId: "cleared", occurrenceId: "cleared" }] });
+}
+
+void test("a new session in the pane keeps the onboarding claim until the pane is gone", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    newSessionInPane(pool, 2);
+    const blocked = onboardingStart(pool, 2, onboarding);
+    assert.throws(blocked.reserve, OnboardingAlreadyStarted);
+    observe(pool, 3, false);
+    blocked.reserve();
+  } finally { pool.close(); }
+});
+
+void test("a new session in the pane still ends an attempt without a claim", () => {
+  const pool: LaneReservations = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    beginStart(pool, undefined, { resumeSessionId: "session", cairnAgentId: "identity" }).finish();
+    observe(pool, 1, true);
+    newSessionInPane(pool, 2);
+    assert.equal(pool.charge(nodeId), 0);
+  } finally { pool.close(); }
+});
+
+void test("a freed onboarding claim admits the next start, also after a host restart", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-freed-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  // Stopped before launch: done, and still saved with its claim.
+  const stopped = onboardingStart(pool, 3, onboarding);
+  const stoppedHold = stopped.reserve();
+  stoppedHold.beforeCreate();
+  stoppedHold.closed();
+  stoppedHold.finish();
+  const saved = () => {
+    const store = new DatabaseSync(path, { readOnly: true });
+    try {
+      return store.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(stoppedHold.id)?.["state"];
+    } finally { store.close(); }
+  };
+  const done = saved();
+  assert.match(String(done), /"onboarding"/u);
+  const { hold } = sendOnboarding(pool, 1);
+  observe(pool, 1, true);
+  const freed = pool.releaseOnboardingClaim(onboarding.repository);
+  assert.equal(saved(), done);
+  assert.equal(freed, 1);
+  assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 0);
+  // The attempt itself runs on: its lane is still credited.
+  assert.equal(pool.credits(nodeId).has(hold.id), true);
+  pool.close();
+  pool = openOnboardingPool(path);
+  onboardingStart(pool, 2, onboarding).reserve();
+});
+
+void test("freeing one repository leaves the onboarding claim on another", () => {
+  const pool = openOnboardingPool();
+  try {
+    const other = { ...onboarding, repository: "owner/other" };
+    sendOnboarding(pool, 1);
+    sendOnboarding(pool, 2, other);
+    assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 1);
+    assert.throws(onboardingStart(pool, 3, other).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
+});
+
+void test("a confirmed brief is saved for its own claimed start only, and a failed write of it is no failure", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-briefed-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  const other = { ...onboarding, repository: "owner/other" };
+  const first = sendOnboarding(pool, 1);
+  const second = sendOnboarding(pool, 2, other);
+  assert.equal(pool.confirmOnboardingBrief(first.logical.requestId), true);
+  assert.deepEqual([pool.onboardingAttempt(onboarding)?.briefed, pool.onboardingAttempt(other)?.briefed], [true, false]);
+  pool.close();
+  pool = openOnboardingPool(path);
+  assert.equal(pool.onboardingAttempt(onboarding)?.briefed, true);
+  const blocker = new DatabaseSync(path);
+  blocker.exec("CREATE TRIGGER fail_brief BEFORE UPDATE ON lane_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  blocker.close();
+  assert.equal(pool.confirmOnboardingBrief(second.logical.requestId), false);
+  assert.equal(pool.onboardingAttempt(other)?.briefed, true);
 });

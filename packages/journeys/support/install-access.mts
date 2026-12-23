@@ -191,10 +191,10 @@ export async function protectWindowsProof(path: string, directory: boolean): Pro
   if (process.platform === "win32") await windowsFile(path, directory ? "protect-directory" : "protect-file");
 }
 
-export async function writeAccessFile(path: string, value: unknown, replaceExisting: boolean, validatedText?: string): Promise<void> {
+export async function writeAccessFile(path: string, value: unknown, replaceExisting: boolean): Promise<void> {
   await privateDirectory(dirname(path), path);
   if (replaceExisting) await privateAccessFile(path);
-  await writeConfigFileAtomically(path, validatedText ?? JSON.stringify(value), { replaceExisting }, process.platform === "win32"
+  await writeConfigFileAtomically(path, JSON.stringify(value), { replaceExisting }, process.platform === "win32"
     ? { ...nodeConfigWriteOperations, writeNewFile: async (target, text) => { await windowsFile(target, "write", Buffer.from(text).toString("base64"), true, path); } }
     : nodeConfigWriteOperations);
   await privateAccessFile(path);

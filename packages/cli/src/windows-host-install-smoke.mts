@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { deliverChildInput, withPowerShellScript } from "@cairn/host-service";
+import { deliverChildInput, systemPowerShell, withPowerShellScript } from "@cairn/host-service";
 /* eslint-disable @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/restrict-template-expressions */
 import { createHash } from "node:crypto";
 import { spawn, execFile as execFileCallback, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -165,7 +165,7 @@ export type HeldOpenHolder = Pick<ChildProcessWithoutNullStreams, "stdin" | "std
 
 /** Holds `published` open in a second process and checks a replacing commit is refused with its bytes intact. `startHolder` replaces that process in tests. */
 export async function heldOpenControl(operation: Pick<WindowsPrivateWriteOperations, "writeNewFile" | "commitReplacing" | "removeFile">, published: string, temporary: string, startHolder?: () => HeldOpenHolder): Promise<void> {
-  const child: HeldOpenHolder = startHolder?.() ?? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$handle = [IO.File]::Open($env:CAI2224_HELD_PATH, 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); [Console]::In.ReadLine() | Out-Null; $handle.Dispose()"], { env: { ...process.env, CAI2224_HELD_PATH: published }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  const child: HeldOpenHolder = startHolder?.() ?? spawn(systemPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", "$handle = [IO.File]::Open($env:CAI2224_HELD_PATH, 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); [Console]::In.ReadLine() | Out-Null; $handle.Dispose()"], { env: { ...process.env, CAI2224_HELD_PATH: published }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   let closeError: Error | undefined;
   let releaseError: Error | undefined;
   // Handled from the start: the holder can exit while the file operations below are still pending.
@@ -202,8 +202,11 @@ export async function postMoveReadbackControl(scratchRoot: string): Promise<void
     let moved = false;
     const operation = createWindowsConfigWriteOperations((argumentsList, input, signal) => {
       if (moved) return Promise.resolve({ exitCode: 1, stdout: "", stderr: "native post-move readback control" });
+      let program: string;
+      try { program = systemPowerShell(); }
+      catch (error) { return Promise.resolve({ exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); }
       return new Promise((settle) => {
-        const child = execFileCallback("powershell.exe", [...argumentsList], { encoding: "utf8", signal, windowsHide: true }, (error, stdout, stderr) => {
+        const child = execFileCallback(program, [...argumentsList], { encoding: "utf8", signal, windowsHide: true }, (error, stdout, stderr) => {
           void delivered.then((inputError) => {
             if (inputError === undefined && error === null && stdout.includes('"status":"moved"')) moved = true;
             settle(inputError === undefined ? { exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr }
@@ -345,12 +348,12 @@ async function sha256OrAbsent(path: string): Promise<string> {
     return createHash("sha256").update(await readFile(path)).digest("hex");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-    throw new Error(`baseline file is unreadable: ${path}`);
+    throw new Error(`baseline file is unreadable: ${path}`, { cause: error });
   }
 }
 
 async function powershell(script: string, input: unknown): Promise<unknown> {
-  const { stdout } = await withPowerShellScript(script, (argumentList) => execFile("powershell.exe", [...argumentList], {
+  const { stdout } = await withPowerShellScript(script, (argumentList) => execFile(systemPowerShell(), [...argumentList], {
     windowsHide: true, env: { ...process.env, CAI2224_PROBE_JSON: JSON.stringify(input) }, maxBuffer: 1_000_000,
   }));
   try { return JSON.parse(stdout.trim()); }

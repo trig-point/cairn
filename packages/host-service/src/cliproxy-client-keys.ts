@@ -11,19 +11,13 @@ type Change = Readonly<{ add: ReadonlyMap<string, string>; remove: ReadonlySet<s
 
 /** The caller serializes changes and supplies ownership from the gateway key records. */
 export function createCliproxyClientKeys(manage: CliproxyManagement) {
+  // Holds raw keys, so it never leaves this closure; it spares a Docker helper per repeated read.
+  let latest: Snapshot | undefined;
   return {
     async list(owned: readonly OwnedKey[], signal: AbortSignal): Promise<ClientList> {
       const names = ownersByFingerprint(owned);
-      const { keys } = await read(manage, signal);
-      const known: NamedKey[] = [];
-      const foreign: string[] = [];
-      for (const [fingerprint, key] of keys) {
-        if (isPlaceholder(key)) continue;
-        const nodeId = names.get(fingerprint);
-        if (nodeId === undefined) foreign.push(fingerprint);
-        else known.push({ nodeId, name: gatewayKeyName(nodeId, fingerprint), fingerprint });
-      }
-      return { keys: known, foreign };
+      latest = await read(manage, signal);
+      return classify(latest, names);
     },
 
     async mint(nodeId: string, remember: (entry: NamedKey, key: string) => Promise<void>,
@@ -35,6 +29,7 @@ export function createCliproxyClientKeys(manage: CliproxyManagement) {
       if (before.keys.has(fingerprint)) throw new Error("CLIProxyAPI client key already exists.");
       try { await remember({ nodeId, name: gatewayKeyName(nodeId, fingerprint), fingerprint }, key); }
       catch { throw new Error("CLIProxyAPI client key ownership could not be saved."); }
+      latest = undefined;
       await update(manage, { add: new Map([[fingerprint, key]]), remove: new Set() }, before, signal);
       return { key, fingerprint };
     },
@@ -46,23 +41,42 @@ export function createCliproxyClientKeys(manage: CliproxyManagement) {
       const owners = ownersByFingerprint(previous);
       if ([...owners.values()].some(nodeId => nodeId !== entry.nodeId)) throw new Error("Invalid CLIProxyAPI client key ownership.");
       const remove = new Set([...owners.keys()].filter(fingerprint => fingerprint !== entry.fingerprint));
+      latest = undefined;
       await update(manage, { add: new Map([[entry.fingerprint, key]]), remove }, await read(manage, signal), signal);
     },
 
     /** The last enrolled key can be checked against the placeholder kept in the proxy. */
     async checkPlaceholder(accepts: (key: string) => Promise<boolean>, signal: AbortSignal): Promise<boolean> {
-      const { keys } = await read(manage, signal);
+      const { keys } = latest ?? await read(manage, signal);
       const placeholder = [...keys.values()].find(isPlaceholder);
       return placeholder !== undefined && await accepts(placeholder);
     },
 
     /** Confirms the persisted list only. The caller must check for a live 401. */
-    async remove(owned: readonly OwnedKey[], signal: AbortSignal): Promise<void> {
+    async remove(owned: readonly OwnedKey[], signal: AbortSignal, all: readonly OwnedKey[] = owned): Promise<ClientList> {
       const targets = new Set(ownersByFingerprint(owned).keys());
       if (targets.size === 0) throw new Error("CLIProxyAPI client key ownership is missing.");
-      await update(manage, { add: new Map(), remove: targets }, await read(manage, signal), signal);
+      const names = ownersByFingerprint(all);
+      // An old list without any target would read as "already removed" without anybody checking.
+      const held = latest;
+      latest = undefined;
+      const before = held !== undefined && [...targets].some(fingerprint => held.keys.has(fingerprint)) ? held : await read(manage, signal);
+      latest = await update(manage, { add: new Map(), remove: targets }, before, signal);
+      return classify(latest, names);
     },
   };
+}
+
+function classify({ keys }: Snapshot, names: ReadonlyMap<string, string>): ClientList {
+  const known: NamedKey[] = [];
+  const foreign: string[] = [];
+  for (const [fingerprint, key] of keys) {
+    if (isPlaceholder(key)) continue;
+    const nodeId = names.get(fingerprint);
+    if (nodeId === undefined) foreign.push(fingerprint);
+    else known.push({ nodeId, name: gatewayKeyName(nodeId, fingerprint), fingerprint });
+  }
+  return { keys: known, foreign };
 }
 
 function ownersByFingerprint(owned: readonly OwnedKey[]): Map<string, string> {
@@ -117,9 +131,9 @@ function editList(keys: Snapshot["keys"], change: Change): Map<string, string> {
   return expected;
 }
 
-async function update(manage: CliproxyManagement, change: Change, before: Snapshot, signal: AbortSignal): Promise<void> {
-  for (const attempt of [0, 1]) {
-    if (applied(change, before.keys)) return;
+async function update(manage: CliproxyManagement, change: Change, before: Snapshot, signal: AbortSignal): Promise<Snapshot> {
+  for (let attempt = 0; ; attempt++) {
+    if (applied(change, before.keys)) return before;
     const expected = editList(before.keys, change);
     const write = await writeList(manage, before.etag, [...expected.values()], signal);
     const conflict = write === 409 || write === 412;
@@ -129,7 +143,7 @@ async function update(manage: CliproxyManagement, change: Change, before: Snapsh
     const after = await read(manage, signal).catch((error: unknown) => { throw unreadable ?? error; });
     const preserved = [...before.keys.keys()].every(fingerprint => change.remove.has(fingerprint) || after.keys.has(fingerprint));
     if (!preserved) throw new Error("CLIProxyAPI did not preserve the client list.");
-    if (applied(change, after.keys)) return;
+    if (applied(change, after.keys)) return after;
     if (attempt === 0 && (conflict || write === "lost")) { before = after; continue; }
     throw failure ?? new Error("CLIProxyAPI did not confirm the client list update.");
   }
@@ -142,7 +156,7 @@ async function writeList(manage: CliproxyManagement, ifMatch: string, body: read
   } catch (error) {
     if (error instanceof CliproxyInvalidWriteReceipt) return "invalid";
     if (error instanceof Error && error.message === CLIPROXY_HELPER_FAILURE) return "lost";
-    throw new Error("CLIProxyAPI client list write failed.");
+    throw new Error("CLIProxyAPI client list write failed.", { cause: error });
   }
   if (result.status === 409 || result.status === 412) return result.status;
   if (result.status !== 200) throw new Error("CLIProxyAPI refused the client list write.");

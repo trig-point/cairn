@@ -1,7 +1,6 @@
 import {
   fleetParentRefFromWire,
   JOIN_REQUESTS_CAPABILITY,
-  JOIN_REQUESTS_PROTOCOL_VERSION_MIN,
   type AgentFeedStatusMessage,
   type AgentGoneMessage,
   type AgentStateMessage,
@@ -172,6 +171,7 @@ export function mapAgentStateMessage(
     ...(message.parentLabel === undefined ? {} : { parentLabel: message.parentLabel }),
     sessionId: message.sessionId,
     ...cwdField(message.cwd),
+    ...githubRepoField(message.githubRepo),
     ...projectSlashCommandsField(message.slashCommands),
     paneId: message.paneId,
     ...(message.nativeRows === undefined ? {} : { nativeRows: message.nativeRows }),
@@ -205,6 +205,10 @@ function cwdField(cwd: AgentStateMessage["cwd"]): Pick<AgentRow, "cwd"> {
   return cwd === undefined ? {} : { cwd };
 }
 
+function githubRepoField(githubRepo: AgentStateMessage["githubRepo"]): Pick<AgentRow, "githubRepo"> {
+  return githubRepo === undefined ? {} : { githubRepo };
+}
+
 function replacesField(replaces: AgentStateMessage["replaces"]): Pick<AgentRow, "replaces"> {
   return replaces === undefined
     ? {}
@@ -214,7 +218,7 @@ function replacesField(replaces: AgentStateMessage["replaces"]): Pick<AgentRow, 
 export function joinRequestsForConnection(version: number | undefined, capabilities: readonly string[]): FleetJoinRequestsState {
   const state = version === undefined
     ? "disconnected"
-    : version >= JOIN_REQUESTS_PROTOCOL_VERSION_MIN && capabilities.includes(JOIN_REQUESTS_CAPABILITY)
+    : capabilities.includes(JOIN_REQUESTS_CAPABILITY)
       ? "loading"
       : "unsupported";
   return { state, requests: [] };
@@ -582,6 +586,7 @@ function reduceFeedStatus(
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
+    ...(message.terminals === true ? { terminals: true } : {}),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
     ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
     ...agentPresenceField(message.agentCliPresence),

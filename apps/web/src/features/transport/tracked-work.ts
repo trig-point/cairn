@@ -1,13 +1,17 @@
 import {
   errorSchema,
   MAX_TRACKED_WORK_REPLY_BYTES,
+  parseLinearTarget,
+  projectRegistrationInput,
   TRACKED_WORK_REQUEST_DEADLINE_MS,
+  trackedWorkOrchestratorSavedSchema,
   trackedWorkPageSnapshotSchema,
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkSliceSnapshotSchema,
   trackedWorkSummarySnapshotSchema,
   type ErrorMessage,
+  type TrackedWorkOrchestratorSetMessage,
   type TrackedWorkPageGetMessage,
   type TrackedWorkRegisterMessage,
   type TrackedWorkRemoveMessage,
@@ -75,6 +79,9 @@ export type TrackedWorkRegisterOutcome =
   | Readonly<{ kind: "refused"; code: ErrorMessage["code"]; fieldPath: string | null }>
   | Readonly<{ kind: "invalid-input" | "failed" | "unknown" }>;
 
+/** `refused` also covers a save that was never sent. `unknown` was sent and got no answer, so it may have been stored. */
+export type OrchestratorSave = "saved" | "refused" | "unknown";
+
 export interface TrackedWorkReader {
   read: () => TrackedWorkReading;
   subscribe: (listener: () => void) => () => void;
@@ -90,6 +97,8 @@ export interface TrackedWorkReader {
   register: (project: string) => Promise<TrackedWorkRegisterOutcome>;
   /** Removes a tracked project and reads the page again. Resolves false when it was refused, never sent or unanswered. */
   remove: (itemId: string) => Promise<boolean>;
+  /** Names the project's orchestrator, or none with null, and reads the page again unless the save was refused. */
+  setOrchestrator: (itemId: string, name: string | null) => Promise<OrchestratorSave>;
   /** One slice of a summary's Completed or PR list. Never rejects: no slice, however it was lost, is `failed`. */
   readSlice: SliceReader;
 }
@@ -100,6 +109,7 @@ const requestPrefix = "tracked-work";
 const registerPrefix = "tracked-register";
 const slicePrefix = "tracked-slice";
 const removePrefix = "tracked-remove";
+const orchestratorPrefix = "tracked-orchestrator";
 const failedSlice: SliceReply = { kind: "failed" };
 const encoder = new TextEncoder();
 const DEFAULT_REQUEST = encodeRequest({ directors: { scope: "all" }, project: null });
@@ -112,27 +122,6 @@ function encodeRequest(request: TrackedWorkPageRequest): string {
 
 function frameFits(text: string, limit = MAX_TRACKED_WORK_REPLY_BYTES): boolean {
   return text.length <= limit && encoder.encode(text).byteLength <= limit;
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-/**
- * The slug ID of the project or initiative, plus its workspace when given a URL, from a linear.app project or initiative URL
- * (any subpath, query or fragment) or, for a project, a bare slug; or null. A UUID is refused: the store keys on the exact
- * ref, so the same one pasted both ways would make two items.
- */
-function linearTargetFrom(text: string): Readonly<{ kind: "project" | "initiative"; slug: string; workspace?: string }> | null {
-  const trimmed = text.trim();
-  const url = URL.canParse(trimmed) ? new URL(trimmed) : null;
-  const path = url === null
-    ? [undefined, undefined, undefined, trimmed]
-    : url.protocol === "https:" && url.hostname === "linear.app" ? /^\/([^/]+)\/(project|initiative)\/([^/]+)/u.exec(url.pathname) : null;
-  const slug = path?.[3]?.toLowerCase();
-  if (slug === undefined || UUID.test(slug)) return null;
-  const id = /^(?:[a-z0-9]+-)*([0-9a-f]{12})$/u.exec(slug)?.[1];
-  if (id === undefined) return null;
-  const kind = path?.[2] === "initiative" ? "initiative" : "project";
-  return path?.[1] === undefined ? { kind, slug: id } : { kind, slug: id, workspace: path[1].toLowerCase() };
 }
 
 const directorsOf = (requestJson: string) => JSON.stringify((JSON.parse(requestJson) as TrackedWorkPageRequest).directors);
@@ -179,6 +168,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     resolve: (outcome: TrackedWorkRegisterOutcome) => void;
   } | undefined;
   const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (removed: boolean) => void }>();
+  const orchestratorSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (outcome: OrchestratorSave) => void }>();
   const listeners = new Set<() => void>();
 
   function publish(next: TrackedWorkReading): void {
@@ -303,6 +293,15 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     sendCurrent();
   }
 
+  /** False when the message was not sent, including a send racing a socket close. */
+  function trySend(message: TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage): boolean {
+    try {
+      return connection === "connected" && send(JSON.stringify(message));
+    } catch {
+      return false;
+    }
+  }
+
   function settleRemove(requestId: string, removed: boolean): void {
     const removal = removals.get(requestId);
     if (removal === undefined) return;
@@ -312,6 +311,15 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     if (!removed) return;
     dropFromCache(removal.itemId);
     sendCurrent();
+  }
+
+  function settleOrchestrator(requestId: string, outcome: OrchestratorSave): void {
+    const save = orchestratorSaves.get(requestId);
+    if (save === undefined) return;
+    clearTimeout(save.timer);
+    orchestratorSaves.delete(requestId);
+    save.resolve(outcome);
+    if (outcome !== "refused") sendCurrent();
   }
 
   /** The removed project, or every project of the removed initiative, is dropped from the cached page immediately, so a disconnect before the fresh page cannot show it. */
@@ -335,6 +343,10 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     }
     if ((frame.type === "tracked-work.removed" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${removePrefix}-`)) {
       settleRemove(requestId, trackedWorkRemovedSchema.safeParse(frame).success);
+      return true;
+    }
+    if ((frame.type === "tracked-work.orchestrator.saved" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${orchestratorPrefix}-`)) {
+      settleOrchestrator(requestId, trackedWorkOrchestratorSavedSchema.safeParse(frame).success ? "saved" : "refused");
       return true;
     }
     if ((frame.type === "tracked-work.slice.snapshot" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${slicePrefix}-`)) {
@@ -398,7 +410,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     },
     register: (project) => {
       if (registering !== undefined) return registering.outcome;
-      const pasted = linearTargetFrom(project);
+      const pasted = parseLinearTarget(project);
       if (pasted === null) return Promise.resolve({ kind: "invalid-input" });
       if (connection !== "connected") return Promise.resolve({ kind: "failed" });
       const requestId = createClientRequestId(registerPrefix);
@@ -408,7 +420,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
         version: "1",
         registration: JSON.stringify(pasted.kind === "initiative"
           ? { initiativeRef: { externalId: pasted.slug }, tier: "now", workspace: pasted.workspace }
-          : { projectRef: { externalId: pasted.slug }, words: pasted.slug, tier: "now", doneCheck: { kind: "merged-prs" }, workspace: pasted.workspace }),
+          : projectRegistrationInput(pasted)),
       };
       let resolve: (outcome: TrackedWorkRegisterOutcome) => void = () => undefined;
       const outcome = new Promise<TrackedWorkRegisterOutcome>((settle) => { resolve = settle; });
@@ -428,12 +440,15 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       const message: TrackedWorkRemoveMessage = { type: "tracked-work.remove", requestId, version: "1", itemId };
       return new Promise<boolean>((resolve) => {
         removals.set(requestId, { itemId, timer: setTimeout(() => settleRemove(requestId, false), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
-        try {
-          if (connection === "connected" && send(JSON.stringify(message))) return;
-        } catch {
-          // A send racing a socket close fails the removal.
-        }
-        settleRemove(requestId, false);
+        if (!trySend(message)) settleRemove(requestId, false);
+      });
+    },
+    setOrchestrator: (itemId, name) => {
+      const requestId = createClientRequestId(orchestratorPrefix);
+      const message: TrackedWorkOrchestratorSetMessage = { type: "tracked-work.orchestrator.set", requestId, version: "1", itemId, name };
+      return new Promise<OrchestratorSave>((resolve) => {
+        orchestratorSaves.set(requestId, { timer: setTimeout(() => settleOrchestrator(requestId, "unknown"), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
+        if (!trySend(message)) settleOrchestrator(requestId, "refused");
       });
     },
   };
@@ -458,6 +473,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       endAllSlices();
       settleRegister({ kind: "unknown" });
       for (const requestId of [...removals.keys()]) settleRemove(requestId, false);
+      for (const requestId of [...orchestratorSaves.keys()]) settleOrchestrator(requestId, "unknown");
       if (active) publish({ kind: "disconnected", last: lastPage() });
     },
   };

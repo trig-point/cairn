@@ -525,6 +525,20 @@ await test("member approval timeout tells the operator which command to rerun", 
   }
 });
 
+await test("member setup prints coded Herdr resume issues", options, async () => {
+  const input = runtimeFixture();
+  const lines: string[] = [];
+  input.runtime.install = () => Promise.resolve({ status: "written", configPath: "config.json", role: "member", nodeId: answers.nodeId,
+    herdrResume: [{ status: "unconfirmed", paneId: "w1:p1", name: "worker", reason: "Restored shell unconfirmed" }] });
+  const install = setupMemberSteps({ print: line => lines.push(line), interactive: false, restartHerdr: true,
+    runtime: () => input.runtime }).find(step => step.id === "member-install")!;
+  const herdrResume: NonNullable<typeof input.context.herdrResume> = [];
+  await install.action({ ...input.context, herdrResume }, handoffs(), signal());
+  assert.deepEqual(lines, ["herdr-resume-unconfirmed (w1:p1): worker: Restored shell unconfirmed"]);
+  assert.deepEqual(herdrResume.map(issue => issue.paneId), ["w1:p1"]);
+  assert.equal(install.actionCeilingMs?.(input.context), 900_000);
+});
+
 await test("gateway sign-in refusal names the command that accepts restart consent", options, async () => {
   const input = runtimeFixture();
   for (const [bootstrap, command] of [[false, "cairn setup"], [true, "install.ps1"]] as const) {

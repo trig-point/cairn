@@ -11,6 +11,9 @@ For a manual host install, pass `--access-operator-email <email>` together with
 `--access-team-domain` and `--access-audience-tag`. A rerun keeps the saved
 email. Use `--overwrite` to replace it with a different address.
 
+Plain terminals need Cloudflare Access or the host passphrase. On a host with neither, opening one shows
+"Operator sign-in required".
+
 Edit the config by hand only on an older host with Access enabled or after a
 manual install that left out the email flag.
 

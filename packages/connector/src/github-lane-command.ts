@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 import { posixLaneGitScript } from "./github-lane-environment.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
@@ -111,6 +112,11 @@ async function prepareChildCommands(bin: string, options: CommandOptions): Promi
   return { PATH: [bin, "/usr/bin", "/bin"].join(delimiter) };
 }
 
+/** The Windows-only part of gh's child environment: its own profile folders, plus an inherited PowerShell module cache path (CAI-6381). */
+function windowsGitHubCliVariables(home: string, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home, ...inheritedModuleCachePath(environment) };
+}
+
 export async function runGitHubCli(args: readonly string[], options: CommandOptions,
   environment = process.env, output: { stdout: Writable; stderr: Writable } = { stdout: process.stdout, stderr: process.stderr },
   clock: TokenReadClock = tokenReadClock,
@@ -133,9 +139,7 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       const token = await readToken(owner, options, output.stderr, clock);
       const child = spawn(options.executable, [command, ...checkedArguments], { env: {
         HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
-        ...(options.windows === undefined ? {} : {
-          USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home,
-        }),
+        ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),
         LANG: environment.LANG, LC_ALL: environment.LC_ALL, LC_CTYPE: environment.LC_CTYPE, LC_MESSAGES: environment.LC_MESSAGES,
         TERM: environment.TERM, COLORTERM: environment.COLORTERM, NO_COLOR: environment.NO_COLOR,
         GH_HOST: GITHUB_HOST, GH_REPO: repo, GH_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", PAGER: "cat",

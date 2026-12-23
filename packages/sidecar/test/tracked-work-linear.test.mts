@@ -9,7 +9,7 @@ import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, RESERVED_SEND_POINTS } from "../src/tracked-work-linear-quota.ts";
+import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -39,6 +39,8 @@ function linear(source: Source, options: Options = {}) {
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
     links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
+    teamKeys: () => driver.readTeamKeys(new AbortController().signal),
+    ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
   };
 }
 
@@ -787,4 +789,50 @@ void test("CAI-5558: a read returns the project's Linear UUID, lower-cased, once
       assert.equal("canonicalProjectId" in result, row.canonicalProjectId !== undefined, "no key at all when there is no ID");
     });
   }
+});
+
+void test("every page of a workspace's teams arrives with the address name Linear gives", async () => {
+  const teams = ["CAI", "PER", "OPS", "WEB", "APP"];
+  const { calls, teamKeys } = linear({ issues: [], nestedPage: 2, workspace: { urlKey: "cairn", teams } });
+  assert.deepEqual(await teamKeys(), { kind: "read", workspace: "cairn", teamKeys: teams });
+  assert.deepEqual(calls.map((call) => call.variables.after), [null, "2", "4"]);
+});
+
+void test("a team key read sends nothing once only the follow-up reserve is left in the hour", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - REQUEST_BUDGET_CEILING; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  const { calls, teamKeys } = linear({ issues: [], workspace: { urlKey: "cairn", teams: ["CAI"] } }, { quota });
+  assert.deepEqual([await teamKeys(), calls.length], [{ kind: "failed", reason: "hourly-request-budget" }, 0]);
+});
+
+const ticketReply = (extra: Record<string, unknown> = {}) => () => ({ data: { issue: {
+  identifier: "OPS-7", title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
+} } });
+
+void test("a ticket read asks for no description or comment and carries the key and category Linear gives", async () => {
+  const { calls, ticket } = linear({ issues: [], respond: ticketReply() });
+  assert.deepEqual(await ticket("CAI-1"), { kind: "read", ticket: {
+    key: "OPS-7", title: "Moved", status: { name: "Duplicate", category: "canceled" }, project: null, updatedAt: "2026-12-05T11:00:00.000Z",
+  } });
+  assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
+});
+
+void test("a missing or trashed ticket is not found, a limit is quota and another error is failed", async () => {
+  const rows = [
+    ["missing", () => ({ errors: [notFound("issue")], data: null }), "not-found"],
+    ["trashed", ticketReply({ trashed: true }), "not-found"],
+    ["rate limit", () => ({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }], data: null }), "quota"],
+    ["other error", () => ({ errors: [{ message: "refused" }], data: null }), "failed"],
+  ] as const;
+  const kinds = [];
+  for (const [name, respond] of rows) kinds.push([name, (await linear({ issues: [], respond }).ticket("CAI-1")).kind]);
+  assert.deepEqual(kinds, rows.map(([name, , kind]) => [name, kind]));
+});
+
+void test("with one follow-up read left in the hour a ticket read sends nothing, and the follow-up still runs", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - REQUEST_BUDGET_CEILING; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  const { calls, ticket, links } = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? ticketReply()() : undefined }, { quota });
+  assert.deepEqual([await ticket("CAI-1"), calls.length], [{ kind: "quota", reason: "hourly-request-budget" }, 0]);
+  assert.equal((await links(["one"])).get("one")?.outcome, "read");
 });

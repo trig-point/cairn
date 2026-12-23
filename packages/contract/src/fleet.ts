@@ -23,7 +23,7 @@ export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPee
 export { LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
 export { isAgentRole } from "./agent-role.ts";
-export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, type FleetNodeRole } from "./fleet/registry-role.ts";
+export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, memberAdmissionRefusal, sameFleetAssignment, type FleetNodeRole } from "./fleet/registry-role.ts";
 export { isLaneTicketKey } from "./fleet/lane-ticket.ts";
 export { readCompletionReport, type CompletionReport } from "./fleet/completion-report.ts";
 export type { MachineSlashCommands } from "./slash-commands.ts";
@@ -31,7 +31,6 @@ export { SELF_REVOKE_DEADLINE_MS, SELF_REVOKE_RECOVERY_MS, SELF_REVOKE_WAIT_MS, 
 export type { InstallLockHolder } from "./fleet/install-lock-holder.ts";
 export { gatewayCleanupPaths, parseGatewayCleanupStatus, parseGatewayInstance, type GatewayCleanupPass, type GatewayCleanupStatus } from "./fleet/gateway-cleanup-status.ts";
 export type {
-  AgentRole,
   ClaudeSessionStatusReading,
   DaemonAgentSession,
   DaemonAgentStatus,
@@ -83,6 +82,7 @@ export {
   type GatewayKeyStoreActionResult,
   type GatewayKeysReconcileActionResult,
 } from "./fleet/gateway-keys.ts";
+export { GEMINI_GATEWAY_MODELS } from "./fleet/gateway-keys.ts";
 export {
   CONNECTOR_CLOSE_REVOKED_CODE,
 
@@ -117,14 +117,11 @@ export {
   GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
   type StartRefusalCause,
   projectConnectorAgentReport,
-  START_SETTLEMENT_PROTOCOL_VERSION,
-  START_READY_PROTOCOL_VERSION,
   managedStartForeground,
   CONNECTOR_PROTOCOL_VERSION_MIN,
-  PROFILE_SPAWN_PROTOCOL_VERSION,
-  CODEX_RESUME_PROTOCOL_VERSION,
-  PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION,
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
+  supportsExpectedRepository,
+  EXPECTED_REPOSITORY_REFUSALS,
   supportsReviewSeatProtocol,
   type HelloBypass,
   RELEASE_BUILD_NOT_REPORTED,
@@ -162,6 +159,7 @@ export {
   PROCESS_OBSERVATION_ACTIONS,
   PROCESS_TABLE_FAILURES,
   type CapturedPaneProcess,
+  type GeminiConversationRoute,
   type PaneProcessesActionResult,
   type ProcessStatusActionResult,
   type TranscriptClip,
@@ -217,6 +215,20 @@ export {
   type DirectoryResolveActionPayload,
   type DirectoryResolveActionResult,
   type KeysInputActionPayload,
+  TERMINAL_ID_PATTERN,
+  type TerminalListActionPayload,
+  type TerminalListActionResult,
+  type TerminalCloseActionPayload,
+  type TerminalCloseActionResult,
+  TERMINAL_RUN_COMMAND_CHARACTERS,
+  TERMINAL_RUN_OUTPUT_BYTES,
+  type TerminalRunActionPayload,
+  type TerminalRunActionResult,
+  type TerminalRunReadActionPayload,
+  type TerminalRunReadActionResult,
+  type TerminalOpenActionPayload,
+  type TerminalOpenActionResult,
+  type TerminalPaneRef,
   type PaneOccupancyActionResult,
   type PaneReadActionPayload,
   type PaneReadActionResult,
@@ -277,6 +289,7 @@ export { isModelSettingKey, validateModelValues, parseFleetDefaults } from "./fl
 export {
   classifyHarness,
   HARNESS_ALTERNATES_CAP,
+  HARNESS_CLIS,
   harnessVersionIn,
   isHarnessCliPath,
   isHarnessVersion,
@@ -297,6 +310,7 @@ export {
   CODEX_VERSION_UNREADABLE,
   MANAGED_CODEX_VERSION,
   REVIEW_CODEX_FLOOR,
+  cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,
   isCodexSemVer,
@@ -321,12 +335,12 @@ export {
 export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
-  REVIEW_HISTORY_PROTOCOL_VERSION, REVIEW_HISTORY_LARGE_REPLY_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
+  REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
   REVIEW_HISTORY_SERVE_OVERHEAD,
   reviewHistoryToolRoute, reviewHistoryOperationId, requiresJudgeWriter, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame,
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
-  type LocalReviewJudgeRequest, type LocalReviewJudgeReply,
+  type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
   encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
@@ -339,3 +353,10 @@ export {
 export type { ClaudeResumeProfileStatus } from "./fleet/claude-resume.ts";
 export { SIGN_IN_PAIR_MAX_AGE_MS, type CurrentSignInPair, type SignInPairReply, type SignInPairRequest } from "./fleet/sign-in-pair.ts";
 export { isSingleUseObservationId, singleUseObservationBase, singleUseObservationId } from "./fleet/observation-id.ts";
+export {
+  KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT, KNOWLEDGE_NAME_RESUBMIT,
+  isQuizEvent, isQuizWrite, knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
+  isTopicNaming, knowledgeNameReceiptSchema, knowledgeNameTopicInputSchema,
+  type KnowledgeNameReceipt, type KnowledgeNameTopicInput,
+  knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
+} from "./knowledge-record.ts";

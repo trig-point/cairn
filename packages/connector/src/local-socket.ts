@@ -91,7 +91,7 @@ export async function listenOwnerOnly(
     try {
       await closeServer(server);
     } catch (closeError: unknown) {
-      throw new AggregateError([error, closeError], "local socket cleanup failed");
+      throw new AggregateError([error, closeError], "local socket cleanup failed", { cause: closeError });
     }
     throw error;
   }
@@ -137,6 +137,12 @@ export function deriveLaneStartKey(secret: string): Buffer {
   return Buffer.from(hkdfSync("sha256", secret, "", "cairn-lane-start-v1", 32));
 }
 
+/** The peer closed or failed before a whole line arrived, as opposed to a timeout or a bad line. */
+class LocalSocketClosed extends Error {}
+
+/** The listener closed before sending its first line, which is how it turns away a client over its limit. */
+export class LocalListenerDropped extends Error {}
+
 export function readLocalLine(socket: Socket, limit: number, signal = AbortSignal.timeout(10_000)): Promise<string> {
   return new Promise((resolveLine, rejectLine) => {
     let bytes = Buffer.alloc(0);
@@ -146,8 +152,8 @@ export function readLocalLine(socket: Socket, limit: number, signal = AbortSigna
       signal.removeEventListener("abort", aborted);
       if (error !== undefined) rejectLine(error); else resolveLine(line!);
     };
-    const failed = (): void => finish(new Error("local-socket-failed"));
-    const ended = (): void => finish(new Error("local-socket-ended"));
+    const failed = (): void => finish(new LocalSocketClosed("local-socket-failed"));
+    const ended = (): void => finish(new LocalSocketClosed("local-socket-ended"));
     const aborted = (): void => finish(new Error("local-socket-timeout"));
     const data = (chunk: Buffer): void => {
       if (bytes.length + chunk.length > limit) { finish(new Error("local-socket-too-large")); return; }
@@ -159,7 +165,8 @@ export function readLocalLine(socket: Socket, limit: number, signal = AbortSigna
     };
     socket.on("data", data); socket.once("error", failed); socket.once("end", ended); socket.once("close", ended);
     signal.addEventListener("abort", aborted, { once: true });
-    if (signal.aborted) aborted(); else socket.resume();
+    // A closed socket emits nothing more, even with bytes still buffered; an ended one has none left.
+    if (signal.aborted) aborted(); else if (socket.destroyed || socket.readableEnded) ended(); else socket.resume();
   });
 }
 
@@ -179,7 +186,10 @@ export async function authenticateLocalServer(socket: Socket, key: Buffer, signa
   const protocol = domain ?? laneStartDomain;
   const client = randomBytes(32).toString("hex");
   socket.write(`${protocol} client ${client}\n`);
-  const fields = (await readLocalLine(socket, 1024, signal)).split(" ");
+  const hello = await readLocalLine(socket, 1024, signal).catch((error: unknown) => {
+    throw error instanceof LocalSocketClosed ? new LocalListenerDropped(error.message, { cause: error }) : error;
+  });
+  const fields = hello.split(" ");
   const server = fields[2];
   if (fields.length !== 4 || fields[0] !== protocol || fields[1] !== "server" || !server || !/^[a-f0-9]{64}$/u.test(server)) throw new Error("local-auth-server-invalid");
   verifyLocalProof(fields[3], localProof(key, protocol, "server", client, server), "server");

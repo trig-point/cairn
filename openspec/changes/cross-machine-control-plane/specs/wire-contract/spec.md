@@ -94,7 +94,9 @@ cross in a refusal.
 Each `agent.feed.status` server message may carry an optional `actionCapabilities` array from this
 same closed action set. The sidecar emits it for the machine identified by `nodeId` after accepting
 the connector hello; absence or an empty array means that no remote action is supported. Consumer
-wiring remains in the connector and web action tasks.
+wiring remains in the connector and web action tasks. The status carries `terminals: true` for a
+machine whose terminals can be listed. When the operator's sign-in ends, a subscribed terminal list
+gets one `unauthorized` error and no more lists.
 
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of
@@ -124,3 +126,211 @@ orchestrator ruling 2026-09-29). As with version 8, a mixed pair is refused in b
 version 11 sidecar closes a version 10 connector's leg with "connector protocol version 10 is not
 11", and a version 10 sidecar cannot parse a version 11 hello that advertises the transcript names
 and closes the leg with "malformed connector frame".
+
+A plain terminal is a Herdr pane with no agent in it. `terminal.open` uses `id` and
+`workingDirectory`, creates a workspace labelled `cairn-terminal-<id>` and returns `workspaceId`,
+`paneId` and `terminalId`. The GitHub relay check and the bulk-move hold do not apply to it, and it
+sets no Cairn environment; on Windows it sets `GH_CONFIG_DIR` when the pane would otherwise miss the
+user's `gh` login. `terminal.list` is read-only: it takes `panes`, a list of recorded `paneId` and
+`terminalId` pairs, and returns the panes of marked workspaces and each recorded pane as `live`,
+`replaced` or `gone`.
+
+`terminal.close` takes the terminal's `id`, `paneId` and `expectedTerminalId`, and ends the whole
+workspace that holds the pane. The connector reads that workspace from the pane, never from the
+message. It refuses with `not-found` and closes nothing when the pane holds another terminal, the
+terminal moved to another pane, the pane's workspace is not marked `cairn-terminal-<id>`, or the pane
+is gone while that marked workspace still has panes. When neither the terminal nor its marked
+workspace is left, it succeeds with `alreadyGone: true`. Closing drops the typing check of every pane
+it ended. A connector offers it with `terminalClose: true` in its hello, which `terminals` does not imply.
+
+Cairn never opens or relays a plain
+shell for a lane.
+`terminal.run` types one approved command into a plain terminal. It takes `paneId`, `expectedTerminalId`, `folder`, `command` and `nonce` (8 to 64
+letters or digits). `command` is at most 4000 characters, and neither it nor `folder` may hold a
+control character or line separator: typed, one acts as a key press. The connector waits, inside the
+action's deadline, until the shell is alone in the foreground (on Windows it also has no child
+process), and refuses with `busy` if it never is. It checks the pane's terminal right before the
+write. It sends again only when Herdr answers that the terminal is in canonical mode, which typed
+nothing. A refusal means the line was not sent; `unknown` means it may have been. A shell with no
+line answers `{ sent: false, shell }` and nothing is typed. Only zsh and Windows PowerShell have one.
+
+zsh, with `<folder>` and `<command>` single-quoted:
+
+```
+builtin printf '\n%s:start:\n' '<nonce>'; ( builtin setopt noerrexit noerrreturn; ( builtin cd -- <folder> || builtin exit 1; eval -- <command> ); builtin printf '\n%s:done:%s:\n' '<nonce>' "$?" )
+```
+
+Windows PowerShell 5.1:
+
+```
+$global:LASTEXITCODE=0; $cairnOk=$null; "`n<nonce>"+":start:"; try { Microsoft.PowerShell.Management\Set-Location -LiteralPath <folder> -ErrorAction Stop; . ([scriptblock]::Create(<command> + "`n`n" + '$cairnOk=$?')); $cairnCode=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } catch { "$_"; $cairnCode=1 }; "`n<nonce>"+":done:"+$cairnCode+":"
+```
+
+The start marker comes before the folder step, so a folder that cannot be entered is the output, with
+code 1, and the command never ran. Each marker is built from two parts, so the echoed line holds
+neither.
+
+`terminal.run.read` takes `paneId`, `expectedTerminalId` and `nonce`, changes nothing and passes the
+machine fence like the other reads. It reads up to 1000 rows of Herdr's unwrapped text, fewer when
+the reply is too large, and answers `{ ended: false }` or `{ ended: true, exitCode, output }`. A done
+marker counts only as a whole line; `exitCode` is a signed 32-bit integer; `output` is what stands
+between the markers, at most the last 4 KB, cut on a character. Neither command nor output is logged.
+A connector offers both actions with `terminalRun: true` in its hello.
+
+The caller SHALL use a terminal that it has just opened for this run, that nobody has typed into, and
+that it closes afterwards. A shell that holds half-typed text, or waits in `read` or `Read-Host`, looks
+idle, and the line would join that text. The PowerShell line also leaves the folder, and any
+preference the command set, changed in that shell.
+
+Limits: `exit` ends PowerShell and Ctrl+C stops the line, and neither leaves an exit code. With
+errexit on in the operator's own zsh, Ctrl+C ends that shell, with any line. A PowerShell command that
+leaves by `return` answers the last native exit code if it is not 0, and 1 otherwise, even after a
+success. A PowerShell profile that leaves a child process running makes every run answer `busy`.
+Errexit that is on in the operator's own shell does not stop the command; `set -e` inside the command
+does. A shell that asks something as it starts (zsh `compinit` on insecure folders, a profile with
+`Read-Host`) can take the first characters, or the whole line, as its answer; the start marker is then
+missing or the run never ends. The typed line stays in the shell's own history. In PowerShell a
+`break` or `continue` outside a loop can leave no exit code, and a native program's code other than 0
+wins over a later success.
+
+A live operator runs an ask's command with `operator.ask.run` (`askId`, `runId`, `updatedAt`, optional
+`endedRunId`),
+answered with the run. No lane, automation or setup host may send it. One transaction checks that the
+ask is open, unchanged and holds a command, and creates the run. A command runs again only when the
+operator saw how the last run ended and clicked after that: `endedRunId` is the run whose end the page
+showed, absent when it showed none. The same `runId`, a click that does not name the latest run, and
+a click while a run has not ended all answer that run and start nothing. The sidecar opens a new terminal under an ID it makes,
+records `sending` with the nonce, then sends `terminal.run` once. The states are `opening`,
+`sending`, `running`, and the final `exited`, `ended` and `not-started`. Only a line proven unsent
+ends `not-started`; `unknown` is watched. After a restart `opening` is `not-started`, and nothing is
+typed again. Until the line is out, every write to that terminal but the run's own and a close is
+refused. The sidecar reads one result at a time, every second, every 5 seconds after the first minute.
+A machine that is away does not end a run; a terminal that is gone does. No time limit ends one: a run
+whose marker never comes stays `sending` or `running` until its terminal is closed. An ask's detail
+carries the latest run's state and exit code, and for the operator a note and the ID of the run's
+terminal record (`terminalId`). A run changes neither the ask's `updatedAt` nor its status. A line
+refused `not-found` ends the run `not-started` at once, noted "Still open: close this terminal in
+Herdr". A close that succeeds changes the note to "Terminal closed".
+
+Opening and typing need the operator who clicked. After that the run is the permission, and only for
+`terminal.run.read` on its own terminal and, once the exit code is stored or the run is
+`not-started`, `terminal.close`. It does not end with the page or the sign-in. A terminal that opens
+after its run was given up is closed. A close answered `not-found` is not repeated, and the run says
+"Still open: close this terminal in Herdr".
+
+A run's output, at most 4 KB, is kept in a database file of its own (`<state>.operator-ask-output`,
+0600) that no backup copies. Only a live operator reads it, with `operator.ask.output` (`askId`); no
+ask detail and no lane reply carries it. It is removed when the ask is answered or withdrawn, and
+output that arrives after that is not stored. A start removes what a crash left behind.
+
+`pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
+MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
+refuses with `not-found`. Close, resize, read and observe check with Herdr each time; input and keys
+check once per daemon generation until the pane ends. A resize that carries it names no `occupant`
+and keeps no applied-geometry record.
+
+A connector offers this with `terminals: true` in its hello, never with names in `capabilities`,
+which an older sidecar would refuse with the whole hello. The sidecar SHALL NOT send a terminal
+action or an `expectedTerminalId` to a connector without the flag.
+
+The sidecar SHALL record each terminal in SQLite before it asks for it, and SHALL refuse everyone
+but a live operator every message that resolves to a recorded pane, by pane, session, occurrence,
+agent, sender or parent name (a relayed parent name too), and again as a write is sent, an ask answer
+included. A non-operator attaches by `sessionId` only to the pane the feed lists for it. An
+unreadable record refuses every non-operator request that names a pane, by any of those names. Only a
+successful `terminal.list` changes rows: a row goes when the marker is absent and the pane is `gone`,
+never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A row also stays while the feed still holds an agent in its pane or one with its terminal ID. A
+pending row goes only after a list that began once its open could no longer be running. Removing a
+machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
+
+A browser asks with `terminal.open` (`id`, `nodeId`, `workingDirectory`, optional `label`), `terminal.close` (`id`) and
+`terminal.list.subscribe`; the answers are `terminal.opened`, `terminal.closed` and `terminal.list`. Each
+needs a live operator, checked before dispatch and on every frame, and none is a lane's to send. The
+folder resolves as for `agent.spawn`. A second open of an ID joins the running one or returns its row.
+An open that was never sent leaves no row; one with no usable reply is settled by `terminal.list`, and a
+refusal reply ends it, so the next list without its marker removes the row. The
+sidecar sends an open or close only under a per-request operator grant, with no lease authority (the one
+exception is the close an ask's run makes, above). A close
+names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
+terminal in Herdr". A list covers every machine and is sent again when the record changes.
+
+A pane belongs to a terminal when a row names it, or when the feed's agent in it has the terminal ID of
+a row on that machine (a feed row's `agentId` is that ID). Every rule above and below that speaks of a
+recorded pane means such a pane. A pane moved to another workspace keeps its terminal ID under a new
+pane ID: `terminal.list` reports the recorded pane with `movedTo` (`paneId`, `workspaceId`) beside its
+state, and the sidecar moves the row there, never by the workspace mark. No event reports a move; the
+feed showing a row's terminal in another pane asks for a list. After a Herdr restart a moved terminal
+has a new terminal ID and no mark, so a second move of it cannot be followed. A machine with a pending
+row is asked again every list deadline until none is pending, except while it is not connected.
+
+A browser types with `terminal.keys` (`id`, `data`), answered `terminal.keys.accepted`. It needs a live
+operator, is not a lane's to send, and is capped at the size of one `session.keys` frame. `data` is what
+the browser's terminal produced and goes as one `pane.input` text write: no part of it is read as a key
+name. A bracketed paste loses its markers, so a paste of several lines reaches the shell as typed lines
+and a shell runs them one by one. Writes from one connection go out in order. The write takes no lease:
+it waits for the machine fence and goes out under an operator grant that holds only while the record
+names the same pane and terminal, so the last page to type wins and an agent's lease is not affected. A
+write the connector answers `not-found` reaches the operator as "Terminal is gone". An unconfirmed write
+may have been typed, so a page does not send it again. On a stalled link a later key can overtake an
+unconfirmed one, as with agent input. A write has the deadline of agent input, its wait for the fence
+included. A write or close of a terminal that is still opening is answered `not-sent`.
+
+A browser watches a terminal with `pane.attach` and stops with `pane.detach`, naming only
+`operatorTerminalId`, with no size. `pane.attached`, `pane.snapshot`, `pane.output`, `pane.resync-required`
+and `pane.detached` then carry that ID in place of the pane. A stream takes no lease and never enters the
+roster. An attach to a machine that is away is answered `machine-not-connected`. When the machine ends a
+stream, the attach's `requestId` gets an error carrying the machine's reason,
+such as "The terminal's pane is gone". `terminal.recent.read` (`id`) answers `terminal.recent` with the
+pane's recent rows. Each needs a live operator, checked before dispatch and on every pushed frame. A
+stream whose access ended is released at its next frame, and nothing is sent after the access ended.
+
+A terminal is resized with `pane.resize` naming `operatorTerminalId` and the geometry, answered
+`pane.resized` with the geometry the pane now holds, which after a `reverted` outcome is not the one
+asked for. The resize takes no lease and goes out under an operator grant that holds only while the
+record names the same pane and terminal, so the last page to resize wins. It waits for the machine
+fence under the deadline of agent input, clears a size an agent page stored for the pane, and the
+stream follows the answered geometry. A stream opened again after a lost connection keeps it. Two pages
+that resize within one round trip can end at the older size until the next resize. After an unconfirmed
+resize the stream keeps its size, and the page sends its size again.
+
+Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
+pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that
+becomes hidden is followed by `agent.gone`, and one visible again is sent. After an operator's sign-in
+expires, a row sent while its pane was hidden, or recorded while the operator was signed in, gets no
+update and is not taken back; a real departure is still sent. While the record is
+unreadable their feed reports each machine `feed-unavailable` and sends no removals; when it can be
+read, each machine's current visible rows are sent and then its status. A transcript
+of a session that departed a recorded pane stays closed to them for the grace period, and
+`agent.sessions.list` is the operator's only. Lane counts and occupancy are unchanged.
+
+#### Scenario: A lane never sees a terminal's agent
+- **WHEN** a lane subscribes while an agent runs in a recorded pane
+- **THEN** it gets no row and no lease frame for that agent
+
+#### Scenario: A renamed terminal survives a Herdr restart
+- **WHEN** a list omits a recorded terminal's marker and reports its pane `replaced`
+- **THEN** the row and its protection stay
+
+#### Scenario: A removed machine is added again
+- **WHEN** a machine with a recorded terminal is removed and later added
+- **THEN** the row and its protection are still there
+
+#### Scenario: A terminal opens while the GitHub relay is down
+- **WHEN** the relay is unavailable and a terminal is asked for
+- **THEN** the connector opens the terminal, and still refuses to create a workspace for an agent
+
+#### Scenario: A replaced pane is never written to
+- **WHEN** an action names an `expectedTerminalId` that the pane no longer holds
+- **THEN** the connector writes nothing to the pane and refuses with `not-found`
+
+#### Scenario: A split terminal is closed
+- **WHEN** `terminal.close` names one pane of a marked workspace that holds two
+- **THEN** both panes end and every other workspace stays
+
+#### Scenario: A terminal is closed twice
+- **WHEN** `terminal.close` names a terminal that is already gone
+- **THEN** it succeeds and reports `alreadyGone`
+
+#### Scenario: An older connector
+- **WHEN** the target connector's hello has no `terminals` flag
+- **THEN** the sidecar sends it nothing and reports "Update Cairn on" that machine

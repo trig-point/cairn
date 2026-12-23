@@ -2,16 +2,22 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { Page } from "playwright";
 import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
-import type { FleetAgent, IssuesView as IssuesViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
+import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
 import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { ceiling, withBrowser } from "./layout-range-browser-helpers.mts";
+import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let IssuesView: typeof IssuesViewComponent;
+let ProjectView: typeof ProjectViewComponent;
+let orchestratorMenu: typeof orchestratorMenuFunction;
+let orchestratorNames: typeof orchestratorNamesFunction;
 before(async () => {
   const [feature] = await loadWebSsrModules(["/src/features/tracked-work/index.ts"]);
-  ({ IssuesView } = feature as { IssuesView: typeof IssuesViewComponent });
+  ({ IssuesView, ProjectView, orchestratorMenu, orchestratorNames } = feature as typeof import("../src/features/tracked-work/index.ts"));
 });
 
 const selected = (page: TrackedWorkPage): ProjectDetail => {
@@ -180,6 +186,15 @@ void test("CAI-5714: an ask on a started ticket opens the oldest ask over its bl
   assert.deepEqual(eligible, ["ask_OLD", "ask_OLD", "ask_OLD", "ask_OLD", null, null], "a closed ticket's ask gives no chip, as the sidecar's rule");
 });
 
+void test("CAI-6644: a lane waiting on its run shows Waiting on run with the Working dot, also on a ticket In Review", () => {
+  const detail = selected(webV1WorstCasePage);
+  const assignments = detail.assignments.map((assignment) => (assignment.issueRef?.externalId === "CAI-2024" ? { ...assignment, rowState: "waiting-on-run" as const } : assignment));
+  const members = (detail.members ?? []).map((member) => (member.identifier === "CAI-2024" ? { ...member, workflowStateName: "In Review" } : member));
+  const found = row(render({ ...detail, assignments, members, asks: [] }), "CAI-2024");
+  assert.equal(chip(found)?.[2], "waiting-on-run");
+  assert.match(found, /class="overview-dot overview-dot--working"><\/span>Waiting on run<\/span>/u);
+});
+
 void test("CAI-6173: a stalled keel task shows Stalled beside its task with the reason as a tooltip", () => {
   const detail = selected(webV1WorstCasePage);
   // CAI-2024 is a started ticket outside the keel; mapping it to the first task gives it a keel cell.
@@ -189,4 +204,155 @@ void test("CAI-6173: a stalled keel task shows Stalled beside its task with the 
   const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
   assert.match(row(html, "CAI-2024"), /<span class="tracked-issues__stalled" title="No lane or PR">Stalled<\/span>/u);
   assert.doesNotMatch(render(detail), /tracked-issues__stalled/u);
+});
+
+void test("CAI-5428: a lane of another orchestrator names it in the lane head, only while the project has a stored name", () => {
+  const sampleDetail = selected(trackedWorkSamplePage());
+  const [mine, theirs] = sampleDetail.assignments;
+  assert.ok(mine && theirs);
+  const leader = (name: string) => ({ agentId: name, name, node: "mini" });
+  const detail = { ...sampleDetail, assignments: [{ ...mine, orchestrator: leader("providers-orch") }, { ...theirs, orchestrator: leader("other-orch") }] };
+  const others = (namedOrchestrator?: string) => [...renderToStaticMarkup(createElement(IssuesView, { detail, namedOrchestrator, fleetAgents: null, onOpenTask: () => undefined }))
+    .matchAll(/data-other-crew="">([^<]*(?:<!-- -->)?[^<]*)</gu)].map((match) => match[1]!.replace("<!-- -->", ""));
+  assert.deepEqual(others("providers-orch"), ["Orchestrator: other-orch"]);
+  assert.deepEqual(others(), []);
+});
+
+void test("CAI-5428: the picker offers each live leader and restored orchestrator once by its real name, and no lane, unnamed, starting, stub, offline or not yet confirmed row", () => {
+  const live = { feed: "live", liveness: "live" } as const;
+  const named = (name: string, fields: object = {}) => ({ ...live, name, agentName: name, ...fields });
+  const restored = (name: string, fields: object = {}) => ({ ...live, name, agentName: null, publishedName: "unnamed agent (w1:p1)", ...fields });
+  const leaders = [named("web-orch"), named("cairn-director"), named("web-orch"), named("unnamed agent (w1:p2)", { agentName: null }), named("starting-orch", { liveness: "pending" }), named("gone-orch", { rosterPending: true })];
+  const agents = [...leaders, named("build-lane"), restored("providers-orch"), restored("old-lane"), restored("orch-helper", { role: "lane" }), restored("ended-orch", { rosterPending: true }), restored("stub-orch", { isParentStub: true }), restored("offline-orch", { feed: "unreachable" })];
+  assert.deepEqual(orchestratorNames(leaders, agents), ["cairn-director", "providers-orch", "web-orch"]);
+});
+
+void test("CAI-5428: the menu holds a choice while it saves, goes back with Could not save on a refusal, and always lists the stored name", () => {
+  const guessed = trackedWorkSamplePage().rail[0]!;
+  const entry = { ...guessed, orchestrator: null, namedOrchestrator: { name: "providers-orch", state: "not-running" as const } };
+  const shown = (...input: Parameters<typeof orchestratorMenu>) => { const { value, state, problem } = orchestratorMenu(...input); return [value, state, problem]; };
+  assert.deepEqual(orchestratorMenu(entry, ["web-orch"], { kind: "none" }),
+    { value: "providers-orch", names: ["providers-orch", "web-orch"], notSet: "Not set", state: "Not running", problem: null });
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "saving", name: "web-orch" }), ["web-orch", null, null]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "refused" }), ["providers-orch", "Not running", "Could not save"]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "unknown", name: null, over: entry }), ["providers-orch", "Not running", "Not known if saved"]);
+  assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "unknown", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page answers it");
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "saved", name: null, over: entry }), [null, null, null], "shown until the next page answers");
+  assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "saved", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page decides");
+  assert.equal(orchestratorMenu(guessed, [], { kind: "none" }).notSet, `Not set: ${guessed.orchestrator!.name} (from lanes)`);
+  const header = renderToStaticMarkup(createElement(ProjectView, { entry, orchestrators: { names: ["web-orch"], onSet: () => Promise.resolve("saved" as const) } }));
+  assert.match(header, /<option value="providers-orch" selected="">providers-orch<\/option><option value="web-orch">/u);
+});
+
+void test("CAI-5428: choosing a name on the page sends it, disables the menu until the answer, and then shows the stored name, also when the project is too large to show", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const project of ["review-service", "tracker"]) {
+      const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: `/tracked-work?project=${project}`,
+        snapshot: storyFleet((rows) => rows.map((row, index) => (index === 0 ? { ...row, name: "web-orch", agentName: "web-orch", role: "orchestrator" } : row))) });
+      const menu = page.getByRole("combobox", { name: "Orchestrator" });
+      await menu.waitFor();
+      await page.evaluate(() => { window.holdReply = true; });
+      await menu.selectOption("web-orch");
+      assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [true, "web-orch"], project);
+      await page.evaluate(() => window.releaseReply?.());
+      await page.locator("[data-orchestrator-state]").getByText("Not running").waitFor();
+      assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [false, "web-orch"], project);
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+void test("CAI-6069: an in-flight row whose task waits for an event shows it, and other rows do not", () => {
+  const detail = selected(webV1WorstCasePage);
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const task = detail.keel!.tasks[0]!.task;
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((entry) => (entry.task === task ? { ...entry, state: "in-flight", waitsFor: "three green nights" } as const : entry)) };
+  const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
+  assert.match(row(html, "CAI-2024"), />Waits for: three green nights<\/span>$/u);
+  assert.equal(html.split("Waits for:").length, 2);
+});
+
+const urlSearch = (page: Page) => page.evaluate(() => (window.dashboardHistory!.location as unknown as Location).search);
+/** The router drops a used ticket in a later step than the one that opens the panel. */
+const ticketDropped = (page: Page) => page.waitForFunction(() => !(window.dashboardHistory!.location as unknown as Location).search.includes("ticket"));
+const wide = { width: 1280, height: 800 };
+
+/** Runs in the page: the host fails its next slice read, and each later summary carries a new Completed revision, as after a completion. */
+function failNextSlice(): void {
+  const host = window.realSizeHost!;
+  host.troubleNext("oversize");
+  const { answer } = host;
+  host.answer = (message) => {
+    const reply = answer(message);
+    if (message.type !== "tracked-work.summary.get") return reply;
+    return JSON.parse(JSON.stringify(reply).replaceAll("completed-revision-001", "completed-revision-002")) as typeof reply;
+  };
+}
+
+void test("CAI-6188: the key in a row or its panel opens the ticket in its own project once, and choosing projects by hand afterwards opens nothing", ceiling, async () => {
+  const sample = selected(trackedWorkSamplePage("antigravity"));
+  const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
+  const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: selected(webV1WorstCasePage).members![0]!.url } as const;
+  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: { ...sample, keel } });
+    const choose = async (project: string) => {
+      await page.locator(`[data-project="${project}"].tracked-work-rail__project`).click();
+      await page.locator(`.tracked-issues[data-project="${project}"]`).waitFor();
+    };
+    for (const place of [".tw-rows", "[role=dialog]"]) {
+      for (const summary of [/^Other open issues/u, /^In flight/u, /Build/u]) await page.locator("summary").filter({ hasText: summary }).click();
+      if (place !== ".tw-rows") await page.getByRole("button", { name: "Shared work" }).click();
+      const key = page.locator(place).getByRole("button", { name: /CAI-5301/u });
+      assert.equal(await key.count(), 1, place);
+      await key.click();
+      await page.getByRole("dialog", { name: "Review rounds on every fleet machine" }).waitFor();
+      await ticketDropped(page);
+      assert.match(await urlSearch(page), /project=review-service/u);
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await choose("antigravity");
+    }
+    await choose("review-service");
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-6188: a ticket in the URL opens from the summary or through the Completed slices, stays while membership is unread, and otherwise goes and opens nothing", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const paged = async (search: string) => {
+      const page = await openDashboardPage(browser, wide, { realSize: "paged", route: `/tracked-work?${search}` });
+      await ticketDropped(page);
+      await page.locator(".tracked-issues").waitFor();
+      const reads = await page.evaluate(() => window.realSizeHost?.asked ?? []);
+      const titles = await page.getByRole("dialog").getByRole("heading", { level: 2 }).allInnerTexts();
+      await closeDashboardPage(page);
+      return { slices: reads.filter((read) => read.startsWith("completed")), title: titles[0]?.slice(0, 8) };
+    };
+    const [open, completed, absent, noProject, notKey] = await Promise.all([paged("project=web-v1&ticket=CAI-1000"), paged("project=web-v1&ticket=CAI-1060"),
+      paged("project=web-v1&ticket=CAI-9"), paged("ticket=CAI-1000"), paged("project=web-v1&ticket=nonsense")]);
+    assert.deepEqual([noProject, notKey], [{ slices: [], title: undefined }, { slices: [], title: undefined }]);
+    assert.deepEqual(open, { slices: [], title: "Ship 0: " });
+    assert.deepEqual(completed, { slices: ["completed first", "completed t1_50"], title: "Ship 60:" });
+    assert.deepEqual([absent.slices.length, absent.title], [Math.ceil(1162 / 50), undefined]);
+    // CAI-1001 is in the first slice, which fails once, so the list that loads after the refresh holds it.
+    const failing = await openDashboardPage(browser, wide, { realSize: "paged", route: "/tracked-work?project=web-v1" });
+    await failing.locator(".tracked-issues").waitFor();
+    await failing.evaluate(failNextSlice);
+    await failing.evaluate(() => window.dashboardHistory!.push("/tracked-work?project=web-v1&ticket=CAI-1001"));
+    await failing.locator(".tw-more").filter({ hasText: "Retry" }).waitFor();
+    await failing.evaluate(() => window.dispatchEvent(new Event("online")));
+    await failing.locator(".tw-more").filter({ hasText: /^More$/u }).waitFor();
+    assert.equal(await failing.getByRole("dialog").count(), 0, "a failed slice ends the lookup");
+    await ticketDropped(failing);
+    await closeDashboardPage(failing);
+    for (const [project, words, kept] of [["muse", "Not read yet", true], ["ghost", "Project not found", false], ["tracker", "Too large to show", false]] as const) {
+      const page = await openDashboardPage(browser, wide, { trackedWork: true, route: `/tracked-work?project=${project}&ticket=CAI-5412` });
+      await page.getByText(words).first().waitFor();
+      if (!kept) await ticketDropped(page);
+      assert.deepEqual([(await urlSearch(page)).includes("ticket=CAI-5412"), await page.getByRole("dialog").count()], [kept, 0], project);
+      await closeDashboardPage(page);
+    }
+  });
 });

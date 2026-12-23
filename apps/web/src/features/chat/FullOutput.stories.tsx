@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useMemo } from "react";
 import { expect, userEvent, within } from "storybook/test";
 
-import { ChatPanel } from "./ChatView.tsx";
+import { ChatPanel } from "./AgentChat.tsx";
 import { FullOutputScopeProvider } from "./FullOutput.tsx";
 import type { FullOutputAvailability } from "./fullOutput.ts";
 import type { TranscriptItem } from "./merge.ts";
@@ -20,7 +20,7 @@ type Scenario =
   | "reading"
   | "whole"
   | "no-capability"
-  | "old-sidecar"
+  | "not-connected"
   | "output-unavailable"
   | "not-implemented"
   | "not-found-codex"
@@ -81,8 +81,8 @@ function answerFor(scenario: Scenario, request: TranscriptItemReadRequest): Tran
       return request.offset < chunkBytes * 3 ? chunkAt(request.offset) : undefined;
     case "whole":
       return chunkAt(request.offset);
-    case "old-sidecar":
-      return { kind: "unsupported", reason: "this page's sidecar speaks browser protocol 24, and full output needs 25" };
+    case "not-connected":
+      return { kind: "unsupported", reason: "this page has not finished connecting to its sidecar" };
     case "output-unavailable":
       return refused("transcript-refused", "The machine's transcript reader refused the output read: output-unavailable.", "output-unavailable");
     case "not-implemented":
@@ -195,7 +195,7 @@ export const Whole: Story = askedStory("whole", "Hide full output");
 
 export const UnavailableNoCapability: Story = askedStory("no-capability", "does not serve full output");
 
-export const UnavailableOldSidecar: Story = askedStory("old-sidecar", "browser protocol 24");
+export const UnavailableNotConnected: Story = askedStory("not-connected", "has not finished connecting");
 
 export const RefusedOutputUnavailable: Story = askedStory("output-unavailable", "no whole output for this call");
 

@@ -95,3 +95,25 @@ void test("a removed node id can be added again, which is what a re-added machin
     consumer.close();
   }
 });
+
+void test("a machine's status says it takes terminals only when its terminals can be listed", () => {
+  const sources = [new MembershipFeedSource("with"), new MembershipFeedSource("without")];
+  const consumer = new FeedConsumer(sources, {
+    heartbeatSilenceMs: HEARTBEAT_SILENCE_MS,
+    actionCapabilitiesFor: (nodeId) => nodeId === "with" ? ["pane.input", "terminal.list"] : ["pane.input"],
+  });
+  const published: AgentFeedMessage[] = [];
+  try {
+    consumer.subscribe((message) => { published.push(message); });
+    consumer.start();
+    for (const source of sources) {
+      source.open(1);
+      source.emitAgentList();
+    }
+    const flagOf = (nodeId: string) => published.flatMap(({ nodeId: from, message }) => from === nodeId
+      && message.type === "agent.feed.status" && message.status === "feed-available" ? [message.terminals === true] : []).at(-1);
+    assert.deepEqual([flagOf("with"), flagOf("without")], [true, false]);
+  } finally {
+    consumer.close();
+  }
+});

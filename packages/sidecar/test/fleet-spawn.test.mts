@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type ServerMessage } from "@cairn/contract";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION,
-  PROFILE_SPAWN_PROTOCOL_VERSION, START_READY_PROTOCOL_VERSION, START_SETTLEMENT_PROTOCOL_VERSION,
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import {
@@ -17,7 +17,7 @@ import {
   type SpawnDirectoryResolver,
   type SpawnRequester,
 } from "../src/spawn/index.ts";
-import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation } from "../src/spawn/reservations.ts";
+import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
   SPAWN_NODE_ID,
@@ -32,15 +32,26 @@ import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 const workspace = await pinnedWorkspace();
 after(() => workspace.dispose());
 const WORKING_DIRECTORY = workspace.workingDirectory;
+
+void test("a start-only pane releases ownership when close dispatch throws", async () => {
+  const { port, capabilities } = spawnHarness();
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, startOnly: { diagnose: () => Promise.resolve("startup-unrecognized") } };
+  const pane = await port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  capabilities.delete("pane.close");
+  await assert.rejects(port.closePane(SPAWN_NODE_ID, pane, requester), /missing pane.close/u);
+  capabilities.add("pane.close");
+  await assert.rejects(port.closePane(SPAWN_NODE_ID, pane, requester), /ownership cannot be proven/u);
+});
 const PASS_THROUGH_DIRECTORY_RESOLVER: SpawnDirectoryResolver = {
   resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }),
 };
-const START_OPTIONS = {
+// Built per start: a deadline taken at file load runs out under the later cases.
+const startOptions = () => ({
   name: "agent-one",
   kind: "codex",
   args: ["--model", "test-model"],
-  deadlineMs: performance.now() + 5_000,
-} as const;
+  deadlineMs: performance.now() + TEST_HANG_CEILING_MILLISECONDS,
+}) as const;
 
 void test("create and start wait for an unacknowledged authority fence before checking capabilities", async () => {
   let timerCalls = 0;
@@ -120,7 +131,7 @@ void test("create and start wait for an unacknowledged authority fence before ch
     const startResult = harness.port.startAgent(
       SPAWN_NODE_ID,
       createdPane,
-      START_OPTIONS,
+      startOptions(),
       SPAWN_REQUESTER,
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -156,12 +167,22 @@ void test("a legacy connector refuses managed workspace admission without dispat
   assert.deepEqual(harness.dispatcher.payloads, [{ workingDirectory: WORKING_DIRECTORY, label: "cairn-spawn test-marker" }]);
 });
 
-void test("legacy Claude resumes recover from a lost reply while pinned resumes require verification", async () => {
+void test("legacy Claude resumes recover from a lost reply while pinned resumes require verification", async context => {
   const sessionId = "11111111-1111-4111-8111-111111111111";
+  const keptId = "22222222-2222-4222-8222-222222222222";
   const claudeResume = { sessionId, permissionMode: "default" as const };
-  const requester = { ...SPAWN_REQUESTER, profile: null, claudeResume };
+  const launchRecord = { agentName: startOptions().name, harness: "claude", model: "opus" };
+  const requester = { ...SPAWN_REQUESTER, profile: null, claudeResume, launchRecord };
+  const directory = await mkdtemp(join(tmpdir(), "replyless-resume-"));
+  const path = join(directory, "attempts.sqlite");
+  const open = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  let reservations = open();
+  context.after(async () => {
+    try { reservations.close(); } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   for (const pinned of [false, true]) {
-    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      launchTracking: { reservations, target: nodeId => ({ nodeId, generation: 1, management: false }) } });
     if (pinned) harness.dispatcher.queue("workspace.create", { outcome: "ok", result: {
       workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1", claudeProfilePinned: true,
     } });
@@ -171,13 +192,18 @@ void test("legacy Claude resumes recover from a lost reply while pinned resumes 
     harness.dispatcher.queue("agent.start", { outcome: "unknown" });
     harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({
       agent: "claude", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+      cairn_agent_id: keptId, cairn_agent_id_status: "bound",
     }));
     const start = harness.port.startAgent(SPAWN_NODE_ID, created, {
-      ...START_OPTIONS, kind: "claude", args: [], resumeSessionId: sessionId, deadlineMs: performance.now() + 5_000,
+      ...startOptions(), kind: "claude", args: [], resumeSessionId: sessionId, cairnAgentId: sessionId,
     }, requester);
     if (pinned) await assert.rejects(start);
     else assert.equal((await start).sessionId, sessionId);
   }
+  reservations.close();
+  reservations = open();
+  assert.deepEqual(reservations.withLaunchStore(true, launches =>
+    launches.lookup(SPAWN_NODE_ID, 1, "terminal-1", keptId)), launchRecord);
 });
 
 void test("verified Claude resumes keep a blocked feed status", async () => {
@@ -196,7 +222,7 @@ void test("verified Claude resumes keep a blocked feed status", async () => {
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
   }));
   const result = await harness.port.startAgent(SPAWN_NODE_ID, created, {
-    ...START_OPTIONS, kind: "claude", args: [], resumeSessionId: sessionId, deadlineMs: performance.now() + 5_000,
+    ...startOptions(), kind: "claude", args: [], resumeSessionId: sessionId,
   }, requester);
   assert.equal(result.startedState, "blocked");
 });
@@ -204,7 +230,8 @@ void test("verified Claude resumes keep a blocked feed status", async () => {
 void test("cutover keeps a dispatched create and refuses a queued unprofiled create", async () => {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
   let published = false;
-  const harness = spawnHarness(SPAWN_NODE_ID, { readSpawnProfile: () => Promise.resolve(published ? identity : null) });
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    readSpawnProfile: () => Promise.resolve(published ? identity : null) });
   const dispatched = Promise.withResolvers<void>();
   harness.dispatcher.pause("workspace.create");
   harness.dispatcher.onDispatch = () => dispatched.resolve();
@@ -223,7 +250,7 @@ void test("cutover keeps a dispatched create and refuses a queued unprofiled cre
 void test("cutover dispatches a queued unmanaged create with a null profile", async () => {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
   let published = false;
-  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => PROFILE_SPAWN_PROTOCOL_VERSION,
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
     readSpawnProfile: () => Promise.resolve(published ? identity : null) });
   harness.dispatcher.queue("workspace.create", { outcome: "ok", result: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } });
   harness.dispatcher.queue("workspace.create", { outcome: "ok", result: { workspaceId: "workspace-2", paneId: "pane-2", terminalId: "terminal-2" } });
@@ -242,7 +269,7 @@ void test("cutover dispatches a queued unmanaged create with a null profile", as
 
 void test("the port skips the published profile only for an unmanaged start with a null profile", async () => {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
-  const protocolFor = () => PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION;
+  const protocolFor = () => CONNECTOR_PROTOCOL_VERSION_MIN;
   let reads = 0;
   const checked = spawnHarness(SPAWN_NODE_ID, { protocolFor, readSpawnProfile: () => { reads += 1; return Promise.resolve(identity); } });
   const mismatched = { harness: "codex", identity: { ...identity, revision: "b".repeat(64) } };
@@ -275,10 +302,23 @@ void test("Codex resume dispatches its session and receipt only through a suppor
   harness.dispatcher.queue("workspace.create", { outcome: "ok", result: { paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: sessionId } });
   const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
   harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "resumed"));
-  await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...START_OPTIONS, resumeSessionId: sessionId }, requester);
+  await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...startOptions(), resumeSessionId: sessionId }, requester);
   const [create, start] = harness.dispatcher.payloads as Array<Record<string, unknown>>;
   assert.equal(create?.resumeSessionId, sessionId);
   assert.deepEqual(start?.profileHandoff, { marker: "cairn-spawn test-marker", receipt: sessionId });
+});
+
+void test("a remote agent.start carries the start's role and parent as a value or null, and leaves an unknown one off", async () => {
+  const parentAgentId = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+  for (const placement of [{ agentRole: "director", parentAgentId }, { agentRole: null, parentAgentId: null }, {}] as const) {
+    const harness = spawnHarness(SPAWN_NODE_ID);
+    const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
+    harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "placed"));
+    await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...startOptions(), ...placement }, SPAWN_REQUESTER);
+    const start = harness.dispatcher.payloads.at(-1) as Record<string, unknown>;
+    assert.deepEqual({ ...("agentRole" in start ? { agentRole: start.agentRole } : {}),
+      ...("parentAgentId" in start ? { parentAgentId: start.parentAgentId } : {}) }, placement);
+  }
 });
 
 void test("a ticket from another team reaches agent.start only at protocol 59, and an older member refuses it before creating a pane", async () => {
@@ -288,7 +328,7 @@ void test("a ticket from another team reaches agent.start only at protocol 59, a
     const requester = { ...SPAWN_REQUESTER, ticket };
     const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, `occurrence-${String(version)}`));
-    await harness.port.startAgent(SPAWN_NODE_ID, pane, START_OPTIONS, requester);
+    await harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester);
     sent.push((harness.dispatcher.payloads.at(-1) as Record<string, unknown>).ticket);
   }
   assert.deepEqual(sent, ["CAI-5425", "WAR-205"]);
@@ -298,6 +338,20 @@ void test("a ticket from another team reaches agent.start only at protocol 59, a
       { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for WAR-205 (not dispatched)` });
     assert.deepEqual(stale.dispatcher.actions, []);
   }
+});
+
+void test("an expected repository reaches agent.start at protocol 61, and an older member refuses it before creating a pane", async () => {
+  const repository = "trig-point/cairn";
+  const requester = { ...SPAWN_REQUESTER, expectedRepository: repository };
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "named"));
+  await harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester);
+  assert.equal((harness.dispatcher.payloads.at(-1) as Record<string, unknown>).expectedRepository, repository);
+  const stale = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => 60 });
+  await assert.rejects(stale.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester),
+    { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for ${repository} (not dispatched)` });
+  assert.deepEqual(stale.dispatcher.actions, []);
 });
 
 void test("subscribe happens before start and both reply-feed orders use observation identity; red: subscribe after dispatch", async () => {
@@ -311,7 +365,7 @@ void test("subscribe happens before start and both reply-feed orders use observa
   const feedFirstStarted = await feedFirst.port.startAgent(
     SPAWN_NODE_ID,
     firstPane,
-    START_OPTIONS,
+    startOptions(),
     SPAWN_REQUESTER,
   );
   assert.equal(feedFirstStarted.occurrenceId, "occurrence-feed-first");
@@ -327,7 +381,7 @@ void test("subscribe happens before start and both reply-feed orders use observa
   const startPromise = replyFirst.port.startAgent(
     SPAWN_NODE_ID,
     secondPane,
-    START_OPTIONS,
+    startOptions(),
     SPAWN_REQUESTER,
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -393,7 +447,7 @@ void test("a retained predecessor occurrence is forbidden after subscription; re
     }
   };
   await assert.rejects(
-    harness.port.startAgent(SPAWN_NODE_ID, created, START_OPTIONS, SPAWN_REQUESTER),
+    harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), SPAWN_REQUESTER),
     /predecessor identity retained occurrenceId=occurrence-predecessor/u,
   );
 });
@@ -414,7 +468,7 @@ void test("start skips every wrong feed identity before accepting the matching o
   const started = await harness.port.startAgent(
     SPAWN_NODE_ID,
     created,
-    START_OPTIONS,
+    startOptions(),
     SPAWN_REQUESTER,
   );
   assert.equal(started.occurrenceId, "matching-occurrence");
@@ -455,7 +509,7 @@ void test("feed state maps interactive, working, and blocked exactly", async () 
     const started = await harness.port.startAgent(
       SPAWN_NODE_ID,
       created,
-      START_OPTIONS,
+      startOptions(),
       SPAWN_REQUESTER,
     );
     assert.equal(started.startedState, stateCase.expected);
@@ -607,7 +661,7 @@ void test("actionable start refusals keep typed codes while other refusals remai
       reason: { code: refusalCase.wireCode },
     });
     await assert.rejects(
-      harness.port.startAgent(SPAWN_NODE_ID, created, START_OPTIONS, SPAWN_REQUESTER),
+      harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), SPAWN_REQUESTER),
       (error: unknown) => error instanceof SpawnAdapterFailure
         && error.code === refusalCase.daemonCode,
       refusalCase.wireCode,
@@ -854,7 +908,7 @@ void test("acknowledged create and start keep their request IDs when reservation
     const requester = { ...SPAWN_REQUESTER, reservation };
     const result = operation === "bind" ? harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester)
       : harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester).then(pane =>
-        harness.port.startAgent(SPAWN_NODE_ID, pane, { ...START_OPTIONS, deadlineMs: performance.now() + 5_000 }, requester));
+        harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester));
     await assert.rejects(result, (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /Lane reservation storage unavailable/u);
@@ -974,12 +1028,12 @@ for (const stage of ["readiness", "resume"] as const) {
   });
 }
 
-function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; keepOpen?: true }> = {}) {
+function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; keepOpen?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
   const route = { label: "Own login", revision: "a".repeat(64) };
   const profile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
   const time = manualSpawnTime();
-  const pool = LaneReservations.open(saved.path ?? ":memory:", undefined, () => assert.fail("No capacity reading is needed"));
-  context.after(() => pool.close());
+  const pool = saved.pool ?? LaneReservations.open(saved.path ?? ":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  if (saved.pool === undefined) context.after(() => pool.close());
   const harness = spawnHarness(SPAWN_NODE_ID, { ...time, managedRouteFor: () => route,
     protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, readSpawnProfile: () => Promise.resolve(approved ? profile : "unavailable") });
   harness.capabilities.add("agent.start.attempt");
@@ -989,15 +1043,16 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
       read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) }, clock: time.clock, timer: time.timer });
   const { type, nodeId, ...message } = spawnMessage();
   void type;
-  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const startId = saved.startId ?? "14a3b319-dded-49aa-b61e-47eca196ffcc";
   const confirmation = { nodeId, startId, kind: message.kind, route };
   const placement = { version: "1", mode: "explicit", nodeId, startId } as const;
   const request = { ...message, type: "agent.spawn.managed", parentAgentId: null, workingDirectory: ".",
     placement: { ...placement, confirmation },
   } as const;
   const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: { harness: message.kind, identity: profile },
-    ...(saved.keepOpen === undefined ? {} : { keepOpen: saved.keepOpen }) };
-  return { harness, launch: (offer = true) => handler.handleManagedMessage(
+    ...(saved.keepOpen === undefined ? {} : { keepOpen: saved.keepOpen }),
+    ...(saved.onboarding === undefined ? {} : { onboarding: saved.onboarding }) };
+  return { harness, pool, launch: (offer = true) => handler.handleManagedMessage(
     offer ? request : { ...request, placement }, requester, undefined, undefined, true) };
 }
 
@@ -1007,6 +1062,16 @@ void test("a browser profile refusal keeps the reservation outcome when the crea
   assert.deepEqual(harness.dispatcher.actions, ["workspace.create"]);
   assert.partialDeepStrictEqual(harness.diagnostics, [{ kind: "retained-orphan", paneId: "pane-1" }]);
   assert.partialDeepStrictEqual(result, { type: "agent.spawn.placement", status: "consumed", nodeId: SPAWN_NODE_ID });
+});
+
+void test("a second managed onboarding start is refused as reusable and starts nothing", async context => {
+  const onboarding = { repository: "owner/name", newestPullRequest: null };
+  const first = managedProfileSpawn(context, true, { onboarding });
+  await first.launch();
+  const second = managedProfileSpawn(context, true, { onboarding, pool: first.pool, startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" });
+  assert.partialDeepStrictEqual(await second.launch(),
+    { type: "agent.spawn.placement", status: "reusable", nodeId: SPAWN_NODE_ID, message: "Onboarding already started" });
+  assert.deepEqual(second.harness.dispatcher.actions, []);
 });
 
 void test("a spawn requester's keepOpen reaches the saved row through the real handler and create, and is absent when unset", async context => {
@@ -1295,7 +1360,7 @@ void test("empty pane recovery distinguishes revoked and consumed starts", async
 });
 
 void test("remote recovery keeps launch proof only for the requested non-revoking read", async () => {
-  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => START_SETTLEMENT_PROTOCOL_VERSION });
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
   harness.capabilities.add("agent.start.attempt");
   const ordinary = { kind: "bound", pane: { workspaceId: "workspace", paneId: "pane", terminalId: "terminal" },
     start: "consumed", foreground: { kind: "claude", name: null, sequence: 9 } };
@@ -1324,7 +1389,7 @@ const answer = (settlement?: Record<string, unknown>, outcome: Record<string, un
 const ready = (settlement: Record<string, unknown> = {}, outcome: Record<string, unknown> = {}) =>
   answer({ attemptId: "attempt-1", kind: "ready", process: "running", sequence: 7, name: "agent-one", ...settlement }, outcome);
 const turns = async (count: number, done = () => false) => { for (let index = 0; index < count && !done(); index += 1) await new Promise<void>(resolve => setImmediate(resolve)); };
-type ManagedRow = Readonly<{ answers?: unknown[]; protocol?: number; first?: Partial<RawAgentSnapshot>; unreserved?: true; before?: (harness: SpawnHarness) => void;
+type ManagedRow = Readonly<{ answers?: unknown[]; first?: Partial<RawAgentSnapshot>; unreserved?: true; before?: (harness: SpawnHarness) => void;
   atStart?: (harness: SpawnHarness) => void; duringRead?: (harness: SpawnHarness, moveTo: (ms: number) => void) => void; atRetry?: (harness: SpawnHarness) => void }>;
 
 /** A managed Claude start on a stepped clock: the first read is held for `duringRead`, then the retry comes due and "occurrence-ready" arrives. */
@@ -1332,7 +1397,7 @@ async function runManaged(row: ManagedRow) {
   let now = 0;
   const due = new Set<{ at: number; callback: () => void }>();
   const moveTo = (ms: number, fire = true) => { now = ms; for (const entry of [...due]) if (fire && entry.at <= now) { due.delete(entry); entry.callback(); } };
-  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => row.protocol ?? START_READY_PROTOCOL_VERSION, clock: () => now,
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, clock: () => now,
     timer: (callback, delayMs) => { const entry = { at: now + delayMs, callback }; due.add(entry); return () => due.delete(entry); } });
   for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
   const reservation: LaneReservation = { id: "attempt-1", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
@@ -1345,7 +1410,7 @@ async function runManaged(row: ManagedRow) {
   const reads = () => harness.dispatcher.actions.filter(action => action === "agent.start.attempt").length;
   const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
   harness.dispatcher.queue("agent.start", { outcome: "ok", result: { paneId: created.paneId, agentId: created.terminalId, sessionId: READY_SESSION } });
-  const started = harness.port.startAgent(SPAWN_NODE_ID, created, { ...START_OPTIONS, kind: "claude", args: [], deadlineMs: 2_000 }, requester)
+  const started = harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "claude", args: [], deadlineMs: 2_000 }, requester)
     .then(result => result.occurrenceId, (error: unknown) => error);
   await turns(20, () => reads() > 0);
   row.duringRead?.(harness, ms => moveTo(ms, false));
@@ -1428,7 +1493,7 @@ void test("a reserved Gemini resume proves start from Herdr's agy row and antigr
     }, "occurrence-agy"));
   };
   const started = await harness.port.startAgent(SPAWN_NODE_ID, created, {
-    ...START_OPTIONS, kind: "gemini", args: [], resumeSessionId: sessionId, deadlineMs: performance.now() + 250,
+    ...startOptions(), kind: "gemini", args: [], resumeSessionId: sessionId,
   }, requester);
   assert.deepEqual([started.occurrenceId, started.agentKind, started.sessionId], ["occurrence-agy", "gemini", sessionId]);
 });

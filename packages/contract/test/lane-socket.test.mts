@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LANE_MESSAGE_TYPES, laneSenderSuffix, withLaneSender } from "../src/fleet.ts";
 
-void test("a lane may send orchestration messages, parent changes, profile actions, operator ask and ruling requests and tracked-work reads only", () => {
-  const expected = ["agent.feed.subscribe", "agent.kill", "agent.parent.set", "agent.spawn", "agent.spawn.managed", "agent.spawn.release", "agent.spawn.stuck.list", "corpus.discard", "corpus.inbox", "corpus.promote", "director.inbox.request", "fleet.health.get", "lease.claim", "lease.release", "operator.ask.request", "operator.ruling.request", "profile.propose", "profile.read", "report.status.get", "session.prompt", "tracked-work.page.get", "tracked-work.slice.get", "tracked-work.summary.get", "transcript.read", "usage.get"];
+void test("a lane may send orchestration messages, parent changes, profile actions, operator ask and ruling requests, tracked-work reads and the named director's tracked-work writes only", () => {
+  const expected = ["agent.feed.subscribe", "agent.kill", "agent.parent.set", "agent.spawn", "agent.spawn.managed", "agent.spawn.release", "agent.spawn.stuck.list", "corpus.discard", "corpus.inbox", "corpus.promote", "director.inbox.request", "fleet.health.get", "lease.claim", "lease.release", "operator.ask.request", "operator.ruling.request", "profile.propose", "profile.read", "report.status.get", "session.prompt", "tracked-work.director.request", "tracked-work.page.get", "tracked-work.slice.get", "tracked-work.summary.get", "transcript.read", "usage.get"];
   assert.deepEqual([...LANE_MESSAGE_TYPES].sort(), expected);
 });
 

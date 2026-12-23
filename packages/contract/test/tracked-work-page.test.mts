@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, type ExternalRef, type Observation, type RefreshScope, type StoredSnapshot } from "../src/tracked-work.ts";
+import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts";
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
@@ -121,6 +122,10 @@ void test("CAI-5410: a project status is never in review or waiting on a read, w
   for (const word of ["in-review", "unreachable", "waiting-for-deploy"]) assert.equal(projectStatusSchema.safeParse({ word }).success, false, word);
   assert.equal(rowStateSchema.parse("in-review"), "in-review");
   assert.equal(projectStatusSchema.safeParse({ word: "blocked" }).success, false, "blocked needs its reason");
+});
+
+void test("CAI-6644: a ticket row may wait on a run", () => {
+  assert.equal(rowStateSchema.safeParse("waiting-on-run").success, true);
 });
 
 void test("CAI-5410: each source has one status, and a source not read yet shows no time", () => {
@@ -356,6 +361,29 @@ void test("CAI-5410: a source whose reads all failed before any confirmation is 
   });
 });
 
+const refusedLater = <Row extends Stored<"merge">>(row: Row): Row => ({ ...row, latest: { ...attempt(at(58), 2), outcome: "failed", failure: "no-access" } });
+
+void test("CAI-6641: refused reads beside good ones leave the source connected with nothing to count, however old their copy", () => {
+  const base = evidence([1, 2, 3]);
+  const [good, stale, never] = base.merges;
+  const old = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(0));
+  const merges = [good!, { ...stale!, observation: refusedLater(old) }, { ...never!, observation: { ...refusedLater(old), confirmed: null, lastGood: null } }];
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+});
+
+void test("CAI-6641: a source with nothing but refused reads is not read yet, with no time and nothing to count", () => {
+  const base = evidence([1, 2]);
+  const merges = base.merges.map((row) => ({ ...row, observation: refusedLater(row.observation) }));
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 });
+});
+
+void test("CAI-6641: a real failure beside a refused read still makes the source partial and counts once", () => {
+  const base = evidence([1, 2, 3]);
+  const [good, refused, broken] = base.merges;
+  const merges = [good!, { ...refused!, observation: refusedLater(refused!.observation) }, { ...broken!, observation: failedLater(broken!.observation, at(58)) }];
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 });
+});
+
 void test("CAI-5410: failed or unread reads beside successes make a partial source that keeps the oldest shown confirmation", () => {
   const base = evidence([1, 2]);
   const [item] = base.items;
@@ -562,4 +590,24 @@ void test("CAI-5779: free lanes is known with a nonnegative safe count or unknow
   ] as const) {
     assert.equal(outcome(change), decodes, name);
   }
+});
+
+void test("CAI-5428: the name bound keeps an exact name in the frame and on the rail, and refuses a blank, two-line or 201-character one in both", () => {
+  const inFrame = (name: string) => trackedWorkOrchestratorSetSchema.safeParse({ type: "tracked-work.orchestrator.set", requestId: "r1", version: "1", itemId: "tracker", name });
+  const onRail = (name: string) => railEntrySchema.safeParse({ ...sample.rail[0], namedOrchestrator: { name, state: "unknown" } });
+  for (const name of [" providers orch ", "n".repeat(200)]) assert.deepEqual([inFrame(name).data?.name, onRail(name).data?.namedOrchestrator?.name], [name, name]);
+  for (const name of ["", " ", "two\nlines", "n".repeat(201)]) assert.deepEqual([inFrame(name).success, onRail(name).success], [false, false], JSON.stringify(name));
+});
+
+void test("CAI-5428: a full rail of named orchestrators and a lane orchestrator on every worst-case ticket fit the summary cap", () => {
+  const { keelNotes, pullRequests, notes, ...full } = detailOf(webV1WorstCasePage);
+  assert.ok(keelNotes !== undefined && pullRequests !== undefined && notes !== undefined);
+  const leader = { agentId: "a".repeat(200), name: "n".repeat(200), node: "h".repeat(200) };
+  const rail = Array.from({ length: 30 }, (_unused, index) => ({ ...webV1WorstCasePage.rail[0]!, itemId: `item-${index}`, orchestrator: leader, namedOrchestrator: { name: leader.name, state: "running" } }));
+  const list = { rows: 0, revision: "A".repeat(22) };
+  const encoded = encodeTrackedWorkSummary({ ...webV1WorstCasePage, rail, selection: { kind: "project", detail: { ...full, assignments: full.assignments.map((assignment) => ({ ...assignment, orchestrator: leader })),
+    completed: { count: 0, list, latest: null }, pullRequests: { distinct: 0, list }, keelNotes: { notInKeel: 0 }, notes: [] } } });
+  assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
+  const decoded = decodeTrackedWorkSummary(encoded.value);
+  assert.ok(decoded.ok && decoded.value.rail.every((entry) => entry.namedOrchestrator?.state === "running"));
 });

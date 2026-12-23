@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmod, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { once } from "node:events";
 import { hkdfSync, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -10,17 +10,19 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   CONNECTOR_PROTOCOL_VERSION, encodeReviewHistoryReply, reviewHistoryDeliveryFailure, ReviewHistorySender, isReviewHistoryPart, parseReviewHistoryControl, MAX_LOCAL_JUDGE_REPLY_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, serializeFrame,
   parseLocalReviewJudgeReply,
-  type LocalReviewJudgeRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
+  type LocalReviewJudgeReply, type LocalReviewJudgeRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
-import { JudgeSeatFailure, type SubscriptionRound } from "@cairn/critic-harness/judge-execution";
+import { JudgeSeatFailure, ReviewCapacityUnavailable, type SubscriptionRound } from "@cairn/critic-harness/judge-execution";
 import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "@cairn/review-store";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall } from "@cairn/review-store/judge-round";
 import type { ReviewRoundInput } from "@cairn/review-store/round";
 import { requestLocalReviewHistory, startLocalReviewHistoryListener, type LocalReviewHistoryResult } from "../src/index.ts";
+import { allowsPaidJudgeOperation } from "../src/connector.ts";
 import { localReviewAuthDomain, localReviewSocketPath } from "../src/local-review-history.ts";
 import { openReviewFrame, reviewHistoryDomain, sealReviewFrame } from "../src/local-review-frame.ts";
-import { LocalReviewJudge, localJudgeBudgetMs } from "../src/local-review-judge.ts";
+import { LocalJudgeRefusal, LocalReviewJudge, paidJudgeResponseMs } from "../src/local-review-judge.ts";
+import { createPaidJudge, runPaidJudgeRound } from "../src/paid-judge.ts";
 import { createSubscriptionJudge } from "../src/subscription-judge.ts";
 import { authenticateLocalServer, readLocalLine } from "../src/local-socket.ts";
 import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
@@ -59,7 +61,7 @@ async function fixture(context: TestContext) {
   return { stateRoot, credentialPath, closeBeforeRemove };
 }
 
-void privateFixtureTest("local review history preserves fleet read and record replies", options, async context => {
+void privateFixtureTest("local review history preserves fleet read and record replies, and turns away a fifth client as busy", options, async context => {
   const paths = await fixture(context);
   const seen: ReviewHistoryOperation[] = [];
   const recorded = { outcome: "tool-result", result: {
@@ -79,6 +81,23 @@ void privateFixtureTest("local review history preserves fleet read and record re
   } finally { await listener.close(); }
   const stopped: LocalReviewHistoryResult = { kind: "local-unavailable", reason: "stopped" };
   assert.deepEqual(await requestLocalReviewHistory(paths, query), stopped);
+
+  // A fresh listener, so no earlier request can still be holding one of its four places.
+  const full = await startLocalReviewHistoryListener(paths, credential, () => assert.fail("unexpected dispatch"));
+  const held: Array<ReturnType<typeof connect>> = [];
+  context.after(async () => {
+    for (const raw of held) raw.destroy();
+    await full.close();
+  });
+  const path = localReviewSocketPath(paths.stateRoot);
+  const domain = localReviewAuthDomain(path, credential.nodeId);
+  for (let count = 0; count < 4; count++) {
+    const raw = connect(path);
+    held.push(raw);
+    raw.write(`${domain} client ${randomBytes(32).toString("hex")}\n`);
+    assert.match(await readLocalLine(raw, 1024), / server /u);
+  }
+  assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "local-unavailable", reason: "busy" });
 });
 
 void privateFixtureTest("the local exchange refuses non-finite numbers in requests and replies", options, async context => {
@@ -149,6 +168,19 @@ void privateFixtureTest("a wrong local credential never dispatches a history ope
   } finally { await listener.close(); }
   await assert.rejects(startLocalReviewHistoryListener(paths, credential, () => Promise.resolve({ outcome: "delivery-unconfirmed" })),
     /credential mismatch/u);
+});
+
+void test("a line read on an already closed socket rejects", options, async context => {
+  const server = createServer(client => client.destroy());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  const raw = connect(address.port, "127.0.0.1");
+  context.after(() => { raw.destroy(); server.close(); });
+  await once(raw, "close");
+  // A signal that never aborts, so only the reader's own look at the socket can settle it.
+  await assert.rejects(readLocalLine(raw, 1024, new AbortController().signal), /local-socket-ended/u);
 });
 
 void privateFixtureTest("a lost local write reply remains unconfirmed and leaves the fleet slot occupied", options, async context => {
@@ -276,18 +308,26 @@ async function authenticatedReply(paths: { stateRoot: string }, request: unknown
   } finally { socket.destroy(); key.fill(0); }
 }
 
-void privateFixtureTest("refuses untagged non-skip before history or judge dispatch", options, async context => {
+void privateFixtureTest("forwards paid and untagged judge requests to the judge, and refuses them as invalid where no judge runs", options, async context => {
   const paths = await fixture(context);
   const unexpected = context.mock.fn(() => assert.fail("Unexpected dispatch or history lookup"));
-  for (const judge of [undefined, unexpected]) {
-    const listener = await startLocalReviewHistoryListener(paths, credential, unexpected, judge ? { judge, historyBusy: unexpected } : { historyBusy: unexpected });
+  const forwarded: (string | null)[] = [];
+  const judge = (request: LocalReviewJudgeRequest) => {
+    forwarded.push(request.credentialRef ?? null);
+    return Promise.resolve(judgeUnavailable("credential-unavailable", request.invocationId) as LocalReviewJudgeReply);
+  };
+  for (const withJudge of [false, true]) {
+    const listener = await startLocalReviewHistoryListener(paths, credential, unexpected, withJudge ? { judge, historyBusy: unexpected } : { historyBusy: unexpected });
     try {
-      for (const [request, byte] of [
-        [judgeRequest, 4], [{ ...judgeRequest, credentialRef: "seat-Fixt01" }, 4],
-        [{ name: "judge.claim", arguments: { roundKey: "round", judgeRunId: "raw", details: { subscription: 1, skip: false } }, operationId: "raw" }, 2],
-      ] as const) assert.deepEqual(await authenticatedReply(paths, request, context.signal), Buffer.of(byte));
+      for (const request of [judgeRequest, { ...judgeRequest, credentialRef: "seat-Fixt01" }]) {
+        if (!withJudge) assert.deepEqual(await authenticatedReply(paths, request, context.signal), Buffer.of(2));
+        else assert.deepEqual(await requestLocalReviewHistory(paths, request), judgeUnavailable("credential-unavailable"));
+      }
+      const rawClaim = { name: "judge.claim", arguments: { roundKey: "round", judgeRunId: "raw", details: { subscription: 1, skip: false } }, operationId: "raw" };
+      assert.deepEqual(await authenticatedReply(paths, rawClaim, context.signal), Buffer.of(2));
     } finally { await listener.close(); assert.equal(unexpected.mock.callCount(), 0); }
   }
+  assert.deepEqual(forwarded, [null, "seat-Fixt01"]);
 });
 
 void test("a judge deadline keeps the execution slot held until the runner settles", options, async context => {
@@ -310,8 +350,8 @@ void test("a judge deadline keeps the execution slot held until the runner settl
   const withoutReference = judge.request(judgeRequest, context.signal);
   assert.deepEqual(await Promise.race([withoutReference, nextTurn(undefined, { signal: context.signal })]), judgeUnavailable("conflict"));
   const duplicate = judge.request(paidRequest, context.signal);
-  assert.equal(timer.countDelay(localJudgeBudgetMs), 1);
-  timer.runDelay(localJudgeBudgetMs);
+  assert.equal(timer.countDelay(paidJudgeResponseMs), 1);
+  timer.runDelay(paidJudgeResponseMs);
   assert.deepEqual(await original, judgeUnavailable("in-doubt"));
   assert.deepEqual(await duplicate, judgeUnavailable("in-doubt"));
   assert.equal(signal.aborted, true);
@@ -337,17 +377,20 @@ async function judgeWriterFixture(context: TestContext) {
     database.exec(schema.join("\n"));
     database.exec("INSERT INTO store_meta VALUES ('schema_revision', '2')");
   } finally { database.close(); }
-  const writerOptions = { databasePath, environment: {}, judgeWrites: true,
-    judgeClock: () => ({ wallMs: Date.parse(seed.context.timestamp), elapsedMs: 0, bootId: "fixture-boot" }) };
+  const clock = { wallMs: Date.parse(seed.context.timestamp), elapsedMs: 0, bootId: "fixture-boot" };
+  const writerOptions = { databasePath, environment: {}, judgeWrites: true, judgeClock: () => ({ ...clock }) };
+  const advanceClock = (milliseconds: number) => { clock.wallMs += milliseconds; clock.elapsedMs += milliseconds; };
   provisionReviewReceipts(writerOptions);
   const writer = openReviewRoundWriter(writerOptions);
   const reader = openReviewHistory(writerOptions);
-  return { stateRoot, seed, writer, reader, writerOptions, closeBeforeRemove };
+  return { stateRoot, seed, writer, reader, writerOptions, closeBeforeRemove, advanceClock };
 }
 
 type RoundVariant = Readonly<{
   score?: (round: Parameters<SubscriptionRound>[0], onPhase: (phase: string) => void) => ReturnType<SubscriptionRound>;
   claimUnconfirmed?: true;
+  /** Requests sent first on the same fixture, each to a seat that refuses before it runs. */
+  refusals?: readonly Error[];
 }>;
 
 /**
@@ -374,10 +417,12 @@ async function judgeSubscriptionRound(context: TestContext, findingCount: number
   const { judgeVersion, rulesetVersion } = subscriptionJudgeIdentity;
   const scored: number[] = [];
   const diagnostics: string[] = [];
+  const refusals = [...variant.refusals ?? []];
+  let refusal: Error | undefined;
   const subscriptionJudge = createSubscriptionJudge(
     { command: "/unused", fingerprint: "unused", registryPath: "/unused", profile: "/unused" },
     {} as Parameters<typeof createSubscriptionJudge>[1],
-    { diagnostic: line => diagnostics.push(line), seat: (seat, run) => run(round => {
+    { diagnostic: line => diagnostics.push(line), seat: (seat, run) => refusal ? Promise.reject(refusal) : run(round => {
       scored.push(round.findings.length);
       if (variant.score) return variant.score(round, seat.onPhase);
       const judgments = round.findings.map(({ id }, rank) => ({ findingId: id, judgeVersion, rulesetVersion, reasoning: "Fixture",
@@ -392,12 +437,26 @@ async function judgeSubscriptionRound(context: TestContext, findingCount: number
     recoverSubscriptionJudgeRound(request.arguments, callHistory, { callerNodeId: credential.nodeId, invocationId: request.invocationId,
       signal, waitForHistoryRetry: () => Promise.resolve(),
       admission: { ...subscriptionJudge(signal, window.budget), settled: () => Promise.resolve(true) } }), timer);
-  const reply = await judge.request({ ...judgeRequest, subscription: 1, arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
-  return { reply, historyCalls, scored, diagnostics };
+  const send = (invocationId: string) =>
+    judge.request({ ...judgeRequest, invocationId, subscription: 1, arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
+  const refused: (LocalReviewJudgeReply | undefined)[] = [];
+  for (refusal of refusals) refused.push(await send(`refused-${refused.length + 1}`));
+  refusal = undefined;
+  const refusedWrites = historyCalls.filter(name => name !== "judge.preflight");
+  diagnostics.length = 0;
+  const reply = await send(judgeRequest.invocationId);
+  return { reply, refused, refusedWrites, historyCalls, scored, diagnostics };
 }
 
 void privateFixtureTest("an 11-finding subscription round plans past 120 s and is judged", options, async context => {
-  const { reply, historyCalls, scored, diagnostics } = await judgeSubscriptionRound(context, 11);
+  const message = "Subscription judge needs Claude Code 2.1.330 or later, found 2.1.320";
+  const { reply, refused, refusedWrites, historyCalls, scored, diagnostics } = await judgeSubscriptionRound(context, 11,
+    { refusals: [new JudgeSeatFailure("transport_failed", message), new ReviewCapacityUnavailable()] });
+  assert.deepEqual(refused, [{ kind: "judge", invocationId: "refused-1", result: {
+    ok: false, status: "failed", code: "transport_failed", message, judgeRunId: null, costUsd: 0, costStatus: "known",
+  } }, { kind: "judge-unavailable", invocationId: "refused-2", reason: "busy" }]);
+  assert.deepEqual(parseLocalReviewJudgeReply(JSON.stringify(refused[0])), refused[0]);
+  assert.deepEqual(refusedWrites, [], "a refusal before the claim wrote to the history");
   assert.equal(reply?.kind, "judge", `expected a judged reply for 11 findings, got ${JSON.stringify(reply)}`);
   assert.ok(reply.kind === "judge" && reply.result.status === "completed" && reply.result.judgments === 11,
     `expected 11 completed judgments, got ${JSON.stringify(reply)}`);
@@ -709,4 +768,306 @@ void test("control ownership loss and shutdown cancel the active judge history r
     assert.equal(socket.closedWith, "connector stopping");
     assert.deepEqual(await pending, judgeUnavailable(reason));
   }
+});
+
+const completedRound = { ok: true, status: "completed", judgeRunId: "paid-run", costUsd: 0.01, costStatus: "known", costUnavailable: null,
+  judgments: 36, routings: 36, published: 36, queued: 0, suppressRecommended: 0 } as const;
+const paidTier = { model: "gemini-helium", effort: "medium", pool: "dollars", route: "direct" } as const;
+const recordedPaidTier = { model: paidTier.model, effort: paidTier.effort };
+
+void test("a paid round plans 36 findings inside the paid budget and names a round too large to fit, logging it once", options, async context => {
+  const lines: string[] = [];
+  const timer = Object.assign(new ManualTimer(), { now: () => 1_000_000 });
+  const judge = new LocalReviewJudge(() => testControl, () => false, (request, _link, _signal, window) => {
+    assert.equal(window.paid, true);
+    window.budget.plan(Number(request.arguments.roundKey));
+    return Promise.resolve({ result: completedRound, tier: paidTier });
+  }, timer, line => { lines.push(line); });
+  const paid = (findings: number) => ({ ...judgeRequest, invocationId: `paid-${findings}`, credentialRef: "seat-Fixt01",
+    arguments: { ...judgeRequest.arguments, roundKey: String(findings) } });
+  assert.deepEqual(await judge.request(paid(36), context.signal), { kind: "judge", invocationId: "paid-36", result: completedRound, tier: paidTier });
+  assert.deepEqual(await judge.request(paid(44), context.signal), judgeUnavailable("round-too-large", "paid-44"));
+  assert.deepEqual(lines, ["Review judge paid-44: refused (round-too-large): A round of 44 findings needs 904000 ms, over the 900000 ms ceiling"]);
+  await judge.stop();
+});
+
+void test("a refused or failed judge request gets a named reason and one connector log line", options, async context => {
+  const lines: string[] = [];
+  const outcomes: (Error | typeof refusal)[] = [
+    new LocalJudgeRefusal("credential-unavailable", "Judge credential handoff could not be verified: Invalid judge credential route"), refusal,
+  ];
+  const judge = new LocalReviewJudge(() => testControl, () => false, () => {
+    const next = outcomes.shift() ?? assert.fail("Unexpected judge run");
+    return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+  }, Object.assign(new ManualTimer(), { now: () => 1_000_000 }), line => { lines.push(line); });
+  assert.deepEqual(await judge.request({ ...judgeRequest, invocationId: "refused" }, context.signal), judgeUnavailable("credential-unavailable", "refused"));
+  assert.deepEqual(await judge.request({ ...judgeRequest, invocationId: "failed" }, context.signal), { kind: "judge", invocationId: "failed", result: refusal });
+  assert.deepEqual(lines, [
+    "Review judge refused: refused (credential-unavailable): Judge credential handoff could not be verified: Invalid judge credential route",
+    "Review judge failed: failed (JUDGE_CLAIM_UNAVAILABLE)",
+  ]);
+  await judge.stop();
+});
+
+void test("a paid round may claim, check its lease and write its completion or failure, and nothing a skip or subscription round writes", () => {
+  const owner = { roundKey: "round", judgeRunId: "run", claimOperationId: "claim" };
+  const allowed = (operation: Record<string, unknown>) => allowsPaidJudgeOperation(operation as ReviewHistoryOperation);
+  assert.deepEqual([
+    { name: "judge.runs", arguments: { roundKey: "round" } },
+    { name: "judge.claim", operationId: "claim", arguments: { ...owner, details: { skip: false, model: "gemini-helium", effort: "medium" } } },
+    { name: "judge.preflight", arguments: owner },
+    { name: "judge.complete", operationId: "done", arguments: { judgeRunId: "run", details: { roundKey: "round" } } },
+    { name: "judge.fail", operationId: "fail", arguments: { judgeRunId: "run", details: { roundKey: "round" } } },
+  ].map(allowed), [true, true, true, true, true]);
+  assert.deepEqual([
+    { name: "judge.claim", operationId: "claim", arguments: { ...owner, details: { skip: true, model: "operator-skip", effort: "none" } } },
+    { name: "judge.claim", operationId: "claim", arguments: { ...owner, details: { skip: false, subscription: 1 } } },
+    { name: "judge.preflight", arguments: { ...owner, subscription: 1, check: "grant" } },
+    { name: "judge.complete", operationId: "done", arguments: { judgeRunId: "run", details: { subscription: 1 } } },
+    { name: "judge.skip", operationId: "skip", arguments: { judgeRunId: "run", details: {} } },
+  ].map(allowed), [false, false, false, false, false]);
+});
+
+void test("the connector runs a credentialRef judge request through its paid judge instead of answering delivery-unconfirmed", options, async context => {
+  const hello = { type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 } as const;
+  const socket = fakeSocket();
+  const verified: string[] = [];
+  const connector = shutdownFixture({
+    reviewHistory: { dataHostNodeId: "review-host" },
+    feedSource: { nodeId: "gateway", subscribe(_listener, lifecycle) { lifecycle.open(1); return () => undefined; } },
+    socketFactory: () => socket,
+    paidJudge: {
+      verify: reference => { verified.push(reference); throw new LocalJudgeRefusal("credential-unavailable", "Fixture handoff refused"); },
+      admit: () => assert.fail("Unexpected paid admission"),
+    },
+  });
+  context.after(() => connector.stop());
+  connector.start();
+  socket.open();
+  socket.receive(serializeFrame(hello));
+  const reply = await connector.callLocalReviewJudge({ ...judgeRequest, credentialRef: "seat-Fixt01" }, context.signal);
+  assert.deepEqual(reply, judgeUnavailable("credential-unavailable"));
+  assert.deepEqual(verified, ["seat-Fixt01"], "the paid request never reached the paid judge's handoff check");
+});
+
+type PaidVariant = Readonly<{ complete?: true; dropTerminal?: true; uncodedFailure?: true; registryMissing?: true;
+  runsReply?: ReviewHistoryResult; claimReply?: ReviewHistoryResult }>;
+
+/**
+ * A paid round through runPaidJudgeRound and a real store. The real createPaidJudge admit refuses a round too large to plan,
+ * so no process or provider runs; `complete` stands in an admission that scores every finding at a known cost.
+ */
+async function paidStoreRound(context: TestContext, findingCount: number, variant: PaidVariant = {}) {
+  const { stateRoot, seed, writer, reader, writerOptions, closeBeforeRemove, advanceClock } = await judgeWriterFixture(context);
+  closeBeforeRemove.push(() => reader.close(), () => writer.close());
+  const findings = Array.from({ length: findingCount }, (_, index) =>
+    ({ ...seed.input.findings[index % seed.input.findings.length]!, id: `finding-${index + 1}` }));
+  const recorded = writer.recordRound({ ...seed.input, findings }, seed.context.timestamp);
+  assert.ok(recorded.ok, "the fixture round was not recorded");
+  const { roundKey } = recorded;
+  const registry = join(stateRoot, "models.env");
+  await writeFile(registry, "MODEL_JUDGE=gemini-helium\nEFFORT_JUDGE=medium\nPOOL_JUDGE=dollars\nBUDGET_JUDGE=0.50\n");
+  const historyCalls: string[] = [];
+  const callHistory: JudgeHistoryCall = operation => {
+    historyCalls.push(operation.name);
+    if (operation.name === "judge.runs" && variant.runsReply) return Promise.resolve(variant.runsReply);
+    if (operation.name === "judge.claim" && variant.claimReply) return Promise.resolve(variant.claimReply);
+    if (variant.dropTerminal && (operation.name === "judge.complete" || operation.name === "judge.fail")) {
+      return Promise.resolve({ outcome: "delivery-unconfirmed" } as ReviewHistoryResult);
+    }
+    const runs = (key: string) => reader.queryJudgeRuns(key, seed.context.timestamp)
+      .map(run => variant.uncodedFailure ? { ...run, failureCode: null } : run);
+    const result = operation.name === "judge.preflight" ? readJudgePreflight(writerOptions, credential.nodeId, operation.arguments)
+      : operation.name === "judge.runs" ? { ok: true, runs: runs(operation.arguments.roundKey) }
+        : operation.name === "judge.routing-counts" ? { ok: true, ...reader.queryJudgeRoutingCounts(operation.arguments.roundKey) }
+          : writer.writeJudge(credential.nodeId, operation);
+    return Promise.resolve({ outcome: "judge-result", result } as ReviewHistoryResult);
+  };
+  const paidJudge = createPaidJudge(stateRoot, { directory: join(stateRoot, "admission"), nodeId: credential.nodeId, uid: 0 });
+  const route = { kind: "direct" } as ReturnType<typeof paidJudge.verify>;
+  let admissions = 0;
+  const { judgeVersion, rulesetVersion } = subscriptionJudgeIdentity;
+  const judgments = findings.map(({ id }, rank) => ({ findingId: id, judgeVersion, rulesetVersion, reasoning: "Fixture",
+    confidence: 1, rank, route: "queue" as const, reason: "Fixture", evidenceIds: [], recordedAt: seed.context.timestamp }));
+  const scored = { ok: true as const, cost: { costUsd: 0.0123, ratedCostUsd: 0.0123, costUnavailable: null }, decision: { judgeVersion, judgments,
+    recommendations: judgments.map(({ findingId }) => ({ findingId, judgeVersion, rulesetVersion, recommendedRoute: "queue" as const })) } };
+  const environment: NodeJS.ProcessEnv = { MODELS_ENV: variant.registryMissing ? join(stateRoot, "absent.env") : registry };
+  const open = () => new LocalReviewJudge(() => testControl, () => false, (request, _link, signal, window) =>
+    runPaidJudgeRound(request, callHistory, { callerNodeId: credential.nodeId, signal,
+      waitForHistoryRetry: () => Promise.resolve(), environment,
+      admitExecution: variant.complete ? () => { admissions++; return Promise.resolve(scored); } : paidJudge.admit(signal, window.budget, route) }),
+    Object.assign(new ManualTimer(), { now: () => 0 }), () => undefined);
+  // The owner mints a fresh handoff directory for every launch, so each retry carries a new reference.
+  let references = 0;
+  const request = (invocationId: string) => ({ ...judgeRequest, invocationId, credentialRef: `seat-Fixt${String(++references).padStart(2, "0")}`,
+    arguments: { ...judgeRequest.arguments, roundKey } });
+  const runs = () => reader.queryJudgeRuns(roundKey, seed.context.timestamp);
+  const recordAnotherRound = () => {
+    const another = writer.recordRound({ ...seed.input, findings, correlationId: "another-round" }, seed.context.timestamp);
+    assert.ok(another.ok, "the second fixture round was not recorded");
+    return another.roundKey;
+  };
+  return { open, request, historyCalls, runs, advanceClock, registry, environment, recordAnotherRound, admissions: () => admissions };
+}
+
+void privateFixtureTest("a paid round too large for the real paid admit is recorded as a budget_exhausted failure, not left claimed", options, async context => {
+  const round = await paidStoreRound(context, 44);
+  const judge = round.open();
+  const reply = await judge.request(round.request("paid-44"), context.signal);
+  assert.ok(reply?.kind === "judge" && reply.result.ok === false && reply.result.status === "failed" && reply.result.code === "budget_exhausted",
+    `expected a recorded budget_exhausted failure, got ${JSON.stringify(reply)}`);
+  assert.ok(round.historyCalls.includes("judge.fail"), "the failure never reached the writer");
+  assert.deepEqual(round.runs().map(({ status }) => status), ["failed"], "the claim was left open");
+  await judge.stop();
+});
+
+void privateFixtureTest("a paid retry with the same invocation ID and a fresh handoff replays its settled failure without a new claim, and a new ID claims again", options, async context => {
+  const round = await paidStoreRound(context, 44);
+  const claims = () => round.historyCalls.filter(name => name === "judge.claim").length;
+  let judge = round.open();
+  const first = await judge.request(round.request("paid-retry"), context.signal);
+  assert.ok(first?.kind === "judge" && first.result.status === "failed", JSON.stringify(first));
+  const callsBefore = round.historyCalls.length;
+  assert.deepEqual(await judge.request(round.request("paid-retry"), context.signal), first);
+  assert.equal(round.historyCalls.length, callsBefore, "the live connector did not replay the settled reply");
+  await judge.stop();
+  judge = round.open();
+  const replay = await judge.request(round.request("paid-retry"), context.signal);
+  assert.ok(replay?.kind === "judge" && replay.result.ok === false && replay.result.status === "failed" &&
+    replay.result.code === "budget_exhausted" && replay.result.judgeRunId === first.result.judgeRunId && replay.replayed === true &&
+    JSON.stringify(replay.tier) === JSON.stringify(recordedPaidTier),
+    `a restarted connector did not replay the recorded run, got ${JSON.stringify(replay)}`);
+  assert.equal(claims(), 1, "a same-ID retry claimed again");
+  const fresh = await judge.request(round.request("paid-new"), context.signal);
+  assert.ok(fresh?.kind === "judge" && fresh.result.judgeRunId !== first.result.judgeRunId, JSON.stringify(fresh));
+  assert.equal(claims(), 2, "a new invocation ID did not claim");
+  await judge.stop();
+});
+
+void test("a paid reply in doubt or still in progress is never kept for replay, and a settled one is", options, async context => {
+  const inDoubt = (code: string) => ({ result: { ...refusal, code, judgeRunId: "paid-run" } });
+  const claimed = { result: { ok: true, status: "noop", runStatus: "claimed", judgeRunId: "paid-run", message: "Claimed",
+    costUsd: null, costStatus: "unknown" } } as const;
+  const settled = { result: { ...refusal, code: "budget_exhausted", judgeRunId: "paid-run" },
+    receipt: { ok: true, status: "failed", operationId: "fail", judgeRunId: "paid-run", roundKey: "round" } } as const;
+  const observed: [string, number][] = [];
+  for (const [label, outcome] of [["JUDGE_CLAIM_IN_DOUBT", inDoubt("JUDGE_CLAIM_IN_DOUBT")], ["JUDGE_TERMINAL_IN_DOUBT", inDoubt("JUDGE_TERMINAL_IN_DOUBT")],
+    ["claimed noop", claimed], ["settled failure", settled]] as const) {
+    let runs = 0;
+    const judge = new LocalReviewJudge(() => testControl, () => false, () => { runs++; return Promise.resolve(outcome); },
+      Object.assign(new ManualTimer(), { now: () => 0 }), () => undefined);
+    for (const credentialRef of ["seat-Fixt01", "seat-Fixt02"]) await judge.request({ ...judgeRequest, credentialRef }, context.signal);
+    observed.push([label, runs]);
+    await judge.stop();
+  }
+  assert.deepEqual(observed, [["JUDGE_CLAIM_IN_DOUBT", 2], ["JUDGE_TERMINAL_IN_DOUBT", 2], ["claimed noop", 2], ["settled failure", 1]]);
+});
+
+void privateFixtureTest("a restarted connector replays a completed paid run with its recorded cost and tier, without claiming or scoring again", options, async context => {
+  const round = await paidStoreRound(context, 2, { complete: true });
+  let judge = round.open();
+  const first = await judge.request(round.request("paid-done"), context.signal);
+  assert.ok(first?.kind === "judge" && first.result.status === "completed", JSON.stringify(first));
+  await judge.stop();
+  judge = round.open();
+  const replay = await judge.request(round.request("paid-done"), context.signal);
+  assert.ok(replay?.kind === "judge", JSON.stringify(replay));
+  assert.deepEqual({ ...replay, result: { ...replay.result, message: undefined } }, { kind: "judge", invocationId: "paid-done", replayed: true,
+    tier: recordedPaidTier, result: { ok: true, status: "noop", runStatus: "completed", judgeRunId: first.result.judgeRunId, message: undefined,
+      costUsd: 0.0123, costStatus: "known", costUnavailable: null, published: 0, queued: 2, suppressRecommended: 0 } });
+  assert.deepEqual([round.historyCalls.filter(name => name === "judge.claim").length, round.admissions()], [1, 1], "the replay claimed or scored again");
+  await judge.stop();
+});
+
+void privateFixtureTest("a replay after the route changes shows no pool or route, and its cost is unchanged", options, async context => {
+  const round = await paidStoreRound(context, 2, { complete: true });
+  const judgeKeys = "MODEL_JUDGE=fixture-judge\nEFFORT_JUDGE=medium\nBUDGET_JUDGE=0.50\n";
+  await writeFile(round.registry, judgeKeys + "POOL_JUDGE=gateway-budget\nGATEWAY_BASE_URL=http://127.0.0.1:9/v1\n" +
+    "MODEL_JUDGE_GATEWAY=fixture-judge\nEFFORT_JUDGE_GATEWAY=medium\nPOOL_JUDGE_GATEWAY=gateway-budget\n");
+  let judge = round.open();
+  const first = await judge.request(round.request("paid-rerouted"), context.signal);
+  assert.ok(first?.kind === "judge" && first.result.status === "completed", JSON.stringify(first));
+  assert.deepEqual(first.tier, { model: "fixture-judge", effort: "medium", pool: "gateway-budget", route: "gateway" });
+  await judge.stop();
+  await writeFile(round.registry, judgeKeys + "POOL_JUDGE=dollars\n");
+  round.environment.CRITIC_BILLING = "personal";
+  judge = round.open();
+  const replay = await judge.request(round.request("paid-rerouted"), context.signal);
+  assert.ok(replay?.kind === "judge" && replay.result.status === "noop", JSON.stringify(replay));
+  assert.deepEqual(replay.tier, { model: "fixture-judge", effort: "medium" });
+  assert.deepEqual([replay.result.costUsd, replay.result.costStatus], [0.0123, "known"]);
+  await judge.stop();
+});
+
+void privateFixtureTest("a paid run still claimed reports in progress with unknown cost, and once stale names a new operation ID", options, async context => {
+  const round = await paidStoreRound(context, 2, { complete: true, dropTerminal: true });
+  const judge = round.open();
+  const lost = await judge.request(round.request("paid-lost"), context.signal);
+  assert.ok(lost?.kind === "judge" && lost.result.ok === false, JSON.stringify(lost));
+  const running = await judge.request(round.request("paid-lost"), context.signal);
+  assert.ok(running?.kind === "judge" && running.result.status === "noop" && running.result.runStatus === "claimed" &&
+    running.result.costStatus === "unknown" && running.replayed === undefined, `expected the run in progress, got ${JSON.stringify(running)}`);
+  round.advanceClock(2 * 3_600_000);
+  const stale = await judge.request(round.request("paid-lost"), context.signal);
+  assert.ok(stale?.kind === "judge" && stale.result.ok === false && stale.result.status === "failed" && stale.result.code === "JUDGE_RUN_STALE" &&
+    /new operation ID/u.test(stale.result.message) && stale.result.costStatus === "unknown", `expected a stale run, got ${JSON.stringify(stale)}`);
+  assert.deepEqual([round.historyCalls.filter(name => name === "judge.claim").length, round.admissions()], [1, 1], "a retry claimed or scored again");
+  await judge.stop();
+});
+
+void privateFixtureTest("every paid failure path reports a known cost only from a receipt or where nothing was claimed", options, async context => {
+  const unconfirmed = { outcome: "delivery-unconfirmed" } as ReviewHistoryResult;
+  const reported = (reply: LocalReviewJudgeReply | undefined) => reply?.kind === "judge"
+    ? { code: reply.result.status === "failed" ? reply.result.code : reply.result.status, costUsd: reply.result.costUsd, costStatus: reply.result.costStatus }
+    : { unavailable: reply?.reason };
+  const once = async (variant: PaidVariant, findings = 2) => {
+    const round = await paidStoreRound(context, findings, variant);
+    const judge = round.open();
+    const reply = await judge.request(round.request("paid-cost"), context.signal);
+    await judge.stop();
+    return { round, reply };
+  };
+  const observed: Record<string, unknown> = {};
+  observed["history unavailable"] = reported((await once({ runsReply: { outcome: "unavailable", reason: "data-host-unavailable" } })).reply);
+  observed["history unconfirmed"] = reported((await once({ runsReply: unconfirmed })).reply);
+  observed["claim in doubt"] = reported((await once({ complete: true, claimReply: unconfirmed })).reply);
+  observed["terminal in doubt"] = reported((await once({ complete: true, dropTerminal: true })).reply);
+  const stale = await once({ complete: true, dropTerminal: true });
+  stale.round.advanceClock(2 * 3_600_000);
+  let judge = stale.round.open();
+  observed["stale claim"] = reported(await judge.request(stale.round.request("paid-cost"), context.signal));
+  await judge.stop();
+  const uncoded = await once({ uncodedFailure: true }, 44);
+  judge = uncoded.round.open();
+  observed["invalid history: a failed run without a code"] = reported(await judge.request(uncoded.round.request("paid-cost"), context.signal));
+  await judge.stop();
+  const settled = await paidStoreRound(context, 2, { complete: true });
+  judge = settled.open();
+  await judge.request(settled.request("paid-cost"), context.signal);
+  const reused = settled.request("paid-cost");
+  const anotherRound = { ...reused, arguments: { ...reused.arguments, roundKey: settled.recordAnotherRound() } };
+  observed.conflict = reported(await judge.request(anotherRound, context.signal));
+  await judge.stop();
+  judge = settled.open();
+  observed["conflict after a restart"] = reported(await judge.request(anotherRound, context.signal));
+  await judge.stop();
+  observed["refusal before claim"] = reported((await once({ registryMissing: true })).reply);
+  observed["claim refused before the operation ledger"] = reported((await once({ claimReply: { outcome: "denied", reason: "operation-denied" } })).reply);
+  observed["settled completion"] = reported((await once({ complete: true })).reply);
+  // Written from the contract, not the code: a cost is known only from a receipt, or as 0 when nothing was claimed.
+  // A reply with no result carries no cost; the CLI reports both of those as unknown.
+  const unknown = { costUsd: null, costStatus: "unknown" };
+  assert.deepEqual(observed, {
+    "history unavailable": { code: "HISTORY_UNAVAILABLE", ...unknown },
+    "history unconfirmed": { code: "HISTORY_UNCONFIRMED", ...unknown },
+    "claim in doubt": { code: "JUDGE_CLAIM_IN_DOUBT", ...unknown },
+    "terminal in doubt": { code: "JUDGE_TERMINAL_IN_DOUBT", ...unknown },
+    "stale claim": { code: "JUDGE_RUN_STALE", ...unknown },
+    "invalid history: a failed run without a code": { code: "HISTORY_INVALID_REPLY", ...unknown },
+    conflict: { unavailable: "conflict" },
+    "conflict after a restart": { code: "OPERATION_CONFLICT", ...unknown },
+    "refusal before claim": { code: "registry_missing", costUsd: 0, costStatus: "known" },
+    "claim refused before the operation ledger": { code: "HISTORY_DENIED", ...unknown },
+    "settled completion": { code: "completed", costUsd: 0.0123, costStatus: "known" },
+  });
 });

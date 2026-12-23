@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scanSourceTexts } from "./check-config-guard.mts";
+import { listSourcePaths, scanSourceTexts } from "./check-config-guard.mts";
 
 const host = ["relay", "example", "com"].join(".");
 const workflow = ".github/workflows/install-windows.yml";
@@ -44,4 +44,28 @@ void test("owner identity sentinel tokens produce owner identity hits", () => {
     ["owner-domain.txt", `net.${surname}`],
     ["owner-domain.txt", `com.${handle}`],
   ]);
+});
+
+// Paths here exist in the repository, because the listing drops a path with no file behind it.
+function gitListing(listOptions: readonly string[]): string {
+  const tracked = listOptions.includes("--cached") ? ["package.json"] : [];
+  const untracked = listOptions.includes("--others") ? ["AGENTS.md"] : [];
+  const ignored = listOptions.includes("--others") && !listOptions.includes("--exclude-standard") ? ["README.md"] : [];
+  return [...tracked, ...untracked, ...ignored, ""].join("\0");
+}
+
+void test("the check lists untracked files and asks git to leave out ignored ones", () => {
+  assert.deepEqual(listSourcePaths(true, gitListing), ["AGENTS.md", "package.json"]);
+});
+
+void test("the listing for the baseline asks git for tracked files only", () => {
+  assert.deepEqual(listSourcePaths(false, gitListing), ["package.json"]);
+});
+
+void test("a path git lists twice is listed once", () => {
+  assert.deepEqual(listSourcePaths(true, () => "package.json\0package.json\0"), ["package.json"]);
+});
+
+void test("an untracked nested checkout is left out", () => {
+  assert.deepEqual(listSourcePaths(true, () => "package.json\0scripts/\0"), ["package.json"]);
 });

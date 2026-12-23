@@ -1,5 +1,5 @@
 import {defineConfig} from "vitest/config";
-import {readTestConcurrency, readTestTimeout, vitestCoverage} from "../../scripts/run-package-tests.mts";
+import {readTestConcurrency, readTestTimeout, vitestCoverage, vitestShard} from "../../scripts/run-package-tests.mts";
 import {vitestFileReport} from "../../scripts/test-file-telemetry.mts";
 
 // @cairn/core is framework-free; its modules use relative imports only, so no
@@ -10,7 +10,7 @@ export default defineConfig({
 		globals: false,
 		maxWorkers: readTestConcurrency(),
 		testTimeout: readTestTimeout(),
-		include: ["src/**/*.test.ts"],
+		...vitestShard(["src/**/*.test.ts"]),
 		coverage: vitestCoverage("unit"),
 		...vitestFileReport("unit"),
 	},

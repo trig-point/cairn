@@ -38,7 +38,7 @@ export type ReportAttemptListener = Readonly<{
   /** `closing` is true when the attempt ended because the sidecar is closing. */
   settled: (attemptId: string, outcome: ReportOutcome, closing: boolean) => void;
 }>;
-export type NoticeReceipts = Readonly<{ written: () => void; settled: (written: boolean) => void }>;
+export type NoticeReceipts = Readonly<{ written: () => void; settled: (outcome: ReportOutcome) => void }>;
 
 type ReportRecord = {
   readonly id: string;
@@ -225,7 +225,7 @@ export class ReportPrompts {
     };
     const queued = this.enqueue({ type: "session.prompt", requestId: randomUUID(), nodeId, sessionId, occurrenceId, epoch: 0, prompt: text },
       context, this.now(), receipts);
-    if (!queued) receipts?.settled(false);
+    if (!queued) receipts?.settled("not-written");
   }
 
   /** Calls back when a lane report is queued and again when it ends, written or not. */
@@ -472,7 +472,7 @@ export class ReportPrompts {
     attempt.cancelTimer();
     const outcome: ReportOutcome = attempt.writtenAt !== undefined ? "written"
       : attempt.record.status === "possibly-written" ? "possibly-written" : "not-written";
-    if (attempt.notice !== undefined) attempt.notice.settled(outcome === "written");
+    if (attempt.notice !== undefined) attempt.notice.settled(outcome);
     else if (attempt.context.laneNodeId !== NOTICE_SENDER) this.announce(listener => listener.settled(attempt.record.id, outcome, this.closed));
     // After the listeners, which can queue a follow-up notice that the drain must also wait for.
     if (this.count === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();

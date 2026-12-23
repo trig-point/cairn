@@ -3,9 +3,11 @@ import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, 
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
 import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN } from "./slash-commands.ts";
 import { machineNamePattern } from "./fleet/join.ts";
+import { FLEET_NODE_ROLES } from "./fleet/registry-role.ts";
 import { LIVE_PERMISSION_MODES } from "./fleet/feed-types.ts";
 import { LANE_TICKET_PATTERN } from "./fleet/lane-ticket.ts";
 import { CLAUDE_RESUME_PROFILE_STATUSES } from "./fleet/claude-resume.ts";
+import { TERMINAL_ID_PATTERN } from "./fleet/terminal-id.ts";
 // Protocol version 3 adds not-implemented and optional nodeId attribution on feed and lease events.
 // Protocol version 7 carries the pane stream as render frames: full, observer geometry, and the
 // reason the epoch began, plus the frame-too-large resync reason.
@@ -18,7 +20,7 @@ import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
-import { TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
+import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { KEEL_TICKET_KEY } from "./tracked-work.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
@@ -109,6 +111,18 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+const terminalIdField = { kind: "string", pattern: TERMINAL_ID_PATTERN.source } as const;
+/** A recorded terminal; the pane names are absent until its open is confirmed. */
+const terminalRowFields = {
+  id: terminalIdField,
+  nodeId: nodeIdField,
+  folder: nonEmptyStringField,
+  label: { kind: "string" },
+  openedAt: { kind: "integer", min: 0 },
+  state: { kind: "enum", values: ["pending", "open"] },
+  paneId: { ...nonEmptyStringField, optional: true },
+  terminalId: { ...nonEmptyStringField, optional: true },
+} as const;
 
 const rulingOffsetField = { kind: "integer", min: 1 } as const;
 const rulingRevisionField = { kind: "integer", min: 0 } as const;
@@ -145,9 +159,27 @@ const rulingOriginField = { kind: "object", fields: {
   machine: nonEmptyStringField, receivedAt: nonEmptyStringField,
 } } satisfies FieldDefinition;
 
+/** The posting agent's checked owner/repo when it posted. Absent when the host had none. */
+const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+// The operator has to see what runs. The set is what is allowed, because a forbidden list always misses one more
+// character. Of the allowed classes, only what draws nothing is taken out again.
+const askCommandCharacters = "(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$";
+const askCommandLineField = (longest?: number) =>
+  ({ kind: "string", pattern: `^${longest === undefined ? "" : `(?=.{1,${longest}}$)`}${askCommandCharacters}` }) as const;
+/** The one command an ask offers the operator to run. */
+const askCommandField = { kind: "object", optional: true, fields: {
+  nodeId: askCommandLineField(120), folder: askCommandLineField(1024), text: askCommandLineField(),
+} } as const;
+/** The latest click on an ask's command. It holds no command and no output. */
+const askRunFields = {
+  id: askIdField, state: { kind: "enum", values: ["opening", "sending", "running", "exited", "ended", "not-started"] },
+  exitCode: { kind: "integer", optional: true }, note: { ...nonEmptyStringField, optional: true },
+  // For an operator only.
+  terminalId: { ...askIdField, optional: true },
+} as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
 const askTicketField = { kind: "string", pattern: `^(?=.{1,64}$)${KEEL_TICKET_KEY.source.slice(1)}`, optional: true } as const;
@@ -470,6 +502,7 @@ const harnessField = {
         claudeCode: harnessCliReadingField,
         codex: harnessCliReadingField,
         muse: { ...harnessCliReadingField, optional: true },
+        agy: { ...harnessCliReadingField, optional: true },
         codexConfig: harnessReadingField(harnessRevisionFields),
         routing: { kind: "object", fields: { claude: harnessRouteReadingField, codex: harnessRouteReadingField } },
       },
@@ -972,6 +1005,94 @@ export const wireMessageTable = {
       },
     },
   },
+  "terminal.open": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.open" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      nodeId: nodeIdField,
+      workingDirectory: nonEmptyStringField,
+      label: { ...askLabelField, optional: true },
+    },
+  },
+  // data is what the browser's terminal produced, forwarded as text and never read as key names.
+  "terminal.keys": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.keys" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      data: nonEmptyStringField,
+    },
+  },
+  "terminal.keys.accepted": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.keys.accepted" },
+      requestId: requestIdField,
+      id: terminalIdField,
+    },
+  },
+  "terminal.close": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.close" },
+      requestId: requestIdField,
+      id: terminalIdField,
+    },
+  },
+  "terminal.list.subscribe": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.list.subscribe" },
+      requestId: requestIdField,
+    },
+  },
+  "terminal.opened": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.opened" },
+      requestId: requestIdField,
+      terminal: { kind: "object", fields: terminalRowFields },
+    },
+  },
+  "terminal.closed": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.closed" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      alreadyGone: { kind: "boolean" },
+    },
+  },
+  "terminal.list": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.list" },
+      requestId: requestIdField,
+      terminals: { kind: "array", items: { kind: "object", fields: terminalRowFields } },
+    },
+  },
+  "terminal.recent.read": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.recent.read" },
+      requestId: requestIdField,
+      id: terminalIdField,
+    },
+  },
+  "terminal.recent": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.recent" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      text: { kind: "string" },
+      truncated: { kind: "boolean" },
+      coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
+    },
+  },
   "fleet.rail-groups.request": {
     direction: "client-to-server",
     fields: {
@@ -1124,7 +1245,7 @@ export const wireMessageTable = {
           pane: { ...askLabelField, optional: true }, ticket: askTicketField,
           reviewRound: { kind: "object", optional: true, fields: {
             ...reviewRoundFields, checkpoint: { ...reviewRoundFields.checkpoint, optional: true },
-          } }, reviewAnswers: reviewAnswersField },
+          } }, reviewAnswers: reviewAnswersField, command: askCommandField },
         update: { id: askIdField, body: askTextField },
         withdraw: { id: askIdField },
         get: { id: askIdField },
@@ -1133,12 +1254,26 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
-        "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField },
+        "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
+          pane: { ...askLabelField, optional: true } },
         "get-answer": { id: askIdField },
         "open-answer": { id: askIdField },
         "list-answers": { offset: { kind: "integer", min: 0 } },
       } },
     },
+  },
+  "operator.ask.run": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "operator.ask.run" },
+      requestId: requestIdField, askId: askIdField, runId: askIdField, updatedAt: nonEmptyStringField,
+      // The run whose end the page showed. Only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
+    },
+  },
+  "operator.ask.output": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "operator.ask.output" }, requestId: requestIdField, askId: askIdField },
   },
   "operator.ask.result": {
     direction: "server-to-client",
@@ -1157,7 +1292,8 @@ export const wireMessageTable = {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
-            reviewAnswers: reviewAnswersField,
+            reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
+            run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
@@ -1171,7 +1307,7 @@ export const wireMessageTable = {
         },
         answer: {
           link: { ...nonEmptyStringField, nullable: true },
-          answer: { kind: "object", fields: { ...answerSummaryFields, body: askTextField } },
+          answer: { kind: "object", fields: { ...answerSummaryFields, body: askTextField, githubRepo: postedRepositoryField } },
         },
         director: {
           designation: directorDesignationField,
@@ -1181,6 +1317,9 @@ export const wireMessageTable = {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },
         },
+        run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },
+        // For a live operator only; no ask detail carries it.
+        output: { askId: askIdField, runId: askIdField, exitCode: { kind: "integer", optional: true }, output: { kind: "string" } },
       } },
     },
   },
@@ -1295,6 +1434,67 @@ export const wireMessageTable = {
       removed: { kind: "boolean" },
     },
   },
+  "tracked-work.orchestrator.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.orchestrator.set" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      itemId: nonEmptyStringField,
+      /** Null clears the stored name. */
+      name: { kind: "string", pattern: AGENT_NAME_PATTERN, nullable: true },
+    },
+  },
+  "tracked-work.orchestrator.saved": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.orchestrator.saved" },
+      requestId: usageRequestIdField,
+      itemId: nonEmptyStringField,
+    },
+  },
+  "tracked-work.director.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.director.request" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          // The address and the name carry no bound here, so a bad one gets its named refusal, after the sender check.
+          add: { url: { kind: "string" } },
+          "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
+        },
+      },
+    },
+  },
+  "tracked-work.director.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.director.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          added: { itemId: nonEmptyStringField, linear: { kind: "literal", value: "not-read-yet" } },
+          "already-tracked": { itemId: nonEmptyStringField },
+          "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
+          "orchestrator-cleared": { itemId: nonEmptyStringField },
+          error: {
+            code: { kind: "enum", values: [
+              "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
+              "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable",
+            ] },
+          },
+        },
+      },
+    },
+  },
   "glossary.define": {
     direction: "client-to-server",
     fields: {
@@ -1323,6 +1523,8 @@ export const wireMessageTable = {
       requestId: requestIdField,
       joinRequestId: { kind: "string", pattern: "^[0-9a-f]{32}$" },
       decision: { kind: "enum", values: ["approve", "deny"] },
+      role: { kind: "enum", values: FLEET_NODE_ROLES, optional: true },
+      crew: { kind: "string", minLength: 1, pattern: "\\S", optional: true },
     },
   },
   "fleet.join.result": {
@@ -1343,6 +1545,8 @@ export const wireMessageTable = {
           "Admission timed out",
           "Admission unconfirmed",
           "Host setup unconfirmed",
+          "Only members can join",
+          "Members cannot have a crew",
           "Invalid admission request",
         ],
         optional: true,
@@ -1426,18 +1630,18 @@ export const wireMessageTable = {
       requestId: requestIdField,
     },
   },
+  // A plain terminal is named by its recorded ID alone, so no message can name its stream key.
   "pane.attach": {
     direction: "client-to-server",
     fields: {
       type: { kind: "literal", value: "pane.attach" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
       geometry: { ...paneGeometryField, optional: true },
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.resize": {
@@ -1445,14 +1649,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.resize" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
-      epoch: epochField,
       geometry: paneResizeGeometryField,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, epoch: epochField, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, epoch: epochField, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.detach": {
@@ -1460,12 +1662,11 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.detach" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   // A read of the pane's most recent rows on its own machine. Like attach, it holds no lease
@@ -2006,6 +2207,7 @@ export const wireMessageTable = {
           "corpus-unavailable",
           "no-corpus",
           "corpus-write-refused",
+          "knowledge-record-upgrade-required",
           "operation-conflict",
           "operation-capacity-exhausted",
           "not-canonical-machine",
@@ -2185,6 +2387,8 @@ export const wireMessageTable = {
       machineName: { kind: "string", pattern: machineNamePattern, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       status: { kind: "enum", values: ["feed-available", "feed-unavailable"] },
+      // False while the agent list of an open feed has not arrived. Absent means the sidecar does not say.
+      rosterComplete: { kind: "boolean", optional: true },
       reason: { kind: "string", minLength: 1, optional: true },
       unavailable: {
         kind: "enum",
@@ -2193,6 +2397,8 @@ export const wireMessageTable = {
       },
       versionMismatch: versionMismatchField,
       actionCapabilities: actionCapabilitiesField,
+      // True when the machine's connector opens and lists plain terminals. Absent means no.
+      terminals: { kind: "boolean", optional: true },
       corpusApprovalEpoch: { ...nonEmptyStringField, optional: true },
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
@@ -2272,6 +2478,8 @@ export const wireMessageTable = {
       // The pane's working directory as herdr reports it, which the page resolves relative paths
       // against (browser protocol 33). Absent when herdr reports none.
       cwd: { ...nonEmptyStringField, optional: true },
+      // The owner/repo verified when the agent was launched. Absent when none was.
+      githubRepo: { ...nonEmptyStringField, optional: true },
       paneId: requiredIdentifier,
       parentAgentId: parentAgentIdField,
       parentRef: parentRefField,
@@ -2458,13 +2666,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.attached" },
       requestId: requestIdField,
-      paneId: requiredIdentifier,
-      epoch: epochField,
       sequence: sequenceField,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { paneId: requiredIdentifier, epoch: epochField, sessionId: requiredIdentifier },
+      { paneId: requiredIdentifier, epoch: epochField, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.snapshot": {
@@ -2472,7 +2679,6 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.snapshot" },
       requestId: requestIdField,
-      paneId: requiredIdentifier,
       epoch: epochField,
       sequence: sequenceField,
       truncated: { kind: "boolean" },
@@ -2483,12 +2689,12 @@ export const wireMessageTable = {
       epochReason: paneEpochReasonField,
       data: base64BytesField,
     },
+    variants: [{ paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.output": {
     direction: "server-to-client",
     fields: {
       type: { kind: "literal", value: "pane.output" },
-      paneId: requiredIdentifier,
       epoch: epochField,
       sequence: sequenceField,
       full: paneFrameFullField,
@@ -2496,12 +2702,12 @@ export const wireMessageTable = {
       epochReason: paneEpochReasonField,
       data: base64BytesField,
     },
+    variants: [{ paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.resync-required": {
     direction: "server-to-client",
     fields: {
       type: { kind: "literal", value: "pane.resync-required" },
-      paneId: requiredIdentifier,
       epoch: epochField,
       sequence: sequenceField,
       epochReason: paneEpochReasonField,
@@ -2510,6 +2716,7 @@ export const wireMessageTable = {
         values: ["slow-consumer", "history-overflow", "stream-closed", "frame-too-large"],
       },
     },
+    variants: [{ paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   // `geometry` is what the pane holds after the control disconnected, which may differ from the
   // request: a sole herdr shell client restores its own size on disconnect (`outcome: "reverted"`).
@@ -2520,24 +2727,23 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.resized" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
       geometry: paneResizeGeometryField,
       outcome: { kind: "enum", values: ["applied", "reverted"], optional: true },
       requested: { ...paneResizeGeometryField, optional: true },
       confirmed: { kind: "enum", values: ["rows"], optional: true },
     },
+    variants: [{ nodeId: nodeIdField, paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.detached": {
     direction: "server-to-client",
     fields: {
       type: { kind: "literal", value: "pane.detached" },
       requestId: requestIdField,
-      paneId: requiredIdentifier,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { paneId: requiredIdentifier, sessionId: requiredIdentifier },
+      { paneId: requiredIdentifier, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   // The daemon's recent rows as it returned them. truncated is false only when the connector proved
@@ -2753,6 +2959,9 @@ export const wireMessageTable = {
       epoch: epochField,
       waitedMs: { kind: "integer", min: 0 },
       deliveryNote: { kind: "string", minLength: 1, optional: true },
+      // From a readable input box only: true when it still held the prompt after the Enter nudge,
+      // false when it was empty. Absent when the box was unreadable or held other text.
+      promptInComposer: { kind: "boolean", optional: true },
     },
     variants: [
       { sessionId: requiredIdentifier },
@@ -2846,6 +3055,7 @@ export const wireMessageTable = {
             paneId: { ...requiredIdentifier, optional: true },
             createdAt: { ...utcMillisecondTimestampField, optional: true },
             liveAt: { ...utcMillisecondTimestampField, optional: true },
+            held: { kind: "boolean", optional: true },
           },
         },
       },

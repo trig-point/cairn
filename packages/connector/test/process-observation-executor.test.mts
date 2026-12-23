@@ -60,13 +60,18 @@ class HeldDaemonClient implements ActionDaemonRequestClient {
     options: DaemonRequestOptions = {},
   ): Promise<Readonly<Record<string, unknown>>> {
     const { promise, resolve, reject } = Promise.withResolvers<Readonly<Record<string, unknown>>>();
-    const verdict = options.admission?.admit();
-    if (verdict !== undefined && verdict.kind !== "ok") {
-      reject(new Error(`admission refused: ${verdict.kind}`));
-      return promise;
-    }
-    options.onAdmitted?.(7);
-    this.calls.push({ method, options, resolve, reject });
+    const write = (): void => {
+      const verdict = options.admission?.admit();
+      if (verdict !== undefined && verdict.kind !== "ok") {
+        reject(new Error(`admission refused: ${verdict.kind}`));
+        return;
+      }
+      options.onAdmitted?.(7);
+      this.calls.push({ method, options, resolve, reject });
+    };
+    // As the real client does, nothing is written until the last check passes.
+    if (options.beforeWrite === undefined) write();
+    else void options.beforeWrite().then(write, reject);
     return promise;
   }
 }
@@ -105,6 +110,7 @@ function world(options: Readonly<{
   wallClock?: () => Date;
   windows?: boolean;
   onReply?: (reply: ConnectorActionReplyFrame) => void;
+  startAttempts?: StartAttempts;
 }> = {}) {
   const client = new HeldDaemonClient();
   const clock = new StepClock();
@@ -139,6 +145,7 @@ function world(options: Readonly<{
     },
   };
   const executor = new ActionExecutor({
+    ...(options.startAttempts === undefined ? {} : { startAttempts: options.startAttempts }),
     nodeId: NODE_ID,
     client,
     maxBudgetMilliseconds: 10_000,
@@ -265,6 +272,33 @@ void test("Gemini process capture reports bypass from argv", async () => {
   const reply = replies[0];
   assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
   assert.deepEqual(reply.result.agent, { kind: "identified", pid: 11, provider: "antigravity", permissionMode: "bypass" });
+});
+
+void test("a permission switch is told which login began the Gemini conversation it asks about", async context => {
+  const conversationId = "22222222-2222-4222-8222-222222222222";
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-route-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const capture = async (options: Parameters<typeof world>[0], asked: string | undefined) => {
+    const { executor, link, replies, tableReads, client } = world({ windows: true, ...options });
+    executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
+      ...(asked === undefined ? {} : { conversationId: asked }) }, 1_000), link);
+    client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+    tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+    await turns(20);
+    const reply = replies[0];
+    assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+    return reply.result.geminiConversation;
+  };
+  assert.equal(await capture({}, conversationId), "own-login");
+  assert.equal(await capture({}, undefined), undefined);
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
+  attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: conversationId },
+    launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  assert.equal(await capture({ startAttempts: attempts }, conversationId), "gateway");
+  context.mock.method(attempts, "geminiGatewayConversation", () => { throw new Error("database disk image is malformed"); });
+  assert.equal(await capture({ startAttempts: attempts }, conversationId), "unreadable");
 });
 
 void test("marked Gemini capture survives reconnect while recovery requires the launch leg", {
@@ -947,6 +981,52 @@ void test("on Windows, a process that cannot be confirmed as the pane's own is l
     [oneDrive],
   );
   assert.deepEqual(ended, [], "a reused or unproven pid would end a process outside the pane");
+});
+
+/** A close of a two-pane terminal, answering each daemon read by method; `relisted` is every listing after the first. */
+async function closeSplitTerminal(relisted?: readonly Readonly<Record<string, string>>[]) {
+  const made = world({ windows: true });
+  const { executor, link, tableReads, statusReads, client } = made;
+  const pane = { pane_id: "w1:p1", terminal_id: "term-a", workspace_id: "w1" };
+  const panes = [pane, { ...pane, pane_id: "w1:p2", terminal_id: "term-b" }];
+  const shells = [11844, 12844];
+  const table = tableOk([row(900, 1, "herdr.exe"), ...shells.map(pid => row(pid, 900, "powershell.exe"))]);
+  let listings = 0;
+  let processReads = 0;
+  const answer = (method: string): Readonly<Record<string, unknown>> => {
+    if (method === "pane.list") return { panes: (listings++ === 0 ? panes : relisted) ?? panes };
+    if (method === "workspace.list") return { workspaces: [{ workspace_id: "w1", label: "cairn-terminal-one" }] };
+    if (method === "pane.process_info") return { process_info: { shell_pid: shells[processReads++], foreground_processes: [] } };
+    return method === "pane.get" ? { pane } : {};
+  };
+  executor.receive(request("terminal.close", { id: "one", paneId: "w1:p1", expectedTerminalId: "term-a" }, 5_000), link);
+  let answered = 0;
+  for (let round = 0; round < 10; round += 1) {
+    await turns(10);
+    for (const call of client.calls.slice(answered)) { answered += 1; call.resolve(answer(call.method)); }
+    tableReads.forEach(read => read.resolve(table));
+    statusReads.forEach(read => read.resolve({ status: "read",
+      rows: read.pids.map(pid => ({ pid, kind: "identity" as const, startedAtMs: pid * 1_000 })) }));
+  }
+  return { ...made, shells };
+}
+
+void test("on Windows, a terminal close ends what outlives it in every pane of the workspace", async () => {
+  const { replies, ended, shells, tableReads, client } = await closeSplitTerminal();
+  assert.equal(tableReads.length, 1, "one table read serves every pane");
+  assert.equal(client.calls.filter(call => call.method === "workspace.close").length, 1);
+  assert.deepEqual(ended.map(target => target.pid).sort(), shells);
+  assert.equal(replies[0]?.outcome, "ok");
+});
+
+void test("on Windows, a sibling moved away while a terminal close runs keeps its processes", async () => {
+  const { replies, ended, client } = await closeSplitTerminal([
+    { pane_id: "w1:p1", terminal_id: "term-a", workspace_id: "w1" },
+    { pane_id: "w2:p9", terminal_id: "term-b", workspace_id: "w2" },
+  ]);
+  assert.equal(client.calls.some(call => call.method === "workspace.close"), false);
+  assert.deepEqual(ended, []);
+  assert.equal(replies[0]?.outcome, "refused");
 });
 
 void test("Windows close reports the requested agent and process limit from one table", async () => {

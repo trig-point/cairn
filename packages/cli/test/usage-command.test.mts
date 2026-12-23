@@ -50,7 +50,7 @@ void test("usage validates a correlated machine snapshot before choosing output 
   }
   assert.equal(plane.handshakeHeaders[0]?.["sec-websocket-protocol"], protocols.join(","));
   const debugGuard = spawnCairnBin(process.execPath, ["--input-type=module", "--eval",
-    `import {openPlaneConnection} from ${JSON.stringify(new URL("../src/setup-plane-client.ts", import.meta.url).href)};
+    `import {openPlaneConnection} from ${JSON.stringify(import.meta.resolve("@cairn/host-service/plane-client"))};
     await openPlaneConnection({url:"invalid", protocols:[], headers:{}, credentialFiles:[]}, new AbortController().signal);`],
   { env: { ...process.env, ...environment, NODE_DEBUG: "n*t" }, encoding: "utf8", timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS });
   assert.match(debugGuard.stderr, /Disable network debug logging for plane connections/u);

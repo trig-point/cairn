@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import test, { before } from "node:test";
 import { createElement } from "react";
@@ -7,7 +8,7 @@ import ElkBundled, { type ElkNode } from "elkjs/lib/elk.bundled.js";
 import type { DiagramView, diagramKeyHandler, KeyTarget, LayoutState } from "../src/shared/diagram/DiagramView.tsx";
 import type { fromElkResult, toElkGraph } from "../src/shared/diagram/elk-graph.ts";
 import type { createLayoutClient, StartEngine } from "../src/shared/diagram/layout-client.ts";
-import type { columnsPreset, DiagramPreset } from "../src/shared/diagram/model.ts";
+import type { columnsPreset, DiagramPreset, layeredPreset } from "../src/shared/diagram/model.ts";
 import { columnsHold } from "./support/diagram-columns.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
@@ -15,7 +16,7 @@ type Loaded = [
   { DiagramView: typeof DiagramView; diagramKeyHandler: typeof diagramKeyHandler },
   { toElkGraph: typeof toElkGraph; fromElkResult: typeof fromElkResult },
   { createLayoutClient: typeof createLayoutClient },
-  { columnsPreset: typeof columnsPreset },
+  { columnsPreset: typeof columnsPreset; layeredPreset: typeof layeredPreset },
 ];
 let canvas: Loaded[0];
 let graph: Loaded[1];
@@ -92,7 +93,7 @@ void test("an older layout that succeeds late settles as superseded", async () =
   const [first, second] = started[0]?.requests ?? [];
   assert.ok(first !== undefined && second !== undefined);
   second.resolve(placed(second));
-  assert.deepEqual(await newer, { status: "ready", positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 600, y: 0 }]]) });
+  assert.deepEqual(await newer, { status: "ready", positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 600, y: 0 }]]), routes: new Map() });
   first.resolve(placed(first));
   assert.deepEqual(await older, { status: "superseded" });
 });
@@ -161,6 +162,31 @@ void test("a placed diagram keeps the attribution, links the notices, and draws 
   assert.match(markup, /<span class="diagram-chip" data-tone="warning" title="Waits on 1\.1">Stalled<\/span>/u);
 });
 
+void test("a card with a description draws it under the title, and a card without one draws none", () => {
+  const described = [{ ...nodes[0]!, description: "Takes the work in." }, ...nodes.slice(1)];
+  const markup = view({ status: "ready", nodes: described, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]) });
+  assert.match(markup, /<div class="diagram-card-title">Task a<\/div><p class="diagram-card-description">Takes the work in\.<\/p>/u);
+  assert.equal(markup.match(/diagram-card-description/gu)?.length, 1);
+});
+
+void test("a card with an action draws its button on the title row only when the diagram handles actions", () => {
+  const acting = [{ ...nodes[0]!, action: { text: "Parts", label: "View Task a parts" } }, ...nodes.slice(1)];
+  const state: LayoutState = { status: "ready", nodes: acting, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]) };
+  const handled = renderToStaticMarkup(createElement(canvas.DiagramView, { nodes: acting, edges, preset: model.columnsPreset, label: "Keel map", onOpen: () => {}, onAction: () => {}, state, onRetry: () => {} }));
+  assert.match(handled, /<div class="diagram-card-head"><div class="diagram-card-title">Task a<\/div><button type="button"[^>]*aria-label="View Task a parts"[^>]*>Parts<\/button><\/div>/u);
+  assert.equal(handled.match(/data-card-action/gu)?.length, 1);
+  assert.doesNotMatch(view(state), /data-card-action/u);
+});
+
+void test("Enter on a card's action button is left to the button instead of opening the card", () => {
+  const opened: string[] = [];
+  let prevented = 0;
+  const onKey = canvas.diagramKeyHandler((id) => { opened.push(id); }, () => {});
+  const button = { closest: () => ({ getAttribute: (name: string) => (name === "data-id" ? "b" : "") }) };
+  onKey({ key: "Enter", target: button, preventDefault: () => { prevented += 1; } });
+  assert.deepEqual([opened, prevented], [[], 0]);
+});
+
 void test("Enter on a focused node opens it and Escape returns focus to the canvas", () => {
   const opened: string[] = [];
   let focusedCanvas = 0;
@@ -174,6 +200,53 @@ void test("Enter on a focused node opens it and Escape returns focus to the canv
   assert.deepEqual([opened, focusedCanvas], [["b"], 0]);
   press("Escape", focusedNode);
   assert.deepEqual([opened, focusedCanvas, prevented], [["b"], 1, 2]);
+});
+
+const bent = { startPoint: { x: 220, y: 20 }, bendPoints: [{ x: 250, y: 20 }, { x: 250, y: 90 }], endPoint: { x: 300, y: 90 } };
+
+void test("a layout carries each edge's route, and an edge whose route is missing or unreadable is left out of a ready layout", async () => {
+  const { started, layouts } = fakeEngines();
+  const pending = layouts.layout(nodes, [...edges, { id: "b-c", source: "b", target: "c" }, { id: "c-a", source: "c", target: "a" }], model.columnsPreset);
+  const request = started[0]?.requests[0];
+  assert.ok(request !== undefined);
+  const unreadable = { startPoint: { x: Number.NaN, y: 0 }, endPoint: { x: 300, y: 0 } };
+  const sections = [[{ id: "s1", ...bent }], [{ id: "s2", ...unreadable }], undefined, [{ id: "s4", ...bent }, { id: "s5", ...bent }]];
+  request.resolve({ ...placed(request), edges: (request.graph.edges ?? []).map((edge, index) => ({ ...edge, ...(sections[index] === undefined ? {} : { sections: sections[index] }) })) });
+  const outcome = await pending;
+  assert.ok(outcome.status === "ready");
+  assert.deepEqual([...outcome.routes], [["a-b", [bent.startPoint, ...bent.bendPoints, bent.endPoint]]]);
+});
+
+void test("a preset with a second pass lays out again from the first positions, and a dropped request starts none", async () => {
+  const { started, layouts } = fakeEngines();
+  const twice: DiagramPreset = { ...model.layeredPreset, elkOptions: { "elk.algorithm": "stress" }, secondPass: { "elk.algorithm": "sporeOverlap" } };
+  const pending = layouts.layout(nodes, edges, twice);
+  const requests = started[0]!.requests;
+  requests[0]!.resolve(placed(requests[0]!));
+  // The first result is handled in microtasks, so the second request is there by the next turn.
+  await setImmediate();
+  const second = requests[1]!.graph;
+  assert.deepEqual([second.layoutOptions, second.children?.map((child) => [child.x, child.y]), second.edges?.length],
+    [{ "elk.algorithm": "sporeOverlap" }, [[0, 0], [300, 0], [600, 0]], edges.length]);
+  requests[1]!.resolve({ ...second, children: (second.children ?? []).map((child) => ({ ...child, y: 500 })) });
+  const outcome = await pending;
+  assert.ok(outcome.status === "ready");
+  assert.deepEqual(outcome.positions.get("b"), { x: 300, y: 500 });
+  const dropped = layouts.layout(nodes, edges, twice);
+  layouts.dispose();
+  requests[2]!.resolve(placed(requests[2]!));
+  assert.deepEqual(await dropped, { status: "superseded" });
+  await setImmediate();
+  assert.deepEqual([requests.length, started.length], [3, 1]);
+});
+
+void test("an edge with a route is drawn along it, and one without is drawn as a marked direct curve", () => {
+  const markup = view({ status: "ready", nodes, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]), routes: new Map([["a-b", [bent.startPoint, ...bent.bendPoints, bent.endPoint]]]) });
+  const drawn = [...markup.matchAll(/<g[^>]*class="react-flow__edge (?<classes>[^"]*)"[^>]*>(?:<path[^>]*?\sd="(?<path>[^"]*)")/gu)].map((match) => match.groups);
+  assert.deepEqual(drawn.map((edge) => edge?.classes?.includes("diagram-edge-direct")).sort(), [false, true]);
+  const routed = drawn.find((edge) => !edge?.classes?.includes("diagram-edge-direct"));
+  assert.equal(routed?.path, "M220,20 L250,20 L250,90 L300,90");
+  assert.match(drawn.find((edge) => edge !== routed)?.path ?? "", /C/u);
 });
 
 void test("the notice page carries each bundled license, its source and its notices", async () => {

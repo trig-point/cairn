@@ -7,7 +7,7 @@ another. A row with no parent goes in the `no orchestrator` group.
 ## What counts as an orchestrator
 
 An agent is an orchestrator when its name has `orch` as a whole word, split off by `-` or `_`, like
-`claude-cairn-orch` or `orch-web` (`roleForAgentName` in `packages/connector/src/dispatch-roster.ts`).
+`claude-cairn-orch` or `orch-web` (`roleForAgentName` in `packages/contract/src/agent-role.ts`).
 Every other agent is a lane. A row with no parent that has lanes under it heads a group too.
 
 A director sits one level above orchestrators. The operator picks one live agent as the director on
@@ -69,9 +69,7 @@ sequenceDiagram
   C-->>O: started <name> on <node> in <pane> under <parent>
 ```
 
-Spawning from the web app under an orchestrator takes the same path from the host onward. The
-agent-config tool `codex/cairn-tooling/lane-start.mts` starts a lane on the local machine: it starts the agent first and
-writes the roster entry after.
+Spawning from the web app under an orchestrator takes the same path from the host onward.
 
 When Cairn can't find the parent, it refuses before starting anything. `parent-unconfirmed` means
 `cairn lane start` couldn't confirm which orchestrator the calling pane sits under, and
@@ -121,6 +119,8 @@ To fill a group, right-click a row and choose **Move to <group>**. **Remove from
 out again. **Move to group** is greyed out until a group exists. The host stores the groups, so
 every browser sees the same ones. When the host can't save groups, **New group** is greyed out and
 its tooltip says why.
+
+An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 
 ## What `no orchestrator` means
 

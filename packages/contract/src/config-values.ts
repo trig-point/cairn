@@ -1,3 +1,8 @@
+/** GitHub's web origin, for links the browser opens. */
+export const GITHUB_WEB_ORIGIN = "https://github.com";
+export const GITHUB_API_ORIGIN = "https://api.github.com";
+/** The repository Cairn's own source lives in. */
+export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
 export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
@@ -60,3 +65,6 @@ export const WEBHOOK_LISTENER_LIMITS = Object.freeze({
   connections: 16,
   requestMilliseconds: 5_000,
 });
+
+/** `cairn install` and `cairn setup` installed everything but left agents to resume by hand; the bootstrap counts it as installed. */
+export const HERDR_MANUAL_RESUME_EXIT_CODE = 5;

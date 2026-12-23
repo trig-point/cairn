@@ -4,8 +4,10 @@ export {
 } from "./validation.ts";
 
 export {normalizeSurfaceForm} from "./normalization.ts";
+export {appendSynced} from "./synced-append.ts";
 
 export {
+  describeTermMatch,
   findTopicByCorpusSlug,
   isTermId,
   isTopicId,
@@ -15,11 +17,14 @@ export {
   parseTermId,
   parseTopicId,
   resolveSurfaceForm,
+  resolveSurfaceFormAs,
   type AmbiguousResolution,
   type IdentityRecord,
   type IdentityState,
+  type KindResolution,
   type MatchResolution,
   type ResolutionCandidate,
+  type ResolutionKind,
   type ResolutionResult,
   type TermId,
   type TermInTopic,
@@ -38,6 +43,8 @@ export {
   JsonLinesIdentityStore,
   MAX_IDENTITY_EVENT_BYTES,
   parseIdentityEvent,
+  planIdentityEvents,
+  TopicNameHeldError,
   type IdentityEvent,
   type IdentityStore,
   type TermCreatedEvent,
@@ -45,6 +52,7 @@ export {
   type TermInTopicTombstonedEvent,
   type TopicCreatedEvent,
   type TopicJoinedEvent,
+  type TopicNamedEvent,
 } from "./store.ts";
 
 export {
@@ -52,16 +60,17 @@ export {
   mintSourceId,
   SOURCE_EVENT_RELIABILITY,
   SOURCE_RELIABILITY_WEIGHTS,
+  type ContextKind,
   type ObservableEvent,
   type Observation,
   type ObservationAxis,
   type ObservationClaim,
+  type ObservationContext,
   type ObservationSubject,
   type ReliabilityWeight,
   type SourceEventReliability,
   type SourceId,
   type SourceKind,
-  type SubjectLevel,
   type SubjectLevelObservation,
   type SubjectLevelObservationClaim,
   type TermFamiliarity,
@@ -72,7 +81,13 @@ export {
 } from "./observation.ts";
 
 export {
+  SUBJECT_LEVEL_SCALE,
+  type SubjectLevel,
+} from "./subject-level.ts";
+
+export {
   foldObservationEvents,
+  isCalibrationExitWitness,
   JsonLinesObservationStore,
   MAX_OBSERVATION_EVENT_BYTES,
   ObservationDerivedFieldError,
@@ -84,10 +99,60 @@ export {
   parseObservation,
   parseObservationClaim,
   parseObservationEvent,
+  TopicUncalibratedError,
   UnsupportedObservationCombinationError,
+  validateObservationAppend,
   type ObservationAppendedEvent,
   type ObservationEvent,
   type ObservationState,
   type ObservationStore,
   type SourceTombstonedEvent,
 } from "./observation-store.ts";
+
+export {
+  CalibrationEventTooLargeError,
+  CalibrationStoreAppendError,
+  CalibrationStoreCorruptionError,
+  CalibrationStoreReadError,
+  JsonLinesCalibrationStore,
+  MAX_CALIBRATION_EVENT_BYTES,
+  parseCalibrationEvent,
+  planCalibrationTransition,
+  type CalibrationExit,
+  type CalibrationState,
+  type CalibrationStore,
+  type TopicCalibratedEvent,
+  type TopicCalibration,
+} from "./calibration-store.ts";
+
+export {
+  KnowledgeRecorderError,
+  recordKnowledgeStatement,
+  recordNewTopic,
+  recordTopicName,
+  type CalibrationOutcome,
+  type KnowledgeRecorderDependencies,
+  type KnowledgeRecorderErrorCode,
+  type KnowledgeStatement,
+  type QuizAnswerStatement,
+  type RecordedStatement,
+  type RecordedSubject,
+  type RecordedTopic,
+  type RecordedTopicName,
+  type SelfReportStatement,
+} from "./recorder.ts";
+
+export {
+  CONFIDENCE_FLOOR,
+  CONFLICT_PENALTY,
+  deriveSubjectEstimate,
+  ESTIMATE_FOLD_VERSION,
+  isLowRetrievability,
+  readTermFamiliarity,
+  RELIABILITY_CONFIDENCE,
+  RETRIEVABILITY_HALF_LIFE_DAYS,
+  type KnowledgeLogs,
+  type ReadingGroup,
+  type SubjectEstimate,
+  type TermFamiliarityEstimate,
+} from "./estimate.ts";

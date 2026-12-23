@@ -28,7 +28,7 @@ import { stopUninstallMux } from "./uninstall-mux.ts";
 import { applyHerdrSigning, previewHerdrSigning, reportHerdrSigning } from "./uninstall-herdr-signing.ts";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
-import { applyReplay, deleteRecordedTunnels, loadReceipt, planReplay, previewReplay, removeReceipt, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
+import { applyReplay, deleteRecordedTunnels, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
 import { createWslHolderManager, wslHolderSpec } from "./setup-readiness-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { createSetupCommandRunner, withLoggedServiceCommands } from "./setup-command-runner.ts";
@@ -263,7 +263,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
       if (!await removeProducerKeyLink(link, print)) plan.problems.push(`producer deploy key changed: ${link.path}`);
     }
     const beforeGateway = plan.problems.length;
-    await removeGateway(plan.gateway, context.docker, print, plan.problems, reportedDockerLeftovers);
+    await removeBalancers(plan, context, reportedDockerLeftovers);
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
     for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
@@ -280,6 +280,16 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     await applyNamedState(plan, context);
   });
   return registryConfirmed;
+}
+
+// An unrecorded container still holds its volume, so it goes before the recorded balancers.
+async function removeBalancers(plan: UninstallPlan, context: UninstallContext, reportedDockerLeftovers: Set<string> | undefined): Promise<void> {
+  if (plan.gateway?.resources.some((resource) => resource.created)) {
+    const loaded = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
+    const recorded = new Set(plan.gateway.resources.flatMap((resource) => resource.kind === "container" && resource.containerId !== undefined ? [resource.name] : []));
+    await removeReceiptContainers(loaded, recorded, context.docker, context.print, (line) => plan.problems.push(line));
+  }
+  await removeGateway(plan.gateway, context.docker, context.print, plan.problems, reportedDockerLeftovers);
 }
 
 // A stopped Herdr leaves both sockets behind, and the next install's socket check reads them.
@@ -353,7 +363,7 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
     if (plan.stateOnly) {
       plan.left.forEach(context.print);
       printKept(plan.state, context);
-      await removeGateway(plan.gateway, context.docker, context.print, plan.problems, replay.reportedDockerLeftovers);
+      await removeBalancers(plan, context, replay.reportedDockerLeftovers);
       if (plan.problems.length > 0) { plan.problems.forEach(context.print); throw new Error("balancer removal unconfirmed; nothing else removed"); }
       await removeMcp(plan.mcp, context.print, plan.retained);
       await applyHerdrSigning(plan.herdrSigning, context.print);
@@ -676,7 +686,9 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       const record = await readInstallRecord(paths.recordPath, []);
       // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
       const defaultReceipt = await loadReceipt(context.environment, context.platform, undefined);
-      const receiptOnly = defaultReceipt.receipt?.runs.findLast(({ writer }) => writer === "bootstrap" || writer === CLI_ONLY_RECEIPT_WRITER)?.writer === CLI_ONLY_RECEIPT_WRITER;
+      // A CLI-only receipt cannot see what setup or a host install recorded, so any other run or a recorded service needs the full uninstall (CAI-6375).
+      const runs = defaultReceipt.receipt?.runs ?? [];
+      const receiptOnly = runs.length > 0 && runs.every(({ writer }) => writer === CLI_ONLY_RECEIPT_WRITER) && Object.keys(record.services).length === 0;
       const loaded = receiptOnly && defaultReceipt.receipt !== undefined
         ? { ...defaultReceipt, receipt: { ...defaultReceipt.receipt, entries: defaultReceipt.receipt.entries.filter(entry => entry.writer === CLI_ONLY_RECEIPT_WRITER && ["file", "folder", "line"].includes(entry.kind)) } }
         : record.receiptPath === undefined ? defaultReceipt : await loadReceipt(context.environment, context.platform, record.receiptPath, record.retainedReplayComplete);

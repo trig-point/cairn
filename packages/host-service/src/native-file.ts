@@ -69,6 +69,11 @@ export type NativeFileReading =
       reparse: boolean;
       private: boolean;
       realPath: string;
+      /** Windows only: the path that was inspected, and that path with its 8.3 short names expanded ("" when it could not be). */
+      inspectedPath?: string;
+      longPath?: string;
+      /** Windows only: Administrators is enabled, not deny-only, in this process's token. Absent means not elevated. */
+      elevated?: boolean;
       /** Other accounts can only read and traverse it. Absence is unproven, never safe. */
       othersReadOnly?: boolean;
       /** Effective foreign grants on an opened ancestor allow at most reading, traversal and adding subdirectories. */
@@ -105,6 +110,9 @@ type WindowsNativeFileAnswer = Readonly<{
   reparse: boolean;
   private: boolean;
   realPath: string;
+  inspectedPath?: string;
+  longPath?: string;
+  elevated?: boolean;
   daclPresent?: boolean;
   labelProven?: boolean;
   ancestorLabelProven?: boolean;
@@ -119,7 +127,7 @@ export type NativeAccessEntry = Readonly<{ type: number; flags: number; sid: str
 export type NativeAccessList = Readonly<{ present: boolean; protected: boolean; entries: readonly NativeAccessEntry[] }>;
 
 const SYSTEM_SID = "S-1-5-18";
-const ADMINISTRATORS_SID = "S-1-5-32-544";
+export const ADMINISTRATORS_SID = "S-1-5-32-544";
 const TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 /** List, read EA, traverse, read attributes, read control, synchronize, generic execute and generic read. */
 const READ_AND_TRAVERSE_MASK = 0x1 | 0x8 | 0x20 | 0x80 | 0x2_0000 | 0x10_0000 | 0x2000_0000 | 0x8000_0000;
@@ -137,6 +145,8 @@ using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 using System.Security.AccessControl;
 public static class CairnNativeFileApi {
+  // The longest path Windows returns, in UTF-16 units, for both final and long path reads.
+  const int PathBufferSize = 32768;
   [StructLayout(LayoutKind.Sequential)] public struct FileTime { public uint Low; public uint High; }
   [StructLayout(LayoutKind.Sequential)] public struct FileInformation {
     public uint Attributes; public FileTime CreationTime; public FileTime LastAccessTime; public FileTime LastWriteTime;
@@ -152,6 +162,8 @@ public static class CairnNativeFileApi {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint size);
   [DllImport("advapi32.dll")]
   static extern uint GetSecurityInfo(SafeFileHandle handle, int objectType, int information, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
   [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
@@ -184,10 +196,16 @@ public static class CairnNativeFileApi {
     return info;
   }
   public static string FinalPath(SafeFileHandle handle) {
-    StringBuilder path = new StringBuilder(32768);
+    StringBuilder path = new StringBuilder(PathBufferSize);
     uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0u);
     if (length == 0u || length >= path.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
     return path.ToString();
+  }
+  // Expands 8.3 short names only; a junction keeps its own name. Empty when the path cannot be expanded.
+  public static string LongPath(string path) {
+    StringBuilder longPath = new StringBuilder(PathBufferSize);
+    uint length = GetLongPathNameW(path, longPath, (uint)longPath.Capacity);
+    return length == 0u || length >= longPath.Capacity ? "" : longPath.ToString();
   }
   public static byte[] Security(SafeFileHandle handle) {
     IntPtr owner, group, dacl, sacl, descriptor;
@@ -254,11 +272,14 @@ function windowsFileInspection(timed = false): string {
   try {
     $before = [CairnNativeFileApi]::Information($handle)
     $realPath = [CairnNativeFileApi]::FinalPath($handle)
+    $longPath = [CairnNativeFileApi]::LongPath($path)
     $reparse = (($before.Attributes -band 0x400) -ne 0)
     $actualDirectory = (($before.Attributes -band 0x10) -ne 0)
     if ($actualDirectory -ne $expectedDirectory) { throw 'WRONG_KIND' }
     $identity = @{ volume = ('{0:X8}' -f $before.VolumeSerial); fileId = ('{0:X8}{1:X8}' -f $before.FileIndexHigh, $before.FileIndexLow) }
     $user = [Security.Principal.WindowsIdentity]::GetCurrent()
+    # CheckTokenMembership on this process's token: false when Administrators is deny-only (a UAC-filtered token).
+    $elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
     $owner = ''
     $private = $false
     $entries = @()
@@ -288,7 +309,8 @@ function windowsFileInspection(timed = false): string {
       $daclProtected = [bool]($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)
       $labelProven = $true
       $ancestorLabelProven = $true
-      $private = $daclPresent -and $owner -eq [string]$user.User.Value
+      # The owner half of private is ownerIsThisAccount, applied when the answer is parsed.
+      $private = $daclPresent
       foreach ($entry in $entries) {
         if ($entry.type -ne 0 -or $entry.sid -notin $allowedSids -or ($entry.flags -band 0xE0) -ne 0) { $private = $false }
       }
@@ -312,8 +334,8 @@ function windowsFileInspection(timed = false): string {
       $after = [CairnNativeFileApi]::Information($checkHandle)
       if ($after.VolumeSerial -ne $before.VolumeSerial -or $after.FileIndexHigh -ne $before.FileIndexHigh -or $after.FileIndexLow -ne $before.FileIndexLow) { throw 'PATH_IDENTITY_CHANGED' }
     } finally { $checkHandle.Dispose() }
-    $answer = @{ status = 'read'; volume = $identity.volume; fileId = $identity.fileId; owner = $owner; user = [string]$user.User.Value
-      reparse = $reparse; private = $private; realPath = $realPath; daclPresent = $daclPresent; labelProven = $labelProven; entries = @($entries); ancestorLabelProven = $ancestorLabelProven; daclProtected = $daclProtected
+    $answer = @{ status = 'read'; volume = $identity.volume; fileId = $identity.fileId; owner = $owner; user = [string]$user.User.Value; elevated = [bool]$elevated
+      reparse = $reparse; private = $private; realPath = $realPath; inspectedPath = [string]$path; longPath = $longPath; daclPresent = $daclPresent; labelProven = $labelProven; entries = @($entries); ancestorLabelProven = $ancestorLabelProven; daclProtected = $daclProtected
       ${timed ? "nativeTiming = $(if ($null -ne $typeClock -and $null -ne $readClock) { @{ typeInitializationMilliseconds = $typeClock.Elapsed.TotalMilliseconds; readMilliseconds = $readClock.Elapsed.TotalMilliseconds } })" : ""} }
   } finally { $handle.Dispose() }
 `;
@@ -492,9 +514,10 @@ export type NativeFileHelperDependencies = Readonly<{
 const nativeFileHelper = new AsyncLocalStorage<ScriptSession>();
 
 /**
- * Runs `work` with one Windows helper answering every `inspectNativeFile` call that passes no dependencies of its own,
- * so a check costs a request instead of a PowerShell start. Each check still runs when its caller makes it. A helper
- * that dies, hangs or returns malformed output makes that check and every later one unreadable. Elsewhere it just runs `work`.
+ * Runs `work` with one Windows helper answering every `inspectNativeFile` call that injects no runner and names no
+ * platform but the real one, so a check costs a request instead of a PowerShell start. Each check still runs when its
+ * caller makes it. A helper that dies, hangs or returns malformed output makes that check and every later one
+ * unreadable. Elsewhere it just runs `work`.
  */
 export async function withNativeFileHelper<T>(work: () => Promise<T>, dependencies: NativeFileHelperDependencies = {}): Promise<T> {
   if ((dependencies.platform ?? process.platform) !== "win32" || nativeFileHelper.getStore() !== undefined) return work();
@@ -530,16 +553,35 @@ export function isSafeAncestorNativeReading(reading: NativeFileReading, path: st
   if (reading.kind !== "read" || reading.reparse) return false;
   const safeAccess = reading.ancestorAccessSafe ?? (reading.othersReadOnly === true);
   return safeAccess && [reading.user, SYSTEM_SID, ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID].includes(reading.owner)
-    && reading.realPath.toLowerCase() === path.toLowerCase();
+    && readsAtPath(reading, path);
 }
 
 /**
- * Owned by this user, granting only this user, SYSTEM and Administrators, and reached by no reparse
+ * Owned by this account (`ownerIsThisAccount`), granting only this user, SYSTEM and Administrators, and reached by no reparse
  * point. With `identity`, the inspected file must also be the one the caller holds open.
  */
 export function isPrivateNativeReading(reading: NativeFileReading, path: string, identity?: NativeFileIdentity): boolean {
   if (reading.kind !== "read" || identity !== undefined && (reading.identity.volume !== identity.volume || reading.identity.fileId !== identity.fileId)) return false;
-  return reading.private && !reading.reparse && reading.owner === reading.user && reading.realPath.toLowerCase() === path.toLowerCase();
+  return reading.private && !reading.reparse && ownerIsThisAccount(reading) && readsAtPath(reading, path);
+}
+
+/**
+ * Whether the inspected object's final path is `path`, so no junction in an ancestor led elsewhere. An 8.3 short
+ * spelling counts only for the path that was inspected and only when expanding its short names alone gives the final path.
+ */
+function readsAtPath(reading: Readonly<{ realPath: string; inspectedPath?: string; longPath?: string }>, path: string): boolean {
+  const realPath = reading.realPath.toLowerCase();
+  if (realPath === path.toLowerCase()) return true;
+  return reading.inspectedPath?.toLowerCase() === path.toLowerCase() && reading.longPath !== undefined && reading.longPath !== ""
+    && normalizeWindowsFinalPath(reading.longPath).toLowerCase() === realPath;
+}
+
+/**
+ * Whether a file's owner counts as this account. An elevated Windows process has Administrators enabled, and Windows
+ * makes that group the owner of files and folders it creates, so an Administrators owner counts only when elevated.
+ */
+export function ownerIsThisAccount(reading: Readonly<{ owner: string; user: string; elevated?: boolean }>): boolean {
+  return reading.owner === reading.user || (reading.elevated === true && reading.owner === ADMINISTRATORS_SID);
 }
 
 export type NativeFileMeasurements = {
@@ -560,7 +602,9 @@ export async function measureNativeFileReads<Result>(work: () => Promise<Result>
 
 export async function inspectNativeFile(path: string, kind: "file" | "directory", dependencies: NativeReadDependencies = {}): Promise<NativeFileReading> {
   const measurements = nativeFileMeasurements.getStore();
-  const helper = dependencies.platform === undefined && dependencies.runTool === undefined ? nativeFileHelper.getStore() : undefined;
+  // Naming the real platform overrides nothing; an injected runner or another platform does.
+  const overridden = dependencies.runTool !== undefined || (dependencies.platform !== undefined && dependencies.platform !== process.platform);
+  const helper = overridden ? undefined : nativeFileHelper.getStore();
   if (helper !== undefined) {
     if (measurements !== undefined) { measurements.requests += 1; measurements.incomplete += 1; }
     const finishTiming = startWindowsScriptTiming(NATIVE_FILE_OPERATION);
@@ -953,9 +997,12 @@ function parseNativeFileAnswer(answer: Record<string, unknown>): NativeFileReadi
     owner: answer.owner,
     user: answer.user,
     reparse: answer.reparse,
-    private: answer.private && !answer.reparse && answer.owner === answer.user
+    private: answer.private && !answer.reparse && ownerIsThisAccount(answer)
       && (answer.entries === undefined || answer.daclPresent === true && isPrivateAccessEntries(answer.entries, answer.user)),
     realPath: normalizeWindowsFinalPath(answer.realPath),
+    ...(answer.inspectedPath === undefined ? {} : { inspectedPath: answer.inspectedPath }),
+    ...(answer.longPath === undefined ? {} : { longPath: answer.longPath }),
+    ...(answer.elevated === undefined ? {} : { elevated: answer.elevated }),
     ...(answer.entries === undefined ? {} : {
       othersReadOnly: answer.daclPresent === true && answer.labelProven === true && othersCanOnlyRead(answer.entries, answer.user),
       ancestorAccessSafe: answer.daclPresent === true && answer.ancestorLabelProven === true && safeAncestorEntries(answer.entries, answer.user),
@@ -1014,7 +1061,8 @@ function isNativeFileAnswer(answer: Record<string, unknown>): answer is WindowsN
     && typeof answer.fileId === "string" && /^[0-9A-F]{16}$/iu.test(answer.fileId)
     && isWindowsSid(answer.owner) && isWindowsSid(answer.user) && typeof answer.reparse === "boolean"
     && typeof answer.private === "boolean" && isNonEmptyText(answer.realPath) && win32.isAbsolute(answer.realPath)
-    && ["daclPresent", "daclProtected", "labelProven", "ancestorLabelProven"].every((key) => answer[key] === undefined || typeof answer[key] === "boolean")
+    && ["inspectedPath", "longPath"].every((key) => answer[key] === undefined || typeof answer[key] === "string")
+    && ["elevated", "daclPresent", "daclProtected", "labelProven", "ancestorLabelProven"].every((key) => answer[key] === undefined || typeof answer[key] === "boolean")
     && (answer.entries === undefined || (Array.isArray(answer.entries) && answer.entries.every(isAccessEntry)));
 }
 

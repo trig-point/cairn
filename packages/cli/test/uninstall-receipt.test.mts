@@ -453,6 +453,19 @@ void test("CAI-3269: a container the receipt names but that no longer carries Ca
   assert.ok(printed.includes("Left Docker container teamclaude: it no longer carries Cairn's label, so it is not the one install created."), printed.join("\n"));
 }));
 
+void test("CAI-6555: a receipt that names a container and a volume that are gone plans nothing and fails nothing", async () => bareHome(async (_root, home) => {
+  await writeReceipt(home, [{ kind: "docker", object: "container", name: "cliproxyapi", ownership: "created" }, { kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
+  const printed: string[] = [];
+  const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
+  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
+  const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(new Set()),
+    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+  const plan = await planReplay(loaded, base, context);
+  assert.deepEqual(plan.docker, []);
+  assert.equal(await applyReplay(plan, base, context), true, printed.join("\n"));
+  assert.equal(printed.some((line) => /cliproxyapi/u.test(line) && !line.startsWith("Already")), false, printed.join("\n"));
+}));
+
 const CONTAINER_IDS = { cairn: "c0ffee0000000001", theirs: "bad0bad000000002" } as const;
 
 void test("CAI-3269: a container replaced under the same name after the replay checked it is never removed, and uninstall exits 1", async () => bareHome(async (root, home) => {
@@ -555,6 +568,35 @@ void test("CLI-only uninstall replays only its own files and PATH edit", { skip:
   assert.equal(await runUninstallCommand(["--yes"], context), 0, output.join("\n"));
   assert.deepEqual(await Promise.all([launcher, tools].map(exists)), [false, false]);
   assert.deepEqual(await Promise.all([connector, config, profile].map(path => readFile(path, "utf8"))), ["connector", "{}", "keep\n"]);
+}));
+
+const SETUP_SEQUENCES = [["CLI-only then setup", ["cli", "setup"], true], ["setup then a later CLI-only run", ["bootstrap", "setup", "cli"], true],
+  ["a CLI-only receipt with services only in the install record", ["cli"], true], ["CLI-only then a setup run that recorded only a file", ["cli", "setupFile"], false]] as const;
+for (const [sequence, runs, withServices] of SETUP_SEQUENCES) void test(`uninstall stops setup's services and removes its file after ${sequence}`, { skip: process.platform === "win32" ? "CLI-only install requires macOS" : false }, () => bareHome(async (root, home) => {
+  const output: string[] = [], launchctl = fixtureLaunchctl(join(root, "agents"));
+  const context = bareUninstall(root, home, output, { manager: launchctl.manager, discoverLaunchdLabels: (prefix) =>
+    Promise.resolve([...launchctl.loaded].filter((label) => typeof prefix === "string" ? label.startsWith(prefix) : prefix.test(label))) });
+  const tools = join(home, ".local/share/cairn/tools"), launcher = join(home, ".local/bin/cairn"), setupFile = join(home, "cairn-setup.txt");
+  const labels = ["cairn.connector", "cairn.herdr", "cairn.sidecar"], plists = labels.map((label) => join(root, "agents", `${label}.plist`));
+  const setupRan = runs.some((run) => run === "setup" || run === "setupFile");
+  await put(launcher, "cli"); await put(join(tools, "launcher.json"), JSON.stringify({ [launcher]: [sha256("cli")] }));
+  if (setupRan) await put(setupFile, "setup");
+  if (withServices) for (const [index, label] of labels.entries()) { await put(plists[index]!, "agent"); launchctl.loaded.add(label); }
+  const services = Object.fromEntries(labels.map((label, index) => [label, { target: { kind: "launchd", label }, adopted: false, appliedDigest: null, recorded: [{ path: plists[index], text: "agent" }], pending: null }]));
+  if (withServices) await put(resolveHostInstallPaths(context.environment, "").recordPath, JSON.stringify({ version: 1, services, pendingRestarts: [], tunnelDigest: null, receiptPath: receiptPath(context.environment, "darwin") }));
+  const marked = (writer: string, run: string, entries: readonly object[]) => [{ kind: "begin", writer, run }, ...entries.map((entry) => ({ writer, run, ownership: "created", ...entry })), { kind: "end", writer, run }];
+  const recorded = {
+    bootstrap: marked("bootstrap", "bootstrap-run", []),
+    cli: marked("bootstrap-cli-only", "cli-run", [{ kind: "file", path: launcher }, { kind: "folder", path: tools }]),
+    // Setup's install-host step records the services under its own writer inside setup's run.
+    setup: [{ kind: "begin", writer: "setup", run: "setup-run" }, ...marked("install-host", "setup-run", labels.map((label, index) => ({ kind: "launchd", label, plist: plists[index] }))),
+      { kind: "file", path: setupFile, writer: "setup", run: "setup-run", ownership: "created" }, { kind: "end", writer: "setup", run: "setup-run" }],
+    setupFile: marked("setup", "setup-run", [{ kind: "file", path: setupFile }]),
+  };
+  await writeReceipt(home, runs.flatMap((run) => recorded[run]));
+  assert.equal(await runUninstallCommand(["--yes"], context), 0, output.join("\n"));
+  assert.deepEqual([...launchctl.loaded], [], output.join("\n"));
+  assert.deepEqual(await Promise.all([...plists, setupFile].map(exists)), [false, false, false, false], output.join("\n"));
 }));
 
 const commandExtension = fixtureInstallPlatform === "win32" ? ".cmd" : "";

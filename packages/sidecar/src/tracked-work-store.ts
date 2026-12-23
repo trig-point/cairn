@@ -18,6 +18,7 @@ import {
   scopeKey,
   sourceSnapshotSchemas,
   storedSnapshotSchemas,
+  trackedActorSchema,
   TRACKED_STATES,
   type CompletionObservation,
   type EvidenceRole,
@@ -28,9 +29,11 @@ import {
   type ScopeFor,
   type SourceSnapshot,
   type StoredSnapshot,
+  type TrackedActor,
   type TrackedItem,
   type TrackedState,
 } from "@cairn/contract/tracked-work";
+import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
@@ -59,6 +62,8 @@ export type UpdateResult =
   | Readonly<{ kind: "not-found" }>
   | Invalid
   | Busy;
+
+export type OrchestratorResult = Readonly<{ kind: "saved" | "not-found" }> | Invalid | Busy;
 
 /** Role, subject and scope are fixed when the refresh begins; the commit writes exactly this scope. */
 export type RefreshTicket<Role extends EvidenceRole> = Readonly<{
@@ -101,6 +106,11 @@ export type MirrorChange = Partial<Omit<MirrorRow, "itemId" | "version" | "step"
 export type MirrorStatusRead = Readonly<{ outcome: MirrorOutcome; reason: string | null; version: number; attemptedAt: string | null; confirmedAt: string | null }>;
 export type StageResult = Readonly<{ kind: "staged" | "unchanged"; row: MirrorRow }> | Readonly<{ kind: "not-found" }> | Busy;
 export type CheckpointResult = Readonly<{ kind: "written"; row: MirrorRow }> | Readonly<{ kind: "conflict"; row: MirrorRow | undefined }> | Busy;
+
+/** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
+export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
+type RepositorySource = (typeof REPOSITORY_SOURCES)[number];
+type RepositoryRead = Readonly<{ repository: string; at: string }>;
 
 /** The store sits beside the fleet state file. */
 export function trackedWorkStorePath(statePath: string): string {
@@ -164,6 +174,8 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_items ADD COLUMN initiative_id TEXT; ${INITIATIVES_TABLE}`,
   "ALTER TABLE tracked_items ADD COLUMN canonical_project_id TEXT",
   "CREATE TABLE keel_notices (item_id TEXT NOT NULL, issue_id TEXT NOT NULL, noticed_at TEXT NOT NULL, PRIMARY KEY (item_id, issue_id)) STRICT",
+  "ALTER TABLE tracked_items ADD COLUMN orchestrator_name TEXT",
+  "ALTER TABLE tracked_items ADD COLUMN added_by TEXT; ALTER TABLE tracked_items ADD COLUMN orchestrator_set_by TEXT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -266,18 +278,18 @@ export class TrackedWorkStore {
     });
   }
 
-  /** One item per project ref: a repeat or concurrent registration returns the existing item ID and changes nothing but its owner (see `keepItem`). */
-  public register(input: unknown): RegisterResult {
+  /** One item per project ref: a repeat or concurrent registration returns the existing item ID and changes nothing but its owner (see `keepItem`). Without `addedBy`, who added it reads as not recorded. */
+  public register(input: unknown, addedBy: TrackedActor | null = null): RegisterResult {
     const parsed = registrationSchema.safeParse(input);
     if (!parsed.success) return invalid(parsed.error.issues);
     const { projectRef, words, tier, doneCheck, keelSource } = parsed.data;
     const registeredAt = this.#now().toISOString();
     return writeTransaction(this.#database, () => {
       const inserted = this.#database.prepare(`INSERT INTO tracked_items
-        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, keel_source)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
+        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, keel_source, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
         .run(this.#newItemId(), projectRef.connectionId, projectRef.externalId, words, tier, JSON.stringify(doneCheck), registeredAt,
-          keelSource ? JSON.stringify(keelSource) : null);
+          keelSource ? JSON.stringify(keelSource) : null, actorColumn(addedBy));
       const row = this.#database.prepare("SELECT item_id FROM tracked_items WHERE connection_id = ? AND external_id = ?")
         .get(projectRef.connectionId, projectRef.externalId);
       const itemId = text(row?.item_id);
@@ -332,11 +344,11 @@ export class TrackedWorkStore {
       const removed = this.#database.prepare("SELECT item_id, external_id FROM tracked_items WHERE initiative_id = ?").all(initiativeId)
         .filter((row) => !listed.has(text(row.external_id))).map((row) => text(row.item_id)).filter((itemId) => this.#dropItem(itemId));
       const insert = this.#database.prepare(`INSERT INTO tracked_items
-        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING item_id`);
+        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING item_id`);
       const registeredAt = this.#now().toISOString();
       const added = [...listed].sort().flatMap((projectId) => {
-        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, projectId, projectId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId);
+        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, projectId, projectId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId, actorColumn({ kind: "initiative" }));
         return row === undefined ? [] : [text(row.item_id)];
       });
       return { kind: "synced", added, removed };
@@ -434,6 +446,16 @@ export class TrackedWorkStore {
     });
   }
 
+  /** `version` stays, so an orchestrator's pending update never conflicts with it. Null clears the name and keeps who cleared it. */
+  public setOrchestratorName(itemId: string, name: string | null, setBy: TrackedActor | null = null): OrchestratorResult {
+    const parsed = orchestratorNameSchema.nullable().safeParse(name);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    return writeTransaction(this.#database, (): OrchestratorResult => {
+      const saved = this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
+      return { kind: saved.changes === 1 ? "saved" : "not-found" };
+    });
+  }
+
   public item(itemId: string): TrackedItem | undefined {
     const row = this.#database.prepare(`${SELECT_ITEMS} WHERE item_id = ?`).get(itemId);
     return row === undefined ? undefined : readItem(row);
@@ -528,6 +550,19 @@ export class TrackedWorkStore {
   /** The reads this handle lost to a busy store since their last accepted commit; a copy, so a reader cannot change the record. */
   public lostAttempts(): ReadonlyMap<string, LostAttempt> {
     return new Map(this.#lost);
+  }
+
+  /**
+   * The repositories one source's last good reads name, each at the time the host recorded that read: the source's own
+   * time is when a ticket changed. Throws on a row it cannot read, so a partial read is never taken as the whole.
+   */
+  public repositoryReads(source: RepositorySource): readonly RepositoryRead[] {
+    const role = source === "keel" ? "project" : source;
+    return this.#database.prepare("SELECT good_read_at, good_snapshot FROM observations WHERE role = ? AND good_snapshot IS NOT NULL").all(role)
+      .flatMap((row) => {
+        const at = timestamp.parse(row.good_read_at);
+        return snapshotRepositories(role, JSON.parse(text(row.good_snapshot))).map((repository) => ({ repository, at }));
+      });
   }
 
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
@@ -719,6 +754,13 @@ function stamp(
   return snapshot as StoredSnapshot<EvidenceRole>;
 }
 
+function snapshotRepositories(role: "project" | "links" | "merge", value: unknown): readonly string[] {
+  if (role === "merge") return [storedSnapshotSchemas.merge.parse(value).repositoryRef.externalId];
+  if (role === "links") return storedSnapshotSchemas.links.parse(value).links.map(({ prRef }) => prRef.externalId.split("#")[0]!);
+  const { keelSource } = storedSnapshotSchemas.project.parse(value);
+  return keelSource ? [keelSource.repository] : [];
+}
+
 function refKey(ref: ExternalRef): string {
   return JSON.stringify([ref.connectionId, ref.externalId]);
 }
@@ -762,6 +804,9 @@ function withNames(kept: Transition, other: Transition): Transition {
 const transitionKey = (entry: Transition): string => JSON.stringify([Date.parse(entry.changedAt), entry.fromStateId, entry.toStateId]);
 const compareText = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 
+const storedActor = (value: unknown): TrackedActor => trackedActorSchema.parse(JSON.parse(text(value)));
+const actorColumn = (actor: TrackedActor | null): string | null => (actor === null ? null : JSON.stringify(trackedActorSchema.parse(actor)));
+
 function readItem(row: Row): TrackedItem {
   const registration = registrationSchema.parse({
     projectRef: { connectionId: row.connection_id, externalId: row.external_id },
@@ -775,6 +820,9 @@ function readItem(row: Row): TrackedItem {
     keelSource: row.keel_source === null ? null : keelSourceSchema.parse(JSON.parse(text(row.keel_source))),
     canonicalProjectId: row.canonical_project_id === null ? null : storedUuid(row.canonical_project_id),
     ...(row.initiative_id === null ? {} : { initiative: { initiativeId: text(row.initiative_id), name: text(row.initiative_name) } }),
+    ...(row.orchestrator_name === null ? {} : { orchestratorName: orchestratorNameSchema.parse(row.orchestrator_name) }),
+    ...(row.added_by === null ? {} : { addedBy: storedActor(row.added_by) }),
+    ...(row.orchestrator_set_by === null ? {} : { orchestratorSetBy: storedActor(row.orchestrator_set_by) }),
     itemId: text(row.item_id),
     abandonment: abandonedAt === null ? null : { recordedAt: abandonedAt },
     registeredAt: text(row.registered_at),

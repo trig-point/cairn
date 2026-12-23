@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 import { LaunchRecordStore } from "../src/feed/launch-records.ts";
 import { mapRawAgentSnapshot } from "../src/feed/mapping.ts";
 import type { RawAgentSnapshot } from "../src/feed/types.ts";
+import { Launches } from "../src/spawn/launches.ts";
 
 const NODE_ID = "jetliner";
 const PANE_ID = "w1:p2";
@@ -68,6 +73,46 @@ void test("two machines can hold the same pane id without colliding", () => {
   assert.equal(store.lookup("jetliner", PANE_ID, AGENT_NAME)?.model, "gpt-6-sol");
 });
 
+void test("a reopened launch record store reads the saved model and effort", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-launch-records-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "attempts.sqlite");
+  const writer = new DatabaseSync(databasePath);
+  context.after(() => { if (writer.isOpen) writer.close(); });
+  const records = new Launches(writer);
+  const target = { nodeId: NODE_ID, generation: 3, management: true };
+  const launch = records.transaction(() => records.insert("launch-id", target,
+    { agentName: AGENT_NAME, harness: "codex", model: "saved-model", effort: "high" }));
+  assert.equal(records.bind(launch, PANE_ID, "term_lane"), true);
+  const identity = "00000000-0000-4000-8000-000000000001";
+  assert.equal(records.arm(launch, PANE_ID, identity), true);
+  records.live(launch, PANE_ID, "term_lane", null);
+  writer.close();
+  const reader = new DatabaseSync(databasePath);
+  try {
+    const persisted = new Launches(reader);
+    const reopened = new LaunchRecordStore((nodeId, ...agent) => persisted.lookup(nodeId, target.generation, ...agent));
+    const state = mapRawAgentSnapshot(snapshot({ cairn_agent_id: identity }), "occurrence-1", undefined, undefined, undefined,
+      { ...contextWith(reopened), launchRecordFor: (...keys) => reopened.lookup(NODE_ID, ...keys) });
+    assert.partialDeepStrictEqual(state, { model: "saved-model", effort: "high", launchSource: "requested" });
+  } finally { reader.close(); }
+});
+
+void test("a live Muse feed keeps its requested settings without a Cairn ID", context => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const launches = new Launches(database);
+  const settings = { agentName: AGENT_NAME, harness: "muse", model: "muse-wonder-full-1.0", effort: "high" } as const;
+  const launch = launches.transaction(() => launches.insert("muse-launch", { nodeId: NODE_ID, generation: 1, management: false }, settings));
+  assert.ok(launches.bind(launch, PANE_ID, "term_lane") && launches.arm(launch, PANE_ID, "00000000-0000-4000-8000-000000000001"));
+  launches.live(launch, PANE_ID, "term_lane", null);
+  const store = new LaunchRecordStore((nodeId, ...keys) => launches.lookup(nodeId, 1, ...keys));
+  store.record(NODE_ID, PANE_ID, settings);
+  const state = mapRawAgentSnapshot(snapshot({ agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: "muse-session" }, cairn_agent_id: null }),
+    "occurrence-1", undefined, undefined, undefined, { ...contextWith(store), launchRecordFor: store.lookup.bind(store, NODE_ID) });
+  assert.partialDeepStrictEqual(state, { model: "muse-wonder-full-1.0", effort: "high", launchSource: "requested" });
+});
+
 void test("a spawn record without model or effort falls back to observed launch values", () => {
   const store = new LaunchRecordStore();
   store.record(NODE_ID, PANE_ID, {
@@ -89,4 +134,19 @@ void test("a spawn record without model or effort falls back to observed launch 
   assert.equal(mapped?.model, "gemini-4-neon");
   assert.equal(mapped?.effort, "high");
   assert.equal(mapped?.launchSource, "observed");
+});
+
+void test("a launch row takes the model a resume really started with, for that pane and name only", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    const launches = new Launches(database);
+    const target = { nodeId: NODE_ID, generation: 1, management: false };
+    const sent = { agentName: AGENT_NAME, harness: "codex" } as const;
+    const key = launches.transaction(() => launches.insert("resumed", target, sent));
+    launches.bind(key, PANE_ID, "term_lane");
+    launches.arm(key, PANE_ID, "agent-id");
+    launches.describe(NODE_ID, PANE_ID, { ...sent, agentName: "another-lane", model: "wrong" });
+    launches.describe(NODE_ID, PANE_ID, { ...sent, model: "gpt-saved", effort: "low" });
+    assert.deepEqual(launches.lookup(NODE_ID, 1, "term_lane", "agent-id"), { ...sent, model: "gpt-saved", effort: "low" });
+  } finally { database.close(); }
 });

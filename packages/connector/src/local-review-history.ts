@@ -10,9 +10,9 @@ import {
   reviewHistoryOperationId, type LocalReviewJudgeReply, type LocalReviewJudgeRequest, type MachineCredential,
   type ReviewHistoryOperation, type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
-import { authenticateLocalClient, authenticateLocalServer, closeServer, listenOwnerOnly, prepareOwnerOnlySocket } from "./local-socket.ts";
+import { authenticateLocalClient, authenticateLocalServer, closeServer, listenOwnerOnly, LocalListenerDropped, prepareOwnerOnlySocket } from "./local-socket.ts";
 import { openReviewFrame, reviewHistoryDomain, sealReviewFrame } from "./local-review-frame.ts";
-import { localJudgeBudgetMs, subscriptionJudgeResponseMs } from "./local-review-judge.ts";
+import { localJudgeBudgetMs, paidJudgeResponseMs, subscriptionJudgeResponseMs } from "./local-review-judge.ts";
 import { loadSpawnRelayKey } from "./spawn-relay.ts";
 
 const authBudgetMs = 10_000;
@@ -91,6 +91,11 @@ async function waitForLocalIO<Result>(signal: AbortSignal | undefined, work: () 
   ]).finally(() => wait.abort());
 }
 
+function unreachedReason(error: unknown, dialing: boolean): LocalReviewUnavailable["reason"] {
+  if (error instanceof LocalListenerDropped) return "busy";
+  return dialing && missingSocket(error) ? "stopped" : "auth";
+}
+
 function finiteJsonNumber(_key: string, value: unknown): unknown {
   if (typeof value === "number" && !Number.isFinite(value)) throw new Error("Invalid JSON number");
   return value;
@@ -121,7 +126,8 @@ function prepareExchange(input: ReviewHistoryOperation | LocalReviewJudgeRequest
     const request = parseLocalReviewJudgeRequest(text);
     if (request === undefined) return undefined;
     const { invocationId, credentialRef } = request;
-    return { body, replyLimit: MAX_LOCAL_JUDGE_REPLY_BYTES, attemptBudget: request.subscription === 1 ? subscriptionJudgeResponseMs : localJudgeBudgetMs,
+    return { body, replyLimit: MAX_LOCAL_JUDGE_REPLY_BYTES, attemptBudget: request.subscription === 1 ? subscriptionJudgeResponseMs
+      : credentialRef !== undefined ? paidJudgeResponseMs : localJudgeBudgetMs,
       unconfirmed: () => ({ kind: "delivery-unconfirmed", invocationId }),
       decode: (bytes) => {
         if (credentialRef !== undefined && bytes.length === 1 && bytes[0] === replyInvalid) {
@@ -187,7 +193,7 @@ export async function requestLocalReviewHistory(paths: LocalPaths, input: Review
     return decode(bytes) ?? decodeFailure(bytes) ?? unconfirmed();
   } catch (error) {
     if (state === "sent" || input.name === "review_judge_round" && input.subscription === 1) return unconfirmed();
-    return { kind: "local-unavailable", reason: state === "dial" && missingSocket(error) ? "stopped" : "auth" };
+    return { kind: "local-unavailable", reason: unreachedReason(error, state === "dial") };
   } finally { key?.fill(0); socket?.destroy(); }
 }
 
@@ -230,9 +236,7 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     const operation = parseLocalReviewHistoryOperation(text);
     const judgeRequest = operation === undefined ? parseLocalReviewJudgeRequest(text) : undefined;
     let reply: Buffer;
-    if (judgeRequest !== undefined && !judgeRequest.arguments.skip && judgeRequest.subscription !== 1) {
-      reply = Buffer.from([replyUnconfirmed]);
-    } else if (judgeRequest !== undefined && judge !== undefined) {
+    if (judgeRequest !== undefined && judge !== undefined) {
       const waiter = new AbortController();
       const disconnected = () => waiter.abort();
       socket.once("close", disconnected).on("data", () => socket.destroy());
@@ -277,7 +281,7 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     await listenOwnerOnly(server, path, chmodSocket, signal);
     if (startupError !== undefined) {
       try { await close(); }
-      catch (error) { throw new AggregateError([startupError, error], "Review listener cleanup failed"); }
+      catch (error) { throw new AggregateError([startupError, error], "Review listener cleanup failed", { cause: error }); }
       throw startupError;
     }
     ready = true;

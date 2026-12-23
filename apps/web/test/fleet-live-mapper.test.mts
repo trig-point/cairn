@@ -5,6 +5,7 @@ import type {
   AgentFeedStatusMessage,
   AgentStateMessage,
 } from "@cairn/contract";
+import { parseServerMessage } from "@cairn/contract";
 
 import {
   mapAgentStateMessage,
@@ -184,6 +185,14 @@ void test("keeps native pane dimensions on the selected agent row", () => {
 
   assert.equal(mappedAgent.nativeRows, 61);
   assert.equal(mappedAgent.nativeColumns, 107);
+});
+
+void test("carries the verified repository to the agent row and adds no key without one", () => {
+  const verified = mapAgentStateMessage({ ...agentState("machine-a", "verified"), githubRepo: "trig-point/cairn" }, "live");
+  const unverified = mapAgentStateMessage(agentState("machine-a", "unverified"), "live");
+
+  assert.equal(verified.githubRepo, "trig-point/cairn");
+  assert.equal("githubRepo" in unverified, false);
 });
 
 void test("drops every agent on an unreachable machine without remembering its count", () => {
@@ -627,4 +636,14 @@ void test("machine command revisions survive unrelated statuses and clear explic
   snapshot = reduceFleetMessage(snapshot, { ...feedStatus("mac", "feed-available"), slashCommands: null }, secondObservedAt);
   assert.equal(snapshot.feeds.find((feed) => feed.machine === "mac")?.slashCommands, undefined);
   assert.deepEqual(snapshot.feeds.find((feed) => feed.machine === "remote")?.slashCommands, remoteCommands);
+});
+
+void test("a feed keeps the terminal support it was told of until the connection drops", () => {
+  const parsed = parseServerMessage({ ...feedStatus("member-a", "feed-available"), terminals: true });
+  assert.equal(parsed.type, "agent.feed.status");
+  const source = new LiveFleetSource({ now: () => firstObservedAt });
+  source.receive(parsed);
+  assert.equal(source.snapshot().feeds[0]?.terminals, true);
+  source.setTransportState("down");
+  assert.equal(source.snapshot().feeds[0]?.terminals, undefined);
 });

@@ -28,10 +28,12 @@ export function spawnProfileRefusal(profile: SpawnProfile): "profile-missing" | 
 
 const identifier = schema.string().min(1).max(1024);
 const STARTUP_REASON_CODES = ["folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"] as const;
+const DELIVERY_REASON_CODES = ["brief-in-composer", "start-not-observed"] as const;
 export type SpawnStartupReason = typeof STARTUP_REASON_CODES[number];
 /** Startup screens only a person can answer. A new pane shows a shell prompt before the agent draws, so shell-prompt is not one. */
 export const SPAWN_PERSON_GATE_REASONS = ["hooks-review", "folder-trust", "custom-api-key", "codex-sign-in", "claude-login", "claude-theme-selection", "claude-onboarding", "claude-welcome"] as const satisfies readonly SpawnStartupReason[];
 const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, parentNodeId: true, parentAgentId: true, setupCheck: true }).extend({
+  startOnly: schema.never().optional(),
   kind: schema.enum(["claude", "codex"]),
   parentName: identifier.optional(),
   parentNode: identifier.refine(value => value.trim().length > 0).optional(),
@@ -102,38 +104,63 @@ const managedPayloadSchema = payloadSchema.omit({ nodeId: true }).extend(managed
 const managedMusePayloadSchema = musePayloadSchema.omit({ nodeId: true }).extend(managedFields);
 const managedGeminiPayloadSchema = geminiPayloadSchema.omit({ nodeId: true }).extend(managedFields);
 const relayFields = { relay: schema.literal(1) };
-const requestSchema = schema.union([
+const startOnlyPayloadSchema = schema.strictObject({
+  ...agentSpawnSchema.pick({ nodeId: true, name: true, workingDirectory: true }).shape,
+  startOnly: schema.literal(true),
+  kind: payloadSchema.shape.kind,
+  keepOpen: schema.literal(false),
+  deadlineAt: schema.number().int().positive().optional(),
+});
+const startOnlyRelaySchema = startOnlyPayloadSchema.extend({ ...relayFields, requestId: identifier });
+const promptRelaySchema = schema.union([
   payloadSchema.extend(relayFields).strict(), musePayloadSchema.extend(relayFields).strict(),
   geminiPayloadSchema.extend(relayFields).strict(),
   managedPayloadSchema.extend(relayFields).strict(), managedMusePayloadSchema.extend(relayFields).strict(),
   managedGeminiPayloadSchema.extend(relayFields).strict(),
 ]).refine(validLaunch);
-const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded }).strict();
+const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
+const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded,
+  model: identifier.optional(), effort: identifier.optional() }).strict();
 const replySchema = schema.union([
+  schema.strictObject({
+    relay: schema.literal(1), outcome: schema.literal("start-only"), ok: schema.boolean(), closed: schema.boolean(),
+    stage: identifier, dispatch: identifier, code: identifier.optional(), message: schema.string().max(4096).optional(),
+    nodeId: identifier.optional(), paneId: identifier.optional(), occurrenceId: identifier.optional(),
+    closeCode: identifier.optional(), closeDispatch: identifier.optional(),
+    reasonCode: schema.enum(STARTUP_REASON_CODES).optional(),
+  }).refine(result => result.ok
+    ? result.closed && result.paneId !== undefined && result.occurrenceId !== undefined && result.code === undefined
+    : result.code !== undefined),
   agentSpawnPlacementSchema.omit({ type: true, requestId: true }).extend({
     relay: schema.literal(1), outcome: schema.literal("placement"),
     resumeOfferProof: resumeOfferProof.optional(),
   }).strict().refine(reply => (reply.offer === undefined || matchesRoute(reply.offer.kind, reply.offer))
     && (reply.resumeOfferProof === undefined || (reply.status === "confirm" && reply.offer !== undefined))),
   startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("started") }).strict(),
-  startedFacts.extend({ relay: schema.literal(1), outcome: schema.enum(["started-not-delivered", "delivery-unconfirmed"]),
-    reasonCode: schema.enum(STARTUP_REASON_CODES).optional(),
-  }).strict(),
+  startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("started-not-delivered"), reasonCode: schema.enum(STARTUP_REASON_CODES).optional() }).strict(),
+  startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"),
+    reasonCode: schema.enum([...STARTUP_REASON_CODES, ...DELIVERY_REASON_CODES]).optional() }).strict(),
   schema.object({ relay: schema.literal(1), outcome: schema.literal("refused"), code: identifier, message: schema.string().min(1).max(4096).optional() }).strict(),
   schema.object({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"), nodeId: identifier.optional(), paneId: identifier.optional(),
     code: identifier.optional(), message: schema.string().min(1).max(4096).optional() }).strict(),
 ]);
 const frameFields = { type: schema.literal("connector.agent.spawn"), requestId: identifier };
-const frameSchema = schema.union([
+const startOnlyFrameSchema = startOnlyPayloadSchema.extend(frameFields);
+const promptFrameSchema = schema.union([
   payloadSchema.extend(frameFields).strict(), musePayloadSchema.extend(frameFields).strict(),
   geminiPayloadSchema.extend(frameFields).strict(),
   managedPayloadSchema.extend(frameFields).strict(), managedMusePayloadSchema.extend(frameFields).strict(),
   managedGeminiPayloadSchema.extend(frameFields).strict(),
 ]).refine(validLaunch);
+const frameSchema = schema.union([startOnlyFrameSchema, promptFrameSchema]);
 const replyFrameSchema = schema.object({ type: schema.literal("connector.agent.spawn.reply"), requestId: identifier, result: replySchema }).strict();
-export type SpawnRelayRequest = schema.infer<typeof requestSchema>;
+type StartOnlyFields<StartOnly, Prompt> = StartOnly & { [Field in Exclude<KeysOfUnion<Prompt>, keyof StartOnly | "placement">]?: never };
+type KeysOfUnion<Value> = Value extends unknown ? keyof Value : never;
+export type SpawnRelayRequest = StartOnlyFields<schema.infer<typeof startOnlyRelaySchema>, schema.infer<typeof promptRelaySchema>>
+  | schema.infer<typeof promptRelaySchema>;
 export type SpawnRelayReply = schema.infer<typeof replySchema>;
-export type ConnectorAgentSpawnFrame = schema.infer<typeof frameSchema>;
+export type ConnectorAgentSpawnFrame = StartOnlyFields<schema.infer<typeof startOnlyFrameSchema>, schema.infer<typeof promptFrameSchema>>
+  | schema.infer<typeof promptFrameSchema>;
 export type ConnectorAgentSpawnReplyFrame = schema.infer<typeof replyFrameSchema>;
 export function spawnRelayReplyForLegacyPeer(reply: SpawnRelayReply): SpawnRelayReply {
   if (reply.outcome !== "placement" || reply.result?.role !== "director") return reply;
@@ -149,7 +176,10 @@ function parse<Parsed>(schema: schema.ZodType<Parsed>, text: string): Parsed {
   if (!result.success) throw new Error("spawn-relay-invalid-fields");
   return result.data;
 }
-export const parseSpawnRelayRequest = (text: string): SpawnRelayRequest => parse(requestSchema, text);
+export const parseSpawnRelayRequest = Object.assign(
+  (text: string): SpawnRelayRequest => parse(requestSchema, text),
+  { startOnlyArguments: startOnlyRelaySchema.pick({ kind: true, requestId: true }) },
+);
 export const parseSpawnRelayReply = (text: string): SpawnRelayReply => parse(replySchema, text);
 export const parseConnectorAgentSpawn = (text: string): ConnectorAgentSpawnFrame => parse(frameSchema, text);
 export const parseConnectorAgentSpawnReply = (text: string): ConnectorAgentSpawnReplyFrame => parse(replyFrameSchema, text);

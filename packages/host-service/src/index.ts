@@ -63,7 +63,7 @@ export { BACKUP_ROLES, backupJobServiceSpec, isBackupRole, PINNED_NODE_VERSION, 
 export type { SystemdUserServiceOptions } from "./systemd-user.ts";
 export { createSystemdUserServiceManager, readSystemdUserLinger, SYSTEMD_RESTART_PAUSE_SECONDS, SYSTEMD_SYSTEM_PATH } from "./systemd-user.ts";
 export type { ScriptInvocation, SharedPowerShellReport, StepFailure } from "./windows-powershell.ts";
-export { quote, readWindowsBootIdentity, runScript, userEnvironmentValue, userPathEntriesInside, type ScriptOutcome, type UserEnvironmentAnswer, type UserEnvironmentChange } from "./windows-powershell.ts";
+export { quote, readWindowsBootIdentity, readWindowsCliVersion, runScript, userEnvironmentValue, userPathEntriesInside, type ScriptOutcome, type UserEnvironmentAnswer, type UserEnvironmentChange } from "./windows-powershell.ts";
 export type { LauncherPauses, RunJobAnswer, RunJobScript, RunLauncher } from "./windows-run-job.ts";
 export { readRunJobAnswer, runJobName, runJobScriptInvocation, runLauncherInvocation } from "./windows-run-job.ts";
 export type { AccessEntry, KeyDescriptor, KeyDescriptorReading } from "./windows-key-acl.ts";
@@ -79,7 +79,7 @@ export { legacyWindowsTaskDefinitions, windowsTaskAssetHealthy, windowsTaskField
 export { windowsTaskXml, windowsTaskXmlPolicy } from "./windows-task-xml.ts";
 export type { NativeAccessEntry, NativeAccessList, NativeFileHelperDependencies, NativeFileIdentity, NativeFileMeasurements, NativeFileReading, NativeUserPaths, NativeUserPathsReading } from "./native-file.ts";
 export {
-  inspectNativeFile, measureNativeFileReads, isPrivateAccessEntries, isPrivateNativeReading, isSafeAncestorNativeReading, nativeHandleIdentity, withNativeFileHelper, nativeFileHelperFault, nativeFileInvocation, readNativeFileReading, nativeUserPathsInvocation,
+  inspectNativeFile, measureNativeFileReads, isPrivateAccessEntries, isPrivateNativeReading, isSafeAncestorNativeReading, nativeHandleIdentity, ownerIsThisAccount, withNativeFileHelper, nativeFileHelperFault, nativeFileInvocation, readNativeFileReading, nativeUserPathsInvocation,
   readNativeUserPathsOutcome, readNativeUserPaths, durableReplaceInvocation, durableReplaceFile, NativeMoveError, normalizeWindowsFinalPath,
 } from "./native-file.ts";
 export {
@@ -104,7 +104,7 @@ export { connectWorkerChannel, type WorkerChannel } from "./windows-worker-chann
 export { windowsTaskHostAsset, type WindowsTaskHostAsset } from "./windows-task-host-asset.ts";
 export { taskHostFiles, type TaskHostFiles, type TaskHostWrite } from "./windows-task-host-file.ts";
 
-export { WINDOWS_ADD_TYPE_PRELUDE, preparePowerShellScript, withPowerShellScript, withSharedPowerShell, withWindowsScriptSignal, runScriptInvocation, startPowerShellScript, startWindowsScriptProcess, runToolProcess as runWindowsServiceTool } from "./windows-powershell.ts";
+export { WINDOWS_ADD_TYPE_PRELUDE, preparePowerShellScript, systemPowerShell, withPowerShellScript, withSharedPowerShell, withIsolatedPowerShell, withWindowsScriptSignal, runScriptInvocation, startPowerShellScript, startWindowsScriptProcess, runToolProcess as runWindowsServiceTool } from "./windows-powershell.ts";
 export { withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, type ServiceCommandPolicy } from "./command-policy.ts";
 
 export { ProfileConfirmations } from "./profile-confirmation.ts";

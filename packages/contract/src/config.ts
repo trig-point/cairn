@@ -10,7 +10,7 @@ import {
   type CairnConfig,
 } from "./config-schema.ts";
 import { machineNameSchema } from "./fleet/join.ts";
-import { HERDR_SIGNING_DIRECTORY_NAME, HERDR_SIGNING_ROLLBACK_RECORD_PREFIX } from "./config-values.ts";
+import { GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN, HERDR_SIGNING_DIRECTORY_NAME, HERDR_SIGNING_ROLLBACK_RECORD_PREFIX } from "./config-values.ts";
 import { LANE_TEMPLATES_FILE_NAME } from "./lane-templates.ts";
 
 export { absentPathIdentity, reviewRoundTokenDirectoryAllowed, reviewRoundTokenHome, validLocalDirectoryPath } from "./review-round-token-directory.ts";
@@ -341,6 +341,11 @@ export function resolveFleetStateLockPath(statePath: string): string {
   return `${statePath}.lock`;
 }
 
+/** The host's record of the repositories the fleet works in, beside the state document. */
+export function resolveArchitectureStorePath(statePath: string): string {
+  return `${statePath}.architecture.json`;
+}
+
 export function resolveAgentConfigToolingDirectory(accountHome = userInfo().homedir): string {
   if (!isAbsolute(accountHome)) throw new Error("Agent config requires an absolute account home");
   return join(accountHome, "Developer", "agent-config", "codex", "cairn-tooling");
@@ -370,9 +375,9 @@ export function resolveBackupRoleDirectory(
  */
 export const BACKUP_GITHUB_SSH_HOST = "github.com";
 export const BACKUP_GITHUB_SSH_USER = "git";
-export const BACKUP_GITHUB_HTTPS_ORIGIN = "https://github.com";
+export const BACKUP_GITHUB_HTTPS_ORIGIN = GITHUB_WEB_ORIGIN;
 export const BACKUP_GITHUB_META_URL = "https://api.github.com/meta";
-export const GITHUB_API_ORIGIN = "https://api.github.com";
+export { GITHUB_API_ORIGIN };
 export const GITHUB_GRAPHQL_ENDPOINT = `${GITHUB_API_ORIGIN}/graphql`;
 export const LINEAR_GRAPHQL_ENDPOINT = "https://api.linear.app/graphql";
 export const GITHUB_HOST = "github.com";

@@ -41,6 +41,8 @@ export type SessionObserverOptions = Readonly<{
   queue: BoundedFrameQueue;
   budget: ReobserveBudget;
   onFailure: (reason: string) => void;
+  /** Read before every observe and on a daemon close; a reason is what the session fails with. */
+  refusal?: () => Promise<string | undefined>;
   /** Where an overflow reports the depth it actually reached, which is otherwise unobservable. */
   onDiagnostic?: (message: string) => void;
   /** Where an observation this observer could not release is reported, so a leak stays countable. */
@@ -264,6 +266,14 @@ export class SessionObserver {
         `no full frame for ${this.options.target} within ${this.options.baselineTimeoutMs} ms after a ${reason} re-observe`,
       );
     }, this.options.baselineTimeoutMs);
+    if (this.options.refusal !== undefined) {
+      // A check that cannot be made refuses the observe: the pane may hold another terminal.
+      const refused = await this.options.refusal()
+        .catch((error: unknown) => error instanceof Error ? error.message : String(error));
+      if (refused !== undefined && epochAtOpen === this.observationEpoch) this.failLoudly(refused);
+      // A newer re-observe, a close or a failure has already settled this attempt's baseline.
+      if (epochAtOpen !== this.observationEpoch || this.closed || this.failed) return await baseline;
+    }
     this.observation = this.observationFactory(
       {
         socketPath: this.options.daemonSocketPath,
@@ -368,7 +378,20 @@ export class SessionObserver {
     if (this.closed || epochAtOpen !== this.observationEpoch) {
       return;
     }
-    this.failLoudly(`observation of ${this.options.target} closed: ${closeReason}`);
+    const closed = `observation of ${this.options.target} closed: ${closeReason}`;
+    const { refusal } = this.options;
+    if (refusal === undefined) {
+      this.failLoudly(closed);
+      return;
+    }
+    // A shell that exits closes its observation, and only the check can say the pane is gone.
+    // A check that cannot be made says nothing, so the close keeps its own reason.
+    void refusal().catch((error: unknown) => {
+      this.onDiagnostic(`terminal check after a close failed: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }).then((refused) => {
+      if (epochAtOpen === this.observationEpoch) this.failLoudly(refused ?? closed);
+    });
   }
 
   private failLoudly(reason: string): void {

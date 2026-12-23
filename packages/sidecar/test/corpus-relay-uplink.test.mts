@@ -22,6 +22,7 @@ import {
   type CorpusWriteActionPayload,
   type CorpusWriteActionResult,
   type MachineCredential,
+  type KnowledgeRecordReceipt,
   type SidecarToConnectorFrame,
 } from "@cairn/contract/fleet";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -41,6 +42,10 @@ const MEMBER: MachineCredential = { nodeId: "mac", secret: "mac-relay-secret-val
 const CANONICAL: MachineCredential = { nodeId: "jetliner", secret: "jetliner-relay-secret-value" };
 const OPERATION_ID = "caller:relay-operation-1";
 const MEMBER_STAMP = "cairn-plane:node:mac";
+const KNOWLEDGE_RECEIPT: KnowledgeRecordReceipt = {topicId: "11111111-1111-4111-8111-111111111111",
+  sourceId: "22222222-2222-4222-8222-222222222222", calibration: "exited", alreadyRecorded: false};
+
+const NAME_RECEIPT = {topicId: KNOWLEDGE_RECEIPT.topicId, alreadyRecorded: false};
 
 const WRITE_PAYLOAD: CorpusRelayPayload = {
   kind: "update",
@@ -51,6 +56,10 @@ const WRITE_PAYLOAD: CorpusRelayPayload = {
 };
 
 function writtenFor(payload: CorpusWriteActionPayload): CorpusWriteActionResult {
+  if (payload.kind === "knowledge-record") {
+    return "event" in payload.statement ? {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT}
+      : {outcome: "knowledge-topic-named", receipt: NAME_RECEIPT};
+  }
   return {
     outcome: "written",
     written: {
@@ -110,6 +119,11 @@ type RawLeg = Readonly<{
 function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: Readonly<{
   protocolVersion?: number;
   capabilities?: readonly string[];
+  knowledgeRecord?: true;
+  knowledgeRead?: true;
+  knowledgeTopicList?: true;
+  knowledgeNameTopic?: true;
+  knowledgeQuiz?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
   const socket = memory.dialRawLeg(credential.secret);
@@ -164,6 +178,11 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     forkCommit: "8504e5cf",
     daemonProtocolVersion: 20,
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
+    ...(options.knowledgeRecord === true ? {knowledgeRecord: true} : {}),
+    ...(options.knowledgeRead === true ? {knowledgeRead: true} : {}),
+    ...(options.knowledgeTopicList === true ? {knowledgeTopicList: true} : {}),
+    ...(options.knowledgeNameTopic === true ? {knowledgeNameTopic: true} : {}),
+    ...(options.knowledgeQuiz === true ? {knowledgeQuiz: true} : {}),
   }));
   return leg;
 }
@@ -202,9 +221,15 @@ class CanonicalConnector {
     });
   }
 
-  public dial(memory: MemoryUplink, protocolVersion?: number): RawLeg {
+  public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge: boolean | "record-only" = true,
+    listsTopics = false, takesQuiz = false, namesTopics = false): RawLeg {
     const leg = dialLeg(memory, CANONICAL, {
       capabilities: ["corpus.write"],
+      ...(advertisesKnowledge === false ? {} : {knowledgeRecord: true}),
+      ...(advertisesKnowledge === true ? {knowledgeRead: true} : {}),
+      ...(listsTopics ? {knowledgeTopicList: true} : {}),
+      ...(namesTopics ? {knowledgeNameTopic: true} : {}),
+      ...(takesQuiz ? {knowledgeQuiz: true} : {}),
       ...(protocolVersion === undefined ? {} : { protocolVersion }),
       onFrame: (frame, owner) => {
         if (frame.type === "connector.corpus.serve") {
@@ -255,6 +280,9 @@ async function startSidecar(
       authority,
       canonicalNodeId: options.canonicalNodeId ?? CANONICAL.nodeId,
       capabilitiesFor: (nodeId) => server.actionCapabilitiesFor(nodeId),
+      supportsKnowledgeRecord: (nodeId) => server.supportsKnowledgeRecord(nodeId),
+      supportsKnowledgeNameTopic: (nodeId) => server.supportsKnowledgeNameTopic(nodeId),
+      supportsKnowledgeQuiz: (nodeId) => server.supportsKnowledgeQuiz(nodeId),
       isConnectedFor: (nodeId) => server.hasControlLeg(nodeId),
       callDeadlineMs: 30_000,
     }));
@@ -410,6 +438,106 @@ const LOCAL_REQUEST: CorpusRelayLocalRequest = {
   payload: WRITE_PAYLOAD,
 };
 
+const KNOWLEDGE_REQUEST: CorpusRelayLocalRequest = {...LOCAL_REQUEST, payload: {kind: "knowledge-record", statement: {
+  subject: {kind: "topic", topic: {name: "Consensus"}}, event: "attested", level: "follows", evidence: "I can follow it.",
+  context: {kind: "conversation-session", reference: "codex:session-id"},
+}}};
+
+void test("a member knowledge write returns the host receipt and a settled ID replays it", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({memory, canonical}) => {
+    const {connector, openFeed} = memberConnector(memory);
+    openFeed();
+    connector.start();
+    try {
+      const expected = {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT};
+      const first = await connector.relayCorpusWrite(KNOWLEDGE_REQUEST);
+      assert.deepEqual(first.result, expected);
+      assert.deepEqual((await connector.relayCorpusWrite(KNOWLEDGE_REQUEST)).result, expected);
+      assert.deepEqual(canonical.publisher.calls, [{...KNOWLEDGE_REQUEST.payload, source: MEMBER_STAMP, operationId: OPERATION_ID}]);
+    } finally {
+      await connector.stop();
+    }
+  }, "member knowledge receipt");
+});
+
+void test("a missing canonical hello capability keeps the knowledge frame off the host leg", async () => {
+  await withBoundedUplinkFixture((register) => world(register, {}, null), async ({memory, canonical}) => {
+    const canonicalLeg = canonical.dial(memory, undefined, false);
+    const member = dialLeg(memory, MEMBER, {knowledgeRecord: true});
+    becomeControl(member);
+    member.send(relayFrame("older-host", {payload: KNOWLEDGE_REQUEST.payload}));
+    assert.deepEqual((await reply(member, "older-host")).result, {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: `Upgrade the connector on corpus host ${CANONICAL.nodeId} to record knowledge. Nothing was sent.`});
+    assert.deepEqual(canonicalLeg.received.filter(frame => frame.type === "connector.action.request"), []);
+  }, "older host knowledge refusal");
+});
+
+void test("a member hello without knowledge capability is refused before any relay starts", async () => {
+  await withBoundedUplinkFixture((register) => world(register, {relay: false}, null), async ({memory, sidecar}) => {
+    const calls: ConnectorCorpusWriteFrame[] = [];
+    sidecar.server.useCorpusRelay({relay: (_nodeId, frame) => {
+      calls.push(frame);
+      return Promise.resolve({outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT});
+    }});
+    const member = memberControl(memory);
+    member.send(relayFrame("older-member", {payload: KNOWLEDGE_REQUEST.payload}));
+    assert.deepEqual((await reply(member, "older-member")).result, {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: `Upgrade the connector on ${MEMBER.nodeId} to record knowledge. Nothing was sent.`});
+    assert.deepEqual(calls, []);
+  }, "older member knowledge refusal");
+});
+
+void test("a quiz answer crosses only when the member and the canonical leg both offered it", async () => {
+  const payload = {kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}},
+    event: "answered-question", level: "new", evidence: {question: "What is a quorum?", answer: "I do not know.", reason: "No answer."},
+    context: {kind: "calibration-run", reference: "codex:session-id"}}} as const;
+  for (const [hostTakes, memberTakes, upgrade] of [
+    [true, false, `the connector on ${MEMBER.nodeId}`], [false, true, `the connector on corpus host ${CANONICAL.nodeId}`], [true, true, undefined],
+  ] as const) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({memory, canonical}) => {
+      const canonicalLeg = canonical.dial(memory, undefined, true, false, hostTakes);
+      becomeControl(canonicalLeg);
+      const member = dialLeg(memory, MEMBER, {knowledgeRecord: true, ...(memberTakes ? {knowledgeQuiz: true as const} : {})});
+      becomeControl(member);
+      member.send(relayFrame("quiz", {payload}));
+      const {result} = await reply(member, "quiz");
+      if (upgrade === undefined) {
+        assert.deepEqual(result, {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT});
+        assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeQuiz === true));
+      } else {
+        assert.deepEqual(result, {outcome: "error", code: "knowledge-record-upgrade-required",
+          message: `Upgrade ${upgrade} to record knowledge. Nothing was sent.`});
+        assert.deepEqual(canonicalLeg.received.filter(frame => frame.type === "connector.action.request"), []);
+      }
+    }, "quiz capability");
+  }
+});
+
+void test("a member's topic name arrives on the host only when both legs offered naming", async () => {
+  const payload = {kind: "knowledge-record", statement: {name: "Raft", operator_confirmed: true, new_topic_confirmed: true}} as const;
+  for (const [hostTakes, memberTakes, upgrade] of [
+    [true, false, `the connector on ${MEMBER.nodeId}`], [false, true, `the connector on corpus host ${CANONICAL.nodeId}`], [true, true, undefined],
+  ] as const) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({memory, canonical}) => {
+      const canonicalLeg = canonical.dial(memory, undefined, true, false, false, hostTakes);
+      becomeControl(canonicalLeg);
+      const member = dialLeg(memory, MEMBER, {knowledgeRecord: true, ...(memberTakes ? {knowledgeNameTopic: true as const} : {})});
+      becomeControl(member);
+      member.send(relayFrame("name", {payload}));
+      const {result} = await reply(member, "name");
+      if (upgrade === undefined) {
+        assert.deepEqual(result, {outcome: "knowledge-topic-named", receipt: NAME_RECEIPT});
+        assert.partialDeepStrictEqual(canonical.publisher.calls, [{statement: payload.statement, source: MEMBER_STAMP}]);
+        assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeNameTopic === true));
+      } else {
+        assert.deepEqual(result, {outcome: "error", code: "knowledge-record-upgrade-required",
+          message: `Upgrade ${upgrade} to record knowledge. Nothing was sent.`});
+        assert.deepEqual(canonicalLeg.received.filter(frame => frame.type === "connector.action.request"), []);
+      }
+    }, "naming capability");
+  }
+});
+
 void test("a member connector's relayed write lands on the canonical connector, stamped with the member", async () => {
   await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
     const { connector, openFeed } = memberConnector(memory);
@@ -454,6 +582,56 @@ void test("a member's read reaches the canonical leg under a sidecar-minted ID a
     } } });
     assert.deepEqual(await readOutcome(member, "read-1"), ANSWERED);
   }, "read route");
+});
+
+void test("a knowledge read reaches only a canonical connector that offered to read knowledge", async () => {
+  for (const offered of [false, true]) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({ memory, canonical }) => {
+      canonical.dial(memory, undefined, offered ? true : "record-only");
+      const member = dialLeg(memory, MEMBER, {knowledgeRead: true});
+      becomeControl(member);
+      member.send(readFrame("knowledge", { tool: "knowledge_read", arguments: { topic: { name: "Consensus" } } }));
+      if (offered) {
+        const [serve] = await canonical.served(1);
+        assert.equal(serve!.tool, "knowledge_read");
+        canonical.answer(0, ANSWERED);
+        assert.deepEqual(await readOutcome(member, "knowledge"), ANSWERED);
+      } else {
+        assert.deepEqual(canonical.serves, []);
+        assert.deepEqual(await readOutcome(member, "knowledge"), { outcome: "refused", refusal: "knowledge-read-upgrade-required",
+          message: `Upgrade the connector on corpus host ${CANONICAL.nodeId} to read knowledge. Nothing was sent.` });
+      }
+      assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeRead === true));
+    }, "knowledge read capability");
+  }
+});
+
+void test("a topic list crosses only when the member and the canonical leg both offered it", async () => {
+  for (const [hostLists, memberLists, upgrade] of [
+    [true, false, "this machine's connector"], [false, true, `the connector on corpus host ${CANONICAL.nodeId}`], [true, true, undefined],
+  ] as const) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({ memory, canonical }) => {
+      canonical.dial(memory, undefined, true, hostLists);
+      const member = dialLeg(memory, MEMBER, {knowledgeRead: true, ...(memberLists ? {knowledgeTopicList: true as const} : {})});
+      becomeControl(member);
+      const args = {topic: {name: "Consensus"}, list_topics: false};
+      member.send(readFrame("topics", { tool: "knowledge_read", arguments: args }));
+      if (upgrade === undefined) {
+        const [serve] = await canonical.served(1);
+        assert.deepEqual(serve!.arguments, args);
+        canonical.answer(0, ANSWERED);
+        assert.deepEqual(await readOutcome(member, "topics"), ANSWERED);
+        assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeTopicList === true));
+      } else {
+        assert.deepEqual(await readOutcome(member, "topics"), { outcome: "refused", refusal: "knowledge-read-upgrade-required",
+          message: `Upgrade ${upgrade} to list topics. Nothing was sent.` });
+        member.send(readFrame("plain", { tool: "knowledge_read", arguments: { topic: { name: "Consensus" } } }));
+        await canonical.served(1);
+        canonical.answer(0, ANSWERED);
+        assert.deepEqual(await readOutcome(member, "plain"), ANSWERED);
+      }
+    }, "topic list capability");
+  }
 });
 
 void test("eight reads stay open beside four writes, the ninth is refused at once, and a reconnect keeps the count", async () => {

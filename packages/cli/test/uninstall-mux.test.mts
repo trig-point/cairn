@@ -4,23 +4,6 @@ import { join } from "node:path";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { stopUninstallMux } from "../src/uninstall-mux.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/install-shared-types.ts";
-import "../src/model-gateway-install.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-gateway.ts";
-import "../src/model-gateway-runtime.ts";
-import "../src/uninstall-bootstrap.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { sandbox, uninstall, put, entryAt } from "./support/uninstall-fixture.mts";
 
 void test("CAI-3904: uninstall stops mux processes before removal or names the refusal", async () => {

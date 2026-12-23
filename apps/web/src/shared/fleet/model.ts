@@ -35,7 +35,7 @@ export type AgentAssignment = "waiting" | "working" | "blocked" | "question" | "
 
 /**
  * Why an agent's input state is unknown (CAI-2040). The wire reasons come from the sidecar's
- * screen inference; inference-unavailable is the page's own, for a sidecar too old to infer.
+ * screen inference; inference-unavailable is the page's own, while it is not connected.
  */
 export type InputUnknownReason =
   | NonNullable<AgentStateMessage["unknownReason"]>
@@ -139,6 +139,8 @@ export interface AgentRow {
   sessionId: string | null;
   /** The session's working directory as the feed reports it; absent when unknown or from an older sidecar. */
   cwd?: string;
+  /** The `owner/repo` verified for the current launch; absent if unverified or from an older sidecar. */
+  githubRepo?: string;
   paneId: string;
   nativeRows?: number;
   nativeColumns?: number;
@@ -249,6 +251,8 @@ export interface MachineFeed {
   actionCapabilities?: readonly string[];
   /** True when this machine's connector and this connection's sidecar both take prompt images. */
   promptAttachments?: boolean;
+  /** True when this machine's connector takes plain terminals. */
+  terminals?: boolean;
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */

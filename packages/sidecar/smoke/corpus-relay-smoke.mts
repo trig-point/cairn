@@ -72,6 +72,7 @@ const executor = new ActionExecutor({
   isCurrentLink: (candidate) => candidate === link,
   corpusPublisher: {
     publish: (payload) => {
+      if (payload.kind === "knowledge-record") throw new Error("Expected a document write");
       published.push(payload);
       return Promise.resolve({
         outcome: "written",

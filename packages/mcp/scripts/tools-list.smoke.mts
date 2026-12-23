@@ -28,6 +28,9 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["cockpit_handoff", ["summary"]],
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
 	["index_status", []],
+	["knowledge_name_topic", ["name", "operator_confirmed"]],
+	["knowledge_read", ["topic"]],
+	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 ];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
@@ -58,11 +61,24 @@ try {
 		assert.equal(schema.type, "object", name);
 		assert.deepEqual([...(schema.required ?? [])].sort(), [...required].sort(), `${name}: required fields`);
 		for (const field of required) {
-			assert.partialDeepStrictEqual(schema.properties?.[field], {type: "string"}, `${name}.${field}`);
+			const fieldType = field === "operator_confirmed" ? "boolean"
+				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object" : "string";
+			if (name === "knowledge_record" && field === "subject") {
+				const subject = schema.properties?.subject;
+				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
+			} else if (name === "knowledge_record" && field === "evidence") {
+				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "object", required: ["question", "answer", "reason"]}]});
+			} else {
+				assert.partialDeepStrictEqual(schema.properties?.[field], {type: fieldType}, `${name}.${field}`);
+			}
 		}
-		if (["aidb_write", "aidb_update", "aidb_propose_topic", "create_handoff"].includes(name)) {
+		if (["aidb_write", "aidb_update", "aidb_propose_topic", "create_handoff", "knowledge_record", "knowledge_name_topic"].includes(name)) {
 			assert.partialDeepStrictEqual(schema.properties?.operation_id, {type: "string"}, `${name}.operation_id`);
 			assert.ok(!schema.required?.includes("operation_id"), `${name}: operation_id stays optional`);
+		}
+		if (name === "knowledge_record") {
+			assert.partialDeepStrictEqual(schema.properties?.event, {enum: ["attested", "level-lowered", "answered-question", "prompted-elaboration"]});
+			assert.ok(!Object.hasOwn(schema.properties ?? {}, "source"));
 		}
 		if (name === "create_handoff") {
 			const status = schema.properties?.status;

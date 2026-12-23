@@ -23,6 +23,8 @@ import type {
   ConnectorFenceAckFrame,
   UplinkActionName,
   UplinkRefusalCode,
+  AgentStartActionResult,
+  StartAttemptActionResult,
 } from "@cairn/contract/fleet";
 import type { LeaseCaller } from "../lease/index.ts";
 import type { RestartEffect } from "../restart/journal.ts";
@@ -220,9 +222,10 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    */
   sendOnControlLeg(nodeId: string, frame: ConnectorFenceFrame): boolean;
   onDiagnostic?: (message: string, error?: unknown) => void;
+  onStartReply?: ((reply: StartReply) => void) | undefined;
 }>;
 
-type ActionAuthorityScope = "spawn" | "lease" | "view" | "read";
+type ActionAuthorityScope = "spawn" | "lease" | "view" | "read" | "operator";
 type ActionEvidenceKind = "workspace" | "readiness" | "none";
 
 /**
@@ -268,6 +271,11 @@ const ACTION_AUTHORITY = {
   // The chat's reads carry no lease; the sidecar authorizes them against the machine's feed.
   "transcript.read": { mutation: false, scope: "read", evidence: "none" },
   "transcript.item.read": { mutation: false, scope: "read", evidence: "none" },
+  "terminal.open": { mutation: true, scope: "operator", evidence: "none" },
+  "terminal.list": { mutation: false, scope: "read", evidence: "none" },
+  "terminal.close": { mutation: true, scope: "operator", evidence: "none" },
+  "terminal.run": { mutation: true, scope: "operator", evidence: "none" },
+  "terminal.run.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.rename": { mutation: true, scope: "lease", evidence: "none" },
   "agent.parent.set": { mutation: true, scope: "lease", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
@@ -282,6 +290,9 @@ const ACTION_AUTHORITY = {
     Readonly<{ mutation: boolean; scope: ActionAuthorityScope; evidence: ActionEvidenceKind }>
   >
 >;
+
+// A plain terminal has no session to lease, so the operator's grant stands in for one. Only sidecar code passes it.
+const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input", "pane.resize"]);
 
 export const ACTION_AUTHORITY_TABLE: Readonly<
   Record<
@@ -346,7 +357,13 @@ function restartSendCheck(effect: RestartEffect | undefined, action: string, cal
   } };
 }
 
+/** An ok reply to a start, or to a read of one, for a listener that only observes. */
+export type StartReply =
+  | Readonly<{ action: "agent.start"; payload: ActionPayload<"agent.start">; result: AgentStartActionResult }>
+  | Readonly<{ action: "agent.start.attempt"; payload: ActionPayload<"agent.start.attempt">; result: StartAttemptActionResult }>;
+
 export class MachineAuthorityRegistry {
+  private readonly onStartReply: MachineAuthorityRegistryOptions["onStartReply"];
   private dispatcher: AuthorityDispatcherPort | undefined;
   private readonly managedStartRefusal: MachineAuthorityRegistryOptions["managedStartRefusal"];
   private readonly sendOnControlLeg: MachineAuthorityRegistryOptions["sendOnControlLeg"];
@@ -360,6 +377,16 @@ export class MachineAuthorityRegistry {
     this.managedStartRefusal = options.managedStartRefusal;
     this.sendOnControlLeg = options.sendOnControlLeg;
     this.onDiagnostic = options.onDiagnostic ?? ((): undefined => undefined);
+    this.onStartReply = options.onStartReply;
+  }
+
+  private reportStartReply(action: UplinkActionName, payload: unknown, settlement: Readonly<{ outcome: string; result?: unknown }>): void {
+    if (settlement.outcome !== "ok" || (action !== "agent.start" && action !== "agent.start.attempt")) return;
+    try {
+      this.onStartReply?.({ action, payload, result: settlement.result } as StartReply);
+    } catch (error: unknown) {
+      this.onDiagnostic(`${action} reply observer failed`, error);
+    }
   }
 
   /** Installed when the action dispatcher is composed, which happens after this registry exists. */
@@ -586,6 +613,12 @@ export class MachineAuthorityRegistry {
     return { accepted: true, fence: frame.fence, remoteGeneration: frame.daemonGeneration };
   }
 
+  private paneWriteAllowed: ((nodeId: string, paneId: string, ownerId: string, action: UplinkActionName) => boolean) | undefined;
+
+  public usePaneWriteCheck(check: (nodeId: string, paneId: string, ownerId: string, action: UplinkActionName) => boolean): void {
+    this.paneWriteAllowed = check;
+  }
+
   /**
    * Authorizes and enqueues in one synchronous turn: nothing may be awaited between the check and
    * the dispatcher's send, or a fence raise could slip between them and the write would go out
@@ -609,6 +642,8 @@ export class MachineAuthorityRegistry {
       restartOperatorCurrent?: () => boolean;
       /** Every lease key the target pane can be held on; a view-scoped action needs them all. */
       holderKeys?: readonly string[];
+      /** An operator-scoped action goes out only while this holds; it is asked again at send. */
+      operatorGrant?: () => boolean;
       /** The browser request this action serves, logged with an agent.prompt outcome. */
       correlationId?: string;
     }>,
@@ -620,6 +655,7 @@ export class MachineAuthorityRegistry {
     }
     const state = this.stateOf(nodeId);
     const rule = ACTION_AUTHORITY[action] ?? { scope: "spawn", evidence: "none" };
+    const scope = options.operatorGrant !== undefined && OPERATOR_GRANT_ACTIONS.has(action) ? "operator" : rule.scope;
     const mutation = isActionMutation(action, payload) || options.mutation;
     const refusal = this.refuseDispatch(
       nodeId,
@@ -627,9 +663,9 @@ export class MachineAuthorityRegistry {
       caller,
       action,
       payload,
-      rule.scope,
+      scope,
       mutation,
-      options.holderKeys,
+      options,
     );
     if (refusal !== undefined) {
       if (action === "agent.prompt") this.promptNotDispatched(refusal.reason, 0, options.correlationId);
@@ -642,13 +678,11 @@ export class MachineAuthorityRegistry {
       return { kind: "refused", reason: "stale-daemon-generation" };
     }
     const paneId = (payload as { paneId?: string }).paneId;
-    if (action === "workspace.create" || action === "agent.start") {
-      const reason = this.managedStartRefusal?.(nodeId, action, paneId, options.restartEffect);
-      if (reason !== undefined) return { kind: "refused", reason };
-    }
+    const startRefusal = this.refuseManagedStart(nodeId, action, paneId, options.restartEffect);
+    if (startRefusal !== undefined) return { kind: "refused", reason: startRefusal };
     const fence = state.fence;
     options.beforeDispatch?.();
-    const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, rule.scope, options) : undefined;
+    const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, scope, options) : undefined;
     const sendCheck = restartSendCheck(options.restartEffect, action, caller,
       payload as { paneId?: string; resumeSessionId?: string }, options.restartOperatorCurrent, this.onDiagnostic);
     const closeEvidence = action === "pane.close"
@@ -664,7 +698,7 @@ export class MachineAuthorityRegistry {
       beforeSend: (budgetRefusal) => {
         if (state.controlLeg !== capturedLeg || state.remoteGeneration !== remoteGeneration
           || (mutation && (state.fence !== fence || this.refuseDispatch(
-            nodeId, state, caller, action, payload, rule.scope, mutation, options.holderKeys) !== undefined))) {
+            nodeId, state, caller, action, payload, scope, mutation, options) !== undefined))) {
           return "not-authorized";
         }
         return sendCheck.beforeSend === undefined ? budgetRefusal() : sendCheck.beforeSend(budgetRefusal);
@@ -690,9 +724,16 @@ export class MachineAuthorityRegistry {
           settlement,
         );
         this.retireClosedPaneEvidence(nodeId, action, payload, settlement, closeEvidence);
+        this.reportStartReply(action, payload, settlement);
         return { settlement, provenance };
       }),
     };
+  }
+
+  private refuseManagedStart(nodeId: string, action: UplinkActionName, paneId: string | undefined,
+    effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
+    return action === "workspace.create" || action === "agent.start"
+      ? this.managedStartRefusal?.(nodeId, action, paneId, effect) : undefined;
   }
 
   /** The settlement line for an agent.prompt that ended before the dispatcher gave it an action id. */
@@ -812,7 +853,7 @@ export class MachineAuthorityRegistry {
     payload: unknown,
     scope: ActionAuthorityScope,
     mutation: boolean,
-    holderKeys: readonly string[] | undefined,
+    { holderKeys, operatorGrant }: Readonly<{ holderKeys?: readonly string[]; operatorGrant?: () => boolean }>,
   ): Readonly<{ reason: UplinkRefusalCode; diagnostic?: string }> | undefined {
     // The whole session key identifies the lease. A caller holding node-a's lease for a session id
     // that also exists on node-b would otherwise authorize a write to the wrong machine.
@@ -828,14 +869,15 @@ export class MachineAuthorityRegistry {
     if (!mutation) {
       return undefined;
     }
+    const { paneId } = payload as { paneId?: string };
+    if (paneId !== undefined && this.paneWriteAllowed?.(nodeId, paneId, caller.ownerId, action) === false) {
+      return { reason: "not-authorized" };
+    }
     if (state.acknowledgedFence !== state.fence) {
       return { reason: "stale-fence" };
     }
-    if (scope === "view") {
-      return refuseView(state, caller, holderKeys);
-    }
     if (scope !== "lease") {
-      return undefined;
+      return refuseUnleased(scope, state, caller, holderKeys, operatorGrant);
     }
     const sessionId = caller.sessionKey.sessionId;
     const holder = state.holders.get(sessionId);
@@ -967,6 +1009,15 @@ function mutationLeaseAuthority(
     sessionId: id || undefined, holder: state.holders.get(id),
   }));
   return { keys, holderless: keys.every(({ holder }) => holder === undefined) };
+}
+
+function refuseUnleased(
+  scope: ActionAuthorityScope, state: MachineState, caller: AuthorityCaller,
+  holderKeys: readonly string[] | undefined, operatorGrant: (() => boolean) | undefined,
+): Readonly<{ reason: UplinkRefusalCode; diagnostic?: string }> | undefined {
+  if (scope === "view") return refuseView(state, caller, holderKeys);
+  if (scope !== "operator" || operatorGrant?.() === true) return undefined;
+  return { reason: "not-authorized", diagnostic: "no operator grant" };
 }
 
 function refuseView(

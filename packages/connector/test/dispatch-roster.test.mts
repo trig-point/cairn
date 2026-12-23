@@ -62,6 +62,8 @@ void test("dispatch roster merge fills a missing daemon parent and label", () =>
 void test("role names use a delimited orch token", () => {
   const cases = [
     ["fable-cairn-orch", "orchestrator"],
+    ["lanes-and-reviews-orch", "orchestrator"],
+    ["build-lane", "lane"],
     ["cairn_orch", "orchestrator"],
     ["orch-cairn", "orchestrator"],
     ["FABLE-CAIRN-ORCH", "orchestrator"],
@@ -211,7 +213,7 @@ void test("dispatch roster apply refreshes after a missed watcher event", async 
   }
 });
 
-void test("dispatch roster apply refreshes empty, missing, malformed, and restored files", async () => {
+void test("dispatch roster apply refreshes empty, missing, malformed, partial, and restored files, and marks the rows an unread roster cannot speak for", async () => {
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-dispatch-roster-"));
   const rosterPath = join(temporaryDirectory, "dispatch-roster.json");
   const diagnostics: Array<{ message: string; error: unknown }> = [];
@@ -226,18 +228,27 @@ void test("dispatch roster apply refreshes empty, missing, malformed, and restor
 
     replaceRosterSync(rosterPath);
     assert.equal(mergedSnapshot(reader.apply(agentListEvent())).parent_agent_id, undefined);
+    assert.equal(mergedSnapshot(reader.apply(agentListEvent())).dispatch_roster_unavailable, undefined, "an empty roster was read whole");
 
     unlinkSync(rosterPath);
     assert.equal(mergedSnapshot(reader.apply(agentListEvent())).parent_agent_id, undefined);
+    assert.equal(mergedSnapshot(reader.apply(agentListEvent())).dispatch_roster_unavailable, true, "a missing roster");
     assert.ok(diagnostics.some(({ error }) =>
       error instanceof Error && "code" in error && error.code === "ENOENT"));
 
     writeFileSync(rosterPath, "not json", "utf8");
     assert.equal(mergedSnapshot(reader.apply(agentListEvent())).parent_agent_id, undefined);
+    assert.equal(mergedSnapshot(reader.apply(agentListEvent())).dispatch_roster_unavailable, true, "a malformed roster");
     assert.ok(diagnostics.some(({ error }) => error instanceof SyntaxError));
+
+    writeFileSync(rosterPath, JSON.stringify({ version: 2, agents: { lane: { parentName: "" }, other: { parentName: "first" } } }), "utf8");
+    const partial = reader.apply({ event: "agent.list", agents: [...agentListAgents(), ...agentListAgents({ terminal_id: "other-terminal", name: "other" })] });
+    assert.equal(mergedSnapshotAt(partial, 0).dispatch_roster_unavailable, true, "the row whose entry was ignored");
+    assert.equal(mergedSnapshotAt(partial, 1).dispatch_roster_unavailable, undefined, "a row whose entry was read");
 
     replaceRosterSync(rosterPath, "recovered");
     assert.equal(mergedSnapshot(reader.apply(agentListEvent())).parent_agent_id, "name:recovered");
+    assert.equal(mergedSnapshot(reader.apply(agentListEvent())).dispatch_roster_unavailable, undefined, "a restored roster");
 
     reader.stop();
     replaceRosterSync(rosterPath, "reset");

@@ -113,6 +113,10 @@ export class PrNetwork {
           launchEnvironment: { anthropicApiKey: { status: "absent" }, observedAgeMilliseconds: 0 } });
         for (const lane of this.lanes) send(lane);
       }),
+      replyEntry("agent.roles.request", request => {
+        if (request.operation.action !== "list") throw new Error(`Unexpected role change: ${request.operation.action}`);
+        send({ type: "agent.roles.snapshot", requestId: request.requestId, entries: [] });
+      }),
       replyEntry("directory.list", request => {
         send({ type: "directory.listing", requestId: request.requestId, nodeId, relativePath: request.relativePath,
           directories: [], truncated: false, absolutePath: "/workspace" });
@@ -157,6 +161,7 @@ export class PrNetwork {
           cursor: "pr-cursor", reachedEnd: true });
       }, true),
       replyEntry("pane.attach", request => {
+        if (!("paneId" in request)) return;
         send({ type: "pane.attached", requestId: request.requestId, paneId: request.paneId, epoch: 1, sequence: 0,
           ...("sessionId" in request ? { sessionId: request.sessionId } : { occurrenceId: request.occurrenceId }) });
         send({ type: "pane.snapshot", requestId: request.requestId, paneId: request.paneId, epoch: 1, sequence: 0,
@@ -164,6 +169,7 @@ export class PrNetwork {
           data: Buffer.from(`PR terminal output ${request.paneId}\r\n`).toString("base64") });
       }, true),
       replyEntry("pane.resize", request => {
+        if (!("paneId" in request)) return;
         send({ type: "pane.resized", requestId: request.requestId, nodeId, paneId: request.paneId,
           geometry: request.geometry, outcome: "applied" });
       }, true),
@@ -183,6 +189,9 @@ export class PrNetwork {
           verdict: "none-running", fullyRemoved: true, agentProcess: "gone", agentIdentified: true,
           coverage: "complete", unobservedCount: 0, survivors: [], zombies: [] });
       }, true),
+      replyEntry("terminal.list.subscribe", request => {
+        send({ type: "terminal.list", requestId: request.requestId, terminals: [] });
+      }),
       replyEntry("corpus.inbox", request => {
         send({ type: "corpus.inbox.listing", requestId: request.requestId, entries: this.entries });
       }),

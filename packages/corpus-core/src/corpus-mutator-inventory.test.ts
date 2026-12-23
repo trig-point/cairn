@@ -67,6 +67,11 @@ const SKIPPED_SUBTREES = new Set(["research", "review"]);
 const GUARD_CALL = "assertWriteAuthorized";
 const DESTINATION_GUARD_CALL = "assertDestinationAuthorized";
 
+function destinationGuardFor(key: string): string {
+	// The document guard reserves the log folder for the recorder's own path check.
+	return key === "knowledge-record.ts#writeOnHost" ? "assertKnowledgeDirectory" : DESTINATION_GUARD_CALL;
+}
+
 /*
  * Every corpus mutator, and what each has to do before it touches anything.
  *
@@ -82,6 +87,7 @@ const GUARDED_MUTATORS: readonly {key: string; needsDestinationGuard: boolean}[]
 	{key: "inbox-publisher.ts#remove", needsDestinationGuard: true},
 	{key: "inbox-publisher.ts#writeReplacing", needsDestinationGuard: true},
 	{key: "inbox-publisher.ts#writeTextNew", needsDestinationGuard: true},
+	{key: "knowledge-record.ts#writeOnHost", needsDestinationGuard: true},
 	{key: "stage-live.ts#publishToLive", needsDestinationGuard: true},
 	{key: "stage.ts#stageToInbox", needsDestinationGuard: true},
 ];
@@ -97,6 +103,7 @@ const DECLARED_NON_CORPUS_WRITERS: Readonly<Record<string, string>> = {
 	"agent-profile.ts#readProfileFile": "opens validated profile records read-only",
 	"html-file.ts#readHtmlFile": "opens validated HTML documents read-only",
 	"inbox-publisher.ts#loadStagedEntry": "opens the staged file read-only to snapshot bytes and metadata together",
+	"knowledge-read-count.ts#endsMidLine": "opens reads.jsonl read-only to check its last byte",
 	"cockpit-handoff.ts#writeHandoff": "writes under ~/.cache/cairn/cockpit, outside every corpus root",
 	"corpus-write-lock-child.ts#append": "test harness child, spawned only by corpus-write-lock-node.test.ts",
 	"corpus-write-lock-child.ts#readModifyWrite": "test harness child, spawned only by corpus-write-lock-node.test.ts",
@@ -131,19 +138,36 @@ interface MutatorSite {
 	destinationReturnBound: boolean;
 }
 
-function sourceFilesUnder(directory: string): string[] {
+function sourceFilesUnder(directory: string, includeMts = false): string[] {
 	const found: string[] = [];
 	for (const name of readdirSync(directory).sort()) {
 		const absolute = join(directory, name);
 		if (statSync(absolute).isDirectory()) {
-			if (!SKIPPED_SUBTREES.has(name)) found.push(...sourceFilesUnder(absolute));
+			if (includeMts || !SKIPPED_SUBTREES.has(name)) found.push(...sourceFilesUnder(absolute, includeMts));
 			continue;
 		}
-		if (!name.endsWith(".ts") || name.endsWith(".test.ts") || name.endsWith(".fixture.ts")) continue;
+		if (!(name.endsWith(".ts") || (includeMts && name.endsWith(".mts")))) continue;
+		if (/\.(?:test|fixture)\.m?ts$/u.test(name)) continue;
 		found.push(absolute);
 	}
 	return found;
 }
+
+it("keeps the reserved knowledge folder name in the shared helper and recorder", () => {
+	const roots = [SRC_DIR, join(SRC_DIR, "../../sidecar/src/corpus"), join(SRC_DIR, "../../connector/src")];
+	const sources = roots.flatMap((root) => sourceFilesUnder(root, true));
+	const namesFolder = (node: ts.Node): boolean =>
+		((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isRegularExpressionLiteral(node))
+			&& /(?:^|[^\w]|\\[bB])_knowledge(?=$|[^\w])/iu.test(node.text))
+		|| ts.forEachChild(node, namesFolder) === true;
+	const mentions = sources.filter((path) => {
+		const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
+		return namesFolder(source);
+	});
+	expect(mentions).toEqual([join(SRC_DIR, "inbox/knowledge-path.ts"), join(SRC_DIR, "knowledge-record.ts")]);
+	const regexFixture = ts.createSourceFile("fixture.ts", String.raw`const path = /\b_knowledge\b/u;`, ts.ScriptTarget.ES2022, true);
+	expect(namesFolder(regexFixture)).toBe(true);
+});
 
 /** Local name to the name its module exported, for every import shape. */
 type ImportBindings = Map<string, {exported: string; namespace: boolean}>;
@@ -233,12 +257,13 @@ export function collectMutatorSites(sourceRoot: string): MutatorSite[] {
 				const name = calleeName(node, bindings);
 				const owner = name === null ? null : enclosingFunctionName(node, source);
 				const key = `${relativeFile}#${owner ?? "<top-level>"}`;
+				const destinationGuard = destinationGuardFor(key);
 				if (name !== null && MUTATING_CALLS.has(name)) {
 					const existing = sites.get(key) ?? blankSite(key);
 					existing.firstMutationAt = Math.min(existing.firstMutationAt, node.getStart(source));
 					sites.set(key, existing);
 				}
-				if ((name === GUARD_CALL || name === DESTINATION_GUARD_CALL) && owner !== null) {
+				if ((name === GUARD_CALL || name === destinationGuard) && owner !== null) {
 					const existing = sites.get(key) ?? blankSite(key);
 					const at = node.getStart(source);
 					const bound = !resultIsDiscarded(node);
@@ -246,7 +271,7 @@ export function collectMutatorSites(sourceRoot: string): MutatorSite[] {
 						existing.guardAt = at;
 						existing.guardReturnBound = bound;
 					}
-					if (name === DESTINATION_GUARD_CALL && (existing.destinationGuardAt === null || at < existing.destinationGuardAt)) {
+					if (name === destinationGuard && (existing.destinationGuardAt === null || at < existing.destinationGuardAt)) {
 						existing.destinationGuardAt = at;
 						existing.destinationReturnBound = bound;
 					}
@@ -301,8 +326,9 @@ describe("corpus mutator inventory", () => {
 		"%s also authorizes the destination it derives",
 		(key) => {
 			const site = sites.find((candidate) => candidate.key === key);
-			expect(site?.destinationGuardAt, `${key} never calls ${DESTINATION_GUARD_CALL}`).not.toBeNull();
-			expect(site?.destinationReturnBound, `${key} discards what ${DESTINATION_GUARD_CALL} returns`).toBe(true);
+			const destinationGuard = destinationGuardFor(key);
+			expect(site?.destinationGuardAt, `${key} never calls ${destinationGuard}`).not.toBeNull();
+			expect(site?.destinationReturnBound, `${key} discards what ${destinationGuard} returns`).toBe(true);
 			expect(site?.destinationGuardAt ?? Number.MAX_SAFE_INTEGER).toBeLessThan(site?.firstMutationAt ?? 0);
 		},
 	);

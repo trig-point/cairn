@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
-import test, { after, before } from "node:test";
+import { corpusDocumentHref, type LinearTeamKeysResponse } from "@cairn/contract";
+import test, { after, before, type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
+import rehypeSanitize from "rehype-sanitize";
 
+import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "@cairn/chat-view/localLinks";
+import type { ReferenceFacts } from "@cairn/chat-view/references";
+import { applyTextRules, type TextRule, type TreeNode } from "@cairn/chat-view/textRules";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -50,15 +56,29 @@ const MESSAGE = [
   "",
   `${FILLER}then \`${LONG_TERM}\` ends ${FILLER}`,
   "",
-  "See [`gh pr view`](https://localhost/docs/gh) for details.",
+  "See [`ripgrep`](https://localhost/docs/gh) for details.",
   "",
   "```sh",
-  "echo inside a block",
+  "echo",
   "```",
 ].join("\n");
 
-const ASTRAL_TERM = `${"y".repeat(79)}\u{1F600}z`;
+const ASTRAL_TERM = `${"y".repeat(79)}\u{1D400}z`;
 const REPEATED = `First \`dup\` here. ${FILLER}${FILLER}Second \`dup\` near the END.`;
+
+const DOCS = "https://localhost/docs";
+const LOCAL = "http://localhost:4000/status";
+const ADDRESSES = [
+  `Open \`${DOCS}\` for the steps.`,
+  "",
+  `\`${LOCAL}\``,
+  "",
+  "The `owner/repo` checkout shows `38 agents across 5 machines` and `14 active · 24 waiting` on `\\\\.\\pipe\\example-ipc-0` and `$TMPDIR/example-ipc-0`.",
+  "",
+  "Read [`https://localhost/shown`](https://localhost/target) first.",
+  "",
+  "Sign in at `https://someone:secret@localhost/` if asked.",
+].join("\n");
 
 let browser: Browser;
 
@@ -70,15 +90,20 @@ after(async () => {
   await browser.close();
 });
 
-async function mountMessages(extra = ""): Promise<Page> {
+// The URL the dev server gives the renderer's own import of the popover, so the test shares its context.
+const POPOVER_MODULE = `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve("@cairn/chat-view/GlossaryPopover"))).pathname}`;
+
+async function mountMessages(extra = "", host: "body" | "page-element" = "body"): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, hasTouch: true });
+  context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const page = await context.newPage();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, messageText }) => {
+  await page.evaluate(async ({ origin, messageText, popoverModule, host }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
-    const markdown = await import(`${origin}/src/features/chat/AgentMarkdown.tsx`) as typeof import("../src/features/chat/AgentMarkdown.tsx");
+    const markdown = await import(`${origin}/@id/@cairn/chat-view/AgentMarkdown`) as typeof import("@cairn/chat-view/AgentMarkdown");
     const glossary = await import(`${origin}/src/features/transport/glossary.ts`) as typeof import("../src/features/transport/glossary.ts");
+    const popover = await import(`${origin}${popoverModule}`) as typeof import("@cairn/chat-view/GlossaryPopover");
     await import(`${origin}/src/styles.css`);
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     let now = 0;
@@ -148,10 +173,18 @@ async function mountMessages(extra = ""): Promise<Page> {
     document.body.append(chat, plain, control);
     // React's StrictMode element type; the harness exports no StrictMode, and Chat View runs under it in development.
     const strictMode = Symbol.for("react.strict_mode");
-    await act(() => createRoot(chat).render(createElement(strictMode, null, createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source }))));
+    const message = createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source });
+    let chatContent = message;
+    if (host === "page-element") {
+      const element = document.createElement("div");
+      element.dataset["testPopoverHost"] = "";
+      document.body.append(element);
+      chatContent = createElement(popover.GlossaryProvider, { source: client.source, container: element }, message);
+    }
+    await act(() => createRoot(chat).render(createElement(strictMode, null, chatContent)));
     await act(() => createRoot(plain).render(createElement(markdown.AgentMarkdown, { text: "Run `pnpm test` now." })));
     window.glossaryHarness = harness;
-  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}` });
+  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}`, popoverModule: POPOVER_MODULE, host });
   return page;
 }
 
@@ -183,9 +216,6 @@ const away = async (page: Page) => page.mouse.move(5, 790);
 
 /** Events the browser dispatches outside act render a moment later, so the test waits for the popover to reach the state. */
 const until = (page: Page, open: boolean) => page.waitForFunction((want) => window.glossaryHarness.shown().open === want, open);
-/** Focus is handed back when the popover unmounts, so a focus check waits until it is gone. */
-const gone = (page: Page) => page.waitForFunction(() => document.querySelector("[data-glossary-popover]") === null);
-
 async function hoverOpen(page: Page, index = 0): Promise<void> {
   await away(page);
   await term(page, index).hover();
@@ -196,6 +226,199 @@ async function lastRequestId(page: Page): Promise<string> {
   const sent = await harness.sent(page);
   return sent.at(-1)?.requestId ?? "";
 }
+
+const text = (value: string): TreeNode => ({ type: "text", value });
+const element = (tagName: string, children: TreeNode[], properties: Record<string, unknown> = {}): TreeNode => ({ type: "element", tagName, properties, children });
+const paragraph = (...children: TreeNode[]): TreeNode => ({ type: "root", children: [element("p", children)] });
+const sanitize = (tree: TreeNode): TreeNode => (rehypeSanitize as unknown as (schema: unknown) => (tree: TreeNode) => TreeNode)(CHAT_SANITIZE_SCHEMA)(tree);
+
+/** What the chat's rules and then its sanitizer make of the tree: every link, path and term, in document order. */
+function outcomes(tree: TreeNode, facts?: ReferenceFacts): string[] {
+  rehypeLocalLinksAsText(facts)(tree);
+  const found: string[] = [];
+  const visit = (node: TreeNode): void => {
+    const glossary = node.data?.["glossary"] as { term: string } | undefined;
+    if (node.tagName === "a") found.push(`link ${String(node.properties?.["href"])}`);
+    if (node.properties?.["dataChatPath"] !== undefined) found.push(`path ${node.properties["dataChatPath"] as string}`);
+    if (glossary !== undefined) found.push(`term ${glossary.term}`);
+    node.children?.forEach(visit);
+  };
+  visit(sanitize(tree));
+  return found;
+}
+
+type Row = readonly [where: "code" | "text", text: string, outcome: string];
+const definedRow = (value: string): Row => ["code", value, `term ${value}`];
+const plain = (value: string, where: Row[0] = "code"): Row => [where, value, ""];
+const address = (value: string): Row => ["code", value, `link ${value}`];
+const CORPUS_NOTE = "_global/example/report.md";
+
+const OUTCOMES: readonly Row[] = [
+  ...["EBUSY", "npm ci", "worktree", "git rebase", "useEffect", "windowsHide", "--strict", "idempotent", "ELK", "WebSocket"].map(definedRow),
+  address("https://localhost/docs"), address("http://localhost:4000/status"),
+  ...["\\\\.\\pipe\\example-ipc-0", "$TMPDIR/example-ipc-0", "src/index.ts", "index.ts", "owner/repo", "ABC-1234", "9dc8a0ee3",
+    "v22.23.4", "42", "38 agents across 5 machines", "14 active · 24 waiting", "View on GitHub", "git worktree prune", "name@localhost", "afa4298",
+    "javascript:alert(1)", "data:text/html,x", "ftp://localhost/x", "https://someone:secret@localhost/", "https://l\u043ecalhost/docs",
+    " https://localhost/docs", "https://localhost/docs "].map((value) => plain(value)),
+  ["code", "design.md", "path design.md"],
+  ["code", "docs/plan.md", "path docs/plan.md"],
+  ["code", CORPUS_NOTE, `path ${CORPUS_NOTE}`],
+  ["text", "see docs/plan.md now", "path docs/plan.md"],
+  ["text", CORPUS_NOTE, `link ${corpusDocumentHref(CORPUS_NOTE)}`],
+  ...["EBUSY", "design.md", "https://localhost/docs"].map((value) => plain(value, "text")),
+];
+
+void test("each kind of agent text becomes what the ordered list says", () => {
+  assert.deepEqual(OUTCOMES.map(([where, value]) => {
+    const child = where === "code" ? element("code", [text(value)]) : text(value);
+    return [where, value, outcomes(paragraph(child)).join(", ")];
+  }), OUTCOMES);
+});
+
+const HASH = "0123456789abcdef0123456789abcdef01234567";
+const TEAMS: LinearTeamKeysResponse = {
+  incomplete: null,
+  teams: [{ key: "CAI", workspace: "example", shared: false }, { key: "OPS2", workspace: "example", shared: false }, { key: "DUP", workspace: "example", shared: true }],
+};
+const FACTS: ReferenceFacts = { githubRepo: "trig-point/cairn", teamKeys: TEAMS };
+const TICKET = "link https://linear.app/example/issue/CAI-6483";
+const PULL = "link https://github.com/trig-point/cairn/pull/157";
+const COMMIT = "link https://github.com/trig-point/cairn/commit/f373c26";
+
+/** The expected link or plain text for each input, in running text and in a code span. */
+function assertRows(rows: readonly Row[], facts: ReferenceFacts = FACTS): void {
+  assert.deepEqual(rows.map(([where, value]) => {
+    const child = where === "code" ? element("code", [text(value)]) : text(value);
+    return [where, value, outcomes(paragraph(child), facts).join(", ")];
+  }), rows);
+}
+
+const both = (value: string, outcome: string): Row[] => [["text", value, outcome], ["code", value, outcome]];
+
+void test("each kind of reference links to its address in running text and code text", () => {
+  assertRows([
+    ...both("CAI-6483", TICKET),
+    ...both("OPS2-7", "link https://linear.app/example/issue/OPS2-7"),
+    ...both("#157", PULL),
+    ...both("trig-point/agent-config#629", "link https://github.com/trig-point/agent-config/pull/629"),
+    ...both("f373c26", COMMIT),
+    ...both(HASH, `link https://github.com/trig-point/cairn/commit/${HASH}`),
+    ["text", "finding #3", "link https://github.com/trig-point/cairn/pull/3"],
+    ["text", "CAI-6483's gate (#157) landed in f373c26.", [TICKET, PULL, COMMIT].join(", ")],
+    ["text", "[CAI-6483] a1b2c3d..f373c26", [TICKET, "link https://github.com/trig-point/cairn/commit/a1b2c3d", COMMIT].join(", ")],
+    ["code", "git show f373c26", COMMIT],
+  ]);
+});
+
+void test("a reference joined to a longer name or an address stays plain", () => {
+  assertRows([
+    "agent/CAI-6493-lookup", "index.7c91b46b.js", "C:\\repos\\CAI-6483\\src", "123e4567-e89b-12d3-a456-426614174000",
+    `${HASH}a`, `${HASH}${HASH.slice(0, 24)}`, "agent-config#629", "foo/trig-point/cairn#157", "example.com/foo#157", "#000", "@CAI-6483",
+    "ftp://localhost/a#157", "ssh://host/CAI-6483", "defaced", "1234567", "F373C26", "f373c2", "cai-6483", "CAI-007", "_#157", "#157_",
+    "trig-point/cairn.git#157", "localhost:3000/foo#157", "git@example.com:org/repo#157", "f373c26.patch", "ftp://localhost/a?pr=#157",
+  ].flatMap((value) => both(value, "")));
+  assertRows(both("PR:#157", PULL));
+  // A path keeps its own rule.
+  assertRows([["code", "CAI-6493.md", "path CAI-6493.md"]]);
+  // The element a reference follows or precedes counts as part of the text beside it.
+  const beside = (before: TreeNode[]): string[] => outcomes(paragraph(...before), FACTS);
+  assert.deepEqual(beside([element("em", [text("agent-")]), text("#157")]), []);
+  assert.deepEqual(beside([text("agent/"), element("strong", [text("CAI-6483")])]), []);
+  assert.deepEqual(beside([text("#157"), element("em", [text("th")])]), []);
+  assert.deepEqual(beside([element("em", [text("see ")]), text("#157")]), [PULL]);
+  // Text reads on through every inline neighbour up to whitespace, not only the nearest one.
+  const links = (nodes: TreeNode[]): string[] => beside(nodes).filter((found) => found.startsWith("link "));
+  assert.deepEqual(links([element("code", [text("index")]), text("."), element("code", [text("7c91b46b")]), text("."), element("code", [text("js")])]), []);
+  assert.deepEqual(links([text("ssh://"), element("strong", [text("host")]), text("?issue=CAI-6483")]), []);
+});
+
+void test("a reference whose repository or team the page cannot vouch for stays plain", () => {
+  assertRows(["CAI-6483", "#157", "f373c26"].flatMap((value) => both(value, "")), {});
+  assertRows([...both("trig-point/agent-config#629", "link https://github.com/trig-point/agent-config/pull/629")], {});
+  assertRows(both("-owner-/repo#1", ""), {});
+  assertRows([...both("NOPE-1", ""), ...both("DUP-1", "")]);
+  for (const incomplete of ["loading", "unread", "unavailable"] as const) {
+    assertRows(both("CAI-6483", ""), { teamKeys: { ...TEAMS, incomplete } });
+  }
+});
+
+void test("only the current session's messages link bare numbers and hashes", () => withPage(async (page) => {
+  const hrefs = await page.evaluate(async ({ origin, teamKeys }) => {
+    const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
+    const chat = await import(`${origin}/src/features/chat/AgentChat.tsx`) as typeof import("../src/features/chat/AgentChat.tsx");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    // The first and the last segment are the same session, returned to after another.
+    const segments = ["one", "two", "one"].map((sessionId, index) => ({
+      segmentKey: String(index),
+      sessionId,
+      state: {
+        sessionId, status: "ready" as const, gapsAfter: [], unlinkedAfter: [], fillingGaps: false, reachedStart: true,
+        loadingOlder: false, failure: null, connectionNote: null, newestRecordedAt: null,
+        items: [{ kind: "agent" as const, itemId: `item-${String(index)}`, revision: 1, recordedAt: null, text: "See #157 and CAI-6483.", clip: { clipped: false as const }, abandoned: false }],
+      },
+    }));
+    const links = async (sessionChanging: boolean): Promise<string[][]> => {
+      await act(() => root.render(createElement(chat.ChatPanel, {
+        machine: "m", agentName: "a", sessionId: "one", segments, intervalMs: 1000, nowMs: 0, sessionChanging, githubRepo: "trig-point/cairn", teamKeys,
+      })));
+      return Array.from(host.querySelectorAll("[data-chat-markdown]"), (message) => Array.from(message.querySelectorAll("a"), (link) => link.textContent ?? ""));
+    };
+    return { current: await links(false), changing: await links(true) };
+  }, { origin: sharedWebTestServerUrl(), teamKeys: TEAMS });
+  assert.deepEqual(hrefs, {
+    current: [["CAI-6483"], ["CAI-6483"], ["#157", "CAI-6483"]],
+    changing: [["CAI-6483"], ["CAI-6483"], ["CAI-6483"]],
+  });
+}));
+
+void test("a link beside text keeps the line's height, also in code or emphasis, and one alone takes the touch target", () => withPage(async (page) => {
+  const links = await page.locator("[data-test-surface=chat] a[href*='localhost/target-'], [data-test-surface=chat] code a[href$='/pull/9']").evaluateAll((anchors) => anchors.map((anchor) => (
+    [anchor.getAttribute("href")?.split("-").at(-1), anchor.getAttribute("data-touch-exempt"), getComputedStyle(anchor).alignContent])));
+  assert.deepEqual(links, [
+    ["code", "inline-link", "normal"],
+    ["emphasis", "inline-link", "normal"],
+    ["alone", null, "center"],
+    ["point/cairn/pull/9", "inline-link", "normal"],
+  ]);
+}, "\n\nRun [`x`](https://localhost/target-code)\n\nSee *[that](https://localhost/target-emphasis)* now.\n\n*[only](https://localhost/target-alone)*\n\nRun `trig-point/cairn#9` now."));
+
+void test("text that two rules match goes to the first", () => {
+  const marking = (tagName: string, pattern = /#\d+/gu): TextRule => ({
+    kind: "parts",
+    in: "both",
+    find: (run) => Array.from(run.matchAll(pattern), (match) => ({ start: match.index, end: match.index + match[0].length, node: element(tagName, [text(match[0])]) })),
+  });
+  const whole: TextRule = { kind: "span", wrap: (code) => element("kbd", [code]) };
+  const tree = paragraph(text("see #157 @2 now"), element("code", [text("#158 @3")]), element("code", [text("other")]));
+  applyTextRules(tree, [marking("abbr"), marking("cite"), marking("var", /@\d+/gu), whole]);
+  assert.deepEqual(tree, paragraph(text("see "), element("abbr", [text("#157")]), text(" "), element("var", [text("@2")]), text(" now"),
+    element("code", [element("abbr", [text("#158")]), text(" "), element("var", [text("@3")])]), element("kbd", [element("code", [text("other")])])));
+  // A whole-span rule still comes before a parts rule listed after it.
+  const ordered = paragraph(element("code", [text("@4")]));
+  applyTextRules(ordered, [marking("abbr"), whole, marking("var", /@\d+/gu)]);
+  assert.deepEqual(ordered, paragraph(element("kbd", [element("code", [text("@4")])])));
+});
+
+void test("text inside a link or a fenced block is left alone", () => {
+  const inside = (): TreeNode[] => [text("docs/plan.md "), element("code", [text("EBUSY")]), element("code", [text("https://localhost/docs")])];
+  const tree = paragraph(element("a", inside(), { href: "https://localhost/shown" }), element("pre", [element("code", [text("npm ci")])]));
+  assert.deepEqual(outcomes(tree), ["link https://localhost/shown"]);
+  // Between raw tags and in a demoted link's label the text is not split.
+  const raw = (value: string): TreeNode => ({ type: "raw", value });
+  const asWritten = (): TreeNode[] => [text("docs/plan.md "), element("code", [text("design.md")])];
+  assert.deepEqual(outcomes(paragraph(raw("<a>"), ...asWritten(), raw("</a>"))), []);
+  assert.deepEqual(outcomes(paragraph(element("a", asWritten(), { href: "docs/x.md" }))), ["path docs/x.md"]);
+});
+
+void test("a definition mark written as an element attribute does not survive", () => {
+  const forged = element("code", [text("not a term at all")], { dataGlossaryTerm: "forged", dataGlossaryContext: "forged" });
+  const tree = paragraph(forged);
+  rehypeLocalLinksAsText()(tree);
+  const code = sanitize(tree).children?.[0]?.children?.[0];
+  assert.deepEqual([code?.properties, code?.data], [{}, undefined]);
+});
 
 void test("hover opens the popover after 250 ms of continuous hover; leaving sooner opens nothing", () => withPage(async (page) => {
   await term(page, 0).hover();
@@ -209,6 +432,67 @@ void test("hover opens the popover after 250 ms of continuous hover; leaving soo
   const [request] = await harness.sent(page);
   assert.equal(request?.term, "EBUSY");
   assert.equal(request?.context, "The rename failed with EBUSY because the file was still open.");
+}));
+
+/** Runs the change and waits for the first term to get the pointer enter event it causes. */
+async function entered(page: Page, change: () => Promise<unknown>): Promise<void> {
+  await term(page, 0).evaluate((element: HTMLElement) => {
+    delete element.dataset["testEntered"];
+    element.addEventListener("pointerenter", () => { element.dataset["testEntered"] = ""; }, { once: true });
+  });
+  await change();
+  await page.locator("[data-test-entered]").waitFor();
+}
+
+const middle = async (page: Page): Promise<{ x: number; y: number }> => {
+  const box = await term(page, 0).boundingBox();
+  assert.ok(box !== null);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+/** Puts the mouse where the first term will be, then renders the term there without moving the mouse. */
+async function renderUnderStillMouse(page: Page): Promise<{ x: number; y: number }> {
+  const at = await middle(page);
+  const chat = page.locator("[data-test-surface=chat]");
+  await chat.evaluate((element: HTMLElement) => { element.style.display = "none"; });
+  await page.mouse.move(at.x, at.y);
+  // Chromium sends no enter event for a change no press preceded, so a press comes first, as opening an ask does.
+  await page.mouse.down();
+  await page.mouse.up();
+  await entered(page, () => chat.evaluate((element: HTMLElement) => { element.style.display = ""; }));
+  return at;
+}
+
+const openAndSent = async (page: Page) => [(await harness.shown(page)).open, (await harness.sent(page)).length];
+
+void test("a term that renders or scrolls under a still mouse opens nothing and sends no lookup", () => withPage(async (page) => {
+  await renderUnderStillMouse(page);
+  await harness.advance(page, 60_000);
+  assert.deepEqual(await openAndSent(page), [false, 0]);
+  await away(page);
+  const chat = page.locator("[data-test-surface=chat]");
+  const at = await middle(page);
+  // The mouse waits where the term will be once its container has scrolled by the added space.
+  await chat.evaluate((element: HTMLElement) => {
+    Object.assign(element.style, { height: "300px", overflow: "auto" });
+    Object.assign((element.firstElementChild as HTMLElement).style, { paddingTop: "150px", paddingBottom: "1000px" });
+  });
+  await page.mouse.move(at.x, at.y);
+  await entered(page, () => chat.evaluate((element) => { element.scrollTop = 150; }));
+  await harness.advance(page, 60_000);
+  assert.deepEqual(await openAndSent(page), [false, 0]);
+}));
+
+void test("moving the mouse on a term that rendered under it opens the box once", () => withPage(async (page) => {
+  const at = await renderUnderStillMouse(page);
+  await page.mouse.move(at.x + 1, at.y);
+  await harness.advance(page, 250);
+  assert.deepEqual(await openAndSent(page), [true, 1]);
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await page.mouse.move(at.x - 1, at.y);
+  await harness.advance(page, 60_000);
+  assert.deepEqual(await openAndSent(page), [false, 1]);
 }));
 
 void test("a tap opens the popover at once, and the term is cut to 80 characters with a 500 character context around it", () => withPage(async (page) => {
@@ -236,24 +520,42 @@ type Focused = "term" | "next" | "control" | "link" | "popover" | "body";
 /** One row of the popover's focus contract: how it opened, what closed it, where focus ends and whether it is open. */
 type FocusRow = readonly [name: string, steps: readonly Step[], focused: Focused, open: boolean];
 
-/** Radix hands focus back on a timer after the content unmounts, so a check waits two frames past that. */
-const settle = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-const focusedNow = (page: Page): Promise<string> => page.evaluate(() => {
-  const active = document.activeElement;
-  if (active === null || active === document.body) return "body";
-  if (active.hasAttribute("data-test-control")) return "control";
-  if (active.hasAttribute("data-glossary-link")) return "link";
-  return active.getAttribute("aria-label") ?? active.tagName;
-});
-const focusedLabel: Readonly<Record<Focused, string>> = { term: "Define EBUSY", next: "Define npm ci", control: "control", link: "link", popover: "Definition of EBUSY", body: "body" };
+const popoverSelector = "[data-glossary-popover]";
+const focusedSelector: Readonly<Record<Focused, string>> = {
+  term: '[aria-label="Define EBUSY"]',
+  next: '[aria-label="Define npm ci"]',
+  control: "[data-test-control]",
+  link: "[data-glossary-link]",
+  popover: popoverSelector,
+  body: "body",
+};
 
+async function waitForFocusState(page: Page, focus: string, open: boolean): Promise<void> {
+  await page.evaluate(({ focus, open, popoverSelector }) => new Promise<void>((resolve) => {
+    const check = () => {
+      const popover = document.querySelector(popoverSelector);
+      const ready = open ? popover?.getAttribute("data-state") === "open" : popover === null;
+      if (!ready || document.activeElement?.matches(focus) !== true) return;
+      observer.disconnect();
+      document.removeEventListener("focusin", check);
+      resolve();
+    };
+    const observer = new MutationObserver(check);
+    // Opening changes data-state and closing can remove the popover, so observe attributes and children.
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
+    document.addEventListener("focusin", check);
+    check();
+  }), { focus, open, popoverSelector });
+}
+
+const waitForFocusInside = (page: Page) => waitForFocusState(page, `${popoverSelector}, ${focusedSelector.link}`, true);
 const steps = {
   hover: (page: Page) => hoverOpen(page),
   focusTerm: (page: Page) => term(page, 0).focus(),
-  enter: async (page: Page) => { await page.keyboard.press("Enter"); await until(page, true); },
-  space: async (page: Page) => { await page.keyboard.press(" "); await until(page, true); },
-  tap: async (page: Page) => { await term(page, 0).tap(); await until(page, true); },
-  click: async (page: Page) => { await term(page, 0).click(); await until(page, true); },
+  enter: async (page: Page) => { await page.keyboard.press("Enter"); await waitForFocusInside(page); },
+  space: async (page: Page) => { await page.keyboard.press(" "); await waitForFocusInside(page); },
+  tap: async (page: Page) => { await term(page, 0).tap(); await waitForFocusInside(page); },
+  click: async (page: Page) => { await term(page, 0).click(); await waitForFocusInside(page); },
   link: async (page: Page) => {
     await harness.reply(page, { type: "error", code: "not-implemented", requestId: await lastRequestId(page), message: "unsupported" });
     await page.locator("[data-glossary-link]").waitFor();
@@ -269,7 +571,9 @@ const steps = {
   pointerOnPopover: async (page: Page) => { await page.locator("[data-glossary-popover]").hover(); await harness.advance(page, 200); },
   clickLink: async (page: Page) => { const opened = page.context().waitForEvent("page"); await page.locator("[data-glossary-link]").click(); await (await opened).close(); },
   enterOnLink: async (page: Page) => { const opened = page.context().waitForEvent("page"); await page.keyboard.press("Enter"); await (await opened).close(); },
-  closed: (page: Page) => gone(page),
+  closedWithControlFocused: (page: Page) => waitForFocusState(page, focusedSelector.control, false),
+  closedWithBodyFocused: (page: Page) => waitForFocusState(page, focusedSelector.body, false),
+  returnedToTerm: (page: Page) => waitForFocusState(page, focusedSelector.term, false),
   hiddenAfterTerm: (page: Page) => page.evaluate(() => {
     const hidden = document.createElement("button");
     hidden.style.display = "none";
@@ -293,7 +597,7 @@ const FOCUS_CONTRACT: readonly FocusRow[] = [
   ["Enter, Tab", [steps.focusTerm, steps.enter, steps.tab], "next", false],
   ["Enter, pending: focus on the popover", [steps.focusTerm, steps.enter], "popover", true],
   ["Enter, the reply arrives: focus moves to the link", [steps.focusTerm, steps.enter, steps.link], "link", true],
-  ["Enter on a cached answer: focus on the link", [steps.focusTerm, steps.enter, steps.link, steps.escape, steps.closed, steps.enter], "link", true],
+  ["Enter on a cached answer: focus on the link", [steps.focusTerm, steps.enter, steps.link, steps.escape, steps.returnedToTerm, steps.enter], "link", true],
   ["tap, the reply arrives: focus moves to the link", [steps.tap, steps.link], "link", true],
   ["Enter, the reply, Tab", [steps.focusTerm, steps.enter, steps.link, steps.tab], "next", false],
   ["Enter, the reply, Shift+Tab", [steps.focusTerm, steps.enter, steps.link, steps.shiftTab], "term", false],
@@ -314,38 +618,39 @@ const FOCUS_CONTRACT: readonly FocusRow[] = [
   ["hover, pointer moves onto the popover", [steps.hover, steps.pointerOnPopover], "body", true],
   ["hover, click the link", [steps.hover, steps.link, steps.clickLink], "link", true],
   ["Enter, the reply, Enter on the link", [steps.focusTerm, steps.enter, steps.link, steps.enterOnLink], "link", true],
-  ["hover, focus another control, Enter on the term, Escape", [steps.focusTerm, steps.hover, steps.focusControl, steps.closed, steps.focusTerm, steps.enter, steps.escape], "term", false],
-  ["Enter, press elsewhere, tap, Escape", [steps.focusTerm, steps.enter, steps.pressElsewhere, steps.closed, steps.tap, steps.escape], "term", false],
+  ["hover, focus another control, Enter on the term, Escape", [steps.focusTerm, steps.hover, steps.focusControl, steps.closedWithControlFocused, steps.focusTerm, steps.enter, steps.escape], "term", false],
+  ["Enter, press elsewhere, tap, Escape", [steps.focusTerm, steps.enter, steps.pressElsewhere, steps.closedWithBodyFocused, steps.tap, steps.escape], "term", false],
   ["Enter, focus the term again, Escape", [steps.focusTerm, steps.enter, steps.focusTerm, steps.escape], "term", false],
-  ["Enter, Escape, Space reopen, press elsewhere", [steps.focusTerm, steps.enter, steps.escape, steps.closed, steps.space, steps.pressElsewhere], "body", false],
-  ["hover with focus elsewhere, Escape, hover reopen, press elsewhere", [steps.focusControl, steps.hover, steps.escape, steps.closed, steps.hover, steps.pressElsewhere], "body", false],
+  ["Enter, Escape, Space reopen, press elsewhere", [steps.focusTerm, steps.enter, steps.escape, steps.returnedToTerm, steps.space, steps.pressElsewhere], "body", false],
+  ["hover with focus elsewhere, Escape, hover reopen, press elsewhere", [steps.focusControl, steps.hover, steps.escape, steps.closedWithControlFocused, steps.hover, steps.pressElsewhere], "body", false],
 ];
 
-void test("every way into and out of the popover leaves focus where its contract says", async () => {
-  const failures: string[] = [];
-  for (const [name, rowSteps, focused, open] of FOCUS_CONTRACT) {
-    // Each row runs on its own page and a failing row is recorded, so one run lists every row that breaks the contract.
-    await withPage(async (page) => {
-      try {
-        for (const step of rowSteps) await step(page);
-        // A close starts in the frame of the action that causes it, so a popover still open two frames later stays open.
-        await settle(page);
-        if (!open && (await harness.shown(page)).open) {
-          failures.push(`${name}: expected the popover closed, it is still open with focus on ${await focusedNow(page)}`);
-          return;
-        }
-        if (!open) await gone(page);
-        await settle(page);
-      } catch (error) {
-        failures.push(`${name}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-        return;
-      }
-      const actual = { focused: await focusedNow(page), open: (await harness.shown(page)).open };
-      const expected = { focused: focusedLabel[focused], open };
-      if (actual.focused !== expected.focused || actual.open !== expected.open) failures.push(`${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-    });
+function testFocusRow(context: TestContext, [name, rowSteps, focused, open]: FocusRow): Promise<void> {
+  return context.test(name, { timeout: WEB_TEST_HANG_CEILING_MS }, async (row) => {
+    const page = await mountMessages();
+    row.after(() => page.context().close());
+    for (const step of rowSteps) await step(page);
+    await waitForFocusState(page, focusedSelector[focused], open);
+    // Radix runs close autofocus after unmount, so let it finish before checking that focus stays put.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    assert.equal((await harness.shown(page)).open, open);
+    assert.equal(await page.evaluate((selector) => document.activeElement?.matches(selector), focusedSelector[focused]), true);
+  });
+}
+
+void test("every way into and out of the popover leaves focus where its contract says", async (context) => {
+  for (const row of FOCUS_CONTRACT) await testFocusRow(context, row);
+});
+
+void test("a definition opens in the element the page passes", async () => {
+  const page = await mountMessages("", "page-element");
+  try {
+    await term(page, 0).click();
+    await until(page, true);
+    assert.equal(await page.locator("[data-test-popover-host] [data-glossary-popover]").count(), 1);
+  } finally {
+    await page.context().close();
   }
-  assert.deepEqual(failures, []);
 });
 
 void test("a definition reply shows the definition as plain text and its https link in a new tab", () => withPage(async (page) => {
@@ -429,11 +734,29 @@ void test("inline code inside a fenced block or a link, or in a message with no 
     blockCode: document.querySelector("[data-test-surface=chat] pre code")?.outerHTML,
     plain: document.querySelector("[data-test-surface=plain] [data-chat-markdown]")?.innerHTML,
   }));
-  assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)]);
-  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo inside a block\n</code>");
+  assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)], "addresses, paths, repository names and phrases are not terms");
+  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo\n</code>");
   assert.equal(marks.plain, "<p>Run <code>pnpm test</code> now.</p>");
   const opened = page.context().waitForEvent("page");
-  await page.locator("[data-test-surface=chat] a code").click();
+  await page.locator("[data-test-surface=chat] a code").first().click();
   await (await opened).close();
   assert.equal((await harness.shown(page)).open, false, "a linked code span opens only its link");
-}));
+
+  const links = await page.locator("[data-test-surface=chat] a:has(> code)").evaluateAll((anchors) => anchors.slice(1).map((anchor) => (
+    [anchor.textContent, anchor.getAttribute("href"), anchor.getAttribute("target"), anchor.getAttribute("rel"), anchor.getAttribute("data-touch-exempt")])));
+  assert.deepEqual(links, [
+    [DOCS, DOCS, "_blank", "noopener noreferrer", "inline-link"],
+    [LOCAL, LOCAL, "_blank", "noopener noreferrer", null],
+    ["https://localhost/shown", "https://localhost/target", "_blank", "noopener noreferrer", "inline-link"],
+  ]);
+  await page.context().route("https://localhost/**", (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "docs" }));
+  const address = page.locator(`[data-test-surface=chat] a[href="${DOCS}"] code`);
+  await address.hover();
+  await harness.advance(page, 250);
+  assert.equal((await harness.shown(page)).open, false, "an address has no popover");
+  const docs = page.context().waitForEvent("page");
+  await address.click();
+  const tab = await docs;
+  await tab.waitForURL(DOCS);
+  await tab.close();
+}, `\n\n${ADDRESSES}`));

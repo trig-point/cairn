@@ -4,8 +4,8 @@ import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/co
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
-import type { ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
-import { judgeRoundInput } from "@cairn/contract/review-history-tools";
+import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type JudgeReportedCost, type ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
+import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -21,6 +21,8 @@ type RequestIO = Readonly<{
   dispatch: (operation: ReviewHistoryOperation) => Promise<RequestReply>;
   judge: (request: LocalReviewJudgeRequest) => Promise<JudgeReply>;
   judgeUnenrolled: () => Promise<boolean>;
+  /** The owner's judge handoff reference; present when the CLI runs under --judge-handoff, which makes the round paid. */
+  judgeCredentialRef?: string | undefined;
 }>;
 
 async function readOperation(input: RequestIO["input"]) {
@@ -60,24 +62,41 @@ const unavailableAdvice: Record<UnavailableReason, string> = {
   "reply-too-large": "Judge reply is too large for the local connection.",
   "replay-capacity": "Connector cannot hold another judge replay. Retry later.",
   "round-too-large": "Round has too many findings for one judge run. Split the round.",
+  "not-enrolled": "Connector has no subscription judge. Run the round with a paid judge handoff.",
+  "credential-unavailable": "Connector could not verify the judge credential handoff. Check the connector log.",
 };
 
-type UnavailableDetail = { reason?: UnavailableReason; operationId: string; costUsd?: null; costStatus?: "unknown" };
+const handoffAdvice = "Run review_judge_round under the credential owner: "
+  + "cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request";
 
-function writeJudgeFailure(io: RequestIO, code: string, message: string,
-  claim?: { judgeRunId: string; roundKey: string } | UnavailableDetail): number {
+type UnavailableDetail = { reason?: UnavailableReason; operationId: string };
+
+type ClaimDetail = { judgeRunId: string; roundKey: string };
+
+/** The cost of a failure this CLI writes itself, with no backing receipt. */
+type UnsentCost = (code: string) => JudgeReportedCost;
+
+/** An ID this CLI minted cannot follow an earlier spend; a caller's operation ID can, whatever this request asks for. */
+function unsentCost(callerOperationId: boolean): UnsentCost {
+  return code => callerOperationId ? paidFailureCost(code, undefined) : noJudgeSpend;
+}
+
+/** Every failure names its cost: `noJudgeSpend` only where this request provably claimed nothing. */
+function writeJudgeFailure(io: RequestIO, code: string, message: string, cost: JudgeReportedCost | UnsentCost,
+  claim?: ClaimDetail | UnavailableDetail): number {
+  const reported = typeof cost === "function" ? cost(code) : cost;
   const result: Extract<ReviewJudgeRoundResult, { status: "failed" }> & { roundKey?: string; reason?: UnavailableReason; operationId?: string } = {
-    ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known", ...claim,
+    ok: false, status: "failed", code, message, judgeRunId: null, ...judgeCostFields(reported), ...claim,
   };
   io.write(JSON.stringify(result));
   return 4;
 }
 
-function verifiedJudgeResult(reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean) {
+function verifiedJudgeResult(reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean, subscription: boolean) {
   if (reply.kind !== "judge" || reply.invocationId !== invocationId || reply.receipt === undefined) return;
   const { receipt, result } = reply;
   if (receipt.roundKey !== roundKey || receipt.judgeRunId !== result.judgeRunId || receipt.status !== result.status ||
-      skip === ("subscription" in receipt)) return;
+      subscription !== ("subscription" in receipt)) return;
   switch (receipt.status) {
     case "completed": return result.status === "completed" &&
       result.judgments === receipt.judgments && result.routings === receipt.routings &&
@@ -88,63 +107,117 @@ function verifiedJudgeResult(reply: JudgeReply, invocationId: string, roundKey: 
   }
 }
 
-function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean): number | undefined {
+/** A paid retry the connector answered from the run its operation ID settled: no receipt exists to check, so the run is the outcome. */
+function replayedPaidResult(reply: JudgeReply, invocationId: string, paid: boolean) {
+  if (!paid || reply.kind !== "judge" || reply.invocationId !== invocationId || reply.replayed !== true) return undefined;
+  const { result } = reply;
+  return result.status === "failed" || (result.status === "noop" && result.runStatus === "completed") ? result : undefined;
+}
+
+/** The named run's own cost: recorded once it completed, unknown while it is claimed. */
+function namedRunCost(outcome: Extract<ReviewJudgeRoundResult, { status: "noop" }>): JudgeReportedCost {
+  if (outcome.costUsd === null || outcome.costStatus === "unknown") {
+    return { status: "unknown", ...(outcome.costUnavailable === undefined ? {} : { unavailable: outcome.costUnavailable }) };
+  }
+  return { status: "known", usd: outcome.costUsd };
+}
+
+function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean, paid: boolean,
+  unsent: UnsentCost): number | undefined {
   if (skip && reply.kind === "local-unavailable" && reply.reason === "invalid-request") {
-    return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.");
+    return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.", unsent);
   }
   if (reply.kind !== "judge" || reply.invocationId !== invocationId) return undefined;
   const outcome = reply.result;
   if (outcome.status === "noop" && reply.receipt === undefined) {
     const claim = skip ? undefined : { judgeRunId: outcome.judgeRunId, roundKey };
+    const cost = skip ? unsent : namedRunCost(outcome);
     return outcome.runStatus === "completed"
-      ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, claim)
-      : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, claim);
+      ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, cost, claim)
+      : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, cost, claim);
   }
-  if (skip && outcome.status === "failed" && (outcome.code === "JUDGE_ROUND_NOT_FOUND" || outcome.code === "JUDGE_LEASE_NOT_HELD")) {
+  // A subscription failure with no run and no receipt was refused before its claim.
+  if (outcome.status === "failed" && !paid && !skip && reply.receipt === undefined && outcome.judgeRunId === null) {
+    return writeJudgeFailure(io, outcome.code, outcome.message, unsent);
+  }
+  // A paid failure without a terminal receipt (refused before a claim, or replayed from its run) still names its cause.
+  if (outcome.status === "failed" && (paid || (skip && (outcome.code === "JUDGE_ROUND_NOT_FOUND" || outcome.code === "JUDGE_LEASE_NOT_HELD")))) {
     io.write(JSON.stringify(outcome));
     return 4;
   }
   return undefined;
 }
 
-async function runJudgeRequest(operation: Extract<ReturnType<typeof parseReviewRequest>, { name: "review_judge_round" }>, io: RequestIO): Promise<number> {
+type JudgeRoundOperation = Extract<ReturnType<typeof parseReviewRequest>, { name: "review_judge_round" }>;
+type JudgeArguments = Extract<ReturnType<typeof judgeRoundInput.safeParse>, { success: true }>["data"];
+
+/** Picks the request shape: a skip, a paid round under the owner's handoff, or a subscription round. */
+function prepareJudgeRequest(io: RequestIO, input: JudgeArguments, invocationId: string, callerOperationId: boolean) {
+  const skip = input.skip === true;
+  const credentialRef = skip ? undefined : io.judgeCredentialRef;
+  const unsent = unsentCost(callerOperationId);
+  if (credentialRef !== undefined && !isJudgeCredentialReference(credentialRef)) {
+    return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE", `Judge credential handoff is invalid. ${handoffAdvice}`, unsent);
+  }
+  const request = { name: "review_judge_round", arguments: input, invocationId,
+    ...(skip ? { readReceipt: true as const } : credentialRef !== undefined ? { credentialRef } : { subscription: 1 as const }) } as const;
+  if (Buffer.byteLength(JSON.stringify(request)) > MAX_LOCAL_JUDGE_REQUEST_BYTES) {
+    return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large", unsent);
+  }
+  return { request, skip, subscription: !skip && credentialRef === undefined, unsent };
+}
+
+function writeUnavailableReply(io: RequestIO, reply: JudgeReply, invocationId: string, unsent: UnsentCost): number | undefined {
+  if (reply.kind === "local-unavailable" && reply.reason === "request-too-large") {
+    return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large", unsent);
+  }
+  if (reply.kind === "local-unavailable" && reply.reason === "credential-handoff-unsupported") {
+    return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE", "Connector does not accept a judge credential handoff. Upgrade it to this CLI's release.",
+      unsent);
+  }
+  if (reply.kind !== "judge-unavailable" || reply.invocationId !== invocationId) return undefined;
+  const { reason } = reply;
+  if (reason === "conflict") {
+    // The ID's first request may have run and spent.
+    return writeJudgeFailure(io, "OPERATION_CONFLICT", "Judge invocation ID is in use", unknownJudgeCost, { operationId: invocationId });
+  }
+  // The connector reports in-doubt once this request sent a claim or terminal write; other reasons sent none.
+  return writeJudgeFailure(io, `JUDGE_${reason.toUpperCase().replaceAll("-", "_")}`, unavailableAdvice[reason],
+    reason === "in-doubt" ? unknownJudgeCost : unsent, { reason, operationId: invocationId });
+}
+
+async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): Promise<number> {
   const input = judgeRoundInput.safeParse(operation.arguments);
-  if (!input.success) return writeJudgeFailure(io, "BAD_INPUT", input.error.message);
+  const callerOperationId = operation.operationId !== undefined;
+  if (!input.success) {
+    return writeJudgeFailure(io, "BAD_INPUT", input.error.message, unsentCost(callerOperationId));
+  }
   const invocationId = operation.operationId ?? randomUUID();
   const unconfirmed = () => refusal(io, { kind: "delivery-unconfirmed", operationId: invocationId }, 3);
-  const skip = input.data.skip === true;
-  const request = { name: operation.name, arguments: input.data, invocationId, ...(skip ? { readReceipt: true as const } : { subscription: 1 as const }) } as const;
-  if (Buffer.byteLength(JSON.stringify(request)) > MAX_LOCAL_JUDGE_REQUEST_BYTES) {
-    return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large");
-  }
+  const prepared = prepareJudgeRequest(io, input.data, invocationId, callerOperationId);
+  if (typeof prepared === "number") return prepared;
+  const { request, skip, subscription, unsent } = prepared;
+  const roundKey = input.data.roundKey.trim();
   try {
-    if (!skip && await io.judgeUnenrolled()) {
-      return writeJudgeFailure(io, "JUDGE_NOT_ENROLLED",
-        "This machine has no reviewHistory.subscriptionJudge; enroll one to judge rounds here");
+    if (subscription && await io.judgeUnenrolled()) {
+      return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE",
+        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. ${handoffAdvice}`, unsent);
     }
     const reply = await io.judge(request);
     if (reply.kind === "not-configured") {
-      return writeJudgeFailure(io, reply.kind, "Review history is not configured");
+      return writeJudgeFailure(io, reply.kind, "Review history is not configured", unsent);
     }
-    const result = verifiedJudgeResult(reply, invocationId, input.data.roundKey.trim(), skip);
+    const result = verifiedJudgeResult(reply, invocationId, roundKey, skip, subscription) ?? replayedPaidResult(reply, invocationId, !skip && !subscription);
     if (result !== undefined) {
-      io.write(JSON.stringify(result));
+      io.write(JSON.stringify(reply.kind === "judge" && reply.tier !== undefined ? { ...result, tier: reply.tier } : result));
       return result.status === "failed" ? 4 : 0;
     }
-    if (reply.kind === "local-unavailable" && reply.reason === "request-too-large") {
-      return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large");
+    // Exit and output stay as for any undelivered round; the reason says a later retry can work.
+    if (reply.kind === "local-unavailable" && reply.reason === "busy") {
+      return refusal(io, { kind: "delivery-unconfirmed", operationId: invocationId, reason: reply.reason }, 3);
     }
-    if (reply.kind === "judge-unavailable" && reply.invocationId === invocationId) {
-      const { reason } = reply;
-      if (reason === "conflict") {
-        return writeJudgeFailure(io, "OPERATION_CONFLICT", "Judge invocation ID is in use", { operationId: invocationId });
-      }
-      // An in-doubt judge may have run and spent, so its cost is not known to be zero.
-      const cost = reason === "in-doubt" ? { costUsd: null, costStatus: "unknown" as const } : {};
-      return writeJudgeFailure(io, `JUDGE_${reason.toUpperCase().replaceAll("-", "_")}`, unavailableAdvice[reason],
-        { reason, operationId: invocationId, ...cost });
-    }
-    const exitCode = writeJudgeRefusal(io, reply, invocationId, input.data.roundKey.trim(), skip);
+    const exitCode = writeUnavailableReply(io, reply, invocationId, unsent)
+      ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, !skip && !subscription, unsent);
     if (exitCode !== undefined) return exitCode;
   } catch {
     return unconfirmed();
@@ -219,6 +292,7 @@ export async function runInstalledReviewRequest(args: readonly string[]): Promis
         if ("kind" in local) return local;
         return installWait(wait, "Waiting for judge round", admissionClock, () => requestLocalReviewHistory(local, request));
       },
+      judgeCredentialRef: process.env[JUDGE_HANDOFF_ENV],
       judgeUnenrolled: async () => {
         const local = await paths();
         return !("kind" in local) && local.unenrolledMember;

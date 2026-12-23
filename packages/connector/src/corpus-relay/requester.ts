@@ -7,6 +7,10 @@ import { randomUUID } from "node:crypto";
 import { wantsTypedCorpusRead } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
+  KNOWLEDGE_READ_UPGRADE_REQUIRED,
+  isQuizWrite,
+  isTopicNaming,
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   serializeFrame,
   type ConnectorCorpusWriteReplyFrame,
   type ConnectorCorpusReadReplyFrame,
@@ -23,6 +27,11 @@ export type CorpusRelayLink = Readonly<{ sendChecked(text: string): boolean }>;
 
 export type CorpusRelayRequesterOptions = Readonly<{
   supportsDirectWriteReceipts?: (link: CorpusRelayLink) => boolean;
+  knowledgeRecordUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeReadUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeTopicListUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeNameTopicUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeQuizUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
   /** The host's protocol version when its last answer was a version refusal. */
@@ -95,12 +104,13 @@ function localError(
   return { relay: CORPUS_RELAY_LOCAL_VERSION, operationId, sent, result: { outcome: "error", code, message } };
 }
 
-function deliveryUnconfirmed(operationId: string): CorpusRelayLocalReply {
+function deliveryUnconfirmed(operationId: string, kind?: CorpusRelayLocalRequest["payload"]["kind"]): CorpusRelayLocalReply {
   return localError(
     operationId,
     true,
     "delivery-unconfirmed",
-    "The write reached the host but no answer came back; it may have been written. Retry with the same operation ID to learn what happened.",
+    kind === "knowledge-record" ? "The corpus host did not confirm the knowledge record."
+      : "The write reached the host but no answer came back; it may have been written. Retry with the same operation ID to learn what happened.",
   );
 }
 
@@ -127,6 +137,8 @@ export class CorpusRelayRequester {
         if (link === undefined) {
           return this.#notReady(operationId);
         }
+        const upgrade = this.#upgradeRefusal(request, link);
+        if (upgrade !== undefined) return upgrade;
         const outcome = await this.#sendOnce(link, request);
         if (outcome.kind === "unsent") {
           // The link took nothing, so it is closing; wait for it to go rather than retry it at once.
@@ -137,7 +149,7 @@ export class CorpusRelayRequester {
           continue;
         }
         if (outcome.kind !== "answered") {
-          return deliveryUnconfirmed(operationId);
+          return deliveryUnconfirmed(operationId, request.payload.kind);
         }
         const { result } = outcome.frame;
         const retryDelayMs = this.#retryDelaysMs[retries];
@@ -159,6 +171,37 @@ export class CorpusRelayRequester {
     }
   }
 
+  #upgradeRefusal(request: CorpusRelayLocalRequest, link: CorpusRelayLink): CorpusRelayLocalReply | undefined {
+    if (request.payload.kind !== "knowledge-record") return undefined;
+    const check = this.#options.knowledgeRecordUpgrade;
+    let component = check === undefined ? "the connector" : check(link);
+    const {statement} = request.payload;
+    if (component === undefined && isTopicNaming(statement)) {
+      const nameCheck = this.#options.knowledgeNameTopicUpgrade;
+      component = nameCheck === undefined ? "the connector" : nameCheck(link);
+    } else if (component === undefined && isQuizWrite(statement)) {
+      const quizCheck = this.#options.knowledgeQuizUpgrade;
+      component = quizCheck === undefined ? "the connector" : quizCheck(link);
+    }
+    return component === undefined ? undefined : localError(request.operationId, false, KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
+      `Upgrade ${component} to record knowledge. Nothing was sent.`);
+  }
+
+  #readUpgradeRefusal(request: CorpusReadLocalRequest, link: CorpusRelayLink): CorpusReadResult | undefined {
+    if (request.tool !== "knowledge_read") return undefined;
+    const check = this.#options.knowledgeReadUpgrade;
+    const listCheck = this.#options.knowledgeTopicListUpgrade;
+    let component = check === undefined ? "the connector" : check(link);
+    let action = "read knowledge";
+    // Presence, not truth: an older host refuses the key even when it is false.
+    if (component === undefined && Object.hasOwn(request.arguments, "list_topics")) {
+      component = listCheck === undefined ? "the connector" : listCheck(link);
+      action = "list topics";
+    }
+    return component === undefined ? undefined : { outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
+      message: `Upgrade ${component} to ${action}. Nothing was sent.` };
+  }
+
   /** Called whenever the control link, its admission or its first feed frame changes. */
   public readinessChanged(): void {
     for (const wake of [...this.#readinessWaiters]) wake();
@@ -175,6 +218,9 @@ export class CorpusRelayRequester {
       if (link === undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
         type: "connector.corpus.read.reply", requestId: request.requestId,
         result: { outcome: "refused", refusal: "host-corpus-restarting", message: "The corpus host link is not ready" } };
+      const upgrade = this.#readUpgradeRefusal(request, link);
+      if (upgrade !== undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
+        type: "connector.corpus.read.reply", requestId: request.requestId, result: upgrade };
       const requestId = this.#mintRequestId();
       let result = await new Promise<CorpusReadResult>((resolveResult) => {
         const handle = this.#options.timer.setTimeout(() => settle(timedOut), this.#options.replyTimeoutMs);

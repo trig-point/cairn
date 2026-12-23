@@ -3,7 +3,7 @@ import test from "node:test";
 import fc from "fast-check";
 import type { ErrorMessage, TranscriptReadMessage } from "@cairn/contract";
 import { serverMessageSchema } from "@cairn/contract";
-import { DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS } from "@cairn/contract/config";
+import { DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import { UPLINK_REFUSAL_CODES, type UplinkActionName } from "@cairn/contract/fleet";
 import { SessionTranscriptReader, type SessionTranscriptReaderOptions } from "../src/transcript/index.ts";
 
@@ -58,6 +58,7 @@ function world(overrides: Partial<{
   connected: boolean;
   listed: ReadonlyArray<readonly [string, string]>;
   graceMs: number;
+  annotateItems: SessionTranscriptReaderOptions["annotateItems"];
 }> = {}): World {
   const clock = { now: 10_000 };
   const dispatches: Dispatch[] = [];
@@ -88,6 +89,7 @@ function world(overrides: Partial<{
     departedSessionGraceMs: overrides.graceMs ?? DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS,
     callDeadlineMs: 15_000,
     clock: () => clock.now,
+    ...(overrides.annotateItems === undefined ? {} : { annotateItems: overrides.annotateItems }),
   });
   return {
     reader,
@@ -147,6 +149,25 @@ void test("an over-budget reply is refused as reply-over-cap, and a reply at the
   clock.now += 500;
   settleWith({ outcome: "ok", result: SAMPLE_PAGE });
   assertServed(await reader.read(readRequest({ vendor: "gemini" }), {}));
+});
+
+void test("the reply budget is measured on the machine's page, before annotation grows or shrinks it", async () => {
+  const pageAround = (text: string) => ({ items: [{ ...SAMPLE_PAGE.items[0], text }], cursor: "opaque-cursor-1", reachedEnd: false });
+  const fill = MAX_TRANSCRIPT_REPLY_FRAME_BYTES - Buffer.byteLength(JSON.stringify(pageAround("")), "utf8");
+  const directions: unknown[] = [];
+  const split = world({ annotateItems: (_nodeId, _sessionId, items, direction) => {
+    directions.push(direction);
+    return items.flatMap(item => [item, { ...item, itemId: `${item.itemId}#later` }]);
+  } });
+  split.settleWith({ outcome: "ok", result: pageAround("x".repeat(fill)) });
+  const served = await split.reader.read(readRequest(), {});
+  assertServed(served);
+  assert.deepEqual(served.type === "transcript.page" && served.items.map(item => item.itemId), ["item-1", "item-1#later"]);
+  assert.deepEqual(directions, ["before"]);
+
+  const shrunk = world({ annotateItems: (_nodeId, _sessionId, items) => items.map(item => ({ ...item, text: "" })) });
+  shrunk.settleWith({ outcome: "ok", result: pageAround("x".repeat(fill + 1)) });
+  assertError(await shrunk.reader.read(readRequest(), {}), "reply-over-cap");
 });
 
 void test("a reader refusal from the machine reaches the browser as transcript-refused with the reader's code", async () => {
@@ -253,6 +274,13 @@ const listedArbitrary = fc.subarray(
   NODES.flatMap((node) => SESSIONS.map((session) => [node, session] as const)),
 );
 
+void test("a session that ended in a terminal stays closed to all but the operator for its grace period", async () => {
+  const underTest = world({ listed: [] });
+  underTest.reader.noteDeparture(MACHINE, "pane-1", LISTED_SESSION, true);
+  assertError(await underTest.reader.read(readRequest(), {}), "not-found");
+  assertServed(await underTest.reader.read(readRequest(), { operatorAuthenticated: true }));
+});
+
 void test("property: a read is dispatched exactly when its session is listed on the machine or departed within the grace, and 500 ms have passed since that connection's previous read of it", async () => {
   await fc.assert(
     fc.asyncProperty(listedArbitrary, fc.array(eventArbitrary, { minLength: 1, maxLength: 40 }), async (listed, events) => {
@@ -266,7 +294,7 @@ void test("property: a read is dispatched exactly when its session is listed on 
         underTest.clock.now = now;
         if (event.kind === "depart") {
           lastDeparture.set(`${event.node} ${event.pane}`, { session: event.session, at: now });
-          underTest.reader.noteDeparture(event.node, event.pane, event.session);
+          underTest.reader.noteDeparture(event.node, event.pane, event.session, false);
           continue;
         }
         const isListed = listed.some(([node, session]) => node === event.node && session === event.session);

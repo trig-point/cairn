@@ -12,9 +12,6 @@ import type {
 export type TranscriptReadRequest = Omit<TranscriptReadMessage, "type" | "requestId">;
 export type TranscriptItemReadRequest = Omit<TranscriptItemReadMessage, "type" | "requestId">;
 
-/** The browser protocol that carries `transcript.item.read`; a sidecar below it cannot answer one. */
-const TRANSCRIPT_ITEM_READ_PROTOCOL_VERSION = 25;
-
 /**
  * How one transcript read settled. A read that never left the page and one whose answer was lost
  * are kept apart from a refusal, because only a refusal is the machine's word on the chat.
@@ -36,8 +33,8 @@ export type TranscriptReadOutcome =
   | { readonly kind: "no-answer"; readonly reason: string };
 
 /**
- * How one chunk read of a clipped call's full output settled. `unsupported` means the page's own
- * sidecar connection is too old to carry the read, so nothing was sent.
+ * How one chunk read of a clipped call's full output settled. `unsupported` means the page has not
+ * finished connecting to its sidecar, so nothing was sent.
  */
 export type TranscriptItemReadOutcome =
   | {
@@ -198,9 +195,6 @@ export interface ChatTranscriptTransport {
 export function itemReadProtocolGap(negotiatedVersion: number | undefined): string | null {
   if (negotiatedVersion === undefined) {
     return "this page has not finished connecting to its sidecar";
-  }
-  if (negotiatedVersion < TRANSCRIPT_ITEM_READ_PROTOCOL_VERSION) {
-    return `this page's sidecar speaks browser protocol ${String(negotiatedVersion)}, and full output needs ${String(TRANSCRIPT_ITEM_READ_PROTOCOL_VERSION)}`;
   }
   return null;
 }

@@ -81,6 +81,11 @@ const GEMINI_EFFORT_IN_MODEL_NAME: ReadonlyMap<string, readonly AgentEffortLevel
   ["gemini-4-neon", ["low", "medium", "high", "xhigh"]],
 ]);
 
+/** Whether agy takes this model's effort only as part of its name. */
+export function geminiNamesEffort(base: string | undefined): boolean {
+  return base !== undefined && GEMINI_EFFORT_IN_MODEL_NAME.has(base);
+}
+
 function geminiModelWithEffort(model: string, effort: AgentEffortLevel): LaunchFlagOutcome | undefined {
   const base = parseGeminiModelAndEffort(model).model;
   const levels = base === undefined ? undefined : GEMINI_EFFORT_IN_MODEL_NAME.get(base);

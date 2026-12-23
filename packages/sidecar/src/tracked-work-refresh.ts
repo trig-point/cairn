@@ -1,19 +1,23 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
-import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
-import type { OwnerAccess } from "./github-access.ts";
+import { isDeepStrictEqual } from "node:util";
+import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import type { LeaseScheduler } from "./lease/index.ts";
+import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
+import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
-import { GitHubMergeReader, type AccessDecision, type MergeReads } from "./tracked-work-github.ts";
-import { linearVaultRowsSchema, type LinearVaultRows } from "@cairn/contract";
+import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
+import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import type { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
-import { GITHUB_NO_ACCESS, LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
@@ -42,6 +46,11 @@ export type TrackedWorkRefresherOptions = Readonly<{
   discover?: () => void;
   /** Called with each evaluated item after its follow-ups are planned. */
   notices?: KeelNotices | undefined;
+  /** Filled at each connection's pass. */
+  teamKeys?: LinearTeamKeys | undefined;
+  /** Called when a project read first brings a Keel link, or brings a different one. */
+  onKeelSource?: ((repository: string) => void) | undefined;
+  ticketReads?: KeptReads<TicketRead> | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -123,6 +132,9 @@ export class TrackedWorkRefresher {
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
+  readonly #teamKeys: LinearTeamKeys | undefined;
+  readonly #onKeelSource: (repository: string) => void;
+  readonly #ticketReads: KeptReads<TicketRead> | undefined;
 
   constructor(options: TrackedWorkRefresherOptions) {
     this.#store = options.store;
@@ -136,6 +148,9 @@ export class TrackedWorkRefresher {
     this.#awaiting = options.awaitingConnections === true;
     this.#discover = options.discover ?? (() => {});
     this.#notices = options.notices;
+    this.#teamKeys = options.teamKeys;
+    this.#onKeelSource = options.onKeelSource ?? (() => {});
+    this.#ticketReads = options.ticketReads;
   }
 
   start(): Promise<void> {
@@ -168,7 +183,12 @@ export class TrackedWorkRefresher {
     this.#registry = registry;
     this.#policies = policies;
     this.#awaiting = false;
-    for (const connectionId of known) if (!next.has(connectionId)) this.#disarm(connectionId);
+    for (const connectionId of known) {
+      if (next.has(connectionId)) continue;
+      this.#disarm(connectionId);
+      void this.#teamKeys?.forget(connectionId);
+      void this.#ticketReads?.forget(connectionId);
+    }
     const added = [...next].filter(([connectionId]) => !known.has(connectionId));
     for (const [connectionId, driver] of added) {
       this.#disarm(connectionId);
@@ -189,17 +209,32 @@ export class TrackedWorkRefresher {
   async hold(connectionId: string): Promise<void> {
     this.#held.add(connectionId);
     this.#armStarted();
+    const teamKeys = this.#teamKeys?.forget(connectionId);
+    const tickets = this.#ticketReads?.forget(connectionId);
     const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
       this.#cancels.get(item.itemId)?.abort();
       const running = this.#inFlight.get(item.itemId);
       return running === undefined ? [] : [running.done];
     });
-    await Promise.allSettled([...reads, this.#queued.get(connectionId)]);
+    await Promise.allSettled([...reads, teamKeys, tickets, this.#queued.get(connectionId)]);
+  }
+
+  /** Aborts when `stop` is called. */
+  get shutdownSignal(): AbortSignal {
+    return this.#shutdown.signal;
   }
 
   release(connectionId: string): void {
     this.#held.delete(connectionId);
     this.#armStarted();
+  }
+
+  /** Not awaited by the pass, so a slow answer does not delay any item. */
+  readTeamKeys(connectionId: string): void {
+    const driver = this.#driverOf(connectionId);
+    if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
+    if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
+    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal));
   }
 
   /** One pass over the connection's items, after its earlier queued pass; a removed connection's pass sends nothing and records its items as unknown. */
@@ -297,7 +332,10 @@ export class TrackedWorkRefresher {
    */
   async #pass(items: () => readonly TrackedItem[], connectionIds: readonly string[], fresh = false): Promise<void> {
     const notices = this.#notices?.pass();
-    for (const connectionId of connectionIds) this.#passing.add(connectionId);
+    for (const connectionId of connectionIds) {
+      this.#passing.add(connectionId);
+      this.readTeamKeys(connectionId);
+    }
     try {
       // Without a tracked initiative the pass starts its first read in the same tick.
       const ours = (initiative: StoredInitiative) => connectionIds.includes(initiative.ref.connectionId);
@@ -547,7 +585,9 @@ export class TrackedWorkRefresher {
       read = failedWith(error.reason);
     }
     if (signal.aborted) return undefined;
-    this.#commit(project.ticket, this.#keepKeelLink(ref, read.project), read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
+    const link = this.#keepKeelLink(ref, read.project);
+    const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
+    if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
     const stored = this.#commit(membership.ticket, read.membership);
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", outcome, cost: read.cost };
@@ -563,12 +603,17 @@ export class TrackedWorkRefresher {
     return failure !== undefined && "latest" in row && row.latest.failure === failure;
   }
 
-  /** A read that leaves the project's links out keeps the last confirmed Keel link; a read that finds none clears it. */
-  #keepKeelLink(ref: ExternalRef, project: RefreshResult<"project">): RefreshResult<"project"> {
-    if (project.outcome !== "read" || project.snapshot.keelSource !== undefined) return project;
+  /**
+   * A read that leaves the project's links out keeps the last confirmed Keel link; a read that finds none clears it.
+   * `changed` is a link the last confirmed read did not hold.
+   */
+  #keepKeelLink(ref: ExternalRef, project: RefreshResult<"project">): Readonly<{ project: RefreshResult<"project">; changed?: KeelSource }> {
+    if (project.outcome !== "read") return { project };
     const earlier = this.#store.readObservation(ref, { role: "project" });
     const kept = "confirmed" in earlier && earlier.confirmed?.outcome === "read" ? earlier.confirmed.snapshot.keelSource : undefined;
-    return kept === undefined ? project : { ...project, snapshot: { ...project.snapshot, keelSource: kept } };
+    const read = project.snapshot.keelSource;
+    if (read === undefined) return { project: kept === undefined ? project : { ...project, snapshot: { ...project.snapshot, keelSource: kept } } };
+    return read === null || isDeepStrictEqual(read, kept) ? { project } : { project, changed: read };
   }
 
   /**
@@ -945,10 +990,8 @@ export async function startTrackedWork(options: Readonly<{
   config: CairnConfig;
   statePath: string;
   diagnostics: (message: unknown) => void;
-  /** Settings' owner lookup; without it no GitHub read runs and merge state stays not set up. */
-  ownerAccess?: ((owner: string) => Promise<OwnerAccess>) | undefined;
-  /** The owners with a ready credential, tried for a repository that moved away from its URL owner. */
-  readyOwners?: (() => Promise<readonly string[]>) | undefined;
+  /** The host's one GitHub reader; without it no GitHub read runs and merge state stays not set up. */
+  github?: GitHubMergeReader | undefined;
   /** The one Linear ledger, built where the sidecar is composed; Linear counts the hour per user, not per connection. */
   quota: LinearQuota;
   /** The Settings vault of Linear connections, where the platform has one. */
@@ -957,11 +1000,12 @@ export async function startTrackedWork(options: Readonly<{
   fetchRequest?: typeof fetch;
   /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
   keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined;
-}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined }>> {
-  const { quota, ownerAccess, linearVault: vault, diagnostics } = options;
+  onKeelSource?: ((repository: string) => void) | undefined;
+}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
+  const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
-  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined };
+  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {} };
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
   const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
@@ -984,9 +1028,9 @@ export async function startTrackedWork(options: Readonly<{
     const intervals = snapshot.registry.connections().map(([, driver]) => driver.refreshIntervalMs);
     return intervals.length === 0 ? SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 : Math.min(...intervals);
   };
-  // Built once: its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
-  const merges = ownerAccess === undefined || store === undefined ? undefined
-    : new GitHubMergeReader({ access: ownerAccess, ...options.readyOwners === undefined ? {} : { readyOwners: options.readyOwners }, refreshIntervalMs: intervalMs, ...(options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest }) });
+  // Its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
+  options.github?.followRefreshInterval(intervalMs);
+  const merges = store === undefined ? undefined : options.github;
   let open = true;
   let settled = vault === undefined;
   let discovering: Promise<void> | undefined;
@@ -1027,8 +1071,11 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel = undefined;
   };
   const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
+  const teamKeys = new LinearTeamKeys(diagnostics);
+  const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
+  const lookups = new AbortController();
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, ticketReads, onKeelSource: options.onKeelSource });
   void refresher?.start();
   discover();
   const linear: LinearConnectionsControl = {
@@ -1055,7 +1102,11 @@ export async function startTrackedWork(options: Readonly<{
         discover();
         throw error;
       } finally {
-        for (const name of retiring) refresher?.release(name);
+        for (const name of retiring) {
+          refresher?.release(name);
+          // A rejected write leaves the connection in place with its keys dropped and no pass coming.
+          if (!settled) refresher?.readTeamKeys(name);
+        }
       }
       await swap(planned, replaced);
     },
@@ -1067,6 +1118,14 @@ export async function startTrackedWork(options: Readonly<{
   }) : undefined) });
   return {
     linear,
+    lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal,
+      choose: (teamKey) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey) }),
+    stopLookups: () => lookups.abort(),
+    teamKeys: () => {
+      if (refresher === undefined) return { teams: [], incomplete: "unavailable" };
+      const { teams, unread } = teamKeys.list(snapshot.registry.connections().map(([connectionId]) => connectionId));
+      return { teams, incomplete: !settled ? "loading" : unread ? "unread" : null };
+    },
     access: {
       store: () => (open ? store : undefined),
       get connections() { return snapshot.connections; },

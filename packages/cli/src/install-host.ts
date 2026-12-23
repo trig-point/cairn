@@ -3,6 +3,8 @@ import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } fr
 import type { RunLock } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { isNotificationService } from "./notification-service.ts";
+import { loadSpawnRelayKey, requestSpawnReadiness, type SpawnReadiness } from "@cairn/connector";
+import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { CorpusHomePolicyError, preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { randomBytes } from "node:crypto";
 import { access, chmod, mkdir, realpath, stat, unlink } from "node:fs/promises";
@@ -11,7 +13,7 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
-import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
@@ -50,15 +52,16 @@ import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmiss
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
-import type { CheckedHostInstall } from "./install-shared-types.ts";
+import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
+import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds, GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
-import { checkModelGatewayResources, installModelGateway } from "./model-gateway-install.ts";
+import { installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
-import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, requireHerdrConsent, serviceRestartProgress } from "./install-herdr-lanes.ts";
+import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
@@ -79,6 +82,7 @@ function hostServiceManager(context: HostInstallContext, paths: HostPaths, resol
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[] };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -174,17 +178,6 @@ async function hostTokenProblem(context: InstallContext): Promise<string | undef
     () => checkWindowsInstallerToken(context.host?.windowsTokenRunner), result => result === undefined);
 }
 
-/** A host that used its own logins and now runs the balancers checks their Docker resources first, so a conflict leaves it working. */
-async function checkAddedGatewayResources(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths): Promise<string | undefined> {
-  if (request.modelGatewayMachine !== request.nodeId) return undefined;
-  const problems: string[] = [];
-  const record = await readInstallRecord(paths.recordPath, problems);
-  if (problems.length > 0 || record.fleetModelGateway !== "own-logins") return undefined;
-  return installWait(context, "checking gateway Docker resources", context.clock ?? admissionClock, () => checkModelGatewayResources({ adapter: context.docker, stateDirectory: paths.cairnState, record,
-    ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
-    ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }) }), result => result === undefined);
-}
-
 function hostEnvironmentProblem(environment: NodeJS.ProcessEnv, servicePrefix: string): string | undefined {
   if (Object.keys(environment).some((key) => key.startsWith("AIDB_") && environment[key] !== undefined)) return "AIDB_* overrides are refused: supervised readers do not receive them; nothing was written";
   return /^[A-Za-z0-9_.-]+\.$/u.test(servicePrefix) ? undefined : "invalid service prefix; nothing was written";
@@ -214,6 +207,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   ownerships: readonly (readonly [string, Ownership])[], stage: "configuration" | "services", finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const lock = await tryTakeRunLock(paths.lockPath, `cairn install --role host ${stage}`);
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
+  const attempt: HostInstallAttempt = { resumeIssues: [] };
   try {
     await sweepWindowsHostStages(paths, context);
     const legacyRefusal = await legacyHostInstallRefusal(context);
@@ -224,19 +218,24 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     const lockedFront = await installWait(context, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "locked"), result => result.kind !== "refused");
     if (lockedFront.kind === "refused") return { status: "refused", reason: lockedFront.reason };
     const completion = lockedFront.kind === "completion" ? await completeHostAdmission(lockedFront, context, paths, manager) : undefined;
-    const linked: { install?: LinkedInstall } = {};
-    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, linked);
+    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt);
     if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
       await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
-      await recordLauncherPin(context, { path: paths.recordPath, install: linked.install });
+      await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
-    return await (stage === "services" && finish ? finish(outcome, lock.lock) : outcome);
+    return withHerdrResume(stage === "services" && finish ? await finish(outcome, lock.lock) : outcome, attempt.resumeIssues);
   } catch (error) {
-    if (error instanceof MemberHandoffPending || error instanceof MemberHerdrConfigRecoveryError) return { status: "refused", reason: error.message };
-    if (error instanceof ConfigPublicationError) return checkingHostConfigFailure(error);
+    if (error instanceof MemberHandoffPending || error instanceof MemberHerdrConfigRecoveryError) {
+      return withHerdrResume({ status: "refused", reason: error.message }, attempt.resumeIssues);
+    }
+    if (error instanceof ConfigPublicationError) return withHerdrResume(checkingHostConfigFailure(error), attempt.resumeIssues);
+    herdrResumeLines(attempt.resumeIssues).forEach(line => (context.warn ?? context.print)?.(line));
     throw error;
-  } finally { lock.lock.release(); }
+  } finally {
+    context.herdrResume?.push(...attempt.resumeIssues);
+    lock.lock.release();
+  }
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {
@@ -472,16 +471,9 @@ async function hostServiceChangeRefusal(context: ProgressContext & { guidedSetup
 }
 
 function hostHerdrRestore(plan: Parameters<typeof memberHerdrRestore>[0], config: CairnConfig, context: HostInstallContext,
-  stage: "configuration" | "services", consent: boolean) {
-  // Herdr restores sessions on hosts that use their own Claude login.
-  if (stage !== "services" || !consent || config.connector?.modelGateway === undefined) return undefined;
-  const restore = memberHerdrRestore(plan, config, context);
-  return { ...restore, recover: () => recoverMemberHerdrConfig(plan.paths, context.platform, context.writeOperations) };
-}
-
-async function settleHostHerdrRestore(restore: ReturnType<typeof hostHerdrRestore>, readiness: InstallOutcome): Promise<void> {
-  if (readiness.status === "written") await restore?.finish();
-  else await restore?.interrupted("Host services did not start");
+  stage: PlanStage, consent: boolean) {
+  if (stage === "configuration" || !consent || config.connector?.modelGateway === undefined) return undefined;
+  return memberHerdrRestore(plan, config, context);
 }
 
 async function hostServicePlanRefusal(manager: ServiceManager, plans: readonly ServicePlan[], stage: PlanStage, consent: boolean): Promise<InstallRefusal | undefined> {
@@ -489,6 +481,13 @@ async function hostServicePlanRefusal(manager: ServiceManager, plans: readonly S
   if (refusal !== undefined || stage === "configuration") return refusal;
   const privilege = await checkLaunchdServiceChanges(manager, plans);
   return privilege === undefined ? undefined : { status: "refused", reason: privilege };
+}
+
+async function repairPlannedHostLink(linked: LinkedInstall, stage: PlanStage, herdrPlan: ServicePlan | undefined,
+  afterHerdrCheck: boolean): Promise<InstallRefusal | undefined> {
+  if (stage === "check" || herdrPlan === undefined || (herdrPlan.operation === "replace") !== afterHerdrCheck) return undefined;
+  const reason = await linked.reconcile();
+  return reason === undefined ? undefined : { status: "refused", reason };
 }
 
 async function planHostApplication(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>,
@@ -504,22 +503,31 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };
   const linked = new LinkedInstall(problems.length === 0 ? definitionRoot(context).link : undefined, record,
     () => writeInstallRecord(paths.recordPath, record, context.writeOperations), { clock: context.clock, print: context.print, progress: context.progress, phases: context.phases });
-  const linkRefusal = await linked.reconcile(stage === "check");
+  const linkRefusal = await linked.reconcile(true);
   if (linkRefusal !== undefined) return { refusal: { status: "refused" as const, reason: linkRefusal } };
   const currentTunnel = await checkSavedTunnel(paths, configPlan.tunnelText, record.tunnelDigest, request.overwrite, problems, context);
   const { plannedConfig, passphrase, minting } = planSidecarPassphrase(configPlan.config);
   const text = serializeConfig(plannedConfig, paths.configPath);
   const config = configSchema.parse(plannedConfig);
   const { plans, notificationPlanningFailed } = await installWait(context, "checking services", context.clock ?? admissionClock, () => checkedHostServicePlans(request, context, paths, programs, manager, record, config, text, configPlan.tunnelText, problems), result => problems.length === 0 && !result.notificationPlanningFailed);
+  const herdrPlan = plans.find(plan => isHerdrService(serviceName(plan.spec.target)));
+  const earlyRepairRefusal = await repairPlannedHostLink(linked, stage, herdrPlan, false);
+  if (earlyRepairRefusal !== undefined) return { refusal: earlyRepairRefusal };
   if (problems.length > 0) return { refusal: refusedProblems(problems, stage) };
   const consent = request.restartHerdr === true;
   const serviceRefusal = await hostServicePlanRefusal(manager, plans, stage, consent);
   if (serviceRefusal !== undefined) return { refusal: serviceRefusal };
-  const restoreHerdr = stage === "check" ? undefined : hostHerdrRestore({ paths, priorText: configPlan.priorConfigText }, config, context, stage, consent);
+  const restoreHerdr = hostHerdrRestore({ paths, priorText: configPlan.priorConfigText }, config, context, stage, consent);
+  if (stage !== "configuration") {
+    const missingRestore = missingHerdrRestoreHandler(plans, consent, restoreHerdr !== undefined);
+    if (missingRestore !== undefined) return { refusal: missingRestore };
+  }
   const checkHerdrRestart = herdrRestartCheck(manager, consent, restoreHerdr?.prepare);
   const blocked = await hostServiceChangeRefusal({ guidedSetup: context.guidedSetup === true, clock: context.clock ?? admissionClock,
     progress: context.progress, phases: context.phases }, manager, record, config, hostServiceTarget(context, "connector"), plans, stage === "configuration" ? undefined : checkHerdrRestart);
   if (blocked !== undefined) return { refusal: { status: "refused" as const, reason: blocked } };
+  const lateRepairRefusal = await repairPlannedHostLink(linked, stage, herdrPlan, true);
+  if (lateRepairRefusal !== undefined) return { refusal: lateRepairRefusal };
   try { await verifyLegacyHostPlan(context, configPlan); }
   catch (error) { return { refusal: { status: "refused" as const, reason: error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED } }; }
   return { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed,
@@ -527,12 +535,12 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
 }
 
 async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>, manager: ServiceManager,
-  folders: readonly (readonly [string, Ownership])[], stage: WriteStage, linkedOut: { install?: LinkedInstall } = {}): Promise<InstallOutcome> {
+  folders: readonly (readonly [string, Ownership])[], stage: WriteStage, attempt: HostInstallAttempt): Promise<InstallOutcome> {
   const planned = await planHostApplication(request, supplied, paths, programs, manager, stage);
   if (planned.refusal !== undefined) return planned.refusal;
   const { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed,
     consent, restoreHerdr, checkHerdrRestart } = planned;
-  linkedOut.install = linked;
+  attempt.install = linked;
   const publisherFolders = await folderBefore(dirname(paths.publisherConfigPath), configPlan.priorPublisherText !== configPlan.publisherText);
   const problems: string[] = [];
   const privateRefusal = await installWait(context, "securing private directories", context.clock ?? admissionClock, () => directoriesAtStage(paths, context, problems, "after-planning"), result => result === undefined && problems.length === 0);
@@ -584,10 +592,12 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       site, variables: plannedHerdrUserVariables(plans, context.platform), registry: context.userEnvironment, print: context.print ?? (() => undefined) }));
     await markInstallReceipt(site, "end");
     step = "readiness";
+    await restoreHerdr?.restored();
     let readiness = await finishHostReadiness(request, context, paths, manager, config, plans, record, configPlan.tunnelText);
     readiness = await linked.settle(readiness, (link) => servedRevisionProblem(config, link, context.servedRevision),
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));
-    await settleHostHerdrRestore(restoreHerdr, readiness);
+    const issues = readiness.status === "written" ? await restoreHerdr?.finish() : await restoreHerdr?.interrupted("Host services did not start");
+    attempt.resumeIssues.push(...issues ?? []);
     if (readiness.status === "written") {
       await completeVerifiedUpgrade(backupPath, backup, context);
       step = "retired corpus sync cleanup";
@@ -597,10 +607,10 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     return await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config.sidecar.port);
   } catch (error) {
     await linked.failed();
-    await restoreHerdr?.interrupted();
+    attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
     return hostInstallFailure(error, step, paths, record, plans);
   } finally {
-    await restoreHerdr?.recover();
+    if (stage === "services") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
   }
 }
 
@@ -842,8 +852,21 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
   const agentKinds = record.agentKinds;
   if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
   const clock = context.clock ?? admissionClock;
-  const ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
+  let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
     relayMustResolve: context.guidedSetup === true && request.tunnelId !== undefined, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
+  if (ready.ready && context.readiness === undefined) {
+    ready = await installWait(context, "checking connector spawn readiness", clock, async (): Promise<SpawnReadiness> => {
+      const connector = config.connector;
+      if (connector === undefined) return { ready: false, reason: "Spawn relay unavailable" };
+      try {
+        const stateRoot = connector.paths.stateRoot;
+        const key = await loadSpawnRelayKey(connector.uplink.credentialPath, stateRoot);
+        return await requestSpawnReadiness(resolveSpawnRelaySocketPath(stateRoot), key, AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS));
+      } catch (error) {
+        return { ready: false, reason: `Spawn relay unavailable (${error instanceof Error ? error.message : "check failed"})` };
+      }
+    }, (result) => result.ready);
+  }
   const notificationName = context.platform === "win32" ? `${context.servicePrefix}notify`.toLowerCase() : `${context.servicePrefix}notify`;
   if (ready.ready) {
     await verifyPlannedAntigravity(manager, plans, record, { clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line) });

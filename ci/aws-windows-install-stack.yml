@@ -1,7 +1,7 @@
 # AWS resources for the per-run Windows Install machine; the SSM document is published from its own file.
 # Long-form intrinsics keep it plain YAML; ci/aws-windows-install-prereqs.mts checks it against the driver.
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Per-run Windows Install machine for trig-point/cairn
+Description: Per-run Windows Install machine for trig-point/cairn-install-ops
 Parameters:
   CreateGitHubOidcProvider:
     Type: String
@@ -11,6 +11,13 @@ Parameters:
     Type: AWS::EC2::VPC::Id
   SubnetId:
     Type: AWS::EC2::Subnet::Id
+  # GitHub's immutable OIDC subject names the owner and repository by number as well as by name.
+  GitHubOwnerId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]*$'
+  GitHubRepositoryId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]*$'
   ImageId:
     Type: AWS::EC2::Image::Id
     AllowedValues: [ami-03447ea9a0de98592]
@@ -50,7 +57,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: repo:trig-point/cairn:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: { 'Fn::Sub': 'repo:trig-point@${GitHubOwnerId}/cairn-install-ops@${GitHubRepositoryId}:ref:refs/heads/main' }
       Policies:
         - PolicyName: windows-install-controller
           PolicyDocument:
@@ -66,7 +73,7 @@ Resources:
                 Resource: { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*' }
                 Condition:
                   StringEquals:
-                    aws:RequestTag/repo: trig-point/cairn
+                    aws:RequestTag/repo: trig-point/cairn-install-ops
                     aws:RequestTag/purpose: cairn-windows-install
                     ec2:InstanceType: t3a.medium
                     ec2:MetadataHttpTokens: required
@@ -101,7 +108,7 @@ Resources:
                 Action: ec2:TerminateInstances
                 Resource: { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*' }
                 Condition:
-                  StringEquals: { aws:ResourceTag/repo: trig-point/cairn, aws:ResourceTag/purpose: cairn-windows-install }
+                  StringEquals: { aws:ResourceTag/repo: trig-point/cairn-install-ops, aws:ResourceTag/purpose: cairn-windows-install }
                   'Null': { aws:ResourceTag/run: 'false', aws:ResourceTag/attempt: 'false' }
               - Sid: PassGuestRole
                 Effect: Allow
@@ -118,7 +125,7 @@ Resources:
                 Action: ssm:SendCommand
                 Resource: { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*' }
                 Condition:
-                  StringEquals: { ssm:resourceTag/repo: trig-point/cairn, ssm:resourceTag/purpose: cairn-windows-install }
+                  StringEquals: { ssm:resourceTag/repo: trig-point/cairn-install-ops, ssm:resourceTag/purpose: cairn-windows-install }
                   'Null': { ssm:resourceTag/run: 'false', ssm:resourceTag/attempt: 'false' }
               - Sid: RunnerParameter
                 Effect: Allow

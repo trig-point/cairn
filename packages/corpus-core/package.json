@@ -40,6 +40,10 @@
       "types": "./dist/inbox/index.d.ts",
       "import": "./dist/inbox/index.js"
     },
+    "./knowledge-path": {
+      "types": "./dist/inbox/knowledge-path.d.ts",
+      "import": "./dist/inbox/knowledge-path.js"
+    },
     "./inbox-publisher": {
       "types": "./dist/inbox-publisher.d.ts",
       "import": "./dist/inbox-publisher.js"
@@ -47,6 +51,10 @@
     "./backup-inputs": {
       "types": "./dist/backup-inputs.d.ts",
       "import": "./dist/backup-inputs.js"
+    },
+    "./knowledge-read-count": {
+      "types": "./dist/knowledge-read-count.d.ts",
+      "import": "./dist/knowledge-read-count.js"
     },
     "./corpus-write-guard": {
       "types": "./dist/corpus-write-guard.d.ts",
@@ -80,6 +88,7 @@
   "dependencies": {
     "@cairn/contract": "workspace:*",
     "@cairn/core": "workspace:*",
+    "@cairn/knowledge-model": "workspace:*",
     "@huggingface/tokenizers": "0.2.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "diff": "^9.0.0",

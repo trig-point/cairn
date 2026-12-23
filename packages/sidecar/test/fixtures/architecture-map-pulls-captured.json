@@ -1,0 +1,151 @@
+{
+ "open": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4423,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repo0": {
+    "nameWithOwner": "trig-point/cairn",
+    "defaultBranchRef": {
+     "name": "main"
+    },
+    "open": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": [
+      {
+       "url": "GITHUB_WEB_ORIGIN/trig-point/cairn/pull/275",
+       "state": "OPEN",
+       "baseRefName": "main",
+       "isCrossRepository": false
+      }
+     ]
+    },
+    "finished": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": []
+    }
+   },
+   "repo1": null
+  },
+  "errors": [
+   {
+    "type": "NOT_FOUND",
+    "path": [
+     "repo1"
+    ],
+    "locations": [
+     {
+      "line": 10,
+      "column": 3
+     }
+    ],
+    "message": "Could not resolve to a Repository with the name 'trig-point/no-such-repository'."
+   }
+  ]
+ },
+ "closed": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4422,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repo0": {
+    "nameWithOwner": "trig-point/cairn",
+    "defaultBranchRef": {
+     "name": "main"
+    },
+    "open": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": []
+    },
+    "finished": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": [
+      {
+       "url": "GITHUB_WEB_ORIGIN/trig-point/cairn/pull/210",
+       "state": "CLOSED",
+       "baseRefName": "main",
+       "isCrossRepository": false
+      }
+     ]
+    }
+   }
+  }
+ },
+ "merged": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4421,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repo0": {
+    "nameWithOwner": "trig-point/cairn",
+    "defaultBranchRef": {
+     "name": "main"
+    },
+    "open": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": []
+    },
+    "finished": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": [
+      {
+       "url": "GITHUB_WEB_ORIGIN/trig-point/cairn/pull/268",
+       "state": "MERGED",
+       "baseRefName": "main",
+       "isCrossRepository": false
+      }
+     ]
+    }
+   }
+  }
+ },
+ "none": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4420,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repo0": {
+    "nameWithOwner": "trig-point/cairn",
+    "defaultBranchRef": {
+     "name": "main"
+    },
+    "open": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": []
+    },
+    "finished": {
+     "pageInfo": {
+      "hasNextPage": false
+     },
+     "nodes": []
+    }
+   }
+  }
+ }
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as ts from "typescript";
@@ -19,6 +19,7 @@ import { isMainModule } from "./main-module.mts";
  */
 
 const WEB_ROOT = "apps/web";
+const { browserSourceRoots } = JSON.parse(readFileSync(new URL("./web-boundary-inventory.json", import.meta.url), "utf8")) as { browserSourceRoots: string[] };
 const webPrefix = `${WEB_ROOT}/`;
 const storyFilePattern = /\.stories\.[jt]sx?$/u;
 const previewFilePattern = /^apps\/web\/\.storybook\/preview\.[jt]sx?$/u;
@@ -213,7 +214,8 @@ function webPackageFolders(repositoryRoot: string): string[] {
 export function readWebTestInventory(repositoryRoot: string): WebTestInventory {
   const webRoot = resolve(repositoryRoot, WEB_ROOT);
   const toPath = (absolutePath: string): string => toRepositoryPath(repositoryRoot, absolutePath) ?? absolutePath;
-  const storyFiles = listFiles(resolve(webRoot, "src"), (fileName) => storyFilePattern.test(fileName), true)
+  const storyFiles = browserSourceRoots
+    .flatMap((root) => listFiles(resolve(repositoryRoot, root), (fileName) => storyFilePattern.test(fileName), true))
     .map(toPath)
     .sort();
   const testFiles = listFiles(resolve(webRoot, "test"), (fileName) => fileName.endsWith(".test.mts"), false)
@@ -332,7 +334,7 @@ export function readStorybookModules(statsPath: string, repositoryRoot: string, 
 }
 
 function toWebPath(repositoryPath: string): string {
-  return repositoryPath.startsWith(webPrefix) ? repositoryPath.slice(webPrefix.length) : repositoryPath;
+  return posix.relative(WEB_ROOT, repositoryPath);
 }
 
 /** The plan for build-test: every web test file that is not a story test. */

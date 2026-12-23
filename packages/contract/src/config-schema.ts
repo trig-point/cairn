@@ -801,6 +801,9 @@ export const configSchemaForHome = (home?: string) => zod
         // strict config (connector, sidecar, installer) runs a release that knows the key (CAI-2048).
         agentRoutes: zod.record(zod.string(), zod.record(zod.string(), zod.string())).optional(),
         modelGateway: modelGatewaySchema,
+        // Beside modelGateway, not inside it: a reinstall can replace that whole block.
+        reviewSeatsUsePool: zod.boolean().optional().describe(
+          "Claude review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed); Codex seats keep their own login."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
@@ -904,7 +907,7 @@ export const configSchemaForHome = (home?: string) => zod
       judgeWrites: zod.boolean().optional(),
       subscriptionJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
-        fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u),
+        fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
       }).optional(),

@@ -1,0 +1,146 @@
+# Tasks
+
+Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run at the same time: section 2 changes the web app and the package, and section 3 changes the contract and the host. Section 4 needs both. A task that adds a read from Linear or GitHub, or a message between programs, updates `apps/web/src/features/architecture/cairn-architecture.json` in its PR.
+
+## 1. What a message's text becomes
+
+- [x] 1.1 Show definitions only on terms, and make web addresses in code text links
+  Landed in #157.
+- [x] 1.2 Decide in one ordered list what each piece of agent text becomes
+  Landed in #161.
+  The passes for paths, web addresses, inline links and definitions become entries in one list with one walker and one skip for links and code blocks. Two steps match no text and stay outside the list: turning links to local files into text, and marking inline links for touch. Nothing changes for readers. Tests: one table with a row for each kind of text; text two entries match goes to the first; the existing chat link and glossary cases stay green.
+- [x] 1.3 Send each agent's verified repository to the page
+  Landed in #177, merged as `487cee5e0`.
+  The connector adds the `owner/repo` it saved at the start to the agent's state, and leaves it out when it verified none or cannot match the agent to its start, as with Muse today. Contract, connector and sidecar only; 1.4 reads it on the page. Tests: a verified agent's state carries it, an unverified one's does not; an older peer on either side keeps working.
+- [x] 1.3b Send each connected Linear workspace's team keys to the page
+  Landed in #193, merged as `7c91b46b2`.
+  The host reads the workspace's `urlKey` and every team key of each connection, at start, when a connection changes, and with Tracked Work's refresh. A live operator's page gets one list of key and workspace, without connection names. Tests: two connections give one list; more teams than one page of the answer all arrive; a key two workspaces share is marked shared; a connection with no workspace in the config uses the `urlKey` Linear gives; a failed read keeps the last list; while one connection has never been read, the list says it is incomplete; removing a connection drops its keys from the list.
+- [x] 1.3c Send only the repository the current launch verified
+  Landed in #195, merged as `b71eaecdc`.
+  The review of 1.3 found that a saved record keeps its repository when a later launch replaces its launch fields, so an agent registered again in another folder sends the old one. The repository is sent only for the launch that verified it; the resume check still reads the saved one. Lands before 1.4 and 3.2 use the field. Tests: a conversation registered again in another terminal sends none until that launch verifies one; a resume that verifies sends the new one; the resume check still reads the saved one; a later process in the same terminal on the host sends none.
+- [x] 1.4 Link ticket keys, pull request numbers and commit hashes
+  Landed in #212, merged as `37a32af95`.
+  Three entries in the list from 1.2, using the repository from 1.3 and the team keys from 1.3b. The page keeps both in its own state and passes them to the renderer: both on Chat View, the team keys only on the Asks and Answers pages. Tests: each kind links to the right address in running text and in code text; a named repository wins; an unknown repository or team, a shared team key and an incomplete list stay plain text; `defaced` and `1234567` stay plain, `f373c26` and a full 40-character hash are links.
+
+## 2. The package
+
+- [x] 2.1 Let a workspace package hold React components, and prove it with one
+  Landed in #220, merged as `f7f6a6637`.
+  A new package with the code block copy button (`CodeBlockCopy.tsx`) moved from chat. Every rule that names `apps/web` (TypeScript, ESLint, the dependency and boundary checks, the raw colour check, the touch target sweep, Storybook, style scanning, coverage, knip, the config guard and test selection) either covers the package or is listed with the reason it need not. Tests: a style class used only in the package shows in the built page; an import from `apps/web` fails the dependency check; the button has its own story and Node test in the package, because the existing ones render the whole message; its browser case runs with the web tests. While the story job is off, the story and the touch target sweep are run locally and recorded in the pull request.
+- [x] 2.2 Move message rendering into the package
+  Landed in #222, merged as `e3379b7e2`.
+  The Markdown renderer, the list, the links and the definition popover. With them move `markdownImages.ts` and `markdownSanitize.ts`, which the corpus reader then imports from the package, and the definition source's types, which the app's transport then implements. The app's `popover.tsx`, `portal-container.tsx` and `cn.ts` stay, because the agent page and the corpus tabs use them. The package gets a small popover of its own on the same library, which takes the element it opens in from the page. The page also passes in the definition source, the repository and the team keys. Chat View and the Operator Asks and Answers pages import the renderer from the package. No change for readers. Tests: the existing chat, glossary, asks, answers and corpus reader cases stay green, with browser cases still run against the built app; the agent page's and corpus tabs' popovers are unchanged; a definition opens in the element the page passes.
+- [x] 2.3 Move the chat panel's view into the package (merged: #386, #395)
+  The panel, footer and full output view, after the hovers. `AgentChat`, which connects them to live data, stays in the app with the transcript store, its polling and its transport. So do the part of `FullOutput.tsx` that reads through the transport, the item cap in `controller.ts`, the text size store and `formatCount`. `sender.ts` and the text size style move with the view. The view takes the thread, whether it is at its cap, the full output state and its actions, the refresh interval, the text size, the send receipt, and counts and status as ready-made text. No change for readers. Tests: the existing panel cases and stories stay green; the fleet dashboard's and overview's last output still read the app's store.
+
+## 3. Looking up one item
+
+- [x] 3.1 Look up one ticket on the host
+  Landed in #211, merged as `6e1f8b303`.
+  One request and reply for one item, a POST from the page's own origin by a live operator only, with the limits, the kept answers, the shared reads and the named refusals the spec states. The team list from 1.3b picks the connection. Fields: key, title, status, project, updated time. Tests: a ticket in a connected workspace answers with its age; a team in no connected workspace, or in two, is refused with no call; two identical requests make one read; a kept answer is used until its time is up and never after its connection is removed; a failed read is not kept; with only one follow-up read left in the quota, a lookup is refused and the follow-up still runs; a lane and an automation asking are both refused; the reply carries no description.
+- [x] 3.1b Send one GitHub call at a time per key
+  Landed in #214, merged as `191669bfd`.
+  Every read waits in one queue today, so a lookup would wait for a whole Tracked Work sweep. Each key owner gets one send slot, taken before the budget check and freed once the cost is booked. Merge, status and Keel sends take it for each call, and one entry point sends a single call between two of a sweep's calls. Tests: a single call asked for during a sweep goes after the call in progress; with the points window unknown, two calls for one owner go one after the other and both costs count; an aborted waiting call sends nothing and the next one goes; a failed send frees the slot; two owners send at the same time.
+- [x] 3.2 Look up one pull request
+  Landed in #268, merged as `f94e08c4f`.
+  Title, state, checks and review decision, for the repositories the spec allows. Extends the checks reader nothing calls today, which reads neither titles nor reviews, and counts lookups in the share status reads may use. A host with no GitHub reader answers with a named reason. Before any code, the query runs once with a saved key against a private pull request, because the key the guide asks for may not read check runs; checks that cannot be read are shown as unknown. Tests: an open, a merged and a closed pull request; a repository that is not allowed is refused with no call, and one is refused again once its last agent leaves; a repository stored only as a Keel source, and one stored only as a completed ticket's pull request link, are allowed; a repository whose owner has no saved key says so and no other owner's key is tried; with the status share spent, a lookup is refused and a merge read still runs.
+- [x] 3.3 Look up one commit
+  Landed in #276, merged as `9cb3ea1d8`.
+  The first line of its message, author and date, for the same repositories and from the same quota. Tests: a full and a short hash find the commit; an ambiguous or missing hash is a named refusal; anything that is not 7 to 40 hex characters, such as a branch name, is refused with no call; a long message returns its first line only.
+
+## 4. Live hovers
+
+- [x] 4.1 SPIKE (no PR): Design round for the hovers, for the operator to pick
+  Picked on Dec 22: the detailed design on desktop, the compact one on a touch screen (design.md, decision 12).
+  Two mockups of the ticket, pull request, commit and agent hovers, with loading, stale, refused and offline states, light and dark. Done when the operator has picked.
+- [x] 4.2 Show a ticket's live facts on its link
+  Landed in #227, merged as `3e3ee0bf9`.
+  Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; on a touch screen a tap opens the compact box, sends one lookup and leaves the page where it is, and the box's bottom row opens the link; neither box changes size when the facts arrive.
+- [x] 4.3 Show a pull request's and a commit's live facts on their links
+  Landed in #283, merged as `0f7d62211`.
+  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3, in Chat View and on the Asks and Answers pages. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
+- [x] 4.4 Link an agent's name to its page, with what it is doing on hover (merged: #338)
+  One more entry in the list and one more hover body, from the live agents the page already holds and passes in, in Chat View and on the Asks and Answers pages. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
+- [x] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
+  Landed in #239, merged as `889c89e13`.
+  Added on Dec 22, when the operator asked for the Chat View work on both pages. The pages take both sources from the providers the app already mounts; nothing new is asked of the host, and decision 3 in design.md is corrected with it. Tests: a term in an ask shows its definition on hover; a ticket link in an open ask, an answered ask and an answer shows the ticket's facts; opening an ask or an answer sends no lookup.
+- [x] 4.5b Open a definition on hover only after the mouse moves on its term
+  Landed in #247, merged as `ab3875acb`.
+  Found in the review of #239: a term that scrolls or renders under a still mouse opens its box and sends a lookup. Terms and ticket links share one movement check. Tests: a term that scrolls or renders under a still mouse sends no lookup; moving the mouse on it opens the box once; a ticket link behaves as before.
+- [x] 4.6 Keep the repository an ask or an answer was posted from
+  Landed in #246, merged as `64a0d5930`. An ask escalated from the director inbox keeps none, because its text is the sender's and the pane is the director's.
+  The host saves the repository that the posting agent's current launch verified (1.3c), or none, and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links; an agent relaunched without a verified repository posts none, not the earlier one.
+
+## 5. What the chat shows and sends
+
+Older tickets of the project, checked against the code on Dec 22 and placed in this order: first what loses a prompt or the reader's place, then what reads wrong, then what is new.
+
+- [x] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553) (merged: #350)
+  The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
+- [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
+  The cause is not proven; a long history in a real browser comes first. Tests: the message being read stays where it was; one scroll to the top loads one page.
+- [ ] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
+  Tests: the record gives no message; a message that only mentions the command stays.
+- [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
+  Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
+- [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
+  A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
+- [ ] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
+  After the footer has moved into the package. Tests: each status in its short form.
+- [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
+  Only in Chat View, not on asks and answers. Tests: the command arrives whole and unsent changes nothing; the button is absent elsewhere.
+- [ ] 5.8 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
+  Needs an approach review and more than one pull request.
+- [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
+  Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
+- [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
+  The files are deleted after a day today, so storage is part of it. Needs an approach review.
+- [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
+  Replay the recorded seeds first; if the store is wrong, the case joins the property.
+- [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
+  Waits for the operator: part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
+- [ ] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674)
+  Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-6476", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.2", "ticket": "CAI-6482", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
+    { "task": "1.3", "ticket": "CAI-6489", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.3b", "ticket": "CAI-6490", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "1.3c", "ticket": "CAI-6512", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-6483", "noPr": null, "dependsOn": ["1.2", "1.3b", "1.3c"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-6491", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-6492", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6500", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-6493", "noPr": null, "dependsOn": ["1.3b"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.1b", "ticket": "CAI-6521", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6494", "noPr": null, "dependsOn": ["3.1", "3.1b", "1.3c"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.3", "ticket": "CAI-6495", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-6496", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.2", "ticket": "CAI-6497", "noPr": null, "dependsOn": ["2.2", "3.1", "4.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.3", "ticket": "CAI-6498", "noPr": null, "dependsOn": ["3.3", "4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-6499", "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" },
+    { "task": "4.5", "ticket": "CAI-6531", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.5b", "ticket": "CAI-6540", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
+    { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.3", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
+  ]
+}
+```

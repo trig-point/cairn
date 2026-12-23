@@ -750,7 +750,7 @@ for (const [version, label] of [[PROTOCOL_VERSION_MAX, "negotiated"], [AGENT_REP
         requestId = (JSON.parse(payload) as { requestId: string }).requestId;
         return true;
       }, () => 0);
-      health.connect(true, "node-a");
+      health.connect("node-a");
       context.after(health.reader.activate());
       const legacy = fleetHealthSnapshot(requestId);
       const frame = JSON.parse(JSON.stringify({ ...legacy, agentReportDiagnostics: diagnostics })) as unknown;
@@ -858,13 +858,21 @@ void test("join snapshots stay separate from agents and clear on disconnect, hos
 });
 
 void test("join answers require negotiation and retain admission through late replies", () => {
-  for (const [version, answerCapability, decision] of [[PROTOCOL_VERSION_MIN, false, "approve"], [PROTOCOL_VERSION_MIN, true, "approve"], [PROTOCOL_VERSION_MIN, true, "deny"]] as const) {
+  const joinRequests = ["fleet.join.requests"];
+  const legacyAnswers = [...joinRequests, "fleet.join.answer"];
+  const roleAnswers = [...legacyAnswers, "fleet.join.answer.role"];
+  for (const [answerCapability, capabilities, decision, expectedRole] of [
+    [false, joinRequests, "approve", undefined],
+    [true, legacyAnswers, "approve", undefined],
+    [true, roleAnswers, "approve", "member"],
+    [true, roleAnswers, "deny", undefined],
+  ] as const) {
     const harness = createFleetHelloHarness();
     openFleetHello(harness);
     const hello = JSON.parse(harness.sentPayloads[0]!) as { protocolVersions: { max: number }; capabilities: string[] };
     assert.equal(hello.protocolVersions.max, PROTOCOL_VERSION_MAX);
     assert.ok(hello.capabilities.includes("fleet.join.answer"));
-    acknowledgeFleetHello(harness, "host-a", version, ["fleet.join.requests", ...(answerCapability ? ["fleet.join.answer"] : [])]);
+    acknowledgeFleetHello(harness, "host-a", PROTOCOL_VERSION_MIN, capabilities);
     const joinRequestId = "b".repeat(32);
     const receive = (message: object): void => harness.bridge.callbacks.onMessage({ data: JSON.stringify(message) } as MessageEvent);
     const pending = { type: "fleet.join.requests", requests: [{ requestId: joinRequestId, nodeId: "new-node", machineName: "New Machine", os: "darwin", comparisonValue: "0123-4567-89ab-cdef", firstSeen: "2026-11-01T12:00:00.000Z", lastSeen: "2026-11-01T12:00:00.000Z" }] };
@@ -872,8 +880,9 @@ void test("join answers require negotiation and retain admission through late re
     const before = harness.sentPayloads.length;
     assert.equal(harness.bridge.answerJoin(joinRequestId, decision), answerCapability);
     if (!answerCapability) { assert.equal(harness.sentPayloads.length, before); continue; }
-    let answer = JSON.parse(harness.sentPayloads.at(-1)!) as { type: string; joinRequestId: string; requestId: string; decision: string };
+    let answer = JSON.parse(harness.sentPayloads.at(-1)!) as { type: string; joinRequestId: string; requestId: string; decision: string; role?: string };
     assert.deepEqual([answer.type, answer.joinRequestId, answer.decision], ["fleet.join.answer", joinRequestId, decision]);
+    assert.equal(answer.role, expectedRole);
     assert.equal(harness.bridge.answerJoin(joinRequestId, "deny"), false);
     receive({ type: "fleet.join.result", requestId: "unrelated", joinRequestId, status: "denied" });
     receive({ type: "fleet.join.result", requestId: answer.requestId, joinRequestId, status: "failed", reason: "Admission failed", refusal: "/fixture/host.json" });
@@ -2149,4 +2158,26 @@ void test("CAI-5522: a removal acknowledged, then a disconnect before the fresh 
   assert.ok(view.kind === "disconnected" && view.last !== null);
   assert.deepEqual(view.last.rail.map((entry) => entry.itemId), page.rail.map((entry) => entry.itemId).filter((itemId) => itemId !== gone), "the other projects stay");
   assert.equal(view.last.selection.kind, "none", "no detail for the removed project");
+});
+
+void test("CAI-5428: naming an orchestrator reads the page again once saved or unanswered, and a refusal or a lost connection before sending reads nothing", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
+  const reads = () => tracked.sent.filter((payload) => payload.includes('"tracked-work.page.get"')).length;
+  const answer = (reply: object) => tracked.deliver(JSON.stringify({ ...reply, requestId: lastSent(tracked.sent, "tracked-work.orchestrator.set").requestId }));
+  const saved = tracked.reader.setOrchestrator("tracker", "providers-orch");
+  const { requestId, ...message } = lastSent(tracked.sent, "tracked-work.orchestrator.set");
+  assert.deepEqual(message, { type: "tracked-work.orchestrator.set", version: "1", itemId: "tracker", name: "providers-orch" });
+  answer({ type: "tracked-work.orchestrator.saved", itemId: "tracker" });
+  assert.deepEqual([await saved, reads()], ["saved", 2]);
+  const refused = tracked.reader.setOrchestrator("tracker", null);
+  assert.equal(answer({ type: "error", code: "unauthorized", message: "denied" }), true);
+  assert.deepEqual([await refused, reads()], ["refused", 2]);
+  const unanswered = tracked.reader.setOrchestrator("tracker", null);
+  context.mock.timers.tick(TRACKED_WORK_REQUEST_DEADLINE_MS);
+  assert.deepEqual([await unanswered, reads()], ["unknown", 3]);
+  tracked.disconnect();
+  assert.equal(await tracked.reader.setOrchestrator("tracker", null), "refused");
+  assert.match(requestId, /^web-tracked-orchestrator-/u);
 });

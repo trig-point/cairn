@@ -360,3 +360,31 @@ void test("a Gemini record matches Herdr's agy agent and antigravity_cli session
     { cairnAgentId: null, status: "unproven" },
   ]);
 });
+
+void test("only the agent still in its verified launch carries that launch's repository", () => {
+  const launch = record(CLAUDE_ID, "claude", CLAUDE_SESSION, { ...PROCESS_LAUNCH, githubRepo: "owner/name", githubRepoVerified: true });
+  const launched = agent("term-1", "w1:p1", "claude", CLAUDE_SESSION);
+  const cleared = agent("term-1", "w1:p1", "claude", CLEARED_SESSION);
+  const read = (process: Reading["process"], listedSession: string) => ({ "term-1": { process, listedSession } });
+  const repositories = (listed: RawAgentSnapshot, records: readonly AgentIdentityRecord[], readings: Readonly<Record<string, Reading>> = {}) => {
+    const stamped = stampFeedEvent({ event: "agent.list", agents: [listed] }, { kind: "ok", records }, "default", (terminal: string) => readings[terminal]);
+    assert.ok(stamped.event.event === "agent.list");
+    return stamped.event.agents.map((row) => row.github_repo);
+  };
+  const table: ReadonlyArray<readonly [string, RawAgentSnapshot, readonly AgentIdentityRecord[], Readonly<Record<string, Reading>>, string | undefined]> = [
+    ["verified launch", launched, [launch], {}, "owner/name"],
+    ["started without bypass", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS, githubRepo: "owner/name", githubRepoVerified: true })], {}, "owner/name"],
+    ["after a /clear", cleared, [launch], read(LAUNCH_PROCESS, CLEARED_SESSION), "owner/name"],
+    ["nothing verified", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, PROCESS_LAUNCH)], {}, undefined],
+    ["saved but not checked by this launch", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { ...PROCESS_LAUNCH, githubRepo: "owner/name" })], {}, undefined],
+    ["no launch terminal recorded", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { githubRepo: "owner/name", githubRepoVerified: true })], {}, undefined],
+    ["another terminal", agent("term-9", "w9:p1", "claude", CLAUDE_SESSION), [launch], {}, undefined],
+    ["a later process", launched, [launch], read(OTHER_PROCESS, CLAUDE_SESSION), undefined],
+    ["two records claim the launch", launched, [launch, record(CODEX_ID, "claude", CLAUDE_SESSION, { ...PROCESS_LAUNCH, githubRepo: "owner/other", githubRepoVerified: true })], {}, undefined],
+    ["a muse record", launched, [{ ...launch, agentKind: "muse" }], {}, undefined],
+    ["another Herdr session", launched, [{ ...launch, herdrSession: "other" }], {}, undefined],
+  ];
+  for (const [label, listed, records, readings, expected] of table) {
+    assert.deepEqual(repositories(listed, records, readings), [expected], label);
+  }
+});

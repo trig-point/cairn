@@ -1,5 +1,7 @@
 ## ADDED Requirements
 
+The requirements on owner-managed API keys, callers outside a lane and managed Muse are not scheduled. See "Not scheduled" in the proposal.
+
 ### Requirement: One registry provides the four agent adapters
 
 The connector SHALL use one adapter per supported kind for launch route, billing, start and continuation, identity and safe readiness. Each adapter SHALL declare CLI and API modes. CLI mode SHALL use the qualified native sign-in or current subscription route. Owner-managed API mode SHALL use the gateway host's Settings key. Gemini API mode SHALL use CLIProxyAPI and the selected member's Gemini client key. An unsupported operation or unqualified mode SHALL return an explicit refusal. The connector SHALL refuse to start if the registry does not match the supported contract kinds.
@@ -89,11 +91,11 @@ Muse placement and relay SHALL use `profile: null`. Managed Muse SHALL require C
 
 Gemini lanes SHALL use the registered Antigravity CLI with `gemini-4-neon` as the initial model and `profile: null`. The connector SHALL identify the executable and build under the actual service identity and bind the observed full conversation ID and canonical workspace. Resume SHALL validate both before invoking `agy --conversation <id>`. After Migration M, the Gemini CLI/API mode in Providers SHALL select **Own login** or **Inference gateway** for new launches, respectively. A member without a Gemini gateway route SHALL remain eligible for Own login in CLI mode with a qualified native sign-in. An Own-login resume SHALL use the bound native sign-in on the original member, even if the new-launch mode changed, and SHALL refuse if the bound sign-in or workspace cannot be verified or the provider is Off.
 
-For Inference gateway start and resume, the child SHALL receive `GOOGLE_GEMINI_BASE_URL` for the local inference listener and the member's Gemini client key in `GEMINI_API_KEY`. The request SHALL go through CLIProxyAPI using that client key. The upstream key and management credential SHALL stay on the gateway machine. The route SHALL NOT use TLS interception or a custom CA. If the gateway route is missing or fails, the launch SHALL refuse or surface a model error without attempting Own login or a direct provider request.
+For Inference gateway start and resume, the child SHALL receive `GOOGLE_GEMINI_BASE_URL` for the local inference listener and a placeholder in `GEMINI_API_KEY`. The connector's local port SHALL add the member's Gemini client key, and the request SHALL go through CLIProxyAPI using that client key. The upstream key and management credential SHALL stay on the gateway machine. The route SHALL NOT use TLS interception or a custom CA. If the gateway route is missing or fails, the launch SHALL refuse or surface a model error without attempting Own login or a direct provider request.
 
 The adapter SHALL report safe startup, ready and unknown states. The relay SHALL send the first prompt only once after current-occurrence readiness.
 
-The production API-key route SHALL support all wire models `agy` sends: `gemini-4-neon`, `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`, `gemini-4-neon-xhigh` and `gemini-3.1-flash-lite-preview`. The route SHALL also support `gemini-4-hydrogen` and `gemini-3.8-flash` for Cairn's Gemini tooling. A totality test SHALL independently list all eight IDs and check the gateway's configured model list for missing and extra entries. Quota exhaustion SHALL leave the requested model unchanged. CAI-5234 SHALL qualify the installed API-key route after Migration M, including the title call and `countTokens`. The optional test-only Ultra OAuth credential cannot serve the title model and returns HTTP 501 for `countTokens`.
+The production API-key route SHALL support all wire models `agy` sends: `gemini-4-neon`, `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`, `gemini-4-neon-xhigh` and `gemini-3.1-flash-lite-preview`. The route SHALL also support `gemini-4-hydrogen` and `gemini-3.8-flash` for Cairn's Gemini tooling, and `gemini-helium` for the review judge and the prose checker. A totality test SHALL independently list all nine IDs and check the gateway's configured model list for missing and extra entries. Quota exhaustion SHALL leave the requested model unchanged. CAI-5234 SHALL qualify the installed API-key route after Migration M, including the title call and `countTokens`. The optional test-only Ultra OAuth credential cannot serve the title model and returns HTTP 501 for `countTokens`.
 
 #### Scenario: Antigravity starts and resumes a Gemini lane
 - **WHEN** a qualified Antigravity lane answers and Cairn later resumes its bound conversation in the same workspace
@@ -115,6 +117,12 @@ The production API-key route SHALL support all wire models `agy` sends: `gemini-
 - **WHEN** a real API-mode turn runs through the installed route
 - **THEN** the qualification records the main turn, the title call and a successful `countTokens` request through the authenticated gateway
 - **AND** a revoked machine client key cannot make another request, and an outage reports a route refusal or error with zero direct provider requests
+
+#### Scenario: The operator takes Gemini out of the gateway
+- **WHEN** a host install deselects `gemini` and finishes provisioning the other kinds
+- **THEN** the install removes the Gemini container, its volume with the Google and machine client keys, and their install record entries
+- **AND** the Claude and Codex containers are unchanged
+- **AND** a rerun finishes a removal that was interrupted
 
 ### Requirement: New routes qualify on their target before becoming eligible
 

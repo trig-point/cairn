@@ -1,6 +1,7 @@
-import {appendFile, readFile} from "node:fs/promises";
+import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
+import {appendSynced, syncLog} from "./synced-append.ts";
 
 import {
   freezeTermRecord,
@@ -8,6 +9,7 @@ import {
   parseTermId,
   parseTopicId,
   termInTopicMapKey,
+  topicMatches,
   type IdentityState,
   type MembershipStatus,
   type TermId,
@@ -39,6 +41,12 @@ export interface TopicJoinedEvent {
   readonly corpusSlug: string | null;
 }
 
+export interface TopicNamedEvent {
+  readonly type: "topic-named";
+  readonly topicId: TopicId;
+  readonly surfaceForm: string;
+}
+
 export interface TermCreatedEvent {
   readonly type: "term-created";
   readonly termId: TermId;
@@ -61,6 +69,7 @@ export interface TermInTopicTombstonedEvent {
 export type IdentityEvent =
   | TopicCreatedEvent
   | TopicJoinedEvent
+  | TopicNamedEvent
   | TermCreatedEvent
   | TermInTopicAssertedEvent
   | TermInTopicTombstonedEvent;
@@ -68,6 +77,8 @@ export type IdentityEvent =
 export interface IdentityStore {
   load(): Promise<IdentityState>;
   append(event: IdentityEvent): Promise<void>;
+  /** Flushes the log, so identity read back from it is durable before a record depends on it. */
+  sync(): Promise<void>;
 }
 
 export class IdentityStoreReadError extends Error {
@@ -81,6 +92,7 @@ export class IdentityStoreReadError extends Error {
 }
 
 export class IdentityStoreCorruptionError extends Error {
+  readonly code = "knowledge-log-corrupt";
   readonly lineNumber: number;
   override readonly cause: unknown;
 
@@ -109,6 +121,19 @@ export class IdentityStoreAppendError extends Error {
     super(`failed to append the complete identity event to ${filePath}`);
     this.name = "IdentityStoreAppendError";
     this.cause = cause;
+  }
+}
+
+export class TopicNameHeldError extends Error {
+  readonly code = "topic-name-held";
+  readonly topicId: TopicId;
+  readonly displayName: string;
+
+  constructor(surfaceForm: string, holder: TopicRecord) {
+    super(`${surfaceForm} is already a name of topic ${holder.displayName} (${holder.id})`);
+    this.name = "TopicNameHeldError";
+    this.topicId = holder.id;
+    this.displayName = holder.displayName;
   }
 }
 
@@ -223,6 +248,13 @@ export function parseIdentityEvent(value: unknown): IdentityEvent {
         topicId: parseTopicId(value.topicId),
         corpusSlug: requireCorpusSlug(value.corpusSlug),
       });
+    case "topic-named":
+      assertExactFields(value, ["type", "topicId", "surfaceForm"]);
+      return Object.freeze({
+        type: eventType,
+        topicId: parseTopicId(value.topicId),
+        surfaceForm: requireSurfaceForm(value.surfaceForm, "surfaceForm"),
+      });
     case "term-created":
       assertExactFields(value, ["type", "termId", "writtenForm", "topicIds"]);
       return Object.freeze({
@@ -319,6 +351,12 @@ function applyEvent(state: MutableIdentityState, event: IdentityEvent): void {
       state.topics.set(event.topicId, freezeTopicRecord({...topic, corpusSlug: event.corpusSlug}));
       return;
     }
+    case "topic-named": {
+      const topic = requireTopic(state, event.topicId);
+      const surfaceForms = [...topic.surfaceForms, event.surfaceForm];
+      state.topics.set(event.topicId, freezeTopicRecord({...topic, surfaceForms}));
+      return;
+    }
     case "term-created": {
       assertIdAvailable(state, event.termId);
       for (const topicId of event.topicIds) requireTopic(state, topicId);
@@ -354,6 +392,47 @@ function applyEvent(state: MutableIdentityState, event: IdentityEvent): void {
       return;
     }
   }
+}
+
+// Checked only when planning: a log that already holds a shared name has to keep loading.
+function assertNamesAvailable(state: MutableIdentityState, event: IdentityEvent): void {
+  if (event.type !== "topic-created" && event.type !== "topic-named") return;
+  const names = event.type === "topic-named" ? [event.surfaceForm] : [event.displayName, ...event.surfaceForms];
+  for (const name of names) {
+    const normalized = normalizeSurfaceForm(name);
+    for (const topic of state.topics.values()) {
+      if (topic.id !== event.topicId && topicMatches(topic, normalized)) throw new TopicNameHeldError(name, topic);
+    }
+  }
+}
+
+/**
+ * Returns the state after the planned events, without writing them: each event is parsed, applied to a
+ * copy of the given state and checked against the line byte cap, as append would.
+ */
+export function planIdentityEvents(
+  identityState: IdentityState,
+  events: readonly IdentityEvent[],
+): IdentityState {
+  const state: MutableIdentityState = {
+    topics: new Map(identityState.topics),
+    terms: new Map(identityState.terms),
+    memberships: new Map(identityState.memberships),
+  };
+  for (const event of events) {
+    const parsedEvent = parseIdentityEvent(event);
+    assertNamesAvailable(state, parsedEvent);
+    applyEvent(state, parsedEvent);
+    encodeIdentityEvent(parsedEvent);
+  }
+  return freezeState(state);
+}
+
+function encodeIdentityEvent(event: IdentityEvent): string {
+  const line = `${JSON.stringify(event)}\n`;
+  const encodedBytes = Buffer.byteLength(line, "utf8");
+  if (encodedBytes > MAX_IDENTITY_EVENT_BYTES) throw new IdentityEventTooLargeError(encodedBytes);
+  return line;
 }
 
 export function foldIdentityEvents(events: readonly IdentityEvent[]): IdentityState {
@@ -416,23 +495,16 @@ export class JsonLinesIdentityStore implements IdentityStore {
 
   async append(event: IdentityEvent): Promise<void> {
     const parsedEvent = parseIdentityEvent(event);
-    const currentState = await this.load();
-    const mutableState: MutableIdentityState = {
-      topics: new Map(currentState.topics),
-      terms: new Map(currentState.terms),
-      memberships: new Map(currentState.memberships),
-    };
-    applyEvent(mutableState, parsedEvent);
-
-    const line = `${JSON.stringify(parsedEvent)}\n`;
-    const encodedBytes = Buffer.byteLength(line, "utf8");
-    if (encodedBytes > MAX_IDENTITY_EVENT_BYTES) {
-      throw new IdentityEventTooLargeError(encodedBytes);
-    }
+    planIdentityEvents(await this.load(), [parsedEvent]);
+    const line = encodeIdentityEvent(parsedEvent);
     try {
-      await appendFile(this.#filePath, line, "utf8");
+      await appendSynced(this.#filePath, line);
     } catch (error: unknown) {
       throw new IdentityStoreAppendError(this.#filePath, error);
     }
+  }
+
+  async sync(): Promise<void> {
+    await syncLog(this.#filePath);
   }
 }

@@ -61,15 +61,24 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "usage.get",
   "fleet.health.get",
   "operator.ask.request",
+  "operator.ask.run",
+  "operator.ask.output",
   "operator.ruling.request",
   "director.inbox.request",
   "fleet.rail-groups.request",
+  // The record names the machine of a terminal, so none of these carries one.
+  "terminal.keys",
+  "terminal.close",
+  "terminal.list.subscribe",
+  "terminal.recent.read",
   "agent.roles.request",
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",
   "tracked-work.register",
   "tracked-work.remove",
+  "tracked-work.orchestrator.set",
+  "tracked-work.director.request",
   "glossary.define",
 ]);
 
@@ -172,7 +181,9 @@ void test("all non-fleet-wide client commands require a non-empty node identity"
   );
   const missingNodeIdMessageTypes = routedClientMessageEntries
     .filter(
-      ([, messageDefinition]) => !Object.hasOwn(messageDefinition.fields, "nodeId"),
+      // A message may carry it in its agent variants, beside a terminal variant that names no node.
+      ([, messageDefinition]: readonly [string, MessageDefinition]) => !Object.hasOwn(messageDefinition.fields, "nodeId")
+        && !Object.hasOwn(messageDefinition.variants?.[0] ?? {}, "nodeId"),
     )
     .map(([messageType]) => messageType)
     .sort();
@@ -966,4 +977,39 @@ void test("pane.resized accepts its optional settlement fields and refuses illeg
     captureParseError(() => parseServerMessage({ ...full, requested: { width: 100, height: 0 } })).issues[0]?.path,
     ["requested", "height"],
   );
+});
+
+void test("a terminal variant names its terminal and nothing about its pane or lease", () => {
+  const attach = { type: "pane.attach", requestId: "r", operatorTerminalId: "one" };
+  assert.deepEqual(parseClientMessage(attach), attach);
+  for (const mixed of [{ paneId: "p1" }, { nodeId: "node-1" }, { sessionId: "s1" }]) {
+    assert.throws(() => parseClientMessage({ ...attach, ...mixed }), Object.keys(mixed)[0]);
+  }
+  const output = { type: "pane.output", epoch: 1, sequence: 1, full: false, geometry: { width: 1, height: 1 }, epochReason: "resize", data: "" };
+  assert.deepEqual(parseWireMessage({ ...output, operatorTerminalId: "one" }), { ...output, operatorTerminalId: "one" });
+  assert.throws(() => parseWireMessage({ ...output, operatorTerminalId: "one", paneId: "p1" }));
+});
+
+void test("a terminal resize and its reply name the terminal and no pane or lease epoch", () => {
+  const resize = { type: "pane.resize", requestId: "r", operatorTerminalId: "one", geometry: { width: 90, height: 20 } };
+  assert.deepEqual(parseClientMessage(resize), resize);
+  for (const mixed of [{ paneId: "p1" }, { nodeId: "node-1" }, { epoch: 1 }]) {
+    assert.throws(() => parseClientMessage({ ...resize, ...mixed }), Object.keys(mixed)[0]);
+  }
+  const resized = { ...resize, type: "pane.resized" };
+  assert.deepEqual(parseWireMessage(resized), resized);
+});
+
+void test("the director's tracked-work message is strict, leaves a bad address or name to the host, and answers from one closed list of refusals", () => {
+  const request = { type: "tracked-work.director.request", requestId: "r", paneId: "pane-1" };
+  const add = { ...request, operation: { action: "add", url: "" } };
+  for (const accepted of [add, ...["two\nlines", null].map((name) => ({ ...request, operation: { action: "set-orchestrator", itemId: "item-1", name } }))]) assert.deepEqual(parseClientMessage(accepted), accepted);
+  for (const refused of [{ ...add, by: "director" }, { ...add, operation: { ...add.operation, tier: "now" } }, { ...add, operation: { action: "remove", itemId: "item-1" } }, { ...add, paneId: "" }]) {
+    assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
+  }
+  const answer = (code: string) => ({ type: "tracked-work.director.result", requestId: "r", result: { kind: "error", code } });
+  for (const code of ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"]) {
+    assert.deepEqual(parseServerMessage(answer(code)), answer(code));
+  }
+  assert.throws(() => parseServerMessage(answer("host-unreachable")), "the caller's own words are not the host's");
 });

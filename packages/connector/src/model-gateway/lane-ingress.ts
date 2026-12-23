@@ -1,10 +1,13 @@
 import { once } from "node:events";
 import { connect, createServer, type Socket } from "node:net";
+import { systemClock, type RelayClock } from "@cairn/model-relay";
 import { teamClaudeConnectHead } from "./acceptance.ts";
-import { createGeminiIngressServer } from "./gemini-ingress.ts";
+import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.ts";
 
 /** A head that has not ended by this size is refused rather than buffered further. */
 const MAX_HEAD_BYTES = 16 * 1024;
+/** A refused upload that has not arrived by this long after the refusal is cut. */
+const REFUSED_UPLOAD_MILLISECONDS = 10_000;
 const MODEL_DOMAIN = "anthropic.com";
 const MODEL_PORT = 443;
 /** codex-lb serves the Codex responses API, WebSocket included, under this path. */
@@ -24,6 +27,10 @@ export type LaneIngressOptions = Readonly<{
   port?: number;
   /** The model API or CONNECT proxy served on this listener. */
   protocol?: "connect" | "codex" | "gemini";
+  /** Told when a model tunnel could not reach the upstream port at all. */
+  onUnreachable?: () => void;
+  /** Times a refused upload; a test steps its own. */
+  clock?: RelayClock;
 }>;
 
 export type LaneIngress = Readonly<{ port: number; close: () => void }>;
@@ -83,42 +90,47 @@ function readHead(lane: Socket, options: LaneIngressOptions, track: (socket: Soc
 }
 
 function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOptions, track: (socket: Socket) => void): void {
-  if (options.protocol === "codex") return forwardCodex(lane, head, rest, options, track);
+  const refused = (status: RefusalStatus): void => refuse(lane, status, unreadBody(head, rest.length), options.clock);
+  if (options.protocol === "codex") return forwardCodex(lane, head, rest, options, track, refused);
   const requestLine = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/u.exec(head.split("\r\n", 1)[0] ?? "");
-  if (requestLine === null) return refuse(lane, 400);
-  if (requestLine[1] !== "CONNECT") return refuse(lane, 405);
+  if (requestLine === null) return refused(400);
+  if (requestLine[1] !== "CONNECT") return refused(405);
   const target = TARGET.exec(requestLine[2] ?? "");
   const port = Number(target?.[2]);
-  if (target === null || port < 1 || port > 65_535) return refuse(lane, 400);
+  if (target === null || port < 1 || port > 65_535) return refused(400);
   const host = (target[1] ?? "").toLowerCase().replace(/^\[(.*)\]$/u, "$1");
   if (host === MODEL_DOMAIN || host.endsWith(`.${MODEL_DOMAIN}`)) {
-    if (port !== MODEL_PORT) return refuse(lane, 403);
+    if (port !== MODEL_PORT) return refused(403);
     const key = options.readKey();
-    if (key === undefined) return refuse(lane, 503);
+    if (key === undefined) return refused(503);
     const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key), "latin1");
-    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track);
+    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
+      options.onUnreachable?.();
+      refused(status);
+    });
     return;
   }
-  splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track);
+  splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track, refused);
 }
 
 /**
  * Each non-WebSocket request is sent with `Connection: close`, so one connection carries one head and
  * no later request on it can reach the gateway without the key.
  */
-function forwardCodex(lane: Socket, head: string, rest: Buffer, options: LaneIngressOptions, track: (socket: Socket) => void): void {
+function forwardCodex(lane: Socket, head: string, rest: Buffer, options: LaneIngressOptions, track: (socket: Socket) => void,
+  refused: (status: RefusalStatus) => void): void {
   const [requestLine = "", ...headerLines] = head.split("\r\n");
   const request = /^([A-Z]+) (\S+) HTTP\/1\.1$/u.exec(requestLine);
-  if (request === null || headerLines.some((line) => /^[ \t]/u.test(line))) return refuse(lane, 400);
-  if (request[1] === "CONNECT") return refuse(lane, 405);
-  if (!underCodexPath(request[2] ?? "")) return refuse(lane, 403);
+  if (request === null || headerLines.some((line) => /^[ \t]/u.test(line))) return refused(400);
+  if (request[1] === "CONNECT") return refused(405);
+  if (!underCodexPath(request[2] ?? "")) return refused(403);
   const key = options.readKey();
-  if (key === undefined) return refuse(lane, 503);
+  if (key === undefined) return refused(503);
   const webSocket = headerLines.some((line) => /^upgrade:\s*websocket\s*$/iu.test(line));
   const kept = headerLines.filter((line) => !/^(?:authorization|proxy-authorization|connection):/iu.test(line));
   const newHead = [requestLine, ...kept, `Connection: ${webSocket ? "Upgrade" : "close"}`, `Authorization: Bearer ${key}`].join("\r\n");
   splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }),
-    Buffer.concat([Buffer.from(`${newHead}\r\n\r\n`, "latin1"), rest]), undefined, track);
+    Buffer.concat([Buffer.from(`${newHead}\r\n\r\n`, "latin1"), rest]), undefined, track, refused);
 }
 
 function underCodexPath(target: string): boolean {
@@ -126,11 +138,12 @@ function underCodexPath(target: string): boolean {
   return (path === CODEX_BASE_PATH || path.startsWith(`${CODEX_BASE_PATH}/`)) && !path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/iu.test(segment));
 }
 
-function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: string | undefined, track: (socket: Socket) => void): void {
+function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: string | undefined, track: (socket: Socket) => void,
+  refused: (status: RefusalStatus) => void): void {
   track(upstream);
   let connected = false;
   upstream.on("error", () => {
-    if (!connected) refuse(lane, 502);
+    if (!connected) refused(502);
     else lane.destroy();
   });
   upstream.once("connect", () => {
@@ -155,7 +168,30 @@ function finish(lane: Socket, onData: (chunk: Buffer) => void, status: RefusalSt
   refuse(lane, status);
 }
 
-function refuse(lane: Socket, status: RefusalStatus): void {
+/** Body bytes still to come after the head; a chunked body does not say. */
+function unreadBody(head: string, received: number): number | "chunked" {
+  if (/\r\ntransfer-encoding:/iu.test(head)) return "chunked";
+  return Number(/\r\ncontent-length:[ \t]*(\d+)/iu.exec(head)?.[1] ?? 0) - received;
+}
+
+/**
+ * Closing with upload bytes unread resets the lane before it reads the refusal, so the upload is read
+ * first. GEMINI_BODY_LIMIT is how much of a refused upload Cairn reads.
+ */
+function refuse(lane: Socket, status: RefusalStatus, unread: number | "chunked" = 0, clock: RelayClock = systemClock): void {
   if (lane.destroyed) return;
-  lane.end(`HTTP/1.1 ${String(status)} ${STATUS_TEXT[status]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, () => lane.destroy());
+  const close = (): void => { lane.destroy(); };
+  lane.end(`HTTP/1.1 ${String(status)} ${STATUS_TEXT[status]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, () => {
+    if (lane.destroyed || (unread !== "chunked" && (unread <= 0 || unread > GEMINI_BODY_LIMIT))) return close();
+    // A chunked body is counted with its framing and read until the lane ends it or a limit is reached.
+    let left = unread === "chunked" ? GEMINI_BODY_LIMIT + 1 : unread;
+    const stalled = clock.setTimeout(close, REFUSED_UPLOAD_MILLISECONDS);
+    lane.once("close", () => clock.clearTimeout(stalled));
+    lane.once("end", close);
+    lane.on("data", (data: Buffer) => {
+      left -= data.length;
+      if (left <= 0) close();
+    });
+    lane.resume();
+  });
 }

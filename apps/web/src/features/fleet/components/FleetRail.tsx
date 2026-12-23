@@ -1,4 +1,5 @@
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
+import { waitingOnRun } from "@cairn/contract";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -181,7 +182,7 @@ function renderStatus(row: AgentRow, context: RailRenderContext, lanes: readonly
     return <span className="fleet-rail__row-status" />;
   }
   const status = statusWord(row);
-  const run = lanesStatus === null && status.word === "idle" ? row.activeRun : undefined;
+  const run = waitingOnRun(lanesStatus === null && status.word === "idle", row.activeRun);
   if (run !== undefined) {
     const text = run.elapsedSeconds === null ? run.label : `${run.label}, ${formatQuietAge(run.elapsedSeconds)}`;
     return (
@@ -730,6 +731,7 @@ export function FleetRail({
   railGroups,
   railNotices,
   overviewRow,
+  terminals,
 }: FleetRailProps): React.JSX.Element {
   const groups = useMemo(() => groupAgents([...rows], true), [rows]);
   const named = useNamedGroups(groups, railGroups);
@@ -847,6 +849,7 @@ export function FleetRail({
       {named.placement.ungrouped.map((group) =>
         renderGroup(group, resolvedExpandedGroupIds, handleGroupToggle, context),
       )}
+      {terminals}
       {renderFeedFoot(machineFeeds, band, drifted)}
     </aside>
   );

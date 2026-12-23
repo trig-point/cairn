@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import type { ConnectorJoinPendingFrame } from "../src/fleet.ts";
 import {
   CONNECTOR_PROTOCOL_VERSION,
@@ -7,7 +8,7 @@ import {
   CONNECTOR_PROTOCOL_VERSION_MIN,
   REVIEW_HISTORY_PROTOCOL_VERSION, REVIEW_HISTORY_ATTEMPT_MS, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
   ReviewHistorySender, ReviewHistoryTransfer, sendReviewHistoryText, reviewHistoryToolRoute,
-  parseLocalReviewHistoryOperation, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame, parseReviewRequest,
+  parseLocalReviewHistoryOperation, parseLocalReviewJudgeReply, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame, parseReviewRequest,
   encodeReviewHistoryFrame, prepareReviewHistoryRelay, authorizeReviewHistoryServe, acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryLeg, type ReviewHistoryRequest, type ReviewHistoryServeReply,
   MACHINE_TOKEN_SUBPROTOCOL_PREFIX,
@@ -27,6 +28,7 @@ import {
 } from "../src/fleet.ts";
 
 import fc from "fast-check";
+import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
 import { MAX_PANE_RESIZE_DIMENSION, MIN_PANE_RESIZE_DIMENSION } from "../src/config.ts";
 import {
   newestPaneReadRows,
@@ -852,7 +854,12 @@ const agentStartResultArbitrary: fc.Arbitrary<AgentStartActionResult> = fc.tuple
     { identity: "unrecorded" as const, identityReason: "session-already-listed" as const },
     { identity: "unrecorded" as const, identityReason: "no-store" as const },
   ),
-).map(([result, identity]) => ({ ...result, ...identity }));
+  fc.oneof(
+    fc.constant({}),
+    fc.tuple(fc.stringMatching(/^[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?$/), fc.stringMatching(/^[a-z0-9_-]{1,20}$/))
+      .map(([owner, name]) => ({ repository: `${owner}/${name}` })),
+  ),
+).map(([result, identity, repository]) => ({ ...result, ...identity, ...repository }));
 const paneOccupancyResultArbitrary: fc.Arbitrary<PaneOccupancyActionResult> = fc.record({
   status: fc.constantFrom("empty" as const, "occupied" as const, "unknown" as const),
 });
@@ -1524,6 +1531,15 @@ void test("named illegal frames are refused with UplinkWireError", () => {
       reason: { code },
     });
   }
+});
+
+void test("agent.start carries the expected repository as a normalized owner/name and rejects anything else", () => {
+  const start = (expectedRepository: unknown) => JSON.stringify({ ...validPaneReadinessRequest, action: "agent.start",
+    payload: { paneId: "pane-a", name: "lane", kind: "claude", args: [], expectedRepository } });
+  const frame = parseSidecarFrame(start("Trig-Point/Cairn.git"));
+  assert.ok(frame.type === "connector.action.request" && frame.action === "agent.start");
+  assert.equal(frame.payload.expectedRepository, "trig-point/cairn");
+  for (const bad of ["cairn", "", 7, "owner/name/extra"]) assert.throws(() => parseSidecarFrame(start(bad)), String(bad));
 });
 
 void test("pane.read allows a recent read up to 1,000 lines and keeps a visible read at 200", () => {
@@ -2224,7 +2240,7 @@ void test("an agent's observed launch crosses the uplink intact, and an unknown 
   );
 });
 
-void test("parent assignment and explicit null survive the connector wire and raw feed", () => {
+void test("parent assignment, explicit null and an unreadable dispatch roster survive the connector wire and raw feed", () => {
   const parent = { ref: { kind: "session", node: "parent-node", value: '["codex","session-2"]' }, label: "parent-orch" } as const;
   for (const selection of [parent, null]) {
     const frame = { type: "connector.action.request", requestId: "set-1", nodeId: "child-node", budgetMs: 1000, fence: 1, daemonGeneration: 1, action: "agent.parent.set", payload: { paneId: "pane-1", occupant: { terminalId: "term-1", sessionId: "session-1" }, parent: selection } };
@@ -2234,6 +2250,8 @@ void test("parent assignment and explicit null survive the connector wire and ra
     const event = { event: "agent.list", agents: [{ terminal_id: "term-1", pane_id: "pane-1", workspace_id: "workspace-1", agent_status: "idle", parent_link: selection }] };
     assert.deepEqual(parseRawFeedEvent(event), event);
   }
+  const unreadableRoster = { event: "agent.list", agents: [{ terminal_id: "term-1", pane_id: "pane-1", workspace_id: "workspace-1", agent_status: "idle", dispatch_roster_unavailable: true }] };
+  assert.deepEqual(parseRawFeedEvent(unreadableRoster), unreadableRoster);
   const hello = { type: "connector.hello", protocolVersion: 30, forkCommit: "test", daemonProtocolVersion: 20, agentParentSet: true };
   assert.deepEqual(parseConnectorFrame(JSON.stringify(hello)), hello);
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, agentParentSet: "yes" })));
@@ -2245,13 +2263,15 @@ void test("join answers and results validate public handles and fixed outcomes",
     direction: "client-to-server", fields: {
       type: { kind: "literal", value: "fleet.join.answer" }, requestId: { kind: "string", minLength: 1 },
       joinRequestId: { kind: "string", pattern: "^[0-9a-f]{32}$" }, decision: { kind: "enum", values: ["approve", "deny"] },
+      role: { kind: "enum", values: ["member", "director", "orchestrator"], optional: true },
+      crew: { kind: "string", minLength: 1, pattern: "\\S", optional: true },
     },
   });
   assert.deepEqual(wireMessageTable["fleet.join.result"], {
     direction: "server-to-client", fields: {
       type: { kind: "literal", value: "fleet.join.result" }, requestId: { kind: "string", minLength: 1, optional: true },
       joinRequestId: { kind: "string", pattern: "^[0-9a-f]{32}$" }, status: { kind: "enum", values: ["approved", "denied", "admitted", "incomplete", "failed"] },
-      reason: { kind: "enum", values: ["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Invalid admission request"], optional: true },
+      reason: { kind: "enum", values: ["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Only members can join", "Members cannot have a crew", "Invalid admission request"], optional: true },
       refusal: { kind: "enum", optional: true, values: ["Unsafe protected path", "Protected ancestor unreadable", "Unsafe protected ancestor", "Protected directory unreadable", "Unsafe protected directory", "Protected file unreadable", "Unsafe protected file",
         "Protected file changed", "Protected read failed", "Invalid protected JSON", "Invalid host config", "Host config missing", "Install record changed", "Host service unavailable", "Host registry unavailable",
         "Host registry rejected admission", "Host install or admission busy", "Host repair required", "Member credential conflict", "Member credential missing", "Node already in use",
@@ -2260,7 +2280,11 @@ void test("join answers and results validate public handles and fixed outcomes",
   });
   const answer = { type: "fleet.join.answer", requestId: "answer-1", joinRequestId: "a".repeat(32), decision: "approve" };
   for (const decision of ["approve", "deny"]) assert.equal(clientMessageSchema.safeParse({ ...answer, decision }).success, true);
-  for (const change of [{ joinRequestId: undefined }, { joinRequestId: "bad" }, { decision: "admit" }]) assert.equal(clientMessageSchema.safeParse({ ...answer, ...change }).success, false);
+  const assignedAnswer = { ...answer, role: "director", crew: "crew-a" };
+  assert.deepEqual(clientMessageSchema.parse(assignedAnswer), assignedAnswer);
+  for (const change of [{ joinRequestId: undefined }, { joinRequestId: "bad" }, { decision: "admit" }, { role: "host" }, { crew: " " }]) {
+    assert.equal(clientMessageSchema.safeParse({ ...answer, ...change }).success, false);
+  }
   const response = { type: "fleet.join.result", joinRequestId: answer.joinRequestId };
   for (const [status, accepted] of [["approved", true], ["denied", true], ["admitted", true], ["incomplete", true], ["failed", true], ["repaired", false]])
     assert.equal(serverMessageSchema.safeParse({ ...response, status }).success, accepted);
@@ -2280,6 +2304,9 @@ void test("join frames, close outcomes and comparison values are a separate brow
   const frame = { type: "connector.join", protocolVersion: 29, nodeId: "node-a", machineName: "Machine A", os: "darwin" };
   assert.equal(validInstallerNodeId(frame.nodeId), true);
   assert.deepEqual(connectorJoinSchema.parse(frame), frame);
+  for (const assignment of [{ role: "member" }, { crew: "crew-a" }]) {
+    assert.equal(connectorJoinSchema.safeParse({ ...frame, ...assignment }).success, false);
+  }
   assert.equal(connectorJoinSchema.safeParse({ ...frame, machineName: "a".repeat(65) }).success, false);
   assert.throws(() => parseConnectorFrame(JSON.stringify(frame)));
   assert.throws(() => parseSidecarFrame(JSON.stringify(frame)));
@@ -2474,4 +2501,87 @@ void test("an agent list keeps a well-formed active run and reads a malformed on
   for (const malformed of [null, "web tests", { ...run, label: "" }, { ...run, label: "x".repeat(81) }, { ...run, started_at: "soon" }, { label: "web tests" }]) {
     assert.equal(parsedRun(malformed), undefined, JSON.stringify(malformed));
   }
+});
+
+void test("the hello acknowledgement carries start-only support when offered", () => {
+  const ack = { type: "connector.hello.ack", protocolVersion: 58, nodeId: "host", fence: 0 };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...ack, startOnlyRelay: true })), { ...ack, startOnlyRelay: true });
+  for (const startOnlyRelay of [undefined, false, "true"]) {
+    assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...ack, startOnlyRelay })), ack);
+  }
+});
+
+void test("a judge tier is all four fields, or only the model and effort a replay recorded", () => {
+  const reply = (tier: Record<string, string>) => parseLocalReviewJudgeReply(JSON.stringify({ kind: "judge", invocationId: randomUUID(), tier,
+    result: { ok: false, status: "failed", code: "budget_exhausted", message: "Spent", judgeRunId: "run", costUsd: 0, costStatus: "known", costUnavailable: null } }));
+  const recorded = { model: "fixture-judge", effort: "medium" };
+  assert.ok(reply(recorded));
+  assert.ok(reply({ ...recorded, pool: "dollars", route: "direct" }));
+  assert.equal(reply({ ...recorded, pool: "dollars" }), undefined);
+  assert.equal(reply({ ...recorded, route: "direct" }), undefined);
+});
+
+void test("an expected terminal id survives parsing on every frame that carries one", () => {
+  const base = { type: "connector.action.request", requestId: "r", nodeId: "n", budgetMs: 1_000, fence: 1, daemonGeneration: 1 };
+  const payloads = {
+    "pane.input": { paneId: "p", text: "a" },
+    "pane.keys": { paneId: "p", keys: ["enter"] },
+    "pane.read": { paneId: "p", source: "visible", lines: 10 },
+    "pane.close": { paneId: "p" },
+    "pane.resize": { paneId: "p", columns: 100, rows: 30 },
+    "terminal.close": { id: "one", paneId: "p" },
+  };
+  for (const [action, payload] of Object.entries(payloads)) {
+    const frame = { ...base, action, payload: { ...payload, expectedTerminalId: "term-a" } };
+    assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame, action);
+  }
+  const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p", expectedTerminalId: "term-a" };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
+});
+
+void test("terminal.run refuses a control character, a long command and a malformed nonce or result", () => {
+  const run = { paneId: "p", expectedTerminalId: "t", folder: "/w", command: "echo '\u2019' \"x\" $y", nonce: "abc123def456" };
+  const frame = (payload: object) => JSON.stringify({ type: "connector.action.request", requestId: "r", nodeId: "n",
+    budgetMs: 1_000, fence: 1, daemonGeneration: 1, action: "terminal.run", payload });
+  assert.doesNotThrow(() => parseSidecarFrame(frame(run)));
+  assert.doesNotThrow(() => parseSidecarFrame(frame({ ...run, command: "x".repeat(4_000) })));
+  for (const bad of [{ command: "a\nb" }, { command: "a\tb" }, { command: "a\u001bb" }, { command: "a\u0003" }, { command: "a\u2028b" },
+    { folder: "/w\r" }, { command: "x".repeat(4_001) }, { command: "" }, { nonce: "a:b" }, { nonce: "short" }]) {
+    assert.throws(() => parseSidecarFrame(frame({ ...run, ...bad })), JSON.stringify(bad).slice(0, 60));
+  }
+  const reply = (action: string, result: object) => parseConnectorFrame(JSON.stringify({
+    type: "connector.action.reply", requestId: "r", action, outcome: "ok", result }));
+  assert.ok(reply("terminal.run", { sent: false, shell: "bash" }));
+  assert.ok(reply("terminal.run.read", { ended: true, exitCode: -1, output: "o" }));
+  assert.throws(() => reply("terminal.run", { sent: false }));
+  assert.throws(() => reply("terminal.run.read", { ended: true, exitCode: 2 ** 31, output: "" }));
+  assert.throws(() => reply("terminal.run.read", { ended: true, exitCode: 0, output: "x".repeat(4_097) }));
+});
+
+void test("an agent.start result keeps a repository key, parses without one and refuses a malformed one", () => {
+  const parse = (result: object) => parseConnectorFrame(JSON.stringify({
+    type: "connector.action.reply", requestId: "request-1", action: "agent.start", outcome: "ok",
+    result: { agentId: "term-1", sessionId: null, paneId: "w1:p1", ...result },
+  }));
+  const resultOf = (result: object) => (parse(result) as { result: Record<string, unknown> }).result;
+  assert.equal(resultOf({ repository: "owner/repo" }).repository, "owner/repo");
+  assert.equal(Object.hasOwn(resultOf({}), "repository"), false);
+  for (const repository of ["Owner/Repo", "owner/repo.git", `${GITHUB_WEB_ORIGIN}/owner/repo`, "owner", 7, null]) {
+    assert.throws(() => parse({ repository }), /field repository/u, String(repository));
+  }
+});
+
+void test("the feed keeps an owner/repo, and drops any other repository value without refusing the list", () => {
+  const parsed = (extra: Record<string, unknown>) => {
+    const event = parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "t1", agent_status: "idle", pane_id: "p1", workspace_id: "w1", ...extra }] });
+    assert.ok(event.event === "agent.list" && event.agents[0] !== undefined);
+    return event.agents[0];
+  };
+  for (const repository of ["owner/name", "Owner-1/repo.js_2", "a--b/.github"]) {
+    assert.equal(parsed({ github_repo: repository }).github_repo, repository);
+  }
+  for (const refused of ["name", "owner/", "/name", "owner/name/more", "owner /name", "-owner/name", "owner/..", "owner/.", "owner/na me", "", 7, null]) {
+    assert.equal(Object.hasOwn(parsed({ github_repo: refused }), "github_repo"), false, JSON.stringify(refused));
+  }
+  assert.equal(Object.hasOwn(parsed({}), "github_repo"), false);
 });

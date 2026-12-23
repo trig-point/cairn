@@ -1,5 +1,6 @@
 import { parseExistingConfig, resolveFleetStatePath, resolveRegistryReloadPaths, resolveConfigFilePath } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { sameFleetAssignment } from "@cairn/contract/fleet";
 import type { RegistrySnapshot } from "@cairn/sidecar/registry-install";
 import type { AdmissionAttempt } from "./admission-record.ts";
 import { AdmissionRefusal, ProtectedFileError, readAdmissionSnapshot, readProtectedText, type AdmissionRefusalReason } from "./admission-files.ts";
@@ -40,6 +41,7 @@ async function inspectBlocked(attempt: AdmissionAttempt, ports: RecoveryPorts, c
   const snapshot = document.snapshot;
   const admission = snapshot.admitted.find((entry) => entry.secretHash === attempt.secretHash);
   if (admission !== undefined && admission.nodeId !== attempt.nodeId) return unconfirmed("credential admitted under a different node");
+  if (admission !== undefined && !sameFleetAssignment(admission, attempt)) return unconfirmed("admitted role or crew changed");
   if (service.loaded || service.running || !service.processFree) {
     if (service.loaded && service.running && admission !== undefined) return { kind: "completion", resolution: "admitted", generation: snapshot.generation };
     return unconfirmed(`stopped state unconfirmed: service is loaded, running or process inventory is incomplete; do not restore or remove. Stop only the owned sidecar (${ownedSidecarCommands(service.target).stop}) and rerun`);
@@ -77,6 +79,6 @@ function protectedCredentialMatches(text: string, attempt: AdmissionAttempt): bo
   } catch { return false; }
 }
 
-export function matchingAdmission(snapshot: RegistrySnapshot, attempt: Pick<AdmissionAttempt, "nodeId" | "secretHash">): boolean {
-  return snapshot.admitted.some((entry) => entry.nodeId === attempt.nodeId && entry.secretHash === attempt.secretHash);
+export function matchingAdmission(snapshot: RegistrySnapshot, attempt: Pick<AdmissionAttempt, "nodeId" | "secretHash" | "role" | "crew">): boolean {
+  return snapshot.admitted.some((entry) => entry.nodeId === attempt.nodeId && entry.secretHash === attempt.secretHash && sameFleetAssignment(entry, attempt));
 }

@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { defaultReviewPanelSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { defaultReviewPanelSeats, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
 const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
@@ -33,6 +33,7 @@ For API seats on macOS and Linux, launch through the installed credential owner:
 Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
 On Windows, use ${windowsCredentialOwner} --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ...
 For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions with --timeout-ms up to 7200000.
+Muse also runs on Windows when named: --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. Review coverage determines panelStatus.`;
 
@@ -43,7 +44,7 @@ const defaultSeats = process.platform === "win32"
   : defaultReviewPanelSeats;
 
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
-  "deepseek-v4.1-1017-gw", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon"]);
+  "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
 
 function seatFilters(options: readonly string[] | undefined, name: "include" | "exclude"): Set<string> {
   const filters = new Set(options?.flatMap(option => option.split(",").map(id => id.trim())));
@@ -104,6 +105,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (!promptFile?.trim()) throw new Error("--prompt-file is required");
   const requestId = requestIdOption(values["request-id"]);
   const include = seatFilters(values.include, "include");
+  refusePausedSeats(include);
   const exclude = seatFilters(values.exclude, "exclude");
   const seats = selectPanelSeats(include, exclude);
   if (!seats.length) throw new Error("Review panel selection is empty");

@@ -9,6 +9,7 @@ import { chooseView, mapKeel, mapViews, type MapInput } from "../src/shared/keel
 import type { MapView as MapViewComponent, viewKey as ViewKey } from "../src/features/tracked-work/map/MapView.tsx";
 import type { mapInputOf as MapInputOf, mapUnavailable as MapUnavailable } from "../src/features/tracked-work/map/mapInput.ts";
 import type { ProjectView as ProjectViewComponent, shownView as ShownView } from "../src/features/tracked-work/ProjectView.tsx";
+import { projectNoteLines, recordText } from "../src/features/tracked-work/railText.ts";
 import { mapFixture } from "./support/keel-map-sample.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
@@ -65,6 +66,26 @@ void test("the project view keeps the task panel outside both tabs, and the Map 
   assert.match(markup, /data-panel=""/u);
   assert.doesNotMatch(markup, /data-map=""/u);
   assert.match(markup, /<\/div><i data-panel=""><\/i><\/div>$/u, "the panel follows the tab content as its sibling");
+});
+
+void test("CAI-6641: the header shows one line for each owner without access, apart from the failed reads", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const notes = projectNoteLines({ ...detail, noAccess: ["acme", "example-org"], failedReads: [{ read: "merge", subject: "other/app#1", failure: "rate-limited" }], notes: [] }, null);
+  const shown = visibleText(renderToStaticMarkup(createElement(ProjectView, { entry, notes })));
+  assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Failed reads in this project PR other\/app#1 not read: rate-limited/u);
+});
+
+void test("the header says who added the project and who set its orchestrator, and not recorded for a project from before", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const director = { kind: "director", name: "example-director" } as const;
+  const shown = (record: Parameters<typeof recordText>[0]) => /Added by[^<]*/u.exec(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })))?.[0];
+  assert.deepEqual([
+    shown({}), shown({ addedBy: { kind: "operator" } }), shown({ addedBy: { kind: "initiative" }, orchestratorSetBy: director }),
+    shown({ addedBy: director, orchestratorSetBy: { kind: "operator" } }), shown({ orchestratorSetBy: { kind: "director", name: null } }),
+  ], [
+    "Added by: not recorded · Orchestrator set by: not recorded", "Added by: operator", "Added by: initiative · Orchestrator set by: example-director",
+    "Added by: example-director · Orchestrator set by: operator", "Added by: not recorded · Orchestrator set by: director",
+  ]);
 });
 
 const mapMarkup = (input: Parameters<typeof MapViewComponent>[0]["input"], notInKeel = 0) =>
@@ -137,4 +158,36 @@ void test("CAI-5779: a part view draws its own tasks with muted neighbors, and a
   assert.deepEqual(map.tray.map((task) => task.task), ["4.9"]);
   const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
   assert.match(visibleText(markup), /4\.9 Waiting Wave 3B/u);
+});
+
+void test("CAI-6069: a wait goes from the page task to its Map card and to the unlinked tray", () => {
+  const waitsFor = "three green nights";
+  const [first] = detail.keel!.tasks;
+  assert.equal(mapInputOf({ ...detail, keel: { ...detail.keel!, tasks: [{ ...first!, waitsFor }] } })?.tasks[0]?.waitsFor, waitsFor);
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.state === "waiting" ? { ...task, waitsFor } : task)) };
+  const card = mapKeel(input, { kind: "wave", wave: 3 }).nodes.find((node) => node.id === "task:2.2");
+  assert.deepEqual(card?.chips?.at(-1), { text: "Waits for: three green nights", tone: "neutral", title: "Waits for: three green nights" });
+  assert.match(card?.ariaLabel ?? "", /waiting, Waits for: three green nights, wave 3$/u);
+  assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
+});
+
+void test("CAI-6188: a ticket outside the project shows its key, owner and live state on the card and in the tray, and an absent field reads through the task mapping", () => {
+  const mapping = detail.taskMapping[0] ?? assert.fail("the sample maps tasks");
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
+  const shown = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], state: "done" | "in-flight" | "waiting", more: Partial<MapInput["tasks"][number]> = {}) => {
+    const tasks = detail.keel!.tasks.map((task) => (task.task === mapping.task ? { ...task, state, ticket } : task));
+    const input = tasksOf({ ...detail, keel: { ...detail.keel!, tasks } }).find((task) => task.task === mapping.task) ?? assert.fail("the task is in the input");
+    const placed = { ...input, ...more, task: "2.1", dependsOn: ["1.1"], section: mapFixture.tasks[3]!.section };
+    const map = mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? placed : task)) }, { kind: "section", section: "beta" });
+    const node = map.nodes.find((entry) => entry.id === "task:2.1");
+    const tray = visibleText(mapMarkup({ criticalPath: [], tasks: [{ ...placed, dependsOn: [] }] }));
+    return [node?.label, node?.chips?.map((chip) => chip.text).join(", "), node?.ariaLabel?.replace(/, wave .*$/u, ""), /Not linked to other tasks 1 (.*?)(?: Wave.*)? Nothing/u.exec(tray)?.[1], map.targets.get("task:2.1")?.kind];
+  };
+  const key = detail.members!.find((member) => member.issueRef.externalId === mapping.issueRef.externalId)!.identifier;
+  assert.deepEqual(shown(tracked, "in-flight"), ["2.1 ACME-7 · Billing", "In flight, In Review", "Task 2.1, ACME-7, Billing, in flight, In Review", "2.1 ACME-7 Billing In flight In Review", "task"]);
+  assert.deepEqual(shown(tracked, "in-flight", { warning: { reason: "open-prerequisite", tasks: ["1.1"] }, waitsFor: "a reply" }).slice(1, 3),
+    ["In flight, Stalled, In Review, Waits for: a reply", "Task 2.1, ACME-7, Billing, in flight, In Review, stalled: Waits on 1.1, Waits for: a reply"], "the other clauses stay");
+  assert.deepEqual(shown({ ...tracked, category: "canceled", workflowStateName: "Canceled" }, "done"), ["2.1 ACME-7 · Billing", "Done, Canceled", "Task 2.1, ACME-7, Billing, done, Canceled", "2.1 ACME-7 Billing Done Canceled", "task"]);
+  assert.deepEqual(shown({ where: "external", identifier: "EXT-3" }, "waiting"), ["2.1 EXT-3 · External", "Waiting", "Task 2.1, EXT-3, External, waiting", "2.1 EXT-3 External Waiting", "task"]);
+  assert.deepEqual(shown(undefined, "waiting"), [`2.1 ${key}`, "Waiting", `Task 2.1, ${key}, waiting`, `2.1 ${key} Waiting`, "task"]);
 });

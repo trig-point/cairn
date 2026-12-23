@@ -1,0 +1,54 @@
+{
+  "name": "@cairn/chat-view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agentHover": "./src/agentHover.tsx",
+    "./AgentMarkdown": "./src/AgentMarkdown.tsx",
+    "./CodeBlockCopy": "./src/CodeBlockCopy.tsx",
+    "./GlossaryPopover": "./src/GlossaryPopover.tsx",
+    "./glossarySource": "./src/glossarySource.ts",
+    "./localLinks": "./src/localLinks.ts",
+    "./markdownBudget": "./src/markdownBudget.ts",
+    "./markdownImages": "./src/markdownImages.ts",
+    "./markdownSanitize": "./src/markdownSanitize.ts",
+    "./references": "./src/references.ts",
+    "./textRules": "./src/textRules.ts",
+    "./TicketLink": "./src/TicketLink.tsx",
+    "./ticketFactsSource": "./src/ticketFactsSource.ts",
+    "./ChatPanel": "./src/ChatPanel.tsx",
+    "./chatTextSize": "./src/chatTextSize.ts",
+    "./chatTypes": "./src/chatTypes.ts",
+    "./FullOutputView": "./src/FullOutputView.tsx",
+    "./sender": "./src/sender.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit --project tsconfig.json",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project test/tsconfig.json && tsc --noEmit --project tsconfig.stories.json"
+  },
+  "dependencies": {
+    "@cairn/contract": "workspace:*"
+  },
+  "peerDependencies": {
+    "lucide-react": "1.14.0",
+    "radix-ui": "1.4.3",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-markdown": "10.1.0",
+    "rehype-sanitize": "6.0.0",
+    "remark-gfm": "4.0.1"
+  },
+  "devDependencies": {
+    "@storybook/react-vite": "10.4.6",
+    "@types/react": "19.2.18",
+    "lucide-react": "1.14.0",
+    "radix-ui": "1.4.3",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-markdown": "10.1.0",
+    "rehype-sanitize": "6.0.0",
+    "remark-gfm": "4.0.1"
+  }
+}

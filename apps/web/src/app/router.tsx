@@ -2,6 +2,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Outlet,
   useNavigate,
   useRouterState,
@@ -14,10 +15,12 @@ import { HomePage } from "./pages/HomePage.js";
 import { LoginPage } from "./pages/LoginPage.js";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
 import { SpawnPage } from "./pages/SpawnPage.js";
+import { TerminalPage } from "./pages/TerminalPage.tsx";
 import { FleetHealthPage } from "./pages/FleetHealthPage.tsx";
 import { UsagePage } from "./pages/UsagePage.tsx";
 import { TrackedWorkRoute } from "./pages/TrackedWorkPage.tsx";
 import { validateTrackedWorkSearch } from "../features/tracked-work/search.ts";
+import { validateArchitectureSearch } from "../features/architecture/levels.ts";
 import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPage.tsx";
 import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
 import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
@@ -109,6 +112,12 @@ const spawnRoute = createRoute({
   component: SpawnPage,
 });
 
+const terminalRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/terminals/$terminalId",
+  component: TerminalPage,
+});
+
 const corpusRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: CORPUS_PATH,
@@ -155,6 +164,14 @@ const trackedWorkRoute = createRoute({
   component: TrackedWorkRoute,
 });
 
+const architectureRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/architecture",
+  validateSearch: validateArchitectureSearch,
+  // The model is about 30 KB, so it loads with the page rather than in the main bundle.
+  component: lazyRouteComponent(() => import("./pages/ArchitecturePage.tsx"), "ArchitecturePage"),
+});
+
 const fleetHealthRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/fleet/health",
@@ -190,7 +207,7 @@ const operatorAnswerDetailRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   loginRoute,
-  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, fleetHealthRoute, settingsRoute,
+  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, terminalRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute,
     operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute]),
 ]);
 

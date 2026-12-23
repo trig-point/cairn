@@ -7,24 +7,6 @@ import { EMPTY_USER_PATH, runUninstallCommand } from "./support/isolated-install
 import { GH_HELPER_KEYS, HELPER_RECORD, applyBootstrap, planBootstrap, gitGlobalConfig, type GitGlobalConfig, type UserPath } from "../src/uninstall-bootstrap.ts";
 import { GH_HELPER_KEYS as BOOTSTRAP_HELPER_KEYS, helperRecordPath } from "../../../scripts/bootstrap-tools.mts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/install-shared-types.ts";
-import "../src/model-gateway-install.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-plan.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-gateway.ts";
-import "../src/model-gateway-runtime.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { sandbox, scratchHome, uninstallContext, fakeGit, uninstall, put, windowsServices, entryAt } from "./support/uninstall-fixture.mts";
 
 void test("CAI-3187: uninstall names the packages the bootstrap installed, with their removal command, and removes none", async () => sandbox(async (fixture) => {

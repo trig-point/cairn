@@ -1,9 +1,31 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, lstat } from "node:fs/promises";
+import { chmod, lstat, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
 import { inspectNativeFile, isPrivateNativeReading } from "@cairn/host-service";
 
-export { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+
+export { privateTempDirectory };
+
+/**
+ * Points the default Cairn state home at a private temp folder for one test, so composition never reads the runner's HOME.
+ * Hooks run in the order they are registered, so register the close of anything writing there before calling this.
+ */
+export async function useTemporaryStateHome(context: TestContext): Promise<string> {
+  const stateHome = await privateTempDirectory(join(tmpdir(), "cairn-state-home-"));
+  // Set the one key in place: a plain copy of process.env loses Windows' case-insensitive lookup (SYSTEMROOT vs SystemRoot).
+  const previous = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = stateHome;
+  context.after(() => {
+    if (previous === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previous;
+    return rm(stateHome, { recursive: true, force: true });
+  });
+  return stateHome;
+}
 
 /** Owner-only as the platform defines it: mode 0600 or 0700 on POSIX, the owner-and-administrators access list on Windows. A link never counts. */
 export async function assertOwnerOnly(path: string, kind: "file" | "directory" = "file"): Promise<void> {

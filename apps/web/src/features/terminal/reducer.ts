@@ -110,7 +110,7 @@ export function reducePaneFrame(
   state: PaneReducerState,
   frame: PaneTerminalFrame,
 ): PaneFrameReduction {
-  if (state.paneId !== frame.paneId) {
+  if (!("paneId" in frame) || state.paneId !== frame.paneId) {
     return refuse(state, "ignored", undefined);
   }
 

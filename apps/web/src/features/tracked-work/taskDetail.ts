@@ -4,6 +4,7 @@ import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-pag
 import { formatEastern } from "../../shared/easternTime.ts";
 
 import { UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
+import { ownerName, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
 import { splitTaskText, type TaskTextPart } from "./taskText.ts";
 
 type KeelTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
@@ -22,11 +23,15 @@ export type TaskDetail = Readonly<{
   section: string | null;
   wave: string | null;
   state: string;
+  /** The outside event a keel task waits for. */
+  waitsFor: string | null;
   complexity: string | null;
   lane: string;
   prerequisites: readonly string[] | null;
   blocks: readonly string[] | null;
   ticket: Readonly<{ identifier: string; url: string }> | null;
+  /** The task's ticket when it is outside this project; `ticket` is then null. */
+  elsewhere: TicketElsewhere | null;
   parts: readonly TaskTextPart[];
   /** Null when the ticket has no class change and no unreadable reclassification comment. */
   history: TaskHistory | null;
@@ -79,6 +84,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
   const section = keel.sections.find((entry) => entry.section === task.section);
   const issueRef = detail.taskMapping.find((entry) => entry.task === taskNumber)?.issueRef ?? null;
   const ticket = member(detail, issueRef);
+  const elsewhere = ticketElsewhere(task);
   return {
     key: `task:${task.task}`,
     task: task.task,
@@ -88,11 +94,13 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     section: section ? `${section.section}. ${section.title}` : String(task.section),
     wave: String(task.wave),
     state: spoken(task.state),
+    waitsFor: task.waitsFor ?? null,
     complexity: task.complexity,
-    lane: laneText(detail, issueRef, task.task, lanesSetUp),
+    lane: elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp),
     prerequisites: task.dependsOn,
     blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),
     ticket: ticket ? { identifier: ticket.identifier, url: ticket.url } : null,
+    elsewhere,
     parts: splitTaskText(task.line),
     history: historyOf(ticket),
   };
@@ -112,11 +120,13 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     section: null,
     wave: null,
     state: ticket.workflowStateName,
+    waitsFor: null,
     complexity: null,
     lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
     prerequisites: null,
     blocks: null,
     ticket: { identifier: ticket.identifier, url: ticket.url },
+    elsewhere: null,
     parts: [],
     history: historyOf(ticket),
   };

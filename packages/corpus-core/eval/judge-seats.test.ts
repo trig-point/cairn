@@ -8,6 +8,7 @@ import {type Seat} from "./judge.ts";
 import {
 	assertOutsideRepositories,
 	assertSeatHasNoTools,
+	claudeInvocation,
 	codexAnswer,
 	isInsideFolder,
 	museApiAnswer,
@@ -43,6 +44,12 @@ describe("reading Claude's and grok's stream JSON", () => {
 		expect(() => streamAnswer("claude", {...ok, stdout: streamLines({...INIT, tools: undefined}, RESULT)})).toThrow(/^JUDGE_TOOLS_ON/);
 	});
 
+});
+
+describe("the Claude seat command", () => {
+	it("runs the Sonnet seat on claude-sonnet-5-6", () => {
+		expect(claudeInvocation("prompt", "sonnet").args.slice(0, 3)).toEqual(["-p", "--model", "claude-sonnet-5-6"]);
+	});
 });
 
 describe("reading Codex's output", () => {
@@ -169,12 +176,30 @@ describe("running a seat process", () => {
 		expect(result).toStrictEqual({stdout: `JUDGE ME ${cwd} /scratch/home`, stderr: "err", exitCode: 3});
 	});
 
+	// An empty file reads as 0, and libuv takes pid 0 as the calling process: a kill there ends the Vitest worker.
+	const readProcessNumber = async (file: string): Promise<number> => {
+		const text = await readFile(file, "utf8");
+		if (!/^[1-9]\d*$/.test(text)) throw new Error(`no process number in ${file}: ${JSON.stringify(text)}`);
+		return Number(text);
+	};
+
+	it("takes no process number from a pid file that is empty or does not hold one", async () => {
+		const pidFile = join(cwd, "grandchild.pid");
+		for (const text of ["", "0", "undefined"]) {
+			await writeFile(pidFile, text);
+			await expect(readProcessNumber(pidFile)).rejects.toThrow(/^no process number/);
+		}
+		await writeFile(pidFile, "4321");
+		await expect(readProcessNumber(pidFile)).resolves.toBe(4321);
+	});
+
 	it("reports a timeout and kills the whole process group when a grandchild still holds stdout", async () => {
 		const pidFile = join(cwd, "grandchild.pid");
 		const script = [
 			"const {spawn} = require('node:child_process');",
 			"const grandchild = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true});",
-			`require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid));`,
+			`require('node:fs').writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(grandchild.pid));`,
+			`require('node:fs').renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)});`,
 			"process.stdout.write('started');",
 			"setInterval(()=>{},1000);",
 		].join("");
@@ -184,15 +209,25 @@ describe("running a seat process", () => {
 			() => "resolved",
 			(error: unknown) => error,
 		);
-		// vi.waitFor polls on vitest's own real timers, so it works while setTimeout is faked.
-		const grandchild = Number(await vi.waitFor(() => readFile(pidFile, "utf8"), {timeout: 60_000, interval: 50}));
+		let grandchild: number | undefined;
+		let gone = false;
 		try {
+			// vi.waitFor polls on vitest's own real timers, so it works while setTimeout is faked.
+			const started = await vi.waitFor(() => readProcessNumber(pidFile), {timeout: 60_000, interval: 50});
+			grandchild = started;
 			await vi.advanceTimersByTimeAsync(30_000);
 			expect(await outcome).toMatchObject({kind: "timeout"});
-			await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(/ESRCH/), {timeout: 60_000, interval: 50});
+			await vi.waitFor(() => expect(() => process.kill(started, 0)).toThrow(/ESRCH/), {timeout: 60_000, interval: 50});
+			gone = true;
 		} finally {
-			try { process.kill(grandchild, "SIGKILL"); } catch { /* already gone */ }
-			await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(/ESRCH/), {timeout: CORPUS_CORE_TEST_HANG_CEILING_MS, interval: 50});
+			// Fires the judge's own kill if the case failed before it did.
+			await vi.advanceTimersByTimeAsync(30_000);
+			// Once seen gone, the number can belong to another process.
+			if (grandchild !== undefined && !gone) {
+				const survivor = grandchild;
+				try { process.kill(survivor, "SIGKILL"); } catch { /* already gone */ }
+				await vi.waitFor(() => expect(() => process.kill(survivor, 0)).toThrow(/ESRCH/), {timeout: CORPUS_CORE_TEST_HANG_CEILING_MS, interval: 50});
+			}
 		}
 	});
 });

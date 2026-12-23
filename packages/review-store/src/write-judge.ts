@@ -6,12 +6,13 @@ import {
   judgeClaimReply, judgeTerminalReceipt, recordedJudgeRoundMatchesKey,
   type JudgeClaimReply, type JudgeCompletionDetails, type JudgeRecordedRound,
   type JudgeTerminalReceipt, type JudgeWriteRequest,
-  type JudgeOwner,
+  type JudgeOwner, judgeGrantTooLarge,
 } from "@cairn/contract/judge-history";
 import { ReviewHistoryError, type JudgeClock } from "./history-path.ts";
 import { checkJudgeOwner, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
+import { holdsSkipLabels } from "./query-review.ts";
 import { operationDigest, readOperationReceipt, recordOperationReceipt } from "./receipts.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
@@ -57,8 +58,10 @@ function receiptFits(request: JudgeWriteRequest, receipt: Receipt): boolean {
 
 function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clock: JudgeClock): JudgeWriteResult {
   const { operationId, arguments: { roundKey, judgeRunId, details } } = request;
+  if ("preflightFailure" in details) return judgeRefusal(details.preflightFailure.code, details.preflightFailure.message);
   const tagged = "subscription" in details;
-  const labels = tagged ? subscriptionJudgeIdentity : { model: "operator-skip", effort: "none" };
+  // A paid claim names the model and effort that will score; a skip carries its fixed labels.
+  const labels = tagged ? subscriptionJudgeIdentity : { model: details.model, effort: details.effort };
   const reply = tagged ? subscriptionClaimReply : judgeClaimReply;
   const tag = tagged ? { subscription: 1 } : {};
   const timestamp = new Date(clock.wallMs).toISOString();
@@ -77,7 +80,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
     const { judgeRunId, status, message, costUsd, costStatus, costUnavailable } = active;
     const receipt = reply.parse({ ...tag, ok: true, status: "noop", operationId, roundKey,
       run: { judgeRunId, status, stale: false, message, costUsd, costStatus, costUnavailable } });
-    return receiptFits(request, receipt) ? receipt : judgeRefusal("JUDGE_GRANT_TOO_LARGE", "Judge grant exceeds the reply limit");
+    return receiptFits(request, receipt) ? receipt : judgeRefusal(judgeGrantTooLarge, "Judge grant exceeds the reply limit");
   }
   const snapshot = readSnapshot(database, roundKey);
   if (!snapshot) return judgeRefusal("JUDGE_ROUND_NOT_FOUND", "Recorded review round was not found");
@@ -87,7 +90,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
   const receipt = reply.parse({ ...tag, ...(tagged ? { identity: subscriptionJudgeIdentity } : {}), ok: true, status: "claimed", operationId, judgeRunId,
     round: snapshot });
   if (!decodeReceipt(request, receipt)) throw new ReviewHistoryError("invalid-row", "Invalid recorded judge round identity");
-  if (!receiptFits(request, receipt)) return judgeRefusal("JUDGE_GRANT_TOO_LARGE", "Judge grant exceeds the reply limit");
+  if (!receiptFits(request, receipt)) return judgeRefusal(judgeGrantTooLarge, "Judge grant exceeds the reply limit");
   if (!exists) database.exec(ownerDefinition);
   // The legacy unique index counts an expired claimed row until it is abandoned.
   database.prepare(`UPDATE main.review_judge_run SET status = 'failed', failure_code = 'abandoned', updated_at = ?,
@@ -122,9 +125,18 @@ export function judgeGrantMatchesRound(database: DatabaseSync, round: JudgeRecor
   return operationDigest(readSnapshot(database, round.roundKey) ?? null) === operationDigest(round);
 }
 
+/** An untagged claim is a skip or a paid round; the run row it wrote holds the model and effort the claim carried. */
+function untaggedClaimDetails(database: DatabaseSync, judgeRunId: string) {
+  const row = database.prepare("SELECT model, effort FROM main.review_judge_run WHERE judge_run_id = ?").get(judgeRunId);
+  if (typeof row?.model !== "string" || typeof row.effort !== "string") return undefined;
+  return holdsSkipLabels(row.model, row.effort)
+    ? { skip: true as const, model: "operator-skip" as const, effort: "none" as const }
+    : { skip: false as const, model: row.model, effort: row.effort };
+}
+
 export function readJudgeClaimReceipt(database: DatabaseSync, callerNodeId: string, owner: JudgeOwner, tagged: boolean) {
-  const details = tagged ? { skip: false as const, subscription: 1 as const }
-    : { skip: true as const, model: "operator-skip" as const, effort: "none" as const };
+  const details = tagged ? { skip: false as const, subscription: 1 as const } : untaggedClaimDetails(database, owner.judgeRunId);
+  if (details === undefined) return undefined;
   const request: Claim = { name: "judge.claim", operationId: owner.claimOperationId,
     arguments: { roundKey: owner.roundKey, judgeRunId: owner.judgeRunId, details } };
   const saved = readOperationReceipt(database, { callerNodeId, operationId: owner.claimOperationId });
@@ -185,6 +197,11 @@ function recordCompletion(database: DatabaseSync, details: JudgeCompletionDetail
   }
 }
 
+/** A skip claim ends only in a skip, and a paid claim only in a completion or failure. */
+function writeMatchesClaim(database: DatabaseSync, request: Terminal, tagged: boolean): boolean {
+  return tagged || (request.name === "judge.skip") === (untaggedClaimDetails(database, request.arguments.judgeRunId)?.skip === true);
+}
+
 function terminalStatus(request: Terminal): JudgeTerminalReceipt["status"] {
   switch (request.name) {
     case "judge.complete": return "completed";
@@ -197,7 +214,6 @@ function finish(database: DatabaseSync, callerNodeId: string, request: Terminal,
   const { operationId, arguments: { judgeRunId, details } } = request;
   const { roundKey, claimOperationId, costUsd, costStatus, costUnavailable } = details;
   const tagged = "subscription" in details;
-  if (!tagged && request.name !== "judge.skip") return judgeRefusal("BAD_INPUT", "Legacy judge writes are disabled");
   const identity = { roundKey, judgeRunId, claimOperationId };
   const owner = checkJudgeOwner(database, callerNodeId, identity, clock);
   const orphan = "settledOrphan" in details && details.settledOrphan === true;
@@ -205,6 +221,7 @@ function finish(database: DatabaseSync, callerNodeId: string, request: Terminal,
   if (orphan && owner.ok) return judgeRefusal("JUDGE_LEASE_STILL_HELD", "Judge claim is still held");
   const grant = judgeClaimEvidence(database, callerNodeId, identity, tagged);
   if (!grant) return judgeRefusal("BAD_INPUT", "Original judge claim could not be verified");
+  if (!writeMatchesClaim(database, request, tagged)) return judgeRefusal("BAD_INPUT", "Judge write does not match its claim");
   const timestamp = new Date(clock.wallMs).toISOString();
   const status = terminalStatus(request);
   const terminal = { ...(tagged ? { subscription: 1 } : {}), ok: true, operationId, roundKey, judgeRunId, status };
@@ -212,7 +229,7 @@ function finish(database: DatabaseSync, callerNodeId: string, request: Terminal,
   if (request.name === "judge.complete") {
     const completion = request.arguments.details;
     if (!judgeGrantMatchesRound(database, grant.round) ||
-      completion.judgeVersion !== subscriptionJudgeIdentity.judgeVersion ||
+      (tagged && completion.judgeVersion !== subscriptionJudgeIdentity.judgeVersion) ||
       completion.judgments.some(judgment => judgment.rulesetVersion !== subscriptionJudgeIdentity.rulesetVersion) ||
       !validCompletion(database, judgeRunId, completion)) {
       return judgeRefusal("BAD_INPUT", "Judgments and routes do not match the recorded findings");
@@ -240,9 +257,6 @@ function finish(database: DatabaseSync, callerNodeId: string, request: Terminal,
 }
 
 export function writeJudgeWithin(database: DatabaseSync, callerNodeId: string, request: JudgeWriteRequest, clock: JudgeClock): JudgeWriteResult {
-  if (request.name === "judge.claim" && !request.arguments.details.skip && !("subscription" in request.arguments.details)) {
-    return judgeRefusal("BAD_INPUT", "Legacy judge claims are disabled");
-  }
   verifyJudgeSchema(database);
   const result = recordOperationReceipt(database, { callerNodeId, operationId: request.operationId }, request.name, request.arguments,
     () => request.name === "judge.claim" ? claim(database, callerNodeId, request, clock) : finish(database, callerNodeId, request, clock),

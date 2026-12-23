@@ -109,7 +109,7 @@ and the gateway member repeats `--model-gateway`.
 | `--herdr <absolute path>` | both | Use a different herdr binary. |
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -224,8 +224,13 @@ hostname flags. If the gateway is a member, rerun its install with `--model-gate
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
 
-Removing a kind needs `--overwrite`. The installer leaves that kind's balancer container as it is
-and names each one it left. A running container keeps running, and keeps its account volume.
+Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leaves that kind's
+balancer container as it is and names each one it left. A running container keeps running, and keeps
+its account volume.
+
+Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
+machine. If the removal stops partway, run the same install again to finish it. If it names
+something to remove by hand, remove that first, then run the same install again.
 
 If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
 to start before anything launches on the member. The member install prints
@@ -337,6 +342,20 @@ If the host refuses a browser join, the default path prints
 Corpus ready: <corpus folder>
 ```
 
+## Knowledge read count
+
+Agents read the knowledge log before they explain something to you. The corpus host records
+each answered read in `_knowledge/reads.jsonl`. To see how many there were, run this on the
+corpus host:
+
+```bash
+cairn knowledge reads --days 7
+```
+
+It prints the number of reads by status. Leave out `--days` to count every recorded read, and
+add `--json` for machine-readable output. Nothing records how many explanations happened, so
+the number is a floor, not a rate. A host without a knowledge log records nothing.
+
 ## Prerequisite versions
 
 Cairn requires Node `22.23.4` in `.nvmrc` and pnpm `11.2.2` in `package.json`. Use pnpm for
@@ -407,6 +426,16 @@ and summary with `Could not read tracked work` until you restore the backup take
 A release that stores each tracked project's Linear project ID moves the store to version 5. An older release
 refuses a version 5 store, so tracked work reads stay off until you restore the backup above. A restored store has
 no project IDs; the next poll of each project fills them again.
+
+A release that stores the orchestrator you name for a tracked project moves the store to version 7. An older release
+refuses a version 7 store, so tracked work reads stay off until you restore the backup above. A restored store has
+no named orchestrators; name them again.
+
+A release that records who added a tracked project and who set its orchestrator moves the store to version 8. An older
+release refuses a version 8 store, so tracked work reads stay off until you restore the backup above. Take that backup
+before upgrading. The restore also reverts the operator asks (and the rulings, if the backup has them) to the
+backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
+refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
 
 ## Uninstall details
 

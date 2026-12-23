@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "./shared/ui/theme.css";
 
+/* Tailwind scans only this app unless told otherwise. A page that hosts the package also supplies the theme tokens and the button-quiet class. */
+@source "../../../packages/chat-view/src";
+
 :root {
   color-scheme: light dark;
 
@@ -266,10 +269,6 @@ button:hover {
     ):where(:not(.corpus-desktop *, [data-touch-exempt])) {
       min-width: 44px;
       min-height: 44px;
-    }
-
-    :where([data-terminal-key-row]) {
-      flex-wrap: wrap;
     }
   }
 }

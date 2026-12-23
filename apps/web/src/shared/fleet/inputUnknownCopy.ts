@@ -46,7 +46,7 @@ export function inputUnknownDetail(
     case "not-observed":
       return "Cairn does not read this agent's screen, so its input state is unknown.";
     case "inference-unavailable":
-      return "Input inference is unavailable, update the sidecar.";
+      return "Input state unknown, the page is not connected.";
     case "background-unread":
       return "Activity unknown, Claude Code's session file could not be read.";
     case undefined:
@@ -71,7 +71,7 @@ export function inputUnknownShortReason(reason: InputUnknownReason | undefined):
     case "not-observed":
       return "screen not read";
     case "inference-unavailable":
-      return "sidecar too old to read the screen";
+      return "not connected";
     case "background-unread":
       return "session file unread";
     case undefined:

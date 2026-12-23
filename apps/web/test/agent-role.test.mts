@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import test, { after, before } from "node:test";
+import { PROTOCOL_VERSION_MIN, type AgentRolesRequestMessage, type ServerMessage } from "@cairn/contract";
+import { chromium, type Browser, type Page } from "playwright";
+
+import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
+import type { AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
+import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
+import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+
+const NAME = "claude-cairn-orch";
+const STARTING = "claude-onboarding-orch";
+const UPDATED_AT = "2026-12-22T00:00:00.000Z";
+
+let browser: Browser;
+before(async () => { browser = await chromium.launch(); }, { timeout: WEB_TEST_HANG_CEILING_MS });
+after(async () => { await browser.close(); });
+
+/** Answers the page's role requests in turn, as createAgentRolesDisposition does. */
+function fakeSidecar(page: Page, entries: AgentRoleEntry[] = []) {
+  let answered = 0;
+  return async (refusal?: "unauthorized" | "internal"): Promise<AgentRolesRequestMessage["operation"]> => {
+    await page.waitForFunction((count) => (window.storyRoles?.sent.length ?? 0) > count, answered);
+    const { requestId, operation } = await page.evaluate((index) => window.storyRoles!.sent[index]!, answered++);
+    if (operation.action !== "list" && refusal === undefined) {
+      const { ref } = operation;
+      entries = entries.filter((entry) => entry.ref.kind !== ref.kind || entry.ref.node !== ref.node || entry.ref.value !== ref.value);
+      if (operation.action === "set") entries.push({ ref, role: operation.role, updatedAt: UPDATED_AT });
+    }
+    const reply: ServerMessage = refusal === undefined
+      ? { type: "agent.roles.snapshot", requestId, entries }
+      : { type: "error", requestId, code: refusal, message: "Agent roles unavailable" };
+    await page.evaluate((frame) => window.storyRoles!.receive(frame), reply);
+    return operation;
+  };
+}
+
+const openMenu = async (page: Page, name: string) => {
+  await page.locator("button.fleet-rail__row", { hasText: name }).first().click({ button: "right", force: true });
+  return page.getByRole("menuitem", { name: /^Set role/ });
+};
+const openRoles = async (page: Page, name = NAME) => { await (await openMenu(page, name)).press("ArrowRight"); };
+const choose = async (page: Page, role: string) => {
+  await openRoles(page);
+  await page.getByRole("menuitem", { name: role, exact: true }).click();
+};
+/** The role the open menu marks; closes the menu. */
+const markedRole = async (page: Page): Promise<string> => {
+  await openRoles(page);
+  // The submenu is its own portal, outside the root menu element.
+  const marked = await page.locator("[role=menu] [aria-current=true]").innerText();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-rail-row-menu]").first().waitFor({ state: "detached" });
+  return marked.replace("✓", "").trim();
+};
+
+void test("Set role stores the chosen role, keeps it on a refusal, and Use name clears every stored ref", async () => {
+  const snapshot = storyFleet((rows) => rows.map((row) => row.name === NAME
+    ? { ...row, cairnAgentId: "cairn-orch", cairnAgentIdStatus: "bound" } : row));
+  const agent = snapshot.agents.find((row) => row.name === NAME)!;
+  const cairn = { kind: "cairn", node: agent.machine, value: "cairn-orch" } as const;
+  const session = { kind: "session", node: agent.machine, value: JSON.stringify([agent.agentKind, agent.sessionId]) } as const;
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/agents/new", snapshot, roles: true });
+  try {
+    const sidecar = fakeSidecar(page, [{ ref: session, role: "lane", updatedAt: UPDATED_AT }]);
+    assert.deepEqual(await sidecar(), { action: "list" });
+    assert.equal(await markedRole(page), "Lane");
+
+    await choose(page, "Director");
+    assert.deepEqual(await sidecar(), { action: "set", ref: cairn, role: "director" });
+    assert.equal(await markedRole(page), "Director");
+
+    await choose(page, "Orchestrator");
+    await sidecar("internal");
+    await page.getByRole("button", { name: "Agent roles unavailable" }).click();
+    assert.equal(await markedRole(page), "Director");
+
+    await choose(page, "Use name");
+    assert.deepEqual(await sidecar(), { action: "clear", ref: session });
+    assert.deepEqual(await sidecar(), { action: "clear", ref: cairn });
+    assert.equal(await markedRole(page), "Use name");
+  } finally {
+    await closeDashboardPage(page);
+  }
+});
+
+void test("Set role is disabled with its reason for a starting agent and a signed-out operator", async () => {
+  const snapshot = storyFleet((rows) => rows.map((row) => row.name === STARTING ? { ...row, sessionId: null } : row));
+  const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/agents/new", snapshot, roles: true });
+  try {
+    await fakeSidecar(page)("unauthorized");
+    for (const [name, reason] of [[STARTING, "Agent is starting"], [NAME, "Sign in first"]] as const) {
+      const entry = await openMenu(page, name);
+      assert.equal(await entry.getAttribute("aria-disabled"), "true", name);
+      assert.equal(await entry.getAttribute("title"), reason);
+      await page.keyboard.press("Escape");
+      await entry.waitFor({ state: "detached" });
+    }
+  } finally {
+    await closeDashboardPage(page);
+  }
+});
+
+void test("the fleet connection lists roles once a menu needs them, and drops them on an expired sign-in or a close", async () => {
+  const sent: Array<{ type: string; requestId: string; operation?: unknown }> = [];
+  const bridge = createLiveFleetSocketBridge(new LiveFleetSource(), {
+    sendRef: { current: (payload) => { sent.push(JSON.parse(payload) as (typeof sent)[number]); return true; } },
+    closeForReconnectRef: { current: () => undefined },
+  });
+  const receive = (frame: object) => bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(frame) }));
+  bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
+  receive({ type: "hello.ack", requestId: sent[0]!.requestId, nodeId: "mac", ownerId: "owner", capabilities: [],
+    protocolVersion: PROTOCOL_VERSION_MIN, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MIN } });
+  const requests = () => sent.filter((frame) => frame.type === "agent.roles.request");
+  assert.deepEqual(requests(), []);
+  bridge.agentRoles.subscribe(() => undefined);
+  bridge.agentRoles.subscribe(() => undefined);
+  const [list, ...others] = requests();
+  assert.deepEqual(list?.operation, { action: "list" });
+  assert.deepEqual(others, []);
+  assert.deepEqual(bridge.agentRoles.view(), { kind: "loading" });
+  receive({ type: "agent.roles.snapshot", requestId: list.requestId, entries: [] });
+  assert.deepEqual(bridge.agentRoles.view(), { kind: "ready", entries: [] });
+  const change = bridge.agentRoles.change({ kind: "cairn", node: "mac", value: "cairn-orch" }, "director");
+  receive({ type: "error", requestId: requests()[1]!.requestId, code: "unauthorized", message: "Agent roles unavailable" });
+  await assert.rejects(change, /Agent roles unavailable/u);
+  assert.deepEqual(bridge.agentRoles.view(), { kind: "signed-out" });
+  bridge.callbacks.onClose({} as CloseEvent);
+  assert.deepEqual(bridge.agentRoles.view(), { kind: "unavailable" });
+});

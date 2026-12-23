@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
-import { HerdrDaemonGenerationError, HerdrDaemonResponseError, type Deadline } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonGenerationError, HerdrDaemonResponseError } from "@cairn/herdr-client";
+import { providedWindowsHarnessPaths } from "../src/bin.ts";
 import { claudeResumeShellArguments } from "../src/claude-resume-pane.ts";
+import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, readyRow } from "../src/managed-pane-launch.ts";
 
 import { envProbeCodexFrame, readEnvProbeFrame } from "../src/env-probe-frame.ts";
+import { HarnessProbe } from "../src/harness-versions.ts";
 import {
   ENV_PROBE_CLOSE_MILLISECONDS,
   ENV_PROBE_RECONNECT_MIN_MILLISECONDS,
@@ -19,7 +22,10 @@ import {
   envProbeLabel,
   quoteForPosixShell,
   type EnvironmentProbeDaemon,
+  type EnvironmentProbeOptions,
 } from "../src/environment-probe.ts";
+import { createWindowsHarnessObserver, type WindowsHarnessPort, type WindowsHarnessReading } from "../src/windows-pane-harness.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const NODE_PATH = "/opt/node/bin/node";
 const HELPER_PATH = "/opt/cairn-release/packages/connector/dist/env-probe.js";
@@ -245,7 +251,10 @@ type World = Readonly<{
 }>;
 
 function world(
-  options: Readonly<{ platform?: NodeJS.Platform; directory?: string; firstNonce?: number; helperPath?: string; probeCodex?: boolean }> = {},
+  options: Readonly<{
+    platform?: NodeJS.Platform; directory?: string; firstNonce?: number; helperPath?: string; probeCodex?: boolean;
+    windowsHarness?: EnvironmentProbeOptions["windowsHarness"];
+  }> = {},
 ): World {
   const directory = options.directory ?? mkdtempSync(join(tmpdir(), "cai2048-probe-"));
   const statePath = join(directory, "env-probe.json");
@@ -261,6 +270,7 @@ function world(
     homeDirectory: HOME,
     ...(options.probeCodex === true ? { codexProbeDirectory: HOME } : {}),
     platform: options.platform ?? "darwin",
+    ...(options.windowsHarness === undefined ? {} : { windowsHarness: options.windowsHarness }),
     onDiagnostic: (message) => diagnostics.push(message),
     clock: time.clock,
     timer: time.timer,
@@ -519,6 +529,265 @@ void test("on Windows the probe is gated off: not-qualified and no herdr call", 
   await started(target);
   assert.deepEqual(target.probe.current(), { anthropicApiKey: { status: "could-not-check", reason: "not-qualified" } });
   assert.deepEqual(target.herdr.calls, []);
+});
+
+const windowsOnly = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+const versionOne = { status: "read", value: { version: "1.2.3" } } as const;
+
+function windowsWorld(context: TestContext, overrides: Partial<WindowsHarnessPort> = {}) {
+  // PowerShell reports a CLI by its long path, so an 8.3 short TEMP spelling would not match the expected paths.
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn windows harness ")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const pane = join(directory, "pane");
+  const service = join(directory, "service");
+  const privateDirectory = join(directory, "pane-harness-" + nonceFor(1));
+  const resultPath = join(privateDirectory, "result.json");
+  const readings: WindowsHarnessReading[] = [];
+  const protectedDirectories: string[] = [];
+  mkdirSync(pane);
+  mkdirSync(service);
+  const port: WindowsHarnessPort = {
+    createPrivateDirectory(path) { mkdirSync(path); protectedDirectories.push(path); return Promise.resolve(); },
+    readVersion: () => Promise.resolve(versionOne),
+    providedPathCopies: cli => Promise.resolve({
+      ...(cli === "codex" ? { winner: join(pane, "codex.cmd") } : {}), searchPath: [service],
+    }),
+    ...overrides,
+  };
+  const observer = createWindowsHarnessObserver(port, reading => readings.push(reading));
+  const target = world({ directory, platform: "win32", windowsHarness: observer });
+  target.herdr.foreground = [{ pid: 100, name: "pwsh.exe" }];
+  target.herdr.overrides.set("pane.read", () => ({ type: "pane_read", read: { text: "cairn-history-off\n" } }));
+  const paneCodex = join(pane, "codex.ps1");
+  const serviceCodex = join(pane, "codex.cmd");
+  const paneClaude = join(pane, "claude.exe");
+  const paneMuse = join(pane, "muse.exe");
+  const paneAgy = join(pane, "agy.exe");
+  const olderCodex = join(service, "codex.exe");
+  for (const path of [paneClaude, paneCodex, serviceCodex, paneMuse, paneAgy, olderCodex]) writeFileSync(path, "");
+  target.herdr.overrides.set("pane.send_input", params => {
+    const text = String(params.text);
+    target.herdr.typedLines.push(text);
+    if (!text.includes("Get-Command")) return { type: "ok" };
+    const runDirectory = join(directory, "pane-harness-" + /[0-9a-f]{32}/u.exec(text)?.[0]);
+    for (const [cli, path] of [["claude", paneClaude], ["codex", paneCodex]] as const) {
+      writeFileSync(join(runDirectory, cli), ["file", path, pane, directory, "", pane, "", "", "", ""].join("\0"), "utf8");
+    }
+    const metadata = join(runDirectory, "pane.tmp");
+    writeFileSync(metadata, [pane, pane, ".EXE;.CMD", "C:\\fake\\shell.exe", "Restricted", "Application", paneMuse, "Application", paneAgy].join("\0"), "utf8");
+    renameSync(metadata, join(runDirectory, "pane.txt"));
+    return { type: "ok" };
+  });
+  return { ...target, observer, readings, pane, paneCodex, serviceCodex, olderCodex, paneClaude, privateDirectory, resultPath, protectedDirectories };
+}
+
+void test("Windows hourly reading uses a private nonce directory and never reads an environment frame", windowsOnly, async context => {
+  const target = windowsWorld(context);
+  const system = process.env.SystemRoot;
+  assert.ok(system);
+  const shell = join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH"));
+  const runner = systemGitRunner({ ...environment, Path: target.pane + ";" + process.env.PATH }, shell);
+  target.herdr.overrides.set("pane.send_input", async params => {
+    const text = String(params.text);
+    const command = Buffer.from(text, "utf16le").toString("base64");
+    const reply = await runner(target.pane, ["-NoProfile", "-ExecutionPolicy", "Restricted", "-EncodedCommand", command], context.signal);
+    assert.ok(reply.ok, reply.ok ? undefined : reply.detail);
+    const paneText = reply.stdout.toString();
+    target.herdr.overrides.set("pane.read", () => ({ type: "pane_read", read: { text: paneText } }));
+    return { type: "ok" };
+  });
+  await started(target);
+  await target.probe.settled();
+  assert.deepEqual(target.protectedDirectories, [target.privateDirectory]);
+  assert.deepEqual(Object.keys(target.readings[0]?.clis ?? {}), ["claude", "codex", "muse", "agy"]);
+  const codex = target.readings[0]?.clis.codex.primary;
+  assert.equal(codex?.kind === "file" ? codex.path : undefined, target.paneCodex);
+  assert.equal(target.readings[0]?.clis.muse.primary.kind, "file");
+  assert.equal(target.readings[0]?.clis.agy.primary.kind, "file");
+  assert.equal(target.probe.codexContext(), undefined);
+  assert.deepEqual(target.probe.current().anthropicApiKey, { status: "could-not-check", reason: "not-qualified" });
+  assert.equal(existsSync(target.privateDirectory), false);
+});
+
+void test("Windows hourly cmd record keeps the muse and agy macros in their own fields", windowsOnly, async context => {
+  for (const [museMacro, agyMacro, expected] of [["1", "", ["non-file", "file"]], ["", "1", ["file", "non-file"]]] as const) {
+    const target = windowsWorld(context);
+    const runDirectory = target.privateDirectory;
+    await target.observer.observe({
+      root: dirname(runDirectory), nonce: nonceFor(1), work: Deadline.at(target.observer.workMs, target.time.clock),
+      signal: new AbortController().signal, clock: target.time.clock, timer: target.time.timer,
+      foregroundShell: () => Promise.resolve("cmd.exe"), read: () => Promise.resolve(""), pause: () => Promise.resolve(),
+      send: () => {
+        const pane = dirname(target.paneClaude);
+        for (const [cli, path] of [["claude", target.paneClaude], ["codex", target.paneCodex]] as const) {
+          writeFileSync(join(runDirectory, cli), ["file", path, pane, pane, "", pane, "", "", "END", ""].join("\r\n"), "utf16le");
+        }
+        writeFileSync(join(runDirectory, "pane.txt"),
+          [pane, pane, ".EXE;.CMD", "C:\\fake\\cmd.exe", museMacro, "", agyMacro, "END", ""].join("\r\n"), "utf16le");
+        return Promise.resolve();
+      },
+    });
+    const clis = target.readings[0]?.clis;
+    assert.deepEqual([clis?.muse.primary.kind, clis?.agy.primary.kind], expected);
+  }
+});
+
+void test("Windows hourly probe removes the nonce directory when protection fails", windowsOnly, async context => {
+  const target = windowsWorld(context, {
+    createPrivateDirectory(path) {
+      mkdirSync(path);
+      return Promise.reject(new Error("Directory protection failed"));
+    },
+  });
+  await started(target);
+  await target.probe.settled();
+  assert.deepEqual(target.herdr.typedLines, []);
+  assert.equal(existsSync(target.privateDirectory), false);
+});
+
+void test("Windows hourly metadata wait rejects with the abort reason before the next poll", windowsOnly, async context => {
+  const target = windowsWorld(context);
+  const controller = new AbortController();
+  const paused = Promise.withResolvers<void>();
+  const reason = new Error("Probe cancelled");
+  const work = Deadline.at(target.observer.workMs, target.time.clock);
+  const result = target.observer.observe({
+    root: target.directory, nonce: nonceFor(1), work, signal: controller.signal,
+    clock: target.time.clock, timer: target.time.timer,
+    foregroundShell: () => Promise.resolve("pwsh.exe"), read: () => Promise.resolve("cairn-history-off"), send: () => Promise.resolve(),
+    pause: () => new Promise((_resolve, reject) => {
+      target.time.timer.setTimeout(() => reject(new Error("Metadata poll elapsed")), work.remainingMs());
+      paused.resolve();
+    }),
+  }).then(() => undefined, (error: unknown) => error);
+  await paused.promise;
+  target.time.advanceTo(1);
+  controller.abort(reason);
+  const observed = await Promise.race([result, flush().then(() => undefined)]);
+  target.time.advanceTo(work.atMs);
+  assert.equal(observed, reason);
+});
+
+void test("Windows hourly primaries commit before alternates and a hung copy times out alone", windowsOnly, async context => {
+  const hungStarted = Promise.withResolvers<void>();
+  const target = windowsWorld(context, {
+    async readVersion(path, options) {
+      assert.ok(options.budgetMs > 0);
+      if (path === target.paneCodex) {
+        const expired = new Promise<typeof versionOne | { status: "unknown"; reason: "timed-out" }>(resolve => {
+          options.signal.addEventListener("abort", () => resolve({ status: "unknown", reason: "timed-out" }), { once: true });
+        });
+        hungStarted.resolve();
+        return await expired;
+      }
+      if (path === target.serviceCodex) {
+        const result = JSON.parse(readFileSync(target.resultPath, "utf8")) as { status: string; nonce: string };
+        assert.deepEqual([result.status, result.nonce], ["primary", nonceFor(1)]);
+      }
+      return versionOne;
+    },
+  });
+  await started(target);
+  await Promise.race([hungStarted.promise, target.probe.settled().then(() => {
+    throw new Error("The Windows probe never started the hung copy");
+  })]);
+  const copyDeadline = target.time.nextDueMs();
+  assert.ok(copyDeadline);
+  target.time.advanceTo(copyDeadline);
+  await target.probe.settled();
+  const clis = target.readings[0]?.clis;
+  assert.deepEqual(clis?.codex.primary.kind === "file" && clis.codex.primary.version, { status: "unknown", reason: "timed-out" });
+  assert.deepEqual(clis?.claude.primary.kind === "file" && clis.claude.primary.version, versionOne);
+  assert.deepEqual(target.readings[0]?.service?.codex[0]?.version, versionOne);
+  const create = target.herdr.calls.find(call => call.method === "workspace.create");
+  assert.ok((create?.deadlineAtMs ?? 0) > ENV_PROBE_WORK_MILLISECONDS);
+});
+
+void test("Windows hourly policy refusal leaves the selected script unknown", windowsOnly, async context => {
+  const target = windowsWorld(context, {
+    readVersion(path, options) {
+      if (path !== target.paneCodex) return Promise.resolve(versionOne);
+      assert.equal(options.executionPolicy, "Restricted");
+      return Promise.resolve({ status: "unknown", reason: "command-failed" });
+    },
+  });
+  await started(target);
+  await target.probe.settled();
+  const primary = target.readings[0]?.clis.codex.primary;
+  assert.ok(primary?.kind === "file");
+  assert.equal(primary.path, target.paneCodex);
+  assert.deepEqual(primary.version, { status: "unknown", reason: "command-failed" });
+});
+
+void test("Windows hourly service copies come from the provided resolver search path", windowsOnly, async context => {
+  const target = windowsWorld(context, {
+    providedPathCopies() {
+      return Promise.resolve({ winner: target.serviceCodex, searchPath: [dirname(target.olderCodex)] });
+    },
+  });
+  await started(target);
+  await target.probe.settled();
+  const reading = target.readings[0];
+  assert.ok(reading);
+  const harness = new HarnessProbe({
+    moduleDirectory: target.directory, releaseBuild: "unknown", claudeHome: join(target.directory, ".claude"),
+    codexHome: join(target.directory, ".codex"), platform: "win32", readVersion: () => Promise.resolve(versionOne),
+    routeSources: () => ({ claude: { kind: "none" }, codex: { kind: "none" }, muse: { kind: "none" }, gemini: { kind: "none" } }),
+    onDiagnostic: () => undefined,
+  });
+  context.after(() => harness.stop());
+  harness.acceptWindowsPaneReading(reading);
+  await harness.refresh();
+  assert.deepEqual(harness.sample()?.codex, { ...versionOne, path: target.paneCodex, source: "pane", alternates: [
+    { path: target.serviceCodex, origin: "service", version: versionOne },
+    { path: target.olderCodex, origin: "service", version: versionOne },
+  ] });
+});
+
+void test("Windows hourly service scan orders the cmd wrapper ahead of its extensionless shim", windowsOnly, async context => {
+  const target = windowsWorld(context, {
+    providedPathCopies: cli => Promise.resolve(providedPaths({ found: false, command: cli, detail: "resolver unavailable" })),
+  });
+  const secondPrefix = dirname(target.olderCodex);
+  const providedPaths = providedWindowsHarnessPaths({ Path: `${target.directory};${secondPrefix}`, PathExt: ".CMD;.EXE" });
+  const wrapper = join(secondPrefix, "codex.cmd");
+  writeFileSync(wrapper, "");
+  writeFileSync(join(secondPrefix, "codex"), "");
+  await started(target);
+  await target.probe.settled();
+  assert.equal(target.readings[0]?.service?.codex[0]?.path, wrapper);
+});
+
+void test("Windows hourly probe excludes the lookup from PSReadLine and closes a restored workspace", windowsOnly, async context => {
+  const target = windowsWorld(context);
+  await started(target);
+  await target.probe.settled();
+  const [setup, lookup] = target.herdr.typedLines;
+  assert.match(setup ?? "", /-HistorySaveStyle SaveNothing -AddToHistoryHandler \{ \$false \}/u);
+  assert.doesNotMatch(setup ?? "", /Get-Command|[a-f0-9]{32}/u);
+  assert.match(lookup ?? "", /Get-Command codex/u);
+  assert.equal(target.herdr.workspaces.length, 0);
+  const label = envProbeLabel(nonceFor(1));
+  target.herdr.workspaces.push({ workspace_id: "restored", label }, { workspace_id: "unrelated", label: "operator" });
+  target.herdr.generation = 2;
+  target.probe.generationChanged(2);
+  await target.probe.settled();
+  assert.equal(target.probe.runsStarted, 1);
+  assert.deepEqual(target.herdr.workspaces, [{ workspace_id: "unrelated", label: "operator" }]);
+});
+
+void test("Windows reconnect closes the oldest restored probe after 76 successful closes", windowsOnly, async context => {
+  const target = windowsWorld(context);
+  await started(target);
+  await target.probe.settled();
+  for (let closed = 1; closed < 76; closed += 1) await target.probe.runOnce(1);
+  assert.equal(target.herdr.methods().filter(method => method === "workspace.close").length, 76);
+  target.herdr.workspaces.push({ workspace_id: "restored-oldest", label: envProbeLabel(nonceFor(1)) });
+  target.herdr.generation = 2;
+  target.probe.generationChanged(2);
+  await target.probe.settled();
+  assert.deepEqual(target.herdr.workspaces, []);
 });
 
 function seedRecord(statePath: string, probes: ReadonlyArray<Record<string, unknown>>): void {

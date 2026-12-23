@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import type { CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix } from "./seat-cli-profile.ts";
-import type { PatchChunk } from "./seat-snapshot.ts";
+import { readPathKey, type PatchChunk } from "./seat-snapshot.ts";
 import { patchChunkTool } from "./seat-tools.ts";
 import { readRegularFile } from "./seat-repo-tools.ts";
 
@@ -89,14 +89,48 @@ function permittedClaudeTools(event: Json, tools: readonly string[]): boolean {
     ["plugins", "skills"].every(key => Array.isArray(event[key]) && event[key].length === 0);
 }
 
-function claudeToolEvent(event: Json, tools: readonly string[]): boolean {
-  if (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("hook_")) return true;
+// Names come from the CLI's own event and end up in a seat's reason, so they are cleaned and capped.
+function surprise(kind: string, name: unknown): string {
+  return `${kind} ${Array.from(String(name).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")).slice(0, 64).join("")}`;
+}
+
+function listed(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** Says why a start event that permittedClaudeTools rejected was rejected. */
+function claudeInitSurprises(event: Json, tools: readonly string[]): string[] {
+  const offered = listed(event.tools);
+  const servers = listed(event.mcp_servers).map(record);
+  const found = [
+    ...listed(event.plugins).map(item => surprise("plugin", record(item)?.source ?? record(item)?.name ?? item)),
+    ...listed(event.skills).map(item => surprise("skill", record(item)?.name ?? item)),
+    ...offered.filter(tool => !tools.includes(String(tool))).map(tool => surprise("tool", tool)),
+    ...servers.filter(server => tools.length === 0 || server?.name !== committedServerName || server.status !== "connected")
+      .map(server => surprise("MCP server", server?.name)),
+    ...tools.filter(tool => !offered.includes(tool)).map(tool => surprise("missing tool", tool)),
+  ];
+  return found.length > 0 ? found : ["start event shape"];
+}
+
+function claudeEventSurprises(event: Json, tools: readonly string[]): string[] {
+  if (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("hook_")) return [surprise("hook event", event.subtype)];
   const content = record(event.message)?.content;
-  return event.type === "assistant" && Array.isArray(content) && content.some((item) => {
-    const event = record(item);
-    if (event?.type === "tool_use" || event?.type === "mcp_tool_use") return !tools.includes(String(event.name));
-    return event?.type === "server_tool_use";
+  if (event.type !== "assistant" || !Array.isArray(content)) return [];
+  return content.flatMap((item) => {
+    const use = record(item);
+    const called = use?.type === "server_tool_use" ||
+      (use?.type === "tool_use" || use?.type === "mcp_tool_use") && !tools.includes(String(use.name));
+    return called ? [surprise("tool", use.name)] : [];
   });
+}
+
+function unqualifiedReason(found: ReadonlySet<string>, startMissing: boolean): string {
+  const surprises = startMissing ? new Set([...found, "missing start event"]) : found;
+  const base = "CLI tool configuration is unqualified";
+  if (surprises.size === 0) return base;
+  const more = surprises.size > 5 ? `, and ${surprises.size - 5} more` : "";
+  return `${base}: ${[...surprises].slice(0, 5).join(", ")}${more}`;
 }
 
 function codexToolEvent(event: Json, tools: readonly string[]): boolean {
@@ -115,6 +149,18 @@ function observePatchChunk(event: Json, receive?: (chunk: PatchChunk) => void): 
   const content = record(item.result)?.content;
   const first = Array.isArray(content) && content.length === 1 ? record(content[0]) : undefined;
   if (typeof path === "string" && first?.type === "text" && typeof first.text === "string") receive({ path, text: first.text });
+}
+
+const museModelOperation = "model.meta.response";
+
+/** Muse is launched with no tools, so any sign of one in its stream disqualifies the seat. */
+function museToolUse(kind: unknown, payload: Json): string | undefined {
+  const operation = record(payload.event)?.operation;
+  const intent = kind === "task.lifecycle.side_effect_intent" && operation !== museModelOperation;
+  if (intent || typeof operation === "string" && operation.startsWith("tool:")) {
+    return typeof operation === "string" && operation ? surprise("operation", operation) : "unreadable operation";
+  }
+  return kind === "tool.result" ? "tool result" : undefined;
 }
 
 function museProviderFacets(kind: unknown, payload: Json): Json[] {
@@ -159,6 +205,25 @@ function createToolTally() {
   };
 }
 
+// A call counts only when its own result says it succeeded; Claude reports that in a later event.
+function createReadTracker(onRead: (path: string) => void) {
+  const pending = new Map<unknown, string>();
+  const read = (path: unknown) => { if (typeof path === "string") onRead(readPathKey(path)); };
+  return (event: Json): void => {
+    const item = event.type === "item.completed" ? record(event.item) : undefined;
+    if (item?.type === "mcp_tool_call" && item.server === committedServerName && item.tool === "read_file" &&
+        item.status === "completed" && item.error == null) read(record(item.arguments)?.path);
+    const content = record(event.message)?.content;
+    for (const entry of Array.isArray(content) ? content.map(record) : []) {
+      if (event.type === "assistant" && entry?.name === `${committedToolPrefix}read_file`) {
+        const path = record(entry.input)?.path;
+        if (typeof path === "string") pending.set(entry.id, path);
+      }
+      if (event.type === "user" && entry?.type === "tool_result" && !entry.is_error) read(pending.get(entry.tool_use_id));
+    }
+  };
+}
+
 function isCodexStreamReset(message: string): boolean {
   if (/\bcontent_filter\b|\bIncomplete response returned, reason:/iu.test(message)) return false;
   if (/\b403\b/u.test(message)) {
@@ -171,10 +236,12 @@ function isCodexStreamReset(message: string): boolean {
 /** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
 export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   toolFree: boolean | readonly string[] = false, contributorMode = false, gatewayPool?: ReviewPool,
-  onPatchChunk?: (chunk: PatchChunk) => void, onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void): CliSeatCapture {
+  onPatchChunk?: (chunk: PatchChunk) => void, onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void,
+  onFileRead?: (path: string) => void): CliSeatCapture {
   const expectedMuseModel = contributorMode ? `${model}-contributor` : model;
   const tools = Array.isArray(toolFree) ? toolFree : [];
   const tally = createToolTally();
+  const trackRead = onFileRead && createReadTracker(onFileRead);
   let terminal: Json | undefined;
   let malformed = false;
   let failed = false;
@@ -186,19 +253,30 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let toolFailureCount = 0;
   let unexpectedTools = false;
   let claudeInit = false;
+  let museModelRequested = false;
+  const surprises = new Set<string>();
   function validateToolSurface(event: Json): void {
     if (cli === "codex") unexpectedTools ||= codexToolEvent(event, tools);
     if (cli !== "claude") return;
     if (event.type === "system" && event.subtype === "init") {
-      unexpectedTools ||= claudeInit || !permittedClaudeTools(event, tools);
+      if (claudeInit) surprises.add("second start event");
+      if (!permittedClaudeTools(event, tools)) for (const found of claudeInitSurprises(event, tools)) surprises.add(found);
       claudeInit = true;
     }
-    unexpectedTools ||= claudeToolEvent(event, tools);
+    for (const found of claudeEventSurprises(event, tools)) surprises.add(found);
+    unexpectedTools ||= surprises.size > 0;
+  }
+  function startMissing(code: number | null): boolean {
+    return cli === "claude" && !claudeInit && code === 0;
   }
   function readMuse(event: Json): void {
     const kind = event.payload_type;
     const payload = record(event.payload);
     if (!payload) { malformed = true; return; }
+    const toolUse = museToolUse(kind, payload);
+    if (toolUse) surprises.add(toolUse);
+    unexpectedTools ||= toolUse !== undefined;
+    museModelRequested ||= kind === "task.lifecycle.side_effect_intent" && record(payload.event)?.operation === museModelOperation;
     if (kind === "run.model.configured") configured = payload.model_id;
     if (kind === "run.terminal.completed") {
       if (terminal || payload.terminal !== "completed" || payload.reason != null) malformed = true;
@@ -234,6 +312,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       if (!event) { malformed = true; return; }
       if (toolFree) validateToolSurface(event);
       tally.record(event);
+      trackRead?.(event);
       observePatchChunk(event, onPatchChunk);
       switch (cli) {
         case "codex":
@@ -255,8 +334,12 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       }
     },
     finish(exit): SeatOutcome {
-      if (unexpectedTools || (toolFree && (exit.droppedRow || (cli === "claude" && !claudeInit && exit.code === 0)))) {
-        return { status: "unavailable", reason: "CLI tool configuration is unqualified" };
+      if (unexpectedTools || (toolFree && (exit.droppedRow || startMissing(exit.code)))) {
+        return { status: "unavailable", reason: unqualifiedReason(surprises, startMissing(exit.code)) };
+      }
+      // Without its own model intent, a stream cannot show that intents are reported at all.
+      if (cli === "muse" && exit.code === 0 && !museModelRequested) {
+        return { status: "unavailable", reason: "Muse stream shows no model request, so tool use cannot be ruled out" };
       }
       if (failed || exit.code !== 0) {
         const blocked = subscriptionFailure(exit.code, exit.diagnostic);

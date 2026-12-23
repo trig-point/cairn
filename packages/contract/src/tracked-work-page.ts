@@ -12,6 +12,7 @@ import {
   KEEL_TASK_NUMBER_MAX,
   KEEL_TASK_TEXT_MAX,
   KEEL_TASK_TITLE_MAX,
+  KEEL_WAITS_FOR_MAX,
   mergeSnapshotSchema,
   prStatusFields,
   registrationSchema,
@@ -88,7 +89,29 @@ export type FreeLanes = zod.output<typeof freeLanesSchema>;
 const notReportingMachineSchema = zod.object({ machine: label(200), reason: notReportingReasonSchema }).strict();
 export type NotReportingMachine = zod.output<typeof notReportingMachineSchema>;
 
-const agentRefSchema = zod.object({ agentId: label(200), name: label(200), node: label(200) }).strict();
+/** An agent's name exactly as Herdr holds it, so it still matches: one line, never blank, never trimmed. */
+export const AGENT_NAME_PATTERN = "^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$";
+const agentRefSchema = zod.object({ agentId: label(200), name: zod.string().regex(new RegExp(AGENT_NAME_PATTERN, "u")), node: label(200) }).strict();
+/** The one bound on a named orchestrator, for the frame, the store, the rail and the picker. */
+export const orchestratorNameSchema = agentRefSchema.shape.name;
+
+export const NAMED_ORCHESTRATOR_STATES = ["running", "ambiguous", "unknown", "not-running"] as const;
+/**
+ * Whether the orchestrator the operator or the director named runs. `unknown` means the fleet could not be read, or a connected machine
+ * that may hold it has no current roster; an offline machine's agents count as not running.
+ */
+const namedOrchestratorSchema = zod.object({
+  name: orchestratorNameSchema,
+  state: zod.enum(NAMED_ORCHESTRATOR_STATES),
+}).strict();
+export type NamedOrchestrator = zod.output<typeof namedOrchestratorSchema>;
+/** Who made a recorded change, without the director's ref, which the page does not need. */
+const pageActorSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("operator") }).strict(),
+  zod.object({ kind: zod.literal("initiative") }).strict(),
+  zod.object({ kind: zod.literal("director"), name: label(200).nullable() }).strict(),
+]);
+export type PageActor = zod.output<typeof pageActorSchema>;
 const directorRefSchema = zod.object({ name: label(200), node: label(200) }).strict();
 
 const directorsSchema = zod.discriminatedUnion("scope", [
@@ -108,7 +131,7 @@ export type TrackedWorkPageRequest = zod.output<typeof trackedWorkPageRequestSch
  * One source's standing across the page's current reads. `oldestConfirmedAt` is the oldest confirmation among the
  * reads that are not final (a PR read as merged or closed unmerged is never read again); `failedOrUnread` counts
  * current reads whose latest attempt failed or never ran. A source with failures is stale when any such read is past
- * its limit. A confirmed absence is a confirmation, never a failure.
+ * its limit. A confirmed absence is a confirmation, never a failure. A read refused for access is not counted at all.
  */
 export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0) }).strict(),
@@ -117,6 +140,9 @@ export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("not-read-yet"), oldestConfirmedAt: zod.null(), failedOrUnread: count }).strict(),
 ]);
 export type SourceStatus = zod.output<typeof sourceStatusSchema>;
+
+/** The failed-read reason stored for a GitHub read the host has no access for. */
+export const GITHUB_NO_ACCESS = "no-access";
 
 /** One status for each source the page relies on. */
 const sourceStatusesSchema = zod.object({ linear: sourceStatusSchema, github: sourceStatusSchema }).strict();
@@ -138,7 +164,7 @@ export const projectStatusSchema = zod.discriminatedUnion("word", [
 export type ProjectStatus = zod.output<typeof projectStatusSchema>;
 
 /** Ticket row states in precedence order. */
-export const rowStateSchema = zod.enum(["needs-you", "blocked", "unknown", "in-review", "working", "idle"]);
+export const rowStateSchema = zod.enum(["needs-you", "blocked", "unknown", "in-review", "working", "waiting-on-run", "idle"]);
 export type RowState = zod.output<typeof rowStateSchema>;
 
 const stalenessSchema = zod.object({
@@ -157,7 +183,10 @@ export const railEntrySchema = zod.object({
   /** Present when the project is tracked through an initiative; the rail groups such projects under its name. */
   initiative: zod.object({ id: itemIdSchema, name: label(500) }).strict().optional(),
   status: projectStatusSchema,
+  /** The named orchestrator while exactly one agent of that name runs; with no name stored, the one leading most of the project's lanes. */
   orchestrator: agentRefSchema.nullable(),
+  /** The operator's or the director's choice. Absent while none is stored. */
+  namedOrchestrator: namedOrchestratorSchema.optional(),
   lanes: zod.object({ inUse: count, limit: count.nullable(), openSlots: count.nullable() }).strict(),
   /** Order within the tier; null keeps the server's stable order. */
   priority: count.nullable(),
@@ -238,6 +267,8 @@ const keelSchema = zod.object({
     complexity: label(64).nullable(),
     dependsOn: zod.array(taskNumber),
     state: zod.enum(["done", "in-flight", "ready", "waiting"]),
+    /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
+    waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
     /** The part of a wave split by free lanes: A, B, ..., Z, AA. Absent on done, in-flight and unsplit tasks. */
@@ -269,6 +300,9 @@ const pullRequestSchema = zod.object({
  */
 export const projectDetailSchema = zod.object({
   itemId: itemIdSchema,
+  /** Who added the project, and who last set or cleared its orchestrator. Absent when not recorded. */
+  addedBy: pageActorSchema.optional(),
+  orchestratorSetBy: pageActorSchema.optional(),
   /** Null until a membership read is confirmed, and once a read confirms the project gone. */
   members: zod.array(memberSchema).nullable(),
   /** A lane's work: a member ticket, a keel task with no ticket, or both. */
@@ -276,6 +310,8 @@ export const projectDetailSchema = zod.object({
     issueRef: externalRefSchema.nullable(),
     task: taskNumber.nullable(),
     lane: agentRefSchema,
+    /** The lane's own orchestrator, whatever the project's is. Absent when none resolves. */
+    orchestrator: agentRefSchema.optional(),
     rowState: rowStateSchema,
     since: timestamp.nullable(),
   }).strict()),
@@ -289,7 +325,7 @@ export const projectDetailSchema = zod.object({
   /** Only proven mappings, one per task; a keel task without one keeps its task number. */
   taskMapping: zod.array(zod.object({ task: taskNumber, issueRef: externalRefSchema }).strict()),
   pullRequests: zod.array(pullRequestSchema),
-  /** GitHub owners of linked PRs without readable access in Settings, sorted. Absent when there are none. */
+  /** GitHub owners of linked PRs or the plan that the host may not read, sorted; no other field counts those reads. Absent when there are none. */
   noAccess: zod.array(label(100)).optional(),
   /** The project has a Keel link that does not name an OpenSpec change. Absent otherwise. */
   keelLinkUnreadable: zod.literal(true).optional(),
@@ -300,7 +336,7 @@ export const projectDetailSchema = zod.object({
     createdAt: timestamp,
   }).strict()),
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
-  /** The project's reads whose latest attempt failed, the ones the source footer counts. Absent when there are none. */
+  /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
   failedReads: zod.array(zod.object({
     read: zod.enum(["project", "membership", "links", "merge", "keel"]),
     /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */
@@ -473,7 +509,8 @@ function currentReads(evidence: SourceEvidence): CurrentRead[] {
     const keel: CurrentRead[] = item.keel === undefined ? [] : [{ role: "keel", observation: item.keel, ...limit(item.staleAfterMs?.keel) }];
     return [project, { role: "membership", observation: item.membership, ...limit(item.staleAfterMs?.membership) }, ...keel];
   });
-  return [...itemReads, ...reads.values()];
+  // A refused read is neither failed nor unread, and its old copy cannot make a source stale.
+  return [...itemReads, ...reads.values()].filter(({ observation }) => !("latest" in observation && observation.latest.failure === GITHUB_NO_ACCESS));
 }
 
 /** A read the footer counts as failed; `subject` is null for an item's project, membership and keel reads. */

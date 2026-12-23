@@ -10,6 +10,7 @@ import {
   dropUnreachable,
   FleetCount,
   FleetDashboard,
+  TerminalGroup,
   FleetOverview,
   FleetPageHeading,
   machineAgentCounts,
@@ -152,6 +153,7 @@ export function HomePage(): React.JSX.Element {
             notices={notices}
             empty={<CenterEmpty feeds={snapshot.feeds} />}
             variant={phone ? "list" : "board"}
+            footer={<TerminalGroup feeds={snapshot.feeds} />}
           />
         }
         bottomStrip={machineStrip}

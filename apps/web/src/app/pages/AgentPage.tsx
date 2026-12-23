@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { useTerminalView } from "../../shared/fleet/terminals.ts";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
@@ -56,6 +57,7 @@ import {
   dropUnreachable,
   FleetCount,
   FleetRail,
+  TerminalGroup,
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   preSessionNavigator,
@@ -92,16 +94,17 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
+import { useLinearTeamKeys } from "../linear-team-keys.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
 import { stuckRailActions } from "./StuckRailActions.tsx";
 import { agentNameHeading, railRowShell } from "./RailRowShell.tsx";
+import { LiveAgents } from "../LiveAgents.tsx";
 import {
   killTargetForAgent,
   sendAnswerForAgent,
@@ -194,6 +197,11 @@ interface AgentSurfacePropsInput {
   sends: AgentSurfaceProps["sends"];
 }
 
+// Mounted as a component so only an open chat reads the team keys.
+function LinkedAgentChat(props: Omit<ComponentProps<typeof AgentChat>, "teamKeys">): React.JSX.Element {
+  return <AgentChat {...props} teamKeys={useLinearTeamKeys()} />;
+}
+
 /** The Chat side of the terminal's switcher: the live chat, or the machine's reason it cannot open. */
 function chatForAgent(
   agent: AgentRow,
@@ -212,12 +220,13 @@ function chatForAgent(
   return {
     tabLabel: "Chat",
     render: ({ active, showTerminal, showToolCalls, toolCalls }) => (
-      <AgentChat
+      <LinkedAgentChat
         active={active}
         bare
         agentName={agent.name}
         paneId={agent.paneId}
         fullOutput={fullOutputAvailability(agent.machine, machineFeed)}
+        githubRepo={agent.githubRepo}
         agentKind={agent.agentKind}
         inputState={chatInputState(agent)}
         inputUnknownReason={agent.inputUnknownReason}
@@ -442,7 +451,7 @@ function changingView(
   };
 }
 
-function agentNavigator(
+export function agentNavigator(
   navigate: ReturnType<typeof useNavigate>,
 ): (target: string | AgentSelection) => void {
   return (target) => {
@@ -476,7 +485,7 @@ interface FleetShellChromeInput {
  * Both agent routes build the frame from this, so a screen whose agent has no session
  * still shows the fleet rail, the attention strip and the machine feeds.
  */
-function fleetShellChrome({
+export function fleetShellChrome({
   snapshot,
   attentionItems,
   selection,
@@ -525,6 +534,7 @@ function fleetShellChrome({
         selection={selection}
         renderStuckActions={stuckRailActions(snapshot.feeds)}
         renderRowShell={railRowShell(snapshot.feeds)}
+        terminals={<TerminalGroup feeds={snapshot.feeds} />}
         railNotices={<><OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} pinned /><RestartNotices rows={snapshot.agents} /></>}
         railGroups={railGroups}
         pinnedMachines={pinnedMachineNames(snapshot.feeds)}
@@ -705,7 +715,7 @@ function useLegacyInputClaim(
       if (document.visibilityState !== "visible" || store.isResumeSettling()) return;
       document.removeEventListener("visibilitychange", claimOnVisible);
       const state = store.get(claimKey);
-      // Older sidecars need a claim before the browser can accept input.
+      // Without takeover, the browser needs a claim before it can accept input.
       if (state.kind === "unclaimed" || (state.kind === "lease-unknown" && state.reason === "connection-lost")) {
         claimLease(claimKey);
       }
@@ -807,6 +817,8 @@ function preSessionPageTarget(
 }
 
 export function PreSessionAgentPage(): React.JSX.Element {
+  // Asked for now, so a Kill confirmation already knows the terminal it would close.
+  useTerminalView();
   const navigate = useNavigate();
   const { nodeId, agentId } = useParams({
     from: "/_authenticated/agents/on/$nodeId/$agentId",
@@ -824,7 +836,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
   const pinnedOccurrence = occurrence ?? "";
-  const phoneRange = useLayoutRange() === "phone";
   const leaseKey = occurrenceLeaseKey(nodeId, pinnedOccurrence, agentId);
   const occurrenceSendRecords = useSendRecords(
     pinnedOccurrence.length === 0 ? null : leaseKey,
@@ -884,7 +895,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
     onSendKeys: handleSendKeys,
     ...(leaseState === undefined ? {} : { leaseState }),
     harness: agent?.harness,
-    keyRowApart: phoneRange,
     noticesApart: true,
   });
 
@@ -983,22 +993,25 @@ export function PreSessionAgentPage(): React.JSX.Element {
     phoneBack: phoneBackFor(navigate, needsYouItems(fleetQuery.data), null),
   });
   return (
-    <Shell
-      {...chrome}
-      center={preSessionCenter.element}
-      phoneFullScreen={preSessionCenter.fullScreen}
-    />
+    <LiveAgents snapshot={liveSnapshot}>
+      <Shell
+        {...chrome}
+        center={preSessionCenter.element}
+        phoneFullScreen={preSessionCenter.fullScreen}
+      />
+    </LiveAgents>
   );
 }
 
 export function AgentPage(): React.JSX.Element {
+  // Asked for now, so a Kill confirmation already knows the terminal it would close.
+  useTerminalView();
   const location = useLocation();
   const navigate = useNavigate();
   const { sessionId } = useParams({ from: "/_authenticated/agents/$sessionId" });
   const routeSearch = useSearch({ from: "/_authenticated/agents/$sessionId" });
   const routeSelection = selectionFromRoute(sessionId, routeSearch);
   const overviewViewRequested = isOverviewView(location.searchStr);
-  const phoneRange = useLayoutRange() === "phone";
   const fleetQuery = useFleetSnapshot();
   const auth = useOptionalAuth();
   const paneSnapshot = fleetQuery.data === undefined
@@ -1069,7 +1082,6 @@ export function AgentPage(): React.JSX.Element {
     onPaste: handlePaste,
     ...(paneLeaseState === undefined ? {} : { leaseState: paneLeaseState }),
     harness: paneAgent?.harness,
-    keyRowApart: phoneRange,
     noticesApart: true,
   });
   const sendRecordAgent = actionRow(fleetQuery.data, actionSelection);
@@ -1165,35 +1177,37 @@ export function AgentPage(): React.JSX.Element {
   });
 
   return (
-    <Shell
-      {...fleetShellChrome({
-        snapshot,
-        attentionItems,
-        selection: rowSelectionOf(selectedAgent),
-        expandedGroupIds,
-        railWidthControls,
-        onAgentSelect: navigateToAgent,
-        onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
-        onGroupToggle: (groupId) => toggleGroup(groupId),
-        railGroups,
-        headerNote: overviewCard === null ? undefined : (
-          <Link
-            className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
-            hash={overviewCard}
-            to="/"
-          >
-            lanes overview
-          </Link>
-        ),
-        agentMenuItems: overviewCard === null ? [] : [{
-          label: "Lanes overview",
-          onSelect: () => {
-            void navigate({ to: "/", hash: overviewCard });
-          },
-        }],
-      })}
-      center={center.element}
-      phoneFullScreen={center.fullScreen}
-    />
+    <LiveAgents snapshot={snapshot}>
+      <Shell
+        {...fleetShellChrome({
+          snapshot,
+          attentionItems,
+          selection: rowSelectionOf(selectedAgent),
+          expandedGroupIds,
+          railWidthControls,
+          onAgentSelect: navigateToAgent,
+          onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
+          onGroupToggle: (groupId) => toggleGroup(groupId),
+          railGroups,
+          headerNote: overviewCard === null ? undefined : (
+            <Link
+              className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
+              hash={overviewCard}
+              to="/"
+            >
+              lanes overview
+            </Link>
+          ),
+          agentMenuItems: overviewCard === null ? [] : [{
+            label: "Lanes overview",
+            onSelect: () => {
+              void navigate({ to: "/", hash: overviewCard });
+            },
+          }],
+        })}
+        center={center.element}
+        phoneFullScreen={center.fullScreen}
+      />
+    </LiveAgents>
   );
 }

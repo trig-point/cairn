@@ -6,7 +6,7 @@
 import {connect, type Socket} from "node:net";
 
 import {retryConnect, type RetryClock} from "@cairn/contract/connect-retry";
-import {MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
+import {isQuizWrite, isTopicNaming, KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 
 import type {RelayTarget} from "./route.ts";
 
@@ -27,8 +27,20 @@ const RELAY_DOWN_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
 /** The local reply in the shape the browser route's reply had, so one mapping serves both. */
 function replyRecord(reply: CorpusRelayLocalReply): Record<string, unknown> {
 	if (reply.result.outcome === "written") return {type: "corpus.written", ...reply.result.written};
+	if (reply.result.outcome === "knowledge-recorded") return {type: "corpus.knowledge-recorded", receipt: reply.result.receipt};
+	if (reply.result.outcome === "knowledge-topic-named") return {type: "corpus.knowledge-topic-named", receipt: reply.result.receipt};
+	if (reply.result.outcome === "knowledge-refused") return {type: "error", ...reply.result.refusal};
 	const {code, message, corpusWriteRefusal} = reply.result;
 	return {type: "error", code, message, ...(corpusWriteRefusal === undefined ? {} : {corpusWriteRefusal})};
+}
+
+/** An older connector rejects the knowledge record kind, or a newer statement shape, before sending. */
+function rejectedAsUnknown({payload}: CorpusRelayLocalRequest, {sent, operationId, result}: CorpusRelayLocalReply): boolean {
+	if (payload.kind !== "knowledge-record" || sent || operationId !== undefined
+		|| result.outcome !== "error" || result.code !== "validation-failed") return false;
+	return result.message === "Uplink corpus relay payload field kind is not one of write, update, handoff-create, topic-proposal. Nothing was sent."
+		|| (isTopicNaming(payload.statement) || isQuizWrite(payload.statement))
+			&& result.message === "Invalid knowledge statement. Nothing was sent.";
 }
 
 export async function exchangeCorpusRelay(
@@ -99,6 +111,11 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				if ("type" in request && !("type" in JSON.parse(line))) {
 					const localReply = parseCorpusRelayLocalReply(line);
 					if (localReply.sent || localReply.operationId !== undefined || localReply.result.outcome !== "error") throw new Error("Unexpected write reply to a corpus read");
+					// An older connector on this machine rejects the tool name itself.
+					if (request.tool === "knowledge_read" && localReply.result.message.startsWith("Uplink corpus read frame field tool is not one of ")) {
+						finish({ok: false, sent: false, code: KNOWLEDGE_READ_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to read knowledge. Nothing was sent."});
+						return;
+					}
 					finish({ok: false, sent: false, code: localReply.result.code, message: localReply.result.message});
 					return;
 				}
@@ -117,6 +134,10 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				&& reply.result.outcome === "error" && reply.result.code === "validation-failed"
 				&& reply.result.message === "Corpus relay request field directWriteReceipts is not allowed. Nothing was sent.") {
 				finish({ok: false, sent: false, code: "legacy-corpus-relay", message: reply.result.message});
+				return;
+			}
+			if (!("type" in request) && rejectedAsUnknown(request, reply)) {
+				finish({ok: false, sent: false, code: KNOWLEDGE_RECORD_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
 				return;
 			}
 			if (reply.operationId !== undefined && reply.operationId !== request.operationId) {

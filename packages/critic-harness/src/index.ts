@@ -21,9 +21,9 @@ export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
 export { REVIEW_SEAT_SLOT, VIEW_GROUP_DIRECTORY, REVIEW_SEAT_WORKSPACE_PREFIX, isReviewSeatWorkspaceName } from "./seat-tools.ts";
 export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
-export { launchSignedInReviewSeat, REVIEW_SEAT_SCRATCH_PREFIX, signedInReviewSeatPins } from "./seat-signed-in.ts";
+export { launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, signedInReviewSeatPins } from "./seat-signed-in.ts";
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
-export type { CodexGatewayRoute } from "./seat-cli-profile.ts";
+export type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 export type { PaidReviewPermit, PaidReviewWindow } from "./review-admission/paid-admission.ts";
 export type { SeatProcessGate, SignedInReviewResult } from "./seat-cli-process.ts";
 export { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, stopReviewGroup } from "./seat-cli-process.ts";
@@ -37,7 +37,7 @@ export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, Re
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";
 export { validCalibrationThresholds } from "./review-admission/calibration-recovery.ts";
-export { defaultReviewPanelSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
+export { defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
 export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
@@ -45,6 +45,7 @@ export { approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeat
 export type { ApproachAnswer, ApproachRound, ApproachSeat } from "./approach-seat.ts";
 export { COMMITTED_VIEW_DIRECTORY, createApproachView, OPERATOR_RULES_PATH, setViewDirectories, type ApproachRepository, type ApproachView } from "./approach-view.ts";
 export { acquireFileLineEvidence } from "./judge-evidence.ts";
+export { verifyJudgeCredentialHandoff } from "./judge-credential.ts";
 export type { EvidenceAcquisitionResult, EvidenceAnchor, EvidenceCheck, EvidenceFinding, EvidenceRecord, EvidenceRequest } from "./judge-evidence.ts";
 export { JudgeBudgetExhaustedError, JudgeTransportError, resolveJudgeScorer } from "./judge-scorer.ts";
 export type { JudgeRoundCost, JudgeScorerOptions, ResolvedJudgeScorer } from "./judge-scorer.ts";

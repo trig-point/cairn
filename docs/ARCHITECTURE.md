@@ -2,6 +2,7 @@
 
 A two-page map of who owns what, what works today, and what is waiting to be deleted. For
 diagrams of each flow and the protocol versions, read [the wiki architecture page](wiki/architecture.md).
+For how CI and the nightly run test the code, read [how Cairn tests itself](TESTING.md).
 When this page and the code disagree, the code wins; fix this page in the same PR.
 
 ## Release state
@@ -28,7 +29,7 @@ older on a member that has not been upgraded yet.
 | CLI | `packages/cli` | The `cairn` command: `setup`, `install`, `admit`, `revoke`, `lane` (`start`, `starts`, `resume`, `recent`, `reopen`, `templates`, `set-parent`), `ask`, `answer`, `director`, `ruling`, `usage`, `profile`, `corpus`, `backup`, `settings`, `tracked-work`, `keel`, `mcp`, `machine`, `sign-herdr`, `model-gateway`, `review-request`, `review-panel`, `bot-round-sweep`, `agent report`, `uninstall` (`src/cli-main.ts`; `agent report` in `src/bin.ts`). Setup calls the same commands a person can run directly. | Long-running work. Every lasting process it installs runs under the OS supervisor through `packages/host-service` (launchd, Task Scheduler, systemd). |
 | Gateways | `packages/model-relay`, `packages/cli/src/model-gateway-*.ts`, `packages/cli/src/cliproxy-*.ts` | Optional. One machine runs the Claude Code and Codex model gateway, reached from members through the relay on the host. The Gemini gateway (CLIProxyAPI in Docker) is gated: install refuses it (`gateway-kind-selection.ts`). This gate does not affect `agy` running on a machine's own Gemini login. | Provider credentials. A machine that does not opt in keeps its own CLI login. |
 
-Supporting packages: `contract` (every wire shape and the config schema), `corpus-core`, `core`
+Supporting packages: `contract` (every wire shape and the config schema), `chat-view` (Chat View components the web app imports), `corpus-core`, `core`
 and `mcp` (the corpus and the MCP server agents use), `host-service` (OS services and Windows
 process helpers), `notify` (optional webhook-to-ntfy worker, run as a host service by `packages/cli/src/host-install-services.ts` and `packages/host-service/src/plane-services.ts`), `movement` (`cairn-move`, run by
 hand), `agent-environment`, `fleet-settings`, `readiness`, `review-store`, `critic-harness` and
@@ -63,12 +64,12 @@ the ledger below.
 | Backup | LIVE | `packages/cli/src/backup/` |
 | Webhook notifications | LIVE, optional | `packages/notify`, run as a host service by `packages/cli/src/host-install-services.ts` (`notificationHostService`) and `packages/host-service/src/plane-services.ts` |
 | Nightly-only tests run on a PR that touches them | LIVE | `scripts/ci-package-selection.mts` (`nightly_touched`) |
-| Scheduled Install runs on Tart and Hyper-V guests | LIVE | `.github/workflows/install-runs.yml` |
+| Scheduled Install runs on Tart and Hyper-V guests | LIVE | Workflows in the private repository `trig-point/cairn-install-ops`; drivers in `packages/journeys/support/` and `ci/` |
 | Member upgrade that accepts a reformatted connector plist | LIVE | Install records own and repair member services |
 | `--restart-herdr` gracefully stops a Herdr running under the packaged task host, with consent | LIVE | `packages/cli/src/install-herdr-lanes.ts`; without the flag it refuses |
 | Claude, Codex and Gemini lanes keep `--bypass` across a requested Herdr restart | LIVE | `packages/connector/src/local-resume.ts`, `packages/cli/src/member-herdr-restore.ts`; a member that denies bypass resumes the lane with default permissions |
 | A finished host deploy tags its commit and publishes a release | LIVE | `scripts/host-deploy-go.mts`, `scripts/deploy-release.mts` |
-| AWS install workflows and `recover-run44-windows-state.yml` | Being retired | Still in `.github/workflows/`; the scheduled install runs replace them |
+| AWS Windows install stack (`ci/aws-windows-*.mts`) | Being retired | The scheduled install runs replace it |
 | Sidecar credential store (`agentRuntimeCredentials`) | REMOVED | Gone from the schema; strip-on-load code remains (ledger) |
 | GitHub-hosted corpus, corpus SSH and deploy keys, snapshots | REMOVED | Host setup no longer calls them; cleanup code remains (ledger) |
 | Plane processes running in Herdr panes | REMOVED | Replaced by OS services; Herdr hosts only agents |

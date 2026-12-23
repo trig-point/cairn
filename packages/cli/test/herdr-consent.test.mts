@@ -313,6 +313,40 @@ void test("the host deploy runner names what install's exits 3 and 4 mean", asyn
   }
 });
 
+void test("install exits 5 with one coded line per unconfirmed or defaulted Herdr pane", () => {
+  const written = { status: "written", configPath: "config.json", role: "host", nodeId: "host-a" } as const;
+  const herdrResume = [
+    { status: "unconfirmed", paneId: "w1:p1", name: "worker-one", reason: "Restored shell unconfirmed" },
+    { status: "defaulted", paneId: "w1:p2", name: "worker-two", reason: "launch-settings-unavailable" },
+  ] as const;
+  const outcome = { ...written, herdrResume };
+  const result = installCommandResult(outcome);
+  assert.equal(result.exitCode, 5);
+  assert.match(result.stdout, /^wrote the host config/u);
+  assert.deepEqual(result.stderr.trimEnd().split("\n"), [
+    "herdr-resume-unconfirmed (w1:p1): worker-one: Restored shell unconfirmed",
+    "herdr-resume-defaulted (w1:p2): worker-two: launch-settings-unavailable",
+    "1 agent needs a manual resume.",
+  ]);
+  assert.equal(installCommandResult(written).exitCode, 0);
+});
+
+void test("Herdr resume diagnostics keep install failure exits 3 and 4", () => {
+  const written = { status: "written", configPath: "config.json", role: "member", nodeId: "member-a",
+    herdrResume: [{ status: "unconfirmed", paneId: "w1:p1", name: "worker-one", reason: "Restored shell unconfirmed" }] } as const;
+  const retry = { notificationRetry: { operation: "application", recordPath: "retry.json" } } as const;
+  const cases = [
+    [3, { ...written, ...retry }],
+    [3, { ...written, ...retry, claudeRegistrationFailed: true }],
+    [4, { ...written, claudeRegistrationFailed: true }],
+  ] as const;
+  for (const [exit, outcome] of cases) {
+    const result = installCommandResult(outcome);
+    assert.equal(result.exitCode, exit);
+    assert.match(result.stderr, /^herdr-resume-unconfirmed \(w1:p1\): worker-one: Restored shell unconfirmed$/mu);
+  }
+});
+
 void test("CAI-6033: a Herdr definition's folder is read only from an unescaped config home, so an escaped value never names a different folder", () => {
   const plist = (configHome: string) => [{ path: "/agents/cairn.herdr.plist", text: `<dict><key>EnvironmentVariables</key><dict><key>HOME</key><string>/fixture/user</string><key>XDG_CONFIG_HOME</key><string>${configHome}</string></dict></dict>` }];
   const unit = (configHome: string) => [{ path: "/units/cairn.herdr.service", text: `[Service]\nEnvironment="HOME=/fixture/user"\nEnvironment="XDG_CONFIG_HOME=${configHome}"\n` }];

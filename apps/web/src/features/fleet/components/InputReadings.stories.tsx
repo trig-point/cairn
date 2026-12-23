@@ -9,8 +9,8 @@ import type { AgentRow } from "../types.js";
 
 /**
  * Every input reading the feed's screen inference can produce (CAI-2040), one lane each, under one
- * orchestrator. Each lane is mapped from its wire frame; the last is the page's own guard for a
- * sidecar too old to infer.
+ * orchestrator. Each lane is mapped from its wire frame; the last is the page's own guard while it
+ * is not connected.
  */
 const meta = {
   title: "Fleet/InputReadings",

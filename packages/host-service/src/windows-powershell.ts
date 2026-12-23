@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, sep, win32 } from "node:path";
+import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
 export type Answer = Readonly<Record<string, unknown>>;
@@ -110,15 +112,14 @@ const windowsBootIdentityScript = `$ErrorActionPreference = 'Stop'\n${WINDOWS_BO
 
 let windowsBootIdentity: string | Error | undefined;
 
-export function readWindowsBootIdentity(): string {
-  if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
+export function readWindowsBootIdentity(probe: () => string = probeWindowsBootIdentity): string {
   if (windowsBootIdentity instanceof Error) throw windowsBootIdentity;
   if (windowsBootIdentity !== undefined) return windowsBootIdentity;
   try {
     try {
-      windowsBootIdentity = probeWindowsBootIdentity();
+      windowsBootIdentity = probe();
     } catch {
-      windowsBootIdentity = probeWindowsBootIdentity();
+      windowsBootIdentity = probe();
     }
     return windowsBootIdentity;
   } catch (cause) {
@@ -128,9 +129,10 @@ export function readWindowsBootIdentity(): string {
 }
 
 function probeWindowsBootIdentity(): string {
+  if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
-    const output = execFileSync(POWERSHELL, [...prepared.argumentList], {
+    const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
@@ -202,7 +204,7 @@ async function runNamedScript(runTool: ToolRunner, operation: string, body: stri
   if (signal?.aborted) return { failure: { step: operation, message: "the Windows script was cancelled" } };
   const invocation = scriptInvocation(operation, body);
   if ("failure" in invocation) return invocation;
-  const shared = !standalone && runTool === runToolProcess ? sharedPowerShell.getStore() : undefined;
+  const shared = !standalone && runTool === runToolProcess ? currentSharedPowerShell() : undefined;
   if (shared !== undefined) {
     const run = await shared.run(operation, invocation.script, report, signal);
     return "failure" in run ? run : readScriptResult(operation, run);
@@ -266,14 +268,18 @@ export function readableError(stderr: string): string {
 }
 
 export function runToolProcess(executable: string, argumentList: readonly string[], environment?: NodeJS.ProcessEnv): Promise<ToolRun> {
+  let program: string;
+  try { program = executable === POWERSHELL ? systemPowerShell() : executable; }
+  catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
+  // A service policy starts the program it is handed, so it must get the System32 path, not the bare name.
   const policy = serviceCommandPolicy();
-  if (policy !== undefined) return policy.capture(executable, argumentList, environment);
+  if (policy !== undefined) return policy.capture(program, argumentList, environment);
   return new Promise((settle) => {
     const signal = currentWindowsScriptSignal();
     const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
-    const child = execFile(executable, [...argumentList], options, (error, stdout, stderr) => {
+    const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {
       const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
       result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
       if (signal === undefined) settle(result);
@@ -310,11 +316,18 @@ type ScriptProcess = Readonly<{
   stderr: NodeJS.ReadableStream;
   on(event: "exit" | "error", listener: () => void): unknown;
   kill(): boolean;
+  ref?(): void;
+  unref?(): void;
 }>;
 type ScriptProcessStarter = (executable: string, argumentList: readonly string[]) => ScriptProcess;
 /** Calls `expire` after `milliseconds` unless the returned cancel callback runs first. */
 type ScriptCeiling = (milliseconds: number, expire: () => void) => () => void;
-export type ScriptSessionDependencies = Readonly<{ startProcess?: ScriptProcessStarter; ceiling?: ScriptCeiling }>;
+export type ScriptSessionDependencies = Readonly<{
+  startProcess?: ScriptProcessStarter;
+  ceiling?: ScriptCeiling;
+  /** The helper holds Node open only while a call is outstanding; receives the synchronous way to end it at exit. */
+  background?: (dispose: () => void) => void;
+}>;
 
 /** One long-lived script answering requests in order; once it fails, every later request fails too. */
 export type ScriptSession = Readonly<{
@@ -324,21 +337,102 @@ export type ScriptSession = Readonly<{
   close(): Promise<void>;
 }>;
 
-function windowsScriptExecutable(executable: string): string {
-  if (process.platform !== "win32") return executable;
+/** The System32 Windows PowerShell path on Windows, never one found through PATH; the name unchanged elsewhere. */
+export function windowsScriptExecutable(executable: string): string {
+  // The path module is the host's own, so a POSIX test that sets process.platform gets the name unchanged.
+  if (process.platform !== "win32" || sep !== win32.sep) return executable;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);
 }
 
-function startScriptProcess(executable: string, argumentList: readonly string[]): ScriptProcess {
-  return spawn(windowsScriptExecutable(executable), [...argumentList], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+/** The System32 Windows PowerShell; throws when the Windows system directory is unknown, never falls back to PATH. */
+export function systemPowerShell(): string {
+  return windowsScriptExecutable(POWERSHELL);
+}
+
+function startScriptProcess(executable: string, argumentList: readonly string[], cwd?: string): ScriptProcess {
+  return spawn(windowsScriptExecutable(executable), [...argumentList], { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+}
+
+/** The script host starts here, so it never holds a caller's folder open against deletion. */
+function startScriptHost(executable: string, argumentList: readonly string[]): ScriptProcess {
+  const systemRoot = process.env.SystemRoot;
+  return startScriptProcess(executable, argumentList, systemRoot ? join(systemRoot, "System32") : undefined);
 }
 
 export function startWindowsScriptProcess(script: string) {
   const program = windowsScriptExecutable(POWERSHELL);
   return startPowerShellScript(script, arguments_ =>
     spawn(program, [...arguments_], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
+}
+
+type WindowsCliVersionOptions = Readonly<{ cwd?: string; path: string; shell?: string; executionPolicy?: string; budgetMs: number; signal: AbortSignal }>;
+
+/** Runs the selected copy under the policy that selected it, with bounded tree cleanup. */
+export async function readWindowsCliVersion(path: string, options: WindowsCliVersionOptions,
+  environment: NodeJS.ProcessEnv, parseVersion: (text: string) => string | undefined): Promise<HarnessReading<HarnessVersion>> {
+  if (options.signal.aborted) return { status: "unknown", reason: "timed-out" };
+  const failed = { status: "unknown", reason: "command-failed" } as const;
+  // The names copy HARNESS_CLIS because the installer's bootstrap ships this file and loads no package.
+  if (!win32.isAbsolute(path) || !/^(?:claude|codex|muse|agy)\.(?:exe|ps1|bat|cmd)$/iu.test(win32.basename(path)) || /\p{Cc}/u.test(path)) return failed;
+  const file = await stat(path).then(info => info.isFile() ? "file" : "not-a-file", (error: NodeJS.ErrnoException) =>
+    error.code === "ENOENT" ? "not-installed" : "command-failed");
+  if (file !== "file") return { status: "unknown", reason: file };
+  const policy = options.executionPolicy;
+  if (policy !== undefined && !/^(?:AllSigned|Bypass|Default|RemoteSigned|Restricted|Undefined|Unrestricted)$/iu.test(policy)) return failed;
+  const shell = options.shell;
+  const env = Object.fromEntries(Object.entries(environment).filter(([name]) =>
+    name.toUpperCase() !== "PATH" && (policy !== undefined || name.toUpperCase() !== "PSEXECUTIONPOLICYPREFERENCE")));
+  const isNative = /\.exe$/iu.test(path);
+  const executable = isNative ? path : shell !== undefined && win32.isAbsolute(shell)
+    && /^(?:powershell|pwsh)\.exe$/iu.test(win32.basename(shell)) ? shell : windowsScriptExecutable(POWERSHELL);
+  const source = `$ErrorActionPreference = 'Stop'; $global:LASTEXITCODE = 0; & ${quote(path)} --version; exit $global:LASTEXITCODE`;
+  const args = isNative ? ["--version"] : ["-NoProfile", "-NonInteractive",
+    ...(policy === undefined ? [] : ["-ExecutionPolicy", policy]), "-EncodedCommand", Buffer.from(source, "utf16le").toString("base64")];
+  const taskkill = win32.join(environment.SystemRoot ?? process.env.SystemRoot ?? "", "System32", "taskkill.exe");
+  if (!win32.isAbsolute(taskkill)) return failed;
+  return await new Promise(resolve => {
+    const child = spawn(executable, args, { cwd: options.cwd, env: { ...env, PATH: options.path },
+      stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const output: Buffer[] = [];
+    let bytes = 0;
+    let stopping = false;
+    const finish = (reading: HarnessReading<HarnessVersion>) => {
+      clearTimeout(deadline);
+      options.signal.removeEventListener("abort", abort);
+      resolve(reading);
+    };
+    const stop = (reason: "timed-out" | "unparsed") => {
+      if (stopping) return;
+      stopping = true;
+      if (child.pid === undefined) { finish({ status: "unknown", reason }); return; }
+      execFile(taskkill, ["/PID", String(child.pid), "/T", "/F"], { timeout: 2_000, windowsHide: true }, error => {
+        child.stdout.destroy();
+        const reading = error === null ? { status: "unknown", reason } as const : failed;
+        if (child.exitCode !== null || child.signalCode !== null) { finish(reading); return; }
+        const ceiling = setTimeout(() => { child.kill(); finish(failed); }, 2_000);
+        child.once("exit", () => { clearTimeout(ceiling); finish(reading); });
+        if (error !== null) child.kill();
+      });
+    };
+    const abort = () => stop("timed-out");
+    const deadline = setTimeout(abort, options.budgetMs);
+    options.signal.addEventListener("abort", abort, { once: true });
+    child.on("error", () => { if (!stopping) finish(failed); });
+    child.on("close", code => {
+      if (stopping) return;
+      const version = code === 0 ? parseVersion(Buffer.concat(output).toString("utf8")) : undefined;
+      finish(version !== undefined ? { status: "read", value: { version } } : code === 0 ? { status: "unknown", reason: "unparsed" } : failed);
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopping) return;
+      bytes += chunk.length;
+      if (bytes > 64 * 1024) stop("unparsed");
+      else output.push(chunk);
+    });
+    if (options.signal.aborted) abort();
+  });
 }
 
 function realCeiling(milliseconds: number, expire: () => void): () => void {
@@ -358,6 +452,13 @@ export function openScriptSession(operation: string, body: string, dependencies:
   let nextId = 0;
   let queue: Promise<unknown> = Promise.resolve();
   let stderrTail = "";
+  let outstanding = 0;
+  const hold = (held: boolean) => {
+    if (dependencies.background === undefined || child === undefined) return;
+    for (const handle of [child, child.stdin, child.stdout, child.stderr] as { ref?(): void; unref?(): void }[]) {
+      if (held) handle.ref?.(); else handle.unref?.();
+    }
+  };
 
   const fail = (reason: string) => {
     broken ??= reason;
@@ -380,8 +481,14 @@ export function openScriptSession(operation: string, body: string, dependencies:
     const invocation = encodedInvocation(operation, `# cairn-operation: ${operation}\n${PRELUDE}${SESSION_PRELUDE}${body}`);
     if ("failure" in invocation) { broken = invocation.failure.message; return undefined; }
     let started: ScriptProcess;
-    try { started = startPowerShellScript(invocation.script, (argumentList) => startProcess(invocation.executable, argumentList)); }
+    let scriptPath = "";
+    try { started = startPowerShellScript(invocation.script, (argumentList) => { scriptPath = argumentList.at(-1) ?? ""; return startProcess(invocation.executable, argumentList); }); }
     catch (error) { broken = `could not start ${POWERSHELL}: ${error instanceof Error ? error.message : String(error)}`; return undefined; }
+    dependencies.background?.(() => {
+      started.kill();
+      try { rmSync(dirname(scriptPath), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+      catch { process.emitWarning("Could not remove temporary PowerShell script directory", { code: "CAIRN_POWERSHELL_CLEANUP" }); }
+    });
     exited = new Promise((settle) => {
       started.on("exit", () => { fail(`the ${operation} helper exited`); settle(); });
       started.on("error", () => { fail(`the ${operation} helper could not run`); settle(); });
@@ -449,9 +556,12 @@ export function openScriptSession(operation: string, body: string, dependencies:
       const policy = serviceCommandPolicy();
       const identity = serviceCommandIdentity();
       const argumentsList = identity.length > 0 ? identity : [operation, ...[payload.path, payload.name].filter((value): value is string => typeof value === "string")];
+      outstanding += 1;
+      hold(true);
       const outcome = queue.then(() => policy === undefined ? send(payload, signal, true, onDispatch)
         : policy.session(argumentsList, (policySignal) => send(payload, signal === undefined ? policySignal : AbortSignal.any([signal, policySignal]), false, onDispatch)))
-        .catch((error: unknown) => ({ failure: { step: operation, message: error instanceof Error ? error.message : "Script request failed" } }));
+        .catch((error: unknown) => ({ failure: { step: operation, message: error instanceof Error ? error.message : "Script request failed" } }))
+        .finally(() => { outstanding -= 1; if (outstanding === 0) hold(false); });
       queue = outcome;
       return outcome;
     },
@@ -461,6 +571,7 @@ export function openScriptSession(operation: string, body: string, dependencies:
       closed = broken === undefined;
       broken ??= `the ${operation} helper was closed`;
       if (child === undefined) return;
+      hold(true);
       end();
       await exited;
     },
@@ -500,6 +611,7 @@ $keep = @('PSMODULEPATH', 'PSEXECUTIONPOLICYPREFERENCE')
 $realIn = [Console]::In; $realOut = [Console]::Out; $realError = [Console]::Error
 while ($null -ne ($line = $realIn.ReadLine())) {
   $requestId = -1
+  $answer = $null
   try {
     $request = ConvertFrom-Json -InputObject $line
     $requestId = [int]$request.id
@@ -539,11 +651,16 @@ while ($null -ne ($line = $realIn.ReadLine())) {
       [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
       $shell.Dispose(); $runspace.Dispose()
     }
-    Emit @{ exitCode = $exitCode; stdout = $output.ToString(); stderr = $errors.ToString() }
+    $answer = @{ exitCode = $exitCode; stdout = $output.ToString(); stderr = $errors.ToString() }
   } catch {
     [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
-    Emit @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message }
+    $answer = @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message }
   }
+  # Leave the caller's folder before answering: the caller may delete it as soon as it has the answer.
+  try { [Environment]::CurrentDirectory = [Environment]::SystemDirectory }
+  catch { $realError.WriteLine('could not leave the request folder: ' + $_.Exception.Message) }
+  try { Emit $answer }
+  catch { Emit @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message } }
 }
 `;
 
@@ -562,32 +679,69 @@ export type SharedPowerShellDependencies = ScriptSessionDependencies & Readonly<
   now?: () => number;
   report?: (report: SharedPowerShellReport) => void;
 }>;
-const sharedPowerShell = new AsyncLocalStorage<SharedPowerShell>();
+/** A null store is an isolated scope: no outer scope and no default session. */
+const sharedPowerShell = new AsyncLocalStorage<SharedPowerShell | null>();
+let defaultPowerShell: SharedPowerShell | undefined;
+let endDefaultHelper: (() => void) | undefined;
 
-function openSharedPowerShell(dependencies: SharedPowerShellDependencies): SharedPowerShell {
+/** A service policy starts its own programs, and a simulated platform has no System32 to start one from. */
+function defaultSessionServes(): boolean {
+  return process.platform === "win32" && sep === win32.sep && serviceCommandPolicy() === undefined;
+}
+
+/** The open scope's session, else the process's own one; undefined when a script must start its own process. */
+function currentSharedPowerShell(): SharedPowerShell | undefined {
+  const scope = sharedPowerShell.getStore();
+  if (scope !== undefined) return scope ?? undefined;
+  if (!defaultSessionServes()) return undefined;
+  return defaultPowerShell ??= openSharedPowerShell({}, (dispose) => {
+    // Prepended, so the helper is gone before an earlier listener removes folders it could be using.
+    if (endDefaultHelper === undefined) process.prependListener("exit", () => endDefaultHelper?.());
+    endDefaultHelper = dispose;
+  });
+}
+
+/** Whether a default-runner script already has a session to run in. */
+export function hasSharedPowerShell(): boolean {
+  const scope = sharedPowerShell.getStore();
+  return scope === undefined ? defaultSessionServes() : scope !== null;
+}
+
+/** For tests of PowerShell startup, crashes and timeouts: each call starts its own process unless `work` opens a scope. */
+export function withIsolatedPowerShell<Result>(work: () => Promise<Result>): Promise<Result> {
+  return sharedPowerShell.run(null, work);
+}
+
+function openSharedPowerShell(dependencies: SharedPowerShellDependencies, background?: (dispose: () => void) => void): SharedPowerShell {
   const now = dependencies.now ?? (() => performance.now());
   const sessionDependencies = {
-    ...(dependencies.startProcess === undefined ? {} : { startProcess: dependencies.startProcess }),
+    startProcess: dependencies.startProcess ?? startScriptHost,
     ...(dependencies.ceiling === undefined ? {} : { ceiling: dependencies.ceiling }),
+    ...(background === undefined ? {} : { background }),
   };
   let session: ScriptSession | undefined;
-  const retired: Promise<void>[] = [];
+  const retired = new Set<Promise<void>>();
+  const retire = (ended: ScriptSession) => {
+    const closing = ended.close();
+    retired.add(closing);
+    void closing.finally(() => retired.delete(closing));
+  };
   let queue: Promise<unknown> = Promise.resolve();
   let requests = 0;
   let starts = 0;
   let longestWait = 0;
 
-  const send = async (operation: string, script: string, queuedAt: number, report: ((timing: ScriptTransportTiming) => void) | undefined,
+  const send = async (operation: string, request: Readonly<Record<string, unknown>>, queuedAt: number, report: ((timing: ScriptTransportTiming) => void) | undefined,
     signal: AbortSignal | undefined, onDispatch: () => void, drain: boolean | undefined): Promise<SharedScriptRun> => {
     const queueWaitMilliseconds = now() - queuedAt;
     longestWait = Math.max(longestWait, queueWaitMilliseconds);
     requests += 1;
     // A faulted helper answers nothing more, so the next request gets a new one and only the faulted request fails.
-    if (session?.fault() !== undefined) { retired.push(session.close()); session = undefined; }
+    if (session?.fault() !== undefined) { retire(session); session = undefined; }
     const startsHelper = session === undefined;
     if (session === undefined) { session = openScriptSession(SCRIPT_HOST_OPERATION, SCRIPT_HOST_BODY, sessionDependencies); starts += 1; }
     reportTransport(report, { starts: startsHelper ? 1 : 0, queueWaitMilliseconds });
-    const outcome = await session.request({ script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd() }, signal, onDispatch);
+    const outcome = await session.request(request, signal, onDispatch);
     if ("failure" in outcome) {
       if (drain && session.fault() !== undefined) {
         await session.close();
@@ -608,8 +762,15 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies): Share
       let dispatched = false;
       const cancelled = { failure: { step: operation, message: "the shared PowerShell request was cancelled" }, beforeDispatch: true };
       if (signal?.aborted) return Promise.resolve(cancelled);
+      // Read now, not when the queue reaches it: the caller may change either before then.
+      let request: Readonly<Record<string, unknown>>;
+      try {
+        request = { script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd() };
+      } catch (error) {
+        return Promise.resolve({ failure: { step: operation, message: `could not read the calling folder: ${error instanceof Error ? error.message : String(error)}` } });
+      }
       // A rejection must not poison the queue for later requests, and runScript never throws.
-      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, script, queuedAt, report, signal, () => { dispatched = true; }, drain)).catch((error: unknown) =>
+      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, request, queuedAt, report, signal, () => { dispatched = true; }, drain)).catch((error: unknown) =>
         ({ failure: { step: operation, message: `could not reach the ${SCRIPT_HOST_OPERATION} helper: ${error instanceof Error ? error.message : String(error)}` } }));
       queue = outcome;
       if (signal === undefined) return outcome;
@@ -637,7 +798,7 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies): Share
  * Calls with their own runner still start their own process. Elsewhere than Windows it just runs `work`.
  */
 export async function withSharedPowerShell<T>(work: () => Promise<T>, dependencies: SharedPowerShellDependencies = {}): Promise<T> {
-  if ((dependencies.platform ?? process.platform) !== "win32" || sharedPowerShell.getStore() !== undefined) return work();
+  if ((dependencies.platform ?? process.platform) !== "win32" || sharedPowerShell.getStore()) return work();
   const shared = openSharedPowerShell(dependencies);
   try {
     return await sharedPowerShell.run(shared, work);
@@ -647,9 +808,9 @@ export async function withSharedPowerShell<T>(work: () => Promise<T>, dependenci
   }
 }
 
-/** Runs a whole script in the open shared session, answering as its own powershell.exe would; undefined when none is open. */
+/** Runs a whole script in the shared session, answering as its own powershell.exe would; undefined when there is none. */
 export function runInSharedPowerShell(operation: string, script: string, drain?: boolean): Promise<SharedScriptRun> | undefined {
-  return sharedPowerShell.getStore()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain);
+  return currentSharedPowerShell()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain);
 }
 
 // One definition for every script: Add-Type refuses a second, different definition of the same type in a shared session.
@@ -744,7 +905,7 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
 [Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
   const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
   const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
-    const child = execFile(POWERSHELL, [...args], {
+    const child = execFile(windowsScriptExecutable(POWERSHELL), [...args], {
       encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
     }, (error, stdout) => {
       const encoded = stdout.trim();

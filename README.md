@@ -35,7 +35,6 @@ The [architecture page](docs/wiki/architecture.md) goes further into the package
 This is the official Cairn repository, trig-point/cairn.
 
 - The spec is in `openspec/changes/cross-machine-control-plane/`: proposal, design, capability specs and task graph.
-- Primers for orchestrators are in `docs/web-v1/primers/`.
 - Agent instructions are in `AGENTS.md`.
 - The [wiki](docs/wiki/README.md) explains what the web UI shows, starting with [questions the UI raises](docs/wiki/README.md#questions-the-ui-raises).
 
@@ -47,7 +46,7 @@ Install these before you clone or run Cairn for development. For a standard inst
 - Node `22.23.4`, which `.nvmrc` pins.
 - pnpm `11.2.2`, through Corepack.
 - Herdr `0.9.5`.
-- cloudflared, current release.
+- cloudflared `2026.12.2`.
 - Claude Code (`claude`), Codex (`codex`) or both, current release, on every machine that runs agents.
 - Docker on the gateway machine, if you use one.
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentFeedStatusMessage, AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import { connectLanePlane, runLaneSetParentCommand, type LaneSetParentRuntime } from "../src/lane-set-parent.ts";
-import type { PlaneConnection, PlaneEndpoint } from "../src/setup-plane-client.ts";
+import type { PlaneConnection, PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const THIS_MACHINE = "machine-a";
 const AGENT_MACHINE = "machine-b";
@@ -132,6 +132,15 @@ void test("set-parent refuses an unknown agent or parent without claiming a leas
   }
   const empty = await run(["build-1", "--clear"], { roster: [] });
   assert.deepEqual([empty.code, empty.warned], [1, ["cairn: unknown agent build-1"]]);
+});
+
+void test("set-parent refuses a namesake while an earlier machine's agent list is pending", async () => {
+  const namesake = agent("deploy-orch", AGENT_MACHINE, "orchestrator");
+  const pending = [{ ...feed(THIS_MACHINE, "feed-available"), rosterComplete: false }, feed(AGENT_MACHINE, "feed-available")];
+  const roster = ROSTER.filter(row => row.name !== "deploy-orch");
+  const result = await run(["remote-lane", "--parent", "deploy-orch"], { feed: [...pending, ...roster, namesake] });
+  assert.deepEqual([result.code, result.warned, result.printed], [1, ["cairn: machine-a feed unavailable; retry"], []]);
+  assert.deepEqual(ofType(result.fake, "lease.claim"), []);
 });
 
 void test("set-parent asks for --machine when the agent's name is on two machines", async () => {

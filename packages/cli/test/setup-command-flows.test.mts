@@ -1,3 +1,4 @@
+import { withSharedPowerShell } from "@cairn/host-service";
 import { setupGitConfig } from "./support/setup-git-config.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
@@ -20,6 +21,7 @@ import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contrac
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const { readSetupDocument, readSavedSetupAnswers } = savedAnswers;
 const { runSetupSteps } = runner;
@@ -29,6 +31,7 @@ let observed: readonly string[] = [];
 let observedBrowser: unknown;
 let savedOverride: SetupAnswers | undefined;
 let stepResult: runner.SetupResult = { exitCode: 0 };
+let runEverySetupStep = false;
 let afterSteps: ((steps: readonly runner.SetupStep<SetupAnswers>[], context: runner.SetupContext<SetupAnswers>) => Promise<void>) | undefined;
 mock.module("../src/setup-answers.ts", { namedExports: {
   ...savedAnswers,
@@ -42,6 +45,7 @@ mock.module("../src/setup-runner.ts", { namedExports: {
     observed = steps.filter(step => step.applies(context)).map(step => step.id);
     observedBrowser = options?.browser;
     await afterSteps?.(steps, context);
+    if (runEverySetupStep) return runSetupSteps(steps, context, options);
     if (verifyRealSetupLock) return runSetupSteps([{ id: "fixture", applies: () => true,
       check: () => Promise.resolve({ state: "done-and-ours" }), action: () => assert.fail() }], context, options);
     if (runCompletionSteps) return runSetupSteps(steps.filter(step => step.id === "setup-parts-started"
@@ -131,7 +135,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
     observed = [];
     const lines: string[] = [];
-    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), SystemRoot: process.env.SystemRoot };
+    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
     const options = { docker: ABSENT_DOCKER, environment, platform, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
     if (role === "host" && platform === "darwin") {
       await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
@@ -435,3 +439,29 @@ await test("plain setup with an answers file and no adoption flags sets the sche
   assert.deepEqual(scheduledLines(lines), ["Scheduled reviews: tester/review-runtime"]);
   assert.equal(lines.includes(IGNORED_SCHEDULED), false);
 });
+
+await test("setup runs every later step when an agent is left out, then ends with exit 5", context => withSharedPowerShell(async () => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-left-out-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "answers.json");
+  await writeFile(file, JSON.stringify({ confirmed: true, answers: { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: null } } }), { mode: 0o600 });
+  // The pinned-Node step compares this file with the Node running the test.
+  await writeFile(join(root, ".nvmrc"), process.versions.node);
+  const ran: string[] = [];
+  // These steps stand in for the member install and whatever follows it; the command and its step runner are real.
+  const step = (id: string, leaves: boolean): runner.SetupStep<SetupAnswers> => ({ id, applies: () => true,
+    check: () => Promise.resolve({ state: ran.includes(id) ? "done-and-ours" as const : "absent" as const }),
+    action: input => {
+      ran.push(id);
+      if (leaves) input.herdrResume?.push({ status: "unconfirmed", paneId: "w1:p1", name: "worker", reason: "Restored shell unconfirmed" });
+      return Promise.resolve();
+    } });
+  const lines: string[] = [];
+  runEverySetupStep = true;
+  context.after(() => { runEverySetupStep = false; });
+  assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "data") },
+    platform: process.platform, repositoryRoot: root, steps: [step("first", true), step("later", false)], print: line => lines.push(line) }), 5, lines.join("\n"));
+  assert.deepEqual(ran, ["first", "later"]);
+  assert.equal(lines.at(-1), "1 agent needs a manual resume.");
+}));

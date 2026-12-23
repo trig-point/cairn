@@ -31,6 +31,10 @@ Sources read before writing this: the Nov 11 install rethink crucible, the Nov 1
 10. **Scope kept on purpose.** Review asked whether the admission alert, the automatic fix lane and pull-request builds belong here. They stay: the operator asked for the fix lane on Nov 25 ("if it failed, we set up some kind of automation that spun up a lane to fix it and then rerun it"), the fix lane is slow without pull-request builds, and the admission outage on Nov 25 is the same class of silent failure the alert exists for. Each is its own task, and none is in the required nightly path.
 11. **If the watcher's machine is down.** A second machine reads the watcher's record at 6:00 AM Eastern time and alerts through its own route. A second watcher is not built.
 
+## Where the runs live
+
+The private repository `trig-point/cairn-install-ops` holds the install workflows and runs the replica installs from public main. This repository keeps the drivers and the free hosted check, and no workflow here uses a self-hosted runner. Where this change names an install workflow file, read it in that repository.
+
 ## Risks / Trade-offs
 
 - [Server is not Windows 11] → label every Windows result "Server"; price a Windows 11 image as a follow-up before claiming client coverage.

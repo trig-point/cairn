@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { Writable } from "node:stream";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
-import { rememberReviewPreparation, reviewProcessBaseline } from "./seat-process-ownership.ts";
+import { reviewProcessBaseline } from "./seat-process-ownership.ts";
 import { inspectReviewProcess, retryIncompleteCensus, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
 
@@ -10,6 +10,17 @@ const STREAM_LIMIT = 128 * ROW_LIMIT;
 const DIAGNOSTIC_LIMIT = 16 * 1024;
 export const DRAIN_MS = 3000;
 export const DRAIN_PROBE_MS = 25;
+
+/** The clock an unwindowed seat drains on; a test steps it instead of waiting for drain deadlines in real time (CAI-6325). */
+export type SeatDrainClock = Readonly<{ now(): number; schedule(delayMs: number, callback: () => void): () => void }>;
+
+const realDrainClock: SeatDrainClock = {
+  now: () => performance.now(),
+  schedule(delayMs, callback) {
+    const timer = setTimeout(callback, delayMs);
+    return () => clearTimeout(timer);
+  },
+};
 
 export type SeatProcessWindow = Readonly<{ now(): number; executeUntil: number; drainUntil: number; drainDeadline?: () => number; schedule?: (deadline: number, callback: () => void) => () => void }>;
 
@@ -21,6 +32,7 @@ export interface CliSeatCommand {
   input?: string;
   windowsDeadline?: number;
   readProcessRows?: ReviewProcessRows | undefined;
+  drainClock?: SeatDrainClock | undefined;
   onProgress?(): void;
 }
 
@@ -159,7 +171,10 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
   role: NonNullable<Parameters<SeatProcessGate>[1]> = "preparation"): Promise<Buffer> {
   if (process.platform === "win32") return runWindowsPreparation(options, signal, gate, role);
   return gate(record => new Promise<Buffer>((resolve, reject) => {
-    if (signal.aborted) { record(undefined); signal.throwIfAborted(); }
+    if (signal.aborted) { recordNoLaunch(record); signal.throwIfAborted(); }
+    let bind: ReturnType<typeof paidLaunchBinding>;
+    try { bind = paidLaunchBinding(record, signal); }
+    catch (error) { record(0, null); throw error; }
     const launch = reviewProcessCommand(options.command, options.args, 3);
     const child = spawn(launch.command, launch.args, {
       cwd: options.cwd, env: options.env, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe"], windowsHide: true,
@@ -233,10 +248,8 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     });
     signal.addEventListener("abort", stop, { once: true });
     try {
-      record(child.pid);
+      bindPaidLaunch(record, bind, child.pid);
       signal.throwIfAborted();
-      try { rememberReviewPreparation(child.pid); }
-      catch { /* A failed peer check must leave ownership uncertain. */ }
       releaseReviewProcess(child, 3, failed);
     }
     catch (error) { failed(error); }
@@ -296,7 +309,28 @@ function recordNoSeatChild(record: SeatLaunchRecord, outcome: SeatOutcome, notif
   }
 }
 
-function seatProcessBinder(options: CliSeatCommand, signal: AbortSignal, remaining?: (phase: "launch" | "drain") => number) {
+/** A paid permit needs each launch's native birth, bound before release through the census a CLI seat uses. */
+export function paidLaunchBinding(record: SeatLaunchRecord, signal: AbortSignal) {
+  if (!record.paid) return undefined;
+  const bind = seatProcessBinder({}, signal);
+  if (bind === undefined) throw new Error("Review process census unavailable");
+  return bind;
+}
+
+/** Records that no process started: a paid permit settles with no child, an ordinary gate with no PID. */
+export function recordNoLaunch(record: SeatLaunchRecord): void {
+  if (record.paid) record(0, null);
+  else record(undefined);
+}
+
+/** Records a launched PID, with its bound birth when the permit is paid. */
+export function bindPaidLaunch(record: SeatLaunchRecord, bind: ReturnType<typeof paidLaunchBinding>, pid: number | undefined) {
+  if (pid === undefined) recordNoLaunch(record);
+  else if (bind === undefined) record(pid);
+  else record(pid, bind(pid).birth);
+}
+
+function seatProcessBinder(options: Pick<CliSeatCommand, "readProcessRows">, signal: AbortSignal, remaining?: (phase: "launch" | "drain") => number) {
   for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
     try {
       return reviewProcessBaseline(phase => reviewProcessCensus(phase, options.readProcessRows, remaining && (() => remaining(phase))),
@@ -415,12 +449,12 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
     let stoppedAt: number | undefined;
     let fault: SeatOutcome | undefined;
     let cancelDrain: (() => void) | undefined;
+    const clock = options.drainClock ?? realDrainClock;
 
     function settle(outcome: SeatOutcome, canRemoveScratch = true): void {
       if (settled) return;
       settled = true;
       cancelDrain?.();
-      ownership?.finish();
       signal.removeEventListener("abort", stop);
       resolve({ outcome, canRemoveScratch, timedOut: signal.reason instanceof DOMException && signal.reason.name === "TimeoutError" });
     }
@@ -432,7 +466,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
         signalCalibrationProcess(member, remaining);
       }
       // The leader can still reap members of its group during an incomplete census.
-      if (census.complete && descendants.length === 0 && !census.otherGroupMembers) killChild();
+      if (census.complete && descendants.length === 0) killChild();
     }
 
     function verifyStop(): boolean {
@@ -441,10 +475,10 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       if (!ownership) return false;
       try {
         const inspect = ownership.inspect;
-        const census = stoppedAt === undefined ? inspect() : retryIncompleteCensus(inspect, stoppedAt + DRAIN_MS);
-        if (signal.aborted && stoppedAt !== undefined) {
+        const census = stoppedAt === undefined ? inspect() : retryIncompleteCensus(inspect, stoppedAt + DRAIN_MS, clock.now);
+        if (stoppedAt !== undefined) {
           const deadline = stoppedAt + DRAIN_MS;
-          signalOwnedProcesses(census, () => deadline - performance.now());
+          signalOwnedProcesses(census, () => deadline - clock.now());
         }
         return census.complete && census.live.length === 0;
       } catch { return false; }
@@ -466,8 +500,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       try {
         const census = ownership.inspect();
         if (stoppedAt !== undefined) signalOwnedProcesses(census, remaining);
-        return census.complete && census.live.length === 0 && preparationGroupGone(child.pid) &&
-          remaining() > 0;
+        return census.complete && census.live.length === 0 && remaining() > 0;
       } catch { return false; }
     }
 
@@ -485,7 +518,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
         return;
       }
       if (stoppedAt === undefined) return;
-      const remaining = window === undefined ? stoppedAt + DRAIN_MS - performance.now() : (window.drainDeadline?.() ?? window.drainUntil) - window.now();
+      const remaining = window === undefined ? stoppedAt + DRAIN_MS - clock.now() : (window.drainDeadline?.() ?? window.drainUntil) - window.now();
       if (remaining <= 0) {
         if (window !== undefined || signal.aborted) killChild();
         child.stdin?.destroy();
@@ -497,15 +530,12 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       }
       const delay = Math.min(DRAIN_PROBE_MS, remaining);
       if (window?.schedule) cancelDrain = window.schedule(window.now() + delay, checkDrain);
-      else {
-        const timer = setTimeout(checkDrain, delay);
-        cancelDrain = () => clearTimeout(timer);
-      }
+      else cancelDrain = clock.schedule(delay, checkDrain);
     }
 
     function stop(): void {
       if (stoppedAt !== undefined) return;
-      stoppedAt = window?.now() ?? performance.now();
+      stoppedAt = window?.now() ?? clock.now();
       if (!released) {
         child.stdio[3]?.destroy();
         if (window !== undefined && child.pid !== undefined) killChild();

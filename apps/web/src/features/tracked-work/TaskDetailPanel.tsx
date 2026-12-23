@@ -5,6 +5,7 @@ import { MarkdownView } from "../corpus/index.tsx";
 import { Dialog, DialogContent, DialogTitle } from "../../shared/ui/dialog.tsx";
 import type { TaskOpenRequest } from "./issues/issuesModel.ts";
 import { ExternalLink } from "./issues/links.tsx";
+import { OtherProjectTicket, type OpenProjectTicket } from "./OtherProjectTicket.tsx";
 import { taskDetail, type TaskDetail, type TaskHistory } from "./taskDetail.ts";
 import { TASK_TEXT_CLAMP_CHARACTERS, taskTextLength } from "./taskText.ts";
 
@@ -26,7 +27,7 @@ function Field({ name, children }: { name: string; children: ReactNode }): React
   return (
     <>
       <dt className="text-ink-3">{name}</dt>
-      <dd className="min-w-0 text-ink">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere text-ink">{children}</dd>
     </>
   );
 }
@@ -53,12 +54,13 @@ function History({ history }: { history: TaskHistory }): ReactNode {
 export type TaskDetailBodyProps = Readonly<{
   view: TaskDetail;
   onOpen?: OpenRequest | undefined;
+  onOpenProjectTicket?: OpenProjectTicket | undefined;
   /** Wraps the title; the panel passes its dialog title so the dialog is named by the task. */
   renderTitle?: ((title: ReactNode) => ReactNode) | undefined;
 }>;
 
 /** Title and flag chip, then the fields, then the task text as labelled Markdown that clamps when long. */
-export function TaskDetailBody({ view, onOpen, renderTitle = (title) => <h2>{title}</h2> }: TaskDetailBodyProps): React.JSX.Element {
+export function TaskDetailBody({ view, onOpen, onOpenProjectTicket, renderTitle = (title) => <h2>{title}</h2> }: TaskDetailBodyProps): React.JSX.Element {
   const [expanded, setExpanded] = useState(false);
   const clamps = taskTextLength(view.parts) > TASK_TEXT_CLAMP_CHARACTERS;
   const tasks = (list: readonly string[] | null) => list && <TaskList tasks={list} onOpen={onOpen} />;
@@ -76,12 +78,13 @@ export function TaskDetailBody({ view, onOpen, renderTitle = (title) => <h2>{tit
         <Field name="Section">{view.section}</Field>
         <Field name="Wave">{view.wave}</Field>
         <Field name="State">{view.state}</Field>
+        <Field name="Waits for">{view.waitsFor}</Field>
         <Field name="Complexity">{view.complexity}</Field>
         <Field name="Lane">{view.lane}</Field>
         <Field name="Prerequisites">{tasks(view.prerequisites)}</Field>
         <Field name="Blocks">{tasks(view.blocks)}</Field>
         <Field name="Ticket">
-          {view.ticket
+          {view.elsewhere ? <OtherProjectTicket ticket={view.elsewhere} onOpenProjectTicket={onOpenProjectTicket} /> : view.ticket
             ? <ExternalLink className="inline-flex items-center font-mono text-accent underline underline-offset-2" title={`Open ${view.ticket.identifier} in Linear`} url={view.ticket.url}>{view.ticket.identifier}</ExternalLink>
             : "Unknown"}
         </Field>
@@ -115,11 +118,13 @@ export type TaskDetailPanelProps = Readonly<{
   onClose: () => void;
   /** Opens a prerequisite or blocked task in the same panel. */
   onOpen?: OpenRequest | undefined;
+  /** Opens the task's ticket in the project that holds it; without it the key is plain text. */
+  onOpenProjectTicket?: OpenProjectTicket | undefined;
   lanesSetUp?: boolean;
 }>;
 
 /** A side panel over the page for one keel task, or for a ticket with no proven keel task. */
-export function TaskDetailPanel({ detail, request, onClose, onOpen, lanesSetUp = true }: TaskDetailPanelProps): React.JSX.Element {
+export function TaskDetailPanel({ detail, request, onClose, onOpen, onOpenProjectTicket, lanesSetUp = true }: TaskDetailPanelProps): React.JSX.Element {
   const view = request && taskDetail(detail, request, lanesSetUp);
   const title = (text: ReactNode) => <DialogTitle className="text-step-1 leading-snug">{text}</DialogTitle>;
   return (
@@ -128,7 +133,7 @@ export function TaskDetailPanel({ detail, request, onClose, onOpen, lanesSetUp =
         aria-describedby={undefined}
         className="top-0 right-0 left-auto h-full max-h-none w-full max-w-[min(36rem,100%)] translate-x-0 translate-y-0 content-start overflow-y-auto rounded-none border-y-0 border-r-0 bg-surface p-5 sm:max-w-[36rem]"
       >
-        {view && <TaskDetailBody key={view.key} view={view} onOpen={onOpen} renderTitle={title} />}
+        {view && <TaskDetailBody key={view.key} view={view} onOpen={onOpen} onOpenProjectTicket={onOpenProjectTicket} renderTitle={title} />}
       </DialogContent>
     </Dialog>
   );

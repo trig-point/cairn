@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
-import { AgentMarkdown } from "./AgentMarkdown.tsx";
+import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
 
 const reply = [
   "Run `pnpm build` once, then the suite:",

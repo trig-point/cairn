@@ -19,6 +19,8 @@ import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-up
 import { sidecarConfig, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 
+// The last protocol version without review seats.
+const BEFORE_REVIEW_SEATS = 59;
 const service = { nodeId: "review-service", secret: randomUUID() };
 const worker = { nodeId: "review-worker", secret: randomUUID() };
 const hub = "review-hub";
@@ -183,7 +185,7 @@ async function composed(register: ResourceRegistrar, seatWorkerNodeId: string | 
   if (stub === undefined) {
     const socket = await openUplinkSocket(register, port, machineSubprotocols(worker.secret));
     socket.on("message", data => assert.notEqual(parseSidecarFrame(decodeSocketText(data)).type, REVIEW_SEAT_REQUEST));
-    socket.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION - 1, forkCommit: "8504e5cf", daemonProtocolVersion: 20 }));
+    socket.send(JSON.stringify({ type: "connector.hello", protocolVersion: BEFORE_REVIEW_SEATS, forkCommit: "8504e5cf", daemonProtocolVersion: 20 }));
     socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
   } else openConnector(register, url, worker, stub);
   await waitForUplinkCondition(() => uplink.hasControlLeg(service.nodeId) && uplink.hasControlLeg(worker.nodeId), "both seat control legs");
@@ -253,7 +255,7 @@ void test("names the authenticated old hub after a protocol refusal", async () =
       } else {
         socket.once("message", text => {
           assert.partialDeepStrictEqual(JSON.parse(decodeSocketText(text)), { protocolVersion: CONNECTOR_PROTOCOL_VERSION });
-          socket.close(1002, versionMismatchCloseReason(CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION - 1));
+          socket.close(1002, versionMismatchCloseReason(CONNECTOR_PROTOCOL_VERSION, BEFORE_REVIEW_SEATS));
         });
       }
     });

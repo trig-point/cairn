@@ -127,7 +127,7 @@ export function Shell({
 
   return (
     <div
-      className={`grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
+      className={`grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
     >
       {showsFullScreen ? null : (
@@ -165,11 +165,12 @@ export function Shell({
         </RailEffectiveWidthContext.Provider>
         <main className="min-h-0 min-w-[var(--cairn-center-min-width)] overflow-auto" ref={centerScrollElement}>
           {/* On a short inner screen the center keeps a working height and scrolls under the app bar. */}
-          <div className={inner ? "h-full min-h-[28rem]" : "contents"} data-shell-center="">{center}</div>
+          <div className={inner ? "h-full min-h-[28rem] has-[[data-soft-keyboard=open]]:min-h-0" : "contents"} data-shell-center="">{center}</div>
         </main>
       </div>
 
-      <footer className="min-w-0">{chrome.bottomStrip}</footer>
+      {/* Under an open keyboard the strip would stand between a page's keys and the keyboard. */}
+      <footer className="min-w-0 in-[:has([data-soft-keyboard=open])]:hidden">{chrome.bottomStrip}</footer>
     </div>
   );
 }
@@ -183,6 +184,7 @@ interface AppBarMenuProps {
 
 /** The app bar menu: agents, spawn, the page's own items, corpus, settings and sign out. */
 function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMenuProps): React.JSX.Element {
+  const layoutRange = useLayoutRange();
   const { count, unreadAnswers } = useAskSession();
   const answersLabel = unreadAnswers === undefined ? "Operator answers" : `Operator answers (${String(unreadAnswers)})`;
   const asksLabel = count === undefined ? "Operator asks" : `Operator asks (${count})`;
@@ -248,6 +250,11 @@ function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMen
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter ? <Link to="/tracked-work" search={{}}>Tracked work</Link> : <a href="/tracked-work">Tracked work</a>}
           </DropdownMenu.Item>
+          {layoutRange !== "phone" ? (
+            <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
+              {hasRouter ? <Link to="/architecture" search={{}}>Architecture</Link> : <a href="/architecture">Architecture</a>}
+            </DropdownMenu.Item>
+          ) : null}
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter ? <Link to={OPERATOR_ASKS_PATH}>{asksLabel}</Link> : <a href={OPERATOR_ASKS_PATH}>{asksLabel}</a>}
           </DropdownMenu.Item>

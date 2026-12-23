@@ -1,6 +1,6 @@
 import { Deadline } from "@cairn/herdr-client";
-import { sameManagedRoute, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
-import { ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -19,6 +19,7 @@ import {
   UNLINKABLE_PARENT_REASON,
   walkFleetGroupingParent,
   type AgentEffortLevel,
+  isAgentEffortLevel,
   type AgentPermissionMode,
   type AgentRole,
   type AgentSpawnDeliveredMessage,
@@ -40,10 +41,12 @@ import type {
   AgentProfileIdentity,
   HelloBypass,
   ProfileSpawnRefusal,
+  SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
-import { roleForAgentName } from "@cairn/connector";
+import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
+import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -66,6 +69,7 @@ export type CreatedPane = Readonly<{
   paneId: string;
   terminalId: string;
   ownership: string;
+  finishLaunch?: () => void;
   // The workspace the adapter owns for this spawn; cleanup closes this rather than a reported id.
   workspaceId: string;
 }>;
@@ -86,6 +90,9 @@ export type StartedAgent = Readonly<{
   groupingReason?: string;
   /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
   trustSeeded?: TrustSeedOutcome;
+  /** What a resume really launched with, when its connector says. */
+  model?: string;
+  effort?: AgentEffortLevel;
   /** The Cairn agent ID of the attempt that started, present with the connector's record outcome. */
   cairnAgentId?: string;
   // The browser reads a kept ID as recorded, so kept never reaches it.
@@ -110,6 +117,10 @@ export type StartAgentOptions = Readonly<{
   cairnAgentId?: string;
   /** The past conversation to continue; absent starts a new one. */
   resumeSessionId?: string;
+  /** The stored role; null means none, absent means the lookup could not tell. */
+  agentRole?: AgentRole | null;
+  /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
+  parentAgentId?: string | null;
   /**
    * The absolute post-create deadline in the handler's clock domain. The adapter has no timeout
    * of its own, so its feed wait races this value through the same clock and timer seams.
@@ -122,14 +133,20 @@ export type StartAgentOptions = Readonly<{
 
 export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
+  startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   admissionOwner?: string;
   admissionPayload?: unknown;
   kickoffBytes?: (parent: ReadyParent) => number;
   admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
   expectedRoute?: { kind: string; route: ManagedRoute };
+  /** `owner/name` the lane's folder must hold; the machine refuses another one. */
+  expectedRepository?: string;
+  /** Claims a repository and its newest pull request number. For managed starts only: an unmanaged one may run unchecked. */
+  onboarding?: OnboardingClaim;
   checkPlacement?: () => void;
   recheckWorkspace?: () => Promise<void>;
   reservation?: LaneReservation;
+  launchRecord?: AgentLaunchRecord;
   replyFields?: SpawnReplyFields;
   profile?: Readonly<{ harness: string; identity: AgentProfileIdentity }> | null;
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
@@ -223,7 +240,8 @@ function consumedPlacementFacts(nodeId: string, profileFailure: ErrorMessage | u
 }
 
 function managedPlacementError(response: PlacementResponse, requestId: string, error: unknown, reservation: LaneReservation | undefined,
-  nodeId: string | undefined, browserOutcome: boolean): ServerMessage {
+  nodeId: string | undefined, browserOutcome: boolean, onStartRefused: SpawnRequester["onStartRefused"]): ServerMessage {
+  if (error instanceof OnboardingAlreadyStarted) onStartRefused?.(ONBOARDING_STARTED);
   const target = nodeId === undefined ? {} : { nodeId };
   if (browserOutcome) {
     const failure = reservation?.failure();
@@ -236,8 +254,17 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
 }
 
+/** The `onStartRefused` code of a claim that another start holds. */
+export const ONBOARDING_STARTED = "onboarding-started";
+/** The `onStartRefused` code of a machine whose Cairn cannot check the expected repository. */
+export const UPGRADE_NEEDED = "upgrade-needed";
 export const NOT_DISPATCHED = "not dispatched";
 export const DISPATCH_UNCONFIRMED = "dispatch unconfirmed";
+const CANARY_CLOSE_RESERVE_MS = 5_000;
+export function canaryStartBudget(requester: SpawnRequester, ceiling: number): number {
+  const remaining = requester.startOnly?.remainingMs?.();
+  return remaining === undefined ? ceiling : Math.min(ceiling, remaining - CANARY_CLOSE_RESERVE_MS);
+}
 const PANE_CLOSE_ACTION = "pane.close";
 type SpawnCleanup = Readonly<{ action: "pane.readiness" | "agent.start"; close: ClosePaneOutcome }>;
 
@@ -280,16 +307,18 @@ export class SpawnAdapterFailure extends Error {
   public readonly code: string | undefined;
   public readonly agentPresent: boolean | undefined;
   public readonly dispatch: string | undefined;
+  public readonly occurrenceId: string | undefined;
 
   public constructor(
     message: string,
-    details: Readonly<{ code?: string; agentPresent?: boolean; dispatch?: string }> = {},
+    details: Readonly<{ code?: string; agentPresent?: boolean; dispatch?: string; occurrenceId?: string }> = {},
   ) {
     super(withDispatchDetail(message, details.dispatch));
     this.dispatch = details.dispatch;
     this.name = "SpawnAdapterFailure";
     this.code = details.code;
     this.agentPresent = details.agentPresent;
+    this.occurrenceId = details.occurrenceId;
   }
 }
 
@@ -436,6 +465,8 @@ export type SpawnHandlerOptions = Readonly<{
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
   resumeFor?: (nodeId: string) => boolean;
+  /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
+  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
   conditionalCloseFor?: (nodeId: string) => boolean;
   /** The agent the feed shows running that conversation, if any, so a second copy is never opened. */
@@ -452,6 +483,8 @@ export type SpawnParentRecord = Readonly<{
   nodeId: string;
   agentId: string;
   name: string;
+  cairnAgentId?: string | null | undefined;
+  cairnAgentIdStatus?: string | undefined;
   parentAgentId: string | null;
   parentRef?: FleetParentRef;
   role?: AgentRole;
@@ -463,6 +496,7 @@ export type SpawnParentResolution =
       parentName: string;
       parentAgentId: string;
       parentNode: string;
+      parentIdentity?: IdentityRead;
     }>
   | Readonly<{ kind: "standalone" }>
   | Readonly<{ kind: "refused"; message: string }>;
@@ -623,6 +657,7 @@ export class SpawnHandler {
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
+  readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
   readonly #conditionalCloseFor: SpawnHandlerOptions["conditionalCloseFor"];
   readonly #openSessionFor: SpawnHandlerOptions["openSessionFor"];
   readonly #mintCairnAgentId: () => string;
@@ -668,6 +703,7 @@ export class SpawnHandler {
     this.#launchRouteFor = options.launchRouteFor;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
+    this.#storedRoleFor = options.storedRoleFor;
     this.#conditionalCloseFor = options.conditionalCloseFor;
     this.#openSessionFor = options.openSessionFor;
     this.#mintCairnAgentId = options.mintCairnAgentId ?? (() => randomUUID());
@@ -706,6 +742,67 @@ export class SpawnHandler {
       }
     }
     return result;
+  }
+
+  public async handleStartOnly(message: AgentSpawnMessage, requester: SpawnRequester): Promise<StartOnlyReply> {
+    const preflight = await this.preflightSpawn(message, requester);
+    if (preflight.kind === "error") return startOnlyFailure("validation", preflight.response.code ?? "spawn-failed");
+    if (preflight.resolvedWorkingDirectory !== message.workingDirectory) return startOnlyFailure("workspace", "invalid-canary-folder");
+    if (requester.isCurrent?.() === false) return startOnlyFailure("admission", "source-revoked");
+    if (canaryStartBudget(requester, this.#startTimeoutMs) <= 0) return startOnlyFailure("admission", "canary-timeout");
+    const { nodeId } = message;
+    let pane: CreatedPane;
+    try { pane = await this.#port.createPane(nodeId, preflight.resolvedWorkingDirectory, requester); }
+    catch (error) {
+      const result = startOnlyFailure("workspace.create", spawnFailureCode(error, "create-failed"), dispatchForFailure(error, DISPATCH_UNCONFIRMED));
+      return error instanceof SpawnAdapterFailure && error.agentPresent === false ? { ...result, closed: true } : result;
+    }
+    let result: StartOnlyReply;
+    let close: ClosePaneOutcome;
+    try {
+      result = await this.runCanaryPane(message, requester, pane, preflight);
+    } finally {
+      try { close = await this.closePaneWithTimeout(nodeId, pane, requester); }
+      finally { this.#forgetLaunch?.(nodeId, pane.paneId); }
+    }
+    const facts = { nodeId, paneId: pane.paneId };
+    if (close.kind === "closed") return { ...result, ...facts, closed: true };
+    const closeDispatch = "dispatch" in close ? close.dispatch : DISPATCH_UNCONFIRMED;
+    const closeCode = close.kind === "failed" ? spawnFailureCode(close.error, "close-unconfirmed") : "close-unconfirmed";
+    return { ...(result.ok ? startOnlyFailure("pane.close", closeCode, closeDispatch) : result),
+      ...facts, closed: false, closeCode, closeDispatch, ...(result.occurrenceId === undefined ? {} : { occurrenceId: result.occurrenceId }) };
+  }
+
+  private async runCanaryPane(message: AgentSpawnMessage, requester: SpawnRequester, pane: CreatedPane,
+    preflight: Extract<Awaited<ReturnType<SpawnHandler["preflightSpawn"]>>, { kind: "ready" }>): Promise<StartOnlyReply> {
+    const now = this.#clock();
+    const startDeadline = now + canaryStartBudget(requester, this.#startTimeoutMs);
+    const diagnose = () => requester.startOnly?.diagnose(pane.paneId, canaryStartBudget(requester, Number.POSITIVE_INFINITY));
+    const ready = await this.waitForPaneReady(message.nodeId, pane, requester, Math.min(startDeadline, now + this.#readinessTimeoutMs));
+    if (ready.kind !== "ready") return startOnlyFailure("pane.readiness",
+      ready.kind === "failed" ? spawnFailureCode(ready.error, "readiness-failed") : "readiness-timeout", ready.dispatch);
+    const start = await this.tryStartAgent(message, preflight.parentResolution, pane, requester, startDeadline, preflight.resolvedWorkingDirectory);
+    if (start.kind !== "started") {
+      const failure = "failure" in start ? start.failure : undefined;
+      if (failure instanceof SpawnStartUnobserved) return startOnlyFailure("startup",
+        await diagnose() ?? "startup-unobserved", start.dispatch);
+      const code = spawnFailureCode(failure, start.kind === "timed-out" ? "start-timeout" : "start-failed");
+      const reasonCode = code === "daemon-refused" ? await diagnose() : undefined;
+      const occurrenceId = failure instanceof SpawnAdapterFailure ? failure.occurrenceId : undefined;
+      return { ...startOnlyFailure("agent.start", code, start.dispatch), ...(reasonCode === undefined ? {} : { reasonCode }),
+        ...(occurrenceId === undefined ? {} : { occurrenceId }) };
+    }
+    const spawned = agentSpawnedSchema.safeParse({ ...asRecord(start.rawReport), type: "agent.spawned",
+      requestId: message.requestId, nodeId: message.nodeId, name: message.name, parentAgentId: null });
+    if (!spawned.success || spawned.data.paneId !== pane.paneId) return startOnlyFailure("agent.start", "invalid-start-report", start.dispatch);
+    const { occurrenceId, startedState } = spawned.data;
+    // Herdr readiness can precede a startup dialog, and the canary has no prompt delivery check.
+    const reason = await diagnose() ?? "pane-read-unavailable";
+    if (startedState !== "interactive_ready" || reason === "pane-read-unavailable"
+      || reason === "agent-command-not-found" || SPAWN_PERSON_GATE_REASONS.some(gate => gate === reason)) {
+      return { ...startOnlyFailure("startup", reason, start.dispatch), occurrenceId };
+    }
+    return { relay: 1, outcome: "start-only", ok: true, stage: "complete", dispatch: start.dispatch, occurrenceId, closed: true };
   }
 
   public async handleManagedMessage(
@@ -776,7 +873,7 @@ export class SpawnHandler {
       reservation = claim.reserve(nodeId, route);
       return await this.startPlacedAgent(candidate, offer, placementPort, reservation, requester, progress, response, browserOutcome, onRefusal);
     } catch (error) {
-      return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome);
+      return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome, requester.onStartRefused);
     } finally {
       try { hold?.finish(); }
       catch (error) { this.#onDiagnostic(`Could not record start settlement: ${describeFailure(error)}`); }
@@ -955,6 +1052,7 @@ export class SpawnHandler {
     // Revocation can arrive while directory resolution is pending.
     if (spawnRequester.isCurrent?.() === false) return this.preSendError(message, "machine-not-connected", "Source disconnected");
     const reservation = reserve?.();
+    spawnRequester = { ...spawnRequester, launchRecord: this.launchFor(message) };
     if (reservation !== undefined) {
       spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution), onPaneClosed: (pane) => {
         reservation.closed();
@@ -969,7 +1067,7 @@ export class SpawnHandler {
         withCodexResume(message, spawnRequester),
       );
     } catch (error: unknown) {
-      return this.createPaneFailure(message, error);
+      return this.createPaneFailure(message, error, spawnRequester);
     }
 
     spawnRequester.onPaneCreated?.(createdPane);
@@ -982,7 +1080,7 @@ export class SpawnHandler {
     const readiness = await this.waitForPaneReady(message.nodeId, createdPane, spawnRequester, readinessDeadline);
     if (readiness.kind !== "ready" || this.#clock() >= readinessDeadline) {
       return await this.failureAfterReadiness(message, createdPane, spawnRequester,
-        readiness.kind === "ready" ? { kind: "expired", dispatch: readiness.dispatch } : readiness);
+        readiness.kind === "ready" ? { kind: "expired", dispatch: readiness.dispatch } : readiness).finally(createdPane.finishLaunch);
     }
 
     return await this.startUnderLaunchRecord(
@@ -994,7 +1092,7 @@ export class SpawnHandler {
       readinessDeadline,
       resolvedWorkingDirectory,
       progress,
-    );
+    ).finally(createdPane.finishLaunch);
   }
 
   /**
@@ -1040,6 +1138,9 @@ export class SpawnHandler {
       );
       // A pending spawn keeps its pane and may still start, so its launch record stays too.
       if (result.type === "agent.spawned") settleOccupancy?.(result);
+      if (result.type === "agent.spawned" && message.resumeSessionId !== undefined) {
+        this.#recordLaunch?.(message.nodeId, createdPane.paneId, { ...this.launchFor(message), ...launchedWith(result) });
+      }
       paneKept = result.type === "agent.spawned" || result.type === "agent.spawn.pending";
       return result;
     } finally {
@@ -1196,6 +1297,7 @@ export class SpawnHandler {
               ...(parsedResult.data.trustSeeded === undefined
                 ? {}
                 : { trustSeeded: parsedResult.data.trustSeeded }),
+              ...launchedWith(rawReportRecord ?? {}),
               ...cairnAgentIdentity(parsedResult.data),
               ...grouping,
             },
@@ -1292,6 +1394,10 @@ export class SpawnHandler {
       : requester.profileException === kind && requester.profile === null;
   }
 
+  private launchArgsFor(requester: SpawnRequester): readonly string[] {
+    return requester.startOnly === undefined ? this.#agentArgs : [];
+  }
+
   private async preflightSpawn(
     message: AgentSpawnMessage,
     requester: SpawnRequester,
@@ -1366,7 +1472,7 @@ export class SpawnHandler {
       };
     }
     // Checked here as well as on the connector, so a refused arg list never creates a workspace.
-    const launchArgs = checkAgentLaunchArgs(message.kind, this.#agentArgs, permissionMode);
+    const launchArgs = checkAgentLaunchArgs(message.kind, this.launchArgsFor(requester), permissionMode);
     if (!launchArgs.accepted) {
       return {
         kind: "error",
@@ -1437,7 +1543,7 @@ export class SpawnHandler {
     return open === undefined ? undefined : `Already open in ${open.name}.`;
   }
 
-  private createPaneFailure(message: AgentSpawnMessage, error: unknown): ErrorMessage {
+  private createPaneFailure(message: AgentSpawnMessage, error: unknown, requester: SpawnRequester): ErrorMessage {
     if (error instanceof ReservationRefused) {
       return this.preSendError(message, "spawn-failed", withDispatchDetail(error.message, "not dispatched"));
     }
@@ -1449,6 +1555,7 @@ export class SpawnHandler {
         `Machine ${message.nodeId} cannot act yet because it lacks ${error.action} (not dispatched)`,
       );
     }
+    if (error instanceof SpawnAdapterFailure && error.code === UPGRADE_NEEDED) requester.onStartRefused?.(error.code);
     return this.errorMessage(
       message, "spawn-failed",
       `Could not create a pane for agent ${message.name} on machine ${message.nodeId}: ${describeFailure(error)}`,
@@ -1467,27 +1574,23 @@ export class SpawnHandler {
     requester: SpawnRequester,
     spawnDeadline: number,
     resolvedWorkingDirectory: string,
-    delivery: SpawnDelivery,
+    delivery?: SpawnDelivery,
   ): Promise<StartOutcome> {
     let dispatch: string | undefined;
     const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
       name: message.name,
       kind: message.kind,
-      args: this.#agentArgs,
+      args: this.launchArgsFor(requester),
       ...(message.model === undefined ? {} : { model: message.model }),
       ...(message.effort === undefined ? {} : { effort: message.effort }),
       permissionMode: message.permissionMode ?? "default",
-      ...(parentResolution.kind === "grouped"
-        ? {
-            parentName: parentResolution.parentName,
-            parentNode: parentResolution.parentNode,
-          }
-        : {}),
+      ...(parentResolution.kind === "grouped" ? { parentName: parentResolution.parentName, parentNode: parentResolution.parentNode } : {}),
+      ...this.startPlacement(message, parentResolution),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
-      cairnAgentId: this.#mintCairnAgentId(),
+      ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
-      onDelivered: delivery.markDelivered,
+      ...(delivery === undefined ? {} : { onDelivered: delivery.markDelivered }),
       onSent: (requestId) => { dispatch = `request=${requestId}`; },
     }, requester);
     const startResult = await withDeadline(
@@ -1567,7 +1670,7 @@ export class SpawnHandler {
     requester: SpawnRequester,
     spawnDeadline: number,
     resolvedWorkingDirectory: string,
-    delivery: SpawnDelivery,
+    delivery?: SpawnDelivery,
   ): Promise<StartOutcome> {
     try {
       if (this.#clock() >= spawnDeadline) {
@@ -1874,7 +1977,7 @@ export class SpawnHandler {
     fencedStart?: RecoveredAttempt,
     requireEmpty = false,
   ): Promise<ClosePaneOutcome> {
-    const closeDeadline = Deadline.after(this.#daemonCallTimeoutMs, this.#clock);
+    const closeDeadline = Deadline.after(Math.min(this.#daemonCallTimeoutMs, requester.startOnly?.remainingMs?.() ?? Infinity), this.#clock);
     let dispatch: string | undefined;
     const close = async () => {
       const reservation = requester.reservation;
@@ -1955,6 +2058,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
       ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),
       ...(identity.groupingStatus === "ungrouped"
@@ -1964,6 +2068,17 @@ export class SpawnHandler {
           }
         : {}),
       occurrenceId: identity.occurrenceId,
+    };
+  }
+
+  /** A resume's Cairn ID is unknown here, so its role lookup can only check the session ref. */
+  private startPlacement(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>):
+    Pick<StartAgentOptions, "agentRole" | "parentAgentId"> {
+    const resumed = message.resumeSessionId;
+    const stored = resumed === undefined ? undefined : this.#storedRoleFor?.(message.nodeId, message.kind, resumed, {});
+    return {
+      ...placementField("agentRole", rolePlacement({ newConversation: resumed === undefined, self: {}, stored })),
+      ...placementField("parentAgentId", parentPlacement({ source: "spawn", leader: parent.kind === "standalone" ? "standalone" : parent.parentIdentity ?? {} })),
     };
   }
 
@@ -2102,6 +2217,8 @@ export function resolveSpawnParent(
         parentName: walk.orchestrator.name,
         parentAgentId: walk.orchestrator.agentId,
         parentNode: walk.orchestrator.nodeId,
+        ...(walk.orchestrator.cairnAgentIdStatus === undefined ? {}
+          : { parentIdentity: { status: walk.orchestrator.cairnAgentIdStatus, cairnAgentId: walk.orchestrator.cairnAgentId } }),
       };
     case "absent":
       return {
@@ -2320,6 +2437,10 @@ function isPaneBusyFailure(failure: unknown): boolean {
   return describeSpawnFailure(failure).code === "agent_pane_busy";
 }
 
+function spawnFailureCode(failure: unknown, fallback: string): string {
+  return describeSpawnFailure(failure).code ?? fallback;
+}
+
 function appendCandidatesLine(message: string, candidatesLine: string | undefined): string {
   if (candidatesLine === undefined || message.includes(candidatesLine)) {
     return message;
@@ -2351,7 +2472,14 @@ function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
   }
 }
 
+/** Only what a connector named: "unrecorded" is the reply's own word for an unknown one. */
+function launchedWith({ model, effort }: Readonly<{ model?: unknown; effort?: unknown }>): { model?: string; effort?: AgentEffortLevel } {
+  return { ...(typeof model === "string" && model !== UNRECORDED_LAUNCH_VALUE ? { model } : {}),
+    ...(typeof effort === "string" && isAgentEffortLevel(effort) ? { effort } : {}) };
+}
+
 function resumeRefusalLine(code: string | undefined, nodeId: string): string | undefined {
+  if (code === "resume-model-unknown") return "No saved model for this Codex session. Give a model.";
   if (code === "session-live") {
     return `Already open on ${nodeId}.`;
   }

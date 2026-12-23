@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { darwinRows } from "./darwin-processes.ts";
-import { inspectProcessOwnership, learnProcessDescendants, type ProcessCensus, type ProcessRow } from "./process-ownership.ts";
+import { hasSeatNumber, inspectProcessOwnership, seatNumbers, type ProcessCensus, type ProcessRow } from "./process-ownership.ts";
 
 export type CalibrationLaunch = Readonly<{ id: number; run: string; pid: number | null; birth: string | null;
   role: "seat" | "preparation"; seat: string | null; stamp: number | null }>;
@@ -15,11 +15,11 @@ export class IncompleteReviewProcessCensus extends Error {
   }
 }
 
-export function retryIncompleteCensus<TResult>(sample: () => TResult, deadline: number): TResult {
+export function retryIncompleteCensus<TResult>(sample: () => TResult, deadline: number, now: () => number = () => performance.now()): TResult {
   for (let attempt = 1; ; attempt++) {
     try { return sample(); }
     catch (error) {
-      if (!(error instanceof IncompleteReviewProcessCensus) || attempt >= 3 || performance.now() >= deadline) throw error;
+      if (!(error instanceof IncompleteReviewProcessCensus) || attempt >= 3 || now() >= deadline) throw error;
     }
   }
 }
@@ -68,7 +68,7 @@ function birthOrder(birth: string): bigint | undefined {
   return value === undefined ? undefined : BigInt(value);
 }
 
-function reviewProcessRows(remainingMs?: number): (ProcessRow | undefined)[] {
+export function reviewProcessRows(remainingMs?: number): (ProcessRow | undefined)[] {
   if (process.platform === "darwin") return darwinRows(undefined, remainingMs);
   if (process.platform !== "linux") throw new Error("Review calibration requires macOS or Linux");
   const rows = readdirSync("/proc").filter(name => /^[1-9]\d*$/u.test(name))
@@ -145,33 +145,16 @@ function checkPaidLaunchExit(launches: readonly BoundPaidLaunch[], remaining: ()
   }
   const byBirth = new Map(launches.map(launch => [launch.birth, launch.pid]));
   const groups = new Set(launches.map(launch => launch.pid));
+  const births = new Set(byBirth.keys());
   const samples = [...census.before, ...census.after];
-  const live = samples.find(row => row.live && !row.vanished &&
-    (byBirth.has(row.birth) || groups.has(row.group) || row.session !== undefined && groups.has(row.session)));
+  const numbers = seatNumbers(samples, births, groups);
+  const live = samples.find(row => row.live && !row.vanished && (byBirth.has(row.birth) || hasSeatNumber(row, numbers)));
   if (live) return { pid: byBirth.get(live.birth) ?? (groups.has(live.group) ? live.group : live.session),
     reason: "seat process still running" };
 
-  const orders = launches.map(launch => birthOrder(launch.birth)!);
-  const successorOrder = birthOrder(successor.birth);
-  if (successorOrder === undefined || orders.includes(successorOrder)) return { reason: "successor birth tied" };
-  const outside = new Set(census.stable.filter(row => {
-    const order = birthOrder(row.birth);
-    return order !== undefined && orders.every(old => order < old);
-  }).map(row => row.birth));
-  const peers = new Set([successor.birth]);
-  // An older successor could be an ancestor that adopted the old seat's children.
-  if (orders.every(old => successorOrder > old)) {
-    learnProcessDescendants(census.stable, peers);
-  }
-  const reapers = new Set(process.platform === "linux" ? census.stable.map(row => row.birth) : []);
-  const ownership = inspectProcessOwnership(census, new Set(byBirth.keys()), groups, reapers, outside, peers);
+  const ownership = inspectProcessOwnership(census, births, groups);
   if (ownership.live.length) return { reason: "seat descendant still running" };
-  if (!ownership.complete) {
-    const stable = census.stable;
-    if (inspectProcessOwnership({ before: stable, after: stable, stable, changed: [] },
-      new Set(byBirth.keys()), groups, reapers, outside, peers).complete) throw new IncompleteReviewProcessCensus();
-    return { reason: "possible seat descendant" };
-  }
+  if (!ownership.complete) throw new IncompleteReviewProcessCensus();
 
   return confirmPaidProcessAbsence(launches, census, remaining);
 }
@@ -215,7 +198,7 @@ export function observeCalibrationProcesses(launches: readonly CalibrationLaunch
     ? [[launch.birth, launch.pid] as const] : []));
   for (const member of known) owned.set(...member);
   if (!all && !baseline && launches.some(launch => launch.pid !== 0)) {
-    return observeRecordedLaunches(launches, owned, known, readCensus("drain"), regular);
+    return observeRecordedLaunches(launches, owned, known, readCensus("drain"));
   }
   all ??= processRows();
   if (!all.some(row => row.pid === process.pid)) throw new Error("Review process census unavailable");
@@ -252,19 +235,10 @@ export function observeCalibrationProcesses(launches: readonly CalibrationLaunch
 }
 
 function observeRecordedLaunches(launches: readonly CalibrationLaunch[], owned: Map<string, number>,
-  known: Map<string, number>, census: ProcessCensus, regular: Set<string>) {
-  const seats = new Set(owned.keys());
-  const groups = new Set(launches.flatMap(launch => launch.pid ? [launch.pid] : []));
-  const earliest = [...seats].map(birthOrder).reduce<bigint | undefined>((min, birth) =>
-    birth !== undefined && (min === undefined || birth < min) ? birth : min, undefined);
-  const outside = new Set(census.stable.filter(row => {
-    const birth = birthOrder(row.birth);
-    return earliest !== undefined && birth !== undefined && birth < earliest;
-  }).map(row => row.birth));
-  // A recovered Linux launch has no record of which ancestors could adopt its descendants.
-  const reapers = new Set(process.platform === "linux" ? census.stable.map(row => row.birth) : []);
-  const observation = inspectProcessOwnership(census, seats, groups, reapers, outside, regular);
-  for (const row of census.stable) if (seats.has(row.birth)) known.set(row.birth, row.pid);
+  known: Map<string, number>, census: ProcessCensus) {
+  const births = new Set(owned.keys());
+  const observation = inspectProcessOwnership(census, births, new Set(launches.flatMap(launch => launch.pid ? [launch.pid] : [])));
+  for (const row of [...census.before, ...census.after]) if (births.has(row.birth) && !row.vanished) known.set(row.birth, row.pid);
   return { ...observation, complete: observation.complete && launches.every(recordedLaunch),
     baseline: { identities: new Set(census.after.map(row => row.birth)), groups: new Set(census.after.map(row => row.group)) } };
 }

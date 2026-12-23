@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import test from "node:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+import { dirname, join } from "node:path";
+import test, { mock } from "node:test";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { configSchema } from "@cairn/contract/config";
+import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
-import { LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
-import { runLaneStartCommand } from "../src/lane-start.ts";
+import { checkLane, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
+import { parseLaneStartArguments, runLaneStartCommand } from "../src/lane-start.ts";
 // scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
 import "../src/lane-placement.ts";
 import "../src/lane-start-journal.ts";
@@ -118,6 +120,35 @@ void test("managed grouping names a searched machine the plane does not hold as 
   }
 });
 
+void test("managed grouping waits for a searched machine's agent list unless an earlier machine already holds the name", async () => {
+  const credential = { nodeId: "host", secret: "grouping-test-secret" };
+  const { uplink } = configSchema.parse(buildInstallConfig({ role: "member", nodeId: credential.nodeId,
+    uplinkUrl: "ws://127.0.0.1:1234/connector", environment: process.env })).connector!;
+  const row = { type: "agent.state", state: "waiting", questionId: null, parentAgentId: null, sessionId: "session" } as const;
+  const onHost = { ...row, nodeId: "host", name: "crew-orch", occurrenceId: "host-occurrence", paneId: "host-pane", agentId: "host-terminal" };
+  const onTarget = { ...onHost, nodeId: "target", occurrenceId: "target-occurrence", paneId: "target-pane", agentId: "target-terminal" };
+  const status = (nodeId: string, rosterComplete?: boolean) => ({ type: "agent.feed.status", nodeId, status: "feed-available",
+    ...(rosterComplete === undefined ? {} : { rosterComplete }) } as const);
+  const retry = "refused: host feed unavailable; retry";
+  const cases = [
+    { label: "host list pending, namesake later", statuses: [status("host", false), status("target", true)], agents: [onTarget], expected: retry },
+    { label: "host list arrived", statuses: [status("host", false), status("host", true), status("target", true)], agents: [onTarget], expected: "grouped under target" },
+    { label: "no flag", statuses: [status("host"), status("target")], agents: [onTarget], expected: "grouped under target" },
+    // A real state: the sidecar publishes a machine's rows before the status that turns its flag true.
+    { label: "holder with a pending list", statuses: [status("host", false), status("target", true)], agents: [onHost, onTarget], expected: "grouped under host" },
+    { label: "every list arrived", statuses: [status("host", true), status("target", true)], agents: [onTarget, onHost], expected: "grouped under host" },
+  ];
+  for (const { label, statuses, agents, expected } of cases) {
+    const plane = await startFakePlane({ statuses, agents, path: LANE_UPLINK_PATH, protocols: machineSubprotocols(credential.secret) });
+    try {
+      const outcome = await observeManagedGrouping({ ...uplink, url: plane.endpoint.url }, credential, { name: onHost.name }, "target", undefined)
+        .then(grouping => { grouping.close(); return `grouped under ${grouping.namedParentNode}`; },
+          (error: unknown) => error instanceof LaneParentFeedUnavailable ? `refused: ${error.message}` : String(error));
+      assert.equal(outcome, expected, label);
+    } finally { await plane.close(); }
+  }
+});
+
 void test("a ticketed lane name keeps the ticket number after the first dash for any prefix, and adds the key otherwise", () => {
   const readings = [["AB-12", "worker-12"], ["FIRE-12", "worker-12"], ["WAR-205", "worker"], [`ABCDEFGHIJK-${"1".repeat(20)}`, `w-${"1".repeat(20)}`]]
     .map(([ticket, name]) => ticketedManagedLaneName(ticket ?? "", name ?? ""));
@@ -125,11 +156,75 @@ void test("a ticketed lane name keeps the ticket number after the first dash for
   assert.throws(() => ticketedManagedLaneName(`ABCDEFGHIJK-${"1".repeat(20)}`, "worker"), /invalid-ticketed-lane-name/u);
 });
 
+void test("the lane check is asked with the typed name and the resolved pins, and only for a new or ticketed start", async context => {
+  const root = await mkdtemp(join(os.tmpdir(), "lane-check-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const account = os.userInfo();
+  const userInfo = mock.method(os, "userInfo", () => ({ ...account, homedir: root }));
+  syncBuiltinESMExports();
+  context.after(() => { userInfo.mock.restore(); syncBuiltinESMExports(); });
+  const tooling = join(root, "Developer", "agent-config", "codex", "cairn-tooling");
+  const argv = join(root, "argv.json");
+  const environment: NodeJS.ProcessEnv = { ...process.env, CAIRN_TEST_ANSWER: "start approved\n" };
+  const start = { name: "worker", kind: "codex", model: "gpt-test", effort: "high" };
+  const asked = async (command: Parameters<typeof checkLane>[0]) => {
+    await rm(argv, { force: true });
+    await checkLane(command, environment, undefined);
+    return await readFile(argv, "utf8").then(text => (JSON.parse(text) as string[]).slice(1), () => "not asked");
+  };
+
+  assert.equal(await asked(start), "not asked", "no tooling and no ticket");
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { code: "ENOENT" });
+  await mkdir(tooling, { recursive: true });
+  await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
+    + `writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv.slice(2)));\n`
+    + 'process.stderr.write(process.env.CAIRN_TEST_NOTE ?? "");\n'
+    + 'process.stdout.write(process.env.CAIRN_TEST_ANSWER);\n');
+  assert.equal(await asked(start), "not asked", "no checker and no ticket");
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" });
+  await writeFile(join(tooling, "lane-ticket-check.mts"), "");
+
+  const templatesEnvironment = { ...process.env, XDG_CONFIG_HOME: join(root, "config"), HOME: root };
+  const templates = join(dirname(resolveConfigFilePath(templatesEnvironment)), "lane-templates.json");
+  await mkdir(dirname(templates), { recursive: true });
+  await writeFile(templates, JSON.stringify({ review: { kind: "agy", model: "gemini-4-helium-high" } }));
+  const templated = parseLaneStartArguments(["start", "worker", "--machine", "member", "--cwd", "/work", "--brief", "brief.md", "--template", "review"],
+    templatesEnvironment);
+  assert.deepEqual(await asked(templated), ["--name", "worker", "--kind", "gemini", "--model", "gemini-4-helium-high"], "template pins, no effort");
+  assert.equal(await asked({ name: "worker", kind: "codex", resumeSessionId: "session" }), "not asked", "resume without a ticket");
+  const notes: string[] = [];
+  const noted = async (stderr: string) => {
+    notes.length = 0;
+    environment.CAIRN_TEST_NOTE = stderr;
+    await checkLane(start, environment, undefined, line => { notes.push(line); });
+    return notes;
+  };
+  const banner = "Cairn release: /opt/cairn/release\n";
+  assert.deepEqual(await noted(`${banner}not checked: ZZZ-1\u0007\nrun.mts: telemetry unavailable\n`), ["not checked: ZZZ-1"]);
+  assert.deepEqual(await noted(banner), [], "the banner alone is not a note");
+  assert.deepEqual(await noted(`${banner}(node) warning\ntrace\n`), [], "several lines are not a note");
+  // A note beside a missing or wrong approval changes nothing: the start is refused and nothing is printed.
+  for (const answer of ["", "CAI-9 approved\n"]) {
+    environment.CAIRN_TEST_ANSWER = answer;
+    await assert.rejects(noted(`${banner}not checked: ZZZ-1\n`), { message: "lane-approval-unconfirmed" });
+    assert.deepEqual(notes, []);
+  }
+  delete environment.CAIRN_TEST_NOTE;
+  environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\n";
+  assert.deepEqual(await asked({ name: "worker", kind: "codex", resumeSessionId: "session", ticket: "CAI-4200" }),
+    ["--ticket", "CAI-4200", "--name", "worker", "--kind", "codex"], "resume with a ticket");
+  await assert.rejects(asked(start), { message: "lane-approval-unconfirmed" }, "a ticket answer to a start without one");
+  environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\nextra\n";
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "lane-approval-unconfirmed" }, "an answer with an extra line");
+  environment.CAIRN_TEST_ANSWER = "start approved\n";
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "lane-approval-unconfirmed" }, "the answer for no ticket to a ticketed start");
+});
+
 void test("managed approval refuses before feed or relay", () => withSharedPowerShell(async () => {
-  const { environment, plane, requests, root, runCli, tooling, args, options, warnings } = fixture();
+  const { environment, plane, requests, root, callCli, tooling, args, options, warnings } = fixture();
   const before = requests.length;
-  assert.equal((await runCli(managed.slice(0, -2))).exit, 2);
-  assert.equal((await runCli([...managed.slice(0, -1), "invalid"])).exit, 2);
+  assert.equal((await callCli(managed.slice(0, -2))).exit, 2);
+  assert.equal((await callCli([...managed.slice(0, -1), "invalid"])).exit, 2);
   for (const refused of [[...managed.slice(0, -1), "WAR-1"], ["--managed", "--ticket", "WAR-1"]]) {
     warnings.length = 0;
     assert.equal(await runLaneStartCommand([...args, ...refused], options), 2);
@@ -137,45 +232,89 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   }
   assert.equal(await runLaneStartCommand([...args, ...managed.slice(0, -1), `CAI-${"1".repeat(29)}`], options), 2);
   assert.match(warnings.at(-1) ?? "", /^cairn: invalid lane start command\n/u);
-  assert.match((await runCli(managed)).stderr, /ticket-approval-refused/u);
+  assert.match((await callCli(managed)).stderr, /^cairn: lane check: /mu);
   await mkdir(tooling, { recursive: true });
   const approvalArgv = join(root, "managed-approval-argv.json");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
-    + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
+    + 'process.stderr.write(process.env.CAIRN_TEST_APPROVAL_STDERR ?? "");\n'
+    + 'if (process.env.CAIRN_TEST_APPROVAL_KILL !== undefined) process.kill(process.pid, "SIGKILL");\n'
+    + 'const unasked = !process.argv.includes("--ticket") && !process.env.CAIRN_TEST_APPROVAL_STDERR;\n'
+    + 'const answer = unasked ? "start approved\\n" : process.env.CAIRN_TEST_APPROVAL;\n'
+    + 'if (answer === undefined) process.exitCode = 1; else process.stdout.write(answer);\n');
   for (const flags of [managed, managed.slice(1)]) {
-    const missing = await runCli(flags);
+    const missing = await callCli(flags);
     assert.notEqual(missing.exit, 0);
-    assert.deepEqual(missing.stderr.match(/^cairn: ticket-approval-refused: .*$/gmu),
-      ["cairn: ticket-approval-refused: Update agent-config to install lane-ticket-check.mts"]);
+    assert.deepEqual(missing.stderr.match(/^cairn: lane check: .*$/gmu),
+      ["cairn: lane check: Update agent-config to install lane-ticket-check.mts"]);
   }
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
-  assert.match((await runCli(managed)).stderr, /lane-approval-check-failed/u);
-  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200"]);
-  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\nextra\n";
-  assert.match((await runCli(managed)).stderr, /lane-approval-unconfirmed/u);
+  const installing = "Cairn install in progress or incomplete at /opt/cairn/release. Retry after it finishes.";
+  environment.CAIRN_TEST_APPROVAL_STDERR = `${installing}\n`;
+  const named = (name: string) => args.map(value => value === "worker" ? name : value);
+  const asked = ["--kind", "codex", "--model", pins.model, "--effort", pins.effort];
+  // The typed name goes to the checker; the ticket suffix is added after it.
+  assert.deepEqual((await callCli(managed, named("crew-orch"))).stderr.match(/^cairn: lane check.*$/gmu), [`cairn: lane check: ${installing}`]);
+  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200", "--name", "crew-orch", ...asked]);
+  const banner = "Cairn release: /opt/cairn/release\n";
+  const reason = "CAI-4200 is not approved for a lane";
+  const unusable = "lane-approval-check-failed";
+  const readings = [
+    { label: "wrapper failure without a banner", stderr: `${installing}\n`, printed: installing },
+    { label: "tool stopped", stderr: `${banner}tool stopped by SIGKILL\n`, printed: "tool stopped by SIGKILL" },
+    { label: "one-line reason", stderr: `${banner}${reason}\n`, printed: reason },
+    { label: "telemetry lines", stderr: `Cairn checkout: /opt/cairn\r\n${reason}\r\nlane-ticket-check.mts: telemetry unavailable\nrun.mts: telemetry unavailable\n`, printed: reason },
+    { label: "control characters", stderr: `${banner}\u001b[31mCAI-4200\tis\u0007 red\u202e\n`, printed: "[31mCAI-4200 is red" },
+    { label: "long line", stderr: `${banner}${"x".repeat(400)}\n`, printed: "x".repeat(300) },
+    { label: "banner only", stderr: banner, printed: unusable },
+    { label: "several lines", stderr: `${banner}Error: boom\n    at check (file.mts:1:1)\n`, printed: unusable },
+    { label: "control characters only", stderr: `${banner}\u001b\u0007\n`, printed: unusable },
+  ];
+  // Windows reports a self-kill as a plain exit, so only the other platforms can stage a checker that was stopped.
+  if (process.platform !== "win32") readings.push({ label: "stopped before exiting", stderr: `${banner}${reason}\n`, printed: unusable });
+  // Called below the CLI: each CLI start costs PowerShell processes on Windows.
+  const account = os.userInfo();
+  const userInfo = mock.method(os, "userInfo", () => ({ ...account, homedir: root }));
+  syncBuiltinESMExports();
+  try {
+    for (const { label, stderr, printed } of readings) {
+      environment.CAIRN_TEST_APPROVAL_STDERR = stderr;
+      if (label === "stopped before exiting") environment.CAIRN_TEST_APPROVAL_KILL = "1";
+      await assert.rejects(checkLane({ name: "build", ticket: "CAI-4200" }, environment, undefined), { message: printed }, label);
+    }
+  } finally {
+    userInfo.mock.restore();
+    syncBuiltinESMExports();
+  }
+  delete environment.CAIRN_TEST_APPROVAL_STDERR;
+  delete environment.CAIRN_TEST_APPROVAL_KILL;
+  const noPins = "this lane needs --kind claude --model claude-sonnet-5-6 --effort low";
+  environment.CAIRN_TEST_APPROVAL_STDERR = `${banner}${noPins}\n`;
+  // Without a ticket the refusal prints as written, and neither the plane nor the relay hears of the start.
+  assert.deepEqual((await callCli(["--parent", "crew-orch"])).stderr.match(/^cairn: lane check.*$/gmu), [`cairn: lane check: ${noPins}`]);
+  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--name", "worker", ...asked]);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
 }));
 
 void test("managed starts report only observed grouping and brief delivery", () => withSharedPowerShell(async () => {
-  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, runCli, placementOffer } = fixture();
+  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, runCli, callCli, placementOffer } = fixture();
   const before = requests.length;
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
-  assert.match((await runCli(managed)).stderr, /profile-missing/u);
+  assert.match((await callCli(managed)).stderr, /profile-missing/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
   await mkdir(join(cache, "current.json"), { recursive: true });
-  assert.match((await runCli(managed)).stderr, /profile-unverified/u);
+  assert.match((await callCli(managed)).stderr, /profile-unverified/u);
   await rm(join(cache, "current.json"), { recursive: true });
   await publishProfile(identity.revision, []);
-  assert.match((await runCli(managed)).stderr, /profile-unverified/u);
+  assert.match((await callCli(managed)).stderr, /profile-unverified/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
   await publishProfile(identity.revision);
   environment.HOME = join(root, "other-home");
   hooks.refuseFeed = true;
-  assert.match((await runCli(managed)).stderr, /managed-feed-refused/u);
+  assert.match((await callCli(managed)).stderr, /managed-feed-refused/u);
   hooks.refuseFeed = false;
   agents.push({ ...alternate, name: parent.name });
-  assert.match((await runCli(managed)).stderr, /parent-unconfirmed/u);
+  assert.match((await callCli(managed)).stderr, /parent-unconfirmed/u);
   agents.pop();
   assert.equal(requests.length, before);
   const targetParent = { ...parent, nodeId: facts.nodeId, agentId: "target-parent", occurrenceId: "target-parent-occurrence" };
@@ -209,16 +348,23 @@ void test("managed starts report only observed grouping and brief delivery", () 
           value: mode === "wrong-parent" ? alternate.name : parent.name } });
       if (groupingUnconfirmed) plane.closePeers();
     };
-    const result = await runCli(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
+    // One passing start carries a checker note: it is printed and the start goes on.
+    if (mode === "target-parent") environment.CAIRN_TEST_APPROVAL_STDERR = "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n";
+    // A real launch after a settled start with the same intent covers the default invocation time.
+    const result = await (mode === "grouped" ? runCli : callCli)(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
     if (mode === "target-parent") agents.unshift(parent);
     if (mode !== "late-target-parent") agents.pop();
     assert.equal(result.exit, expected, mode);
+    if (mode === "target-parent") {
+      assert.deepEqual(result.stderr.match(/^cairn: lane check.*$/gmu), ["cairn: lane check: not checked: ZZZ-1"]);
+      delete environment.CAIRN_TEST_APPROVAL_STDERR;
+    }
     assert.match(result.stdout, /w1:p1.*\nCairn agent ID cairn-agent/u);
     assert.equal(result.stdout.includes("under crew-orch"), !groupingUnconfirmed);
     assert.equal(result.stdout.includes("brief submitted"), mode !== "delivery-unconfirmed");
     if (groupingUnconfirmed) assert.match(result.stderr, /grouping unconfirmed/u);
   }
-  assert.match((await runCli(managed.map(value => value === parent.name ? "missing-orch" : value))).stderr,
+  assert.match((await callCli(managed.map(value => value === parent.name ? "missing-orch" : value))).stderr,
     /parent-not-found: Searched machines host and member/u);
   assert.equal(requests.length, before + 24);
   const request = requests.at(-1);
@@ -229,7 +375,7 @@ void test("managed starts report only observed grouping and brief delivery", () 
 }));
 
 void test("managed start prints a down feed as one retry line and relays nothing", () => withSharedPowerShell(async () => {
-  const { agents, parent, facts, statuses, requests, runCli, environment, tooling, cache, publishProfile } = fixture();
+  const { agents, parent, facts, statuses, requests, callCli, environment, tooling, cache, publishProfile } = fixture();
   await mkdir(tooling, { recursive: true });
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
   await writeFile(join(tooling, "run.mts"), "process.stdout.write(process.env.CAIRN_TEST_APPROVAL ?? \"\");\n");
@@ -242,7 +388,7 @@ void test("managed start prints a down feed as one retry line and relays nothing
   statuses.push({ type: "agent.feed.status", nodeId: "host", status: "feed-unavailable" }, { type: "agent.feed.status", nodeId: "member", status: "feed-available" });
   agents.push({ ...parent, nodeId: facts.nodeId, agentId: "member-namesake", occurrenceId: "member-namesake-occurrence" });
   try {
-    const result = await runCli(managed);
+    const result = await callCli(managed);
     assert.equal(result.exit, 1);
     const cairnLines = result.stderr.split("\n").filter(line => line.startsWith("cairn:") && !line.startsWith("cairn: starting lane ("));
     assert.deepEqual(cairnLines, ["cairn: host feed unavailable; retry"]);
@@ -253,7 +399,7 @@ void test("managed start prints a down feed as one retry line and relays nothing
   }
 }));
 
-void test("managed CLI confirms the recorded third-machine leader and prints its name", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "grouped")));
+void test("managed CLI confirms the recorded third-machine leader and prints its name", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "grouped", "runCli")));
 void test("managed CLI confirms the recorded leader outside the preflight chain", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "unpinned")));
 void test("managed CLI refuses grouping after two rejected rereads", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "read-rejected")));
 void test("managed CLI refuses grouping after two replay messages", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "read-message")));

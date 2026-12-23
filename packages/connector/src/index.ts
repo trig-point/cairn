@@ -2,6 +2,7 @@ export { resolveCodexHome } from "./transcript/codex/app-server.ts";
 export { readComposer } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
+export { openReviewClaudeRoute, type ReviewClaudeRoute } from "./model-gateway/launch-route.ts";
 export { configureDurability, syncDirectory } from "./sqlite-durability.ts";
 export { manageCodexProfile, type CodexProfileOptions } from "./codex-profile.ts";
 export { readVerifiedAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
@@ -154,6 +155,7 @@ export { collectPublication, systemCollectorDependencies } from "./corpus/public
 export { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
 export {
   ActionExecutor,
+  realActionTimer,
   type ActionControlLink,
   type ActionDaemonRequestClient,
 } from "./actions/executor.ts";
@@ -228,7 +230,8 @@ export { PublicationJobReader } from "./corpus/publication-job.ts";
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
-export { requestLaneAttemptPage } from "./spawn-relay-client.ts";
+export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
+export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";
 export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts } from "./lane-attempts.ts";
 
 export { probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";

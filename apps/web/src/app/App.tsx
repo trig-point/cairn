@@ -10,6 +10,7 @@ import { ParentContext, ParentStateStore, type ParentTransport } from "../featur
 import { useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
 import { OperatorAskProvider } from "./operator-asks.tsx";
 import { StuckStartsProvider } from "../features/fleet/index.ts";
+import { TerminalProvider, type TerminalClient } from "../shared/fleet/terminals.ts";
 import type { StuckStartsClient } from "../shared/fleet/stuck-starts.ts";
 import {
   LeaseProvider,
@@ -73,14 +74,17 @@ import {
   type PaneRecentTransportContextValue,
 } from "../features/recent-history/index.ts";
 import { ChatTranscriptProvider, resetChatTranscriptCaches } from "../features/chat/index.ts";
-import { GlossaryProvider } from "../features/chat/GlossaryPopover.tsx";
+import { GlossaryProvider } from "@cairn/chat-view/GlossaryPopover";
+import { TicketFactsProvider } from "@cairn/chat-view/TicketLink";
 import { FleetSourceProvider } from "../shared/fleet/source.js";
 import { ComposerDraftReleaser } from "../features/agent/index.ts";
 import type { FleetSource } from "../shared/fleet/source.js";
 import { BuildRevisionProvider } from "./BuildRevisionProvider.tsx";
 import { ChatTranscriptPrefetch } from "./components/ChatTranscriptPrefetch.tsx";
 import { ExpiredSignInBanner } from "./components/RouteStates.tsx";
+import { AgentRolesContext, type AgentRolesClient } from "../shared/fleet/agent-roles.ts";
 import { createSignInExpiryGuard } from "../features/transport/hello.ts";
+import { createTicketFactsSource } from "../features/transport/ticket-facts.ts";
 import { JoinDialog } from "./components/JoinDialog.tsx";
 import {
   AuthProvider,
@@ -162,6 +166,8 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     trackedWork,
     operatorAsks,
     stuckStarts,
+    agentRoles,
+    terminals,
     saveMachineName,
     fleetHealth,
     publishApproval,
@@ -217,6 +223,8 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     glossary,
     close,
   } = useLiveFleetSource(auth, railGroups);
+  const ticketToken = auth.accessSession ? undefined : auth.token;
+  const ticketFacts = useMemo(() => createTicketFactsSource(ticketToken), [ticketToken]);
   const resetFleetSource = useCallback((): void => {
     source.reset();
   }, [source]);
@@ -232,6 +240,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
       <JoinDialog source={source} answerJoin={answerJoin} />
       <ChatTranscriptProvider value={chatTranscript}>
       <GlossaryProvider source={glossary}>
+      <TicketFactsProvider source={ticketFacts}>
       <AppContent
         auth={auth}
         corpusHostNodeId={sidecarNodeId}
@@ -243,6 +252,8 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         operatorAsks={operatorAsks}
         railGroups={railGroups}
         stuckStarts={stuckStarts}
+        agentRoles={agentRoles}
+        terminals={terminals}
         saveMachineName={saveMachineName}
         fleetHealth={fleetHealth}
         publishApproval={publishApproval}
@@ -291,6 +302,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         closeSocket={close}
         resetFleetSource={resetFleetSource}
       />
+      </TicketFactsProvider>
       </GlossaryProvider>
       </ChatTranscriptProvider>
     </BuildRevisionProvider>
@@ -307,6 +319,8 @@ function AppContent({
   operatorAsks,
   railGroups,
   stuckStarts,
+  agentRoles,
+  terminals,
   saveMachineName,
   fleetHealth,
   publishApproval,
@@ -365,6 +379,8 @@ function AppContent({
   operatorAsks?: OperatorAskClient;
   railGroups?: RailGroupsStore;
   stuckStarts?: StuckStartsClient | undefined;
+  agentRoles?: AgentRolesClient;
+  terminals?: TerminalClient;
   saveMachineName?: SaveMachineName | undefined;
   fleetHealth?: FleetHealthReader;
   publishApproval?: PublishApprovalControl;
@@ -567,6 +583,8 @@ function AppContent({
                               <ComposerDraftReleaser />
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
+                                <TerminalProvider value={terminals}>
+                                <AgentRolesContext.Provider value={agentRoles}>
                                 <StuckStartsProvider value={stuckStarts}>
                                   <RailGroupsContext.Provider value={railGroups}>
                                     <MachineNameSaveContext.Provider value={saveMachineName}>
@@ -574,6 +592,8 @@ function AppContent({
                                     </MachineNameSaveContext.Provider>
                                   </RailGroupsContext.Provider>
                                 </StuckStartsProvider>
+                                </AgentRolesContext.Provider>
+                                </TerminalProvider>
                               </OperatorAskProvider>
                             </FleetSourceProvider>
                           </CorpusInboxProvider>

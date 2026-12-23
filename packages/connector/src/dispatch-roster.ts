@@ -1,6 +1,9 @@
 import { readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
-import { CAIRN_AGENT_ID_PATTERN, type AgentRole, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
+import { roleForAgentName } from "@cairn/contract";
+import { CAIRN_AGENT_ID_PATTERN, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
+
+export { roleForAgentName };
 
 const ROSTER_UNAVAILABLE_MESSAGE = "dispatch roster unavailable; no parent links are active";
 
@@ -31,7 +34,7 @@ type RosterFileIdentity = Readonly<{
 
 export function parseDispatchRoster(
   fileContents: string,
-  onInvalidEntry: (message: string, error: unknown) => void = () => undefined,
+  onInvalidEntry: (message: string, error: unknown, agentName: string) => void = () => undefined,
 ): DispatchRosterEntries {
   const parsedValue: unknown = JSON.parse(fileContents);
   if (!isRecord(parsedValue)
@@ -42,7 +45,7 @@ export function parseDispatchRoster(
 
   const entries = new Map<string, DispatchRosterEntry>();
   for (const [agentName, entryValue] of Object.entries(parsedValue.agents)) {
-    const entry = parseRosterEntry(agentName, entryValue, onInvalidEntry);
+    const entry = parseRosterEntry(agentName, entryValue, (message, error) => { onInvalidEntry(message, error, agentName); });
     if (entry !== undefined) {
       entries.set(agentName, entry);
     }
@@ -130,10 +133,6 @@ export function mergeDispatchRoster(
       onDiagnostic,
     )),
   };
-}
-
-export function roleForAgentName(agentName: string): AgentRole {
-  return /(?:^|[-_])orch(?:$|[-_])/u.test(agentName.toLowerCase()) ? "orchestrator" : "lane";
 }
 
 type LiveAgents = Readonly<{
@@ -299,6 +298,8 @@ export class DispatchRosterReader {
   private readonly nodeId: string;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
   private entries: DispatchRosterEntries = new Map();
+  /** Agents whose entry the last read could not give: every agent after a failed read, or the names it ignored. */
+  private unreadable: ReadonlySet<string> | "every-agent" = new Set();
   private fileIdentity: RosterFileIdentity | undefined;
   private watcher: FSWatcher | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -329,9 +330,14 @@ export class DispatchRosterReader {
 
   public apply(event: RawFeedEvent): RawFeedEvent {
     this.reloadIfFileIdentityChanged();
-    return mergeDispatchRoster(event, this.entries, this.nodeId, (message) => {
+    const merged = mergeDispatchRoster(event, this.entries, this.nodeId, (message) => {
       this.reportFailure(message, undefined);
     });
+    const unreadable = this.unreadable;
+    if (merged.event !== "agent.list" || (unreadable !== "every-agent" && unreadable.size === 0)) return merged;
+    return { ...merged, agents: merged.agents.map((snapshot) =>
+      unreadable === "every-agent" || (typeof snapshot.name === "string" && unreadable.has(snapshot.name))
+        ? { ...snapshot, dispatch_roster_unavailable: true } : snapshot) };
   }
 
   private openWatcher(): void {
@@ -392,12 +398,16 @@ export class DispatchRosterReader {
       const fileContents = readFileSync(this.path, "utf8");
       this.fileIdentity = fileIdentity;
       const activeFailureKeys = new Set<string>();
-      this.entries = parseDispatchRoster(fileContents, (message, error) => {
+      const ignoredNames = new Set<string>();
+      this.entries = parseDispatchRoster(fileContents, (message, error, agentName) => {
         activeFailureKeys.add(this.reportFailure(message, error));
+        ignoredNames.add(agentName);
       });
+      this.unreadable = ignoredNames;
       this.retainReportedFailures(activeFailureKeys);
     } catch (error: unknown) {
       this.entries = new Map();
+      this.unreadable = "every-agent";
       this.reportFailure(ROSTER_UNAVAILABLE_MESSAGE, error);
     }
   }

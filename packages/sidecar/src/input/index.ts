@@ -41,8 +41,10 @@ import {
   type SessionInputMessage,
   type SessionPromptMessage,
 } from "@cairn/contract";
+import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
+import { claudeFooterIndex } from "../claude-footer.ts";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
@@ -94,6 +96,7 @@ export interface OccurrenceLocator {
     sessionId: string | null;
     agentStatus?: string;
   } | undefined;
+  occurrenceAfterReconnect?(nodeId: string, occurrenceId: string): string | undefined;
 }
 
 type LocatedOccurrence = NonNullable<ReturnType<OccurrenceLocator["locateOccurrence"]>>;
@@ -216,12 +219,15 @@ function takenOver<Message extends { readonly epoch: number }>(
   return "type" in step ? { refused: step } : { deliver: { ...message, epoch: step.epoch } };
 }
 
-const realInputTimer: InputTimer = (callback, delayMs) => {
+export const realInputTimer: InputTimer = (callback, delayMs) => {
   const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
 };
 
 export type PromptStartedBy = PromptAcceptedMessage["startedBy"];
+
+class PromptHeldInComposerError extends Error {}
+class PromptLeftComposerError extends Error {}
 
 /**
  * Hears the session's working state around one prompt. Only a change into working that follows a
@@ -467,44 +473,73 @@ function normalizePaneText(text: string): string {
     .trim();
 }
 
-function paneInputContainsPrompt(paneText: string, promptText: string): boolean {
-  const normalizedPrompt = normalizePaneText(promptText);
-  if (normalizedPrompt.length === 0) {
-    return false;
-  }
+const CODEX_PLACEHOLDER = "Ask Codex to do anything";
+
+/** The active input box's text, or undefined when the box cannot be found on the screen. */
+function paneInputText(paneText: string): string | undefined {
   const lines = paneText
     .replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "")
     .replace(C1_CSI_SEQUENCE_PATTERN, "")
     .split(/\r?\n/u);
+  const codexRows = codexRuledDraftRows(lines);
+  if (codexRows !== undefined) {
+    const draft = normalizePaneText(codexRows.map((row) => row.trimStart()).join(""));
+    // Pane reads are plain text, so the dim suggestion is known only by its words.
+    return draft === CODEX_PLACEHOLDER ? "" : draft;
+  }
   const footerIndex = lines.findLastIndex((line) => /\bContext\s+\d+%\s+used\b/u.test(line));
   if (footerIndex === -1 || lines.some((line) => /^\s*Select\b/iu.test(line))) {
-    return false;
+    return undefined;
   }
   const markerRows = lines.flatMap((line, lineIndex) => {
     const cursorMatch = /^\s*[›❯>]\s?(.*)$/u.exec(line);
     return cursorMatch === null ? [] : [{ lineIndex, text: cursorMatch[1] ?? "" }];
   });
   if (markerRows.length !== 1) {
-    return false;
+    return undefined;
   }
   const markerRow = markerRows[0];
   if (markerRow === undefined || markerRow.lineIndex >= footerIndex) {
-    return false;
+    return undefined;
   }
   const frameStartIndex = lines
     .slice(0, footerIndex)
     .findLastIndex((line) => line.trim().length === 0) + 1;
   if (markerRow.lineIndex < frameStartIndex) {
-    return false;
+    return undefined;
   }
-  const inputText = normalizePaneText(
+  return normalizePaneText(
     markerRow.text
     + lines
       .slice(markerRow.lineIndex + 1, footerIndex)
       .map((line) => line.trimStart())
       .join(""),
   );
-  return inputText === normalizedPrompt;
+}
+
+/** Rows wrap at any column and a brief's own line breaks render as rows, so whitespace is dropped on both sides. */
+function inputHoldsPrompt(inputText: string, promptText: string): boolean {
+  const compactPrompt = normalizePaneText(promptText).replace(/\s/gu, "");
+  const compactInput = inputText.replace(/\s/gu, "");
+  const unescaped = promptText.replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "").replace(C1_CSI_SEQUENCE_PATTERN, "");
+  return compactPrompt.length > 0
+    && (compactInput === compactPrompt || compactInput === codexPasteMarker(unescaped).replace(/\s/gu, ""));
+}
+
+/**
+ * Left needs a read that held the brief, the Enter nudge, then an empty readable box; held needs the
+ * nudge and the brief on the last read. An empty box before the brief is seen is keys not yet painted.
+ */
+function composerReading(inputText: string | undefined, promptText: string, nudgeSent: boolean, canWait: boolean): "holds" | "left" | "wait" | "unseen" {
+  if (inputText !== undefined && inputHoldsPrompt(inputText, promptText)) return "holds";
+  if (inputText?.trim() !== "") return "unseen";
+  if (nudgeSent) return "left";
+  return canWait ? "wait" : "unseen";
+}
+
+function unseenPromptFailure(reading: "left" | "unseen"): Error {
+  const unseen = "delivery-unconfirmed: prompt was not visible in the active input box";
+  return reading === "left" ? new PromptLeftComposerError(unseen) : new Error(unseen);
 }
 
 function submittedTranscript(paneText: string): string | undefined {
@@ -513,11 +548,12 @@ function submittedTranscript(paneText: string): string | undefined {
   const footer = lines.at(-1)?.trim() ?? "";
   const bareRule = (line: string): boolean => /^─{10,}\s*$/u.test(line);
   const upperRule = (line: string): boolean => /^─{10,}(?: [■-◿] (?:low|medium|high|xhigh|max) · \/effort ─+)?\s*$/u.test(line);
-  if (/^(?:⏵⏵ (?:bypass permissions|accept edits|auto mode)|⏸ (?:plan mode|manual mode)) on(?: \(shift\+tab to cycle\))?(?: · .*)?$/u.test(footer)) {
+  const claudeFooter = claudeFooterIndex(lines);
+  if (claudeFooter >= 0) {
     const lower = lines.findLastIndex(bareRule);
     const upper = lines.slice(0, Math.max(0, lower)).findLastIndex(upperRule);
     const content = lines.slice(upper + 1, lower);
-    const status = lines.slice(lower + 1, -1);
+    const status = lines.slice(lower + 1, claudeFooter);
     if (upper < 0 || lower < 0 || lines[upper]?.trim().length !== lines[lower]?.trim().length
       || status.length > 3 || status.some(line => bareRule(line) || /^\s*[›❯>]/u.test(line))
       || !/^❯(?:\s|$)/u.test(content[0] ?? "")
@@ -653,11 +689,16 @@ function terminalCharacterKey(character: string): string | undefined {
     case "\x1b": return "escape";
     case " ": return "space";
     case "+": return "plus";
+    // Herdr delivers nothing for these as raw characters, and refuses form feed.
+    case "\x04": return "ctrl+d";
+    case "\x0c": return "ctrl+l";
+    case "\x12": return "ctrl+r";
+    case "\x15": return "ctrl+u";
     default: return /^\p{White_Space}$/u.test(character) ? undefined : character;
   }
 }
 
-function terminalPasteText(data: string): string | undefined {
+export function terminalPasteText(data: string): string | undefined {
   if (!data.startsWith(BRACKETED_PASTE_START) || !data.endsWith(BRACKETED_PASTE_END)) return undefined;
   const body = data.slice(BRACKETED_PASTE_START.length, -BRACKETED_PASTE_END.length);
   return body.includes(BRACKETED_PASTE_START) || body.includes(BRACKETED_PASTE_END) ? undefined : body;
@@ -1326,7 +1367,7 @@ export class SessionInputHandler {
       if (confirmed !== undefined) {
         this.#supersedePredecessors(confirmed);
       }
-      const deliveryNote = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator);
+      const { deliveryNote, promptInComposer } = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator);
       const acceptedMessage: KeysAcceptedMessage = keysAcceptedSchema.parse({
         type: "keys.accepted",
         requestId: message.requestId,
@@ -1338,7 +1379,8 @@ export class SessionInputHandler {
         return acceptedMessage;
       }
       prompt.onPromptDelivered(acceptedMessage);
-      return await this.#settleOccurrencePrompt(message, startWatch, this.#now(), text, baseline?.note);
+      const stillHeld = (): Promise<boolean> => this.#inputStillHoldsPrompt(message.nodeId, occurrence.paneId, promptText ?? "");
+      return await this.#settleOccurrencePrompt(message, startWatch, this.#now(), text, baseline?.note, promptInComposer, stillHeld);
     } finally {
       this.#stopPromptWatch(startWatch);
     }
@@ -1415,15 +1457,18 @@ export class SessionInputHandler {
     }
   }
 
-  /** Undefined when the submission was confirmed or needs no confirmation; otherwise why it was skipped. */
+  /**
+   * Empty when the submission was confirmed or needs no confirmation; otherwise why it was skipped,
+   * and promptInComposer only when a readable input box showed whether it still held the prompt.
+   */
   async #occurrencePromptDeliveryNote(
     message: OccurrenceKeysMessage,
     paneId: string,
     admissionValidator: InputAdmissionValidator,
-  ): Promise<string | undefined> {
+  ): Promise<{ deliveryNote?: string; promptInComposer?: boolean }> {
     const promptText = promptTextBeforeTrailingEnter(message.data);
     if (promptText === undefined || isSlashPrompt(promptText)) {
-      return undefined;
+      return {};
     }
     try {
       const confirmationAdmission = admissionValidator.admit();
@@ -1433,9 +1478,11 @@ export class SessionInputHandler {
         });
       }
       await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator);
-      return undefined;
+      return {};
     } catch (failure: unknown) {
-      return `Prompt accepted; submission confirmation was skipped: ${describeFailure(failure)}`;
+      const deliveryNote = `Prompt accepted; submission confirmation was skipped: ${describeFailure(failure)}`;
+      if (failure instanceof PromptHeldInComposerError) return { deliveryNote, promptInComposer: true };
+      return failure instanceof PromptLeftComposerError ? { deliveryNote, promptInComposer: false } : { deliveryNote };
     }
   }
 
@@ -1474,6 +1521,8 @@ export class SessionInputHandler {
     deliveredAt: number,
     text: PromptTextObservation | undefined,
     baselineNote?: string,
+    promptInComposer?: boolean,
+    stillHeld?: () => Promise<boolean>,
   ): Promise<PromptAcceptedMessage | PromptPendingMessage> {
     // A fresh agent can finish before its working state reaches the feed.
     const outcome = await this.#awaitPromptStart(watch, deliveredAt + this.#deliveryTimeoutMs, text === undefined ? undefined : { ...text, requireSubmitted: true });
@@ -1490,12 +1539,24 @@ export class SessionInputHandler {
         startedBy: outcome.startedBy,
       });
     }
+    // A held reading is from before the wait, so it stands only if the box still holds the brief.
+    const composer = promptInComposer === true && stillHeld !== undefined && !await stillHeld() ? undefined : promptInComposer;
     return promptPendingSchema.parse({
       type: "prompt.pending",
       ...address,
       waitedMs: Math.max(0, Math.round(this.#now() - deliveredAt)),
       ...(outcome.note === undefined && baselineNote === undefined ? {} : { deliveryNote: outcome.note ?? baselineNote }),
+      ...(composer === undefined ? {} : { promptInComposer: composer }),
     });
+  }
+
+  async #inputStillHoldsPrompt(nodeId: string, paneId: string, promptText: string): Promise<boolean> {
+    try {
+      const inputText = paneInputText(await this.#observer.readRecent(nodeId, paneId, this.#observationLines));
+      return inputText !== undefined && inputHoldsPrompt(inputText, promptText);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1595,9 +1656,12 @@ export class SessionInputHandler {
       ) {
         return;
       }
-      if (!paneInputContainsPrompt(paneText, promptText)) {
-        throw new Error("delivery-unconfirmed: prompt was not visible in the active input box");
+      const reading = composerReading(paneInputText(paneText), promptText, nudgeSent, deadline - this.#now() > OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+      if (reading === "wait") {
+        await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+        continue;
       }
+      if (reading !== "holds") throw unseenPromptFailure(reading);
       if (!nudgeSent) {
         await this.#port.sendKeys(
           message.nodeId,
@@ -1610,7 +1674,7 @@ export class SessionInputHandler {
       const remainingMs = deadline - this.#now();
       if (remainingMs <= OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS) {
         if (observingAfterNudge) {
-          throw new Error("delivery-unconfirmed: prompt remained in the active input box after confirmation");
+          throw new PromptHeldInComposerError("delivery-unconfirmed: prompt remained in the active input box after confirmation");
         }
         return;
       }
@@ -1687,6 +1751,7 @@ export class SessionInputHandler {
     const noLongerAuthorized = this.#authorizeSessionInput(message, ownerId, prompt.current);
     if (noLongerAuthorized !== undefined) return noLongerAuthorized;
 
+    message = this.#promptAfterReconnect(message, prompt.sender);
     const session = this.#locateSessionPane(message.nodeId, message.sessionId, message.occurrenceId);
     if (session === undefined) {
       return sessionPaneNotFound(message);
@@ -2145,6 +2210,21 @@ export class SessionInputHandler {
     return occurrence?.sessionId === sessionId
       ? { paneId: occurrence.paneId, agentId: occurrence.agentId, occurrenceId }
       : undefined;
+  }
+
+  /**
+   * A reconnect gives every lane a new occurrence, so a prompt that names the old one follows it.
+   * An ask answer does not: it belongs to the exact occurrence that asked.
+   */
+  #promptAfterReconnect(
+    message: SessionInputMessage | SessionPromptMessage, sender: PromptSender | undefined,
+  ): SessionInputMessage | SessionPromptMessage {
+    const { nodeId, sessionId, occurrenceId } = message;
+    if (message.type !== "session.prompt" || occurrenceId === undefined || sender?.via === "ask"
+      || this.#locateSessionPane(nodeId, sessionId, occurrenceId) !== undefined) return message;
+    const current = this.#occurrenceLocator?.occurrenceAfterReconnect?.(nodeId, occurrenceId);
+    return current !== undefined && this.#locator.locate(nodeId, sessionId)?.occurrenceId === current
+      ? { ...message, occurrenceId: current } : message;
   }
 
   #inputStateReader(

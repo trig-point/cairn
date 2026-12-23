@@ -2,28 +2,40 @@ import { createHash } from "node:crypto";
 import { accessSync, chmodSync, closeSync, constants, copyFileSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, delimiter, dirname, extname, join } from "node:path";
+import { cliVersionAtLeast } from "@cairn/contract/fleet";
 import { resolveServiceAgentCli } from "@cairn/host-service/agent-cli-lookup";
+import { readRegularFile } from "./seat-repo-tools.ts";
 import { externalToolPath, trustedSeatPath } from "./seat-tools.ts";
 
-export const museQualifiedVersion = "1.4.25-R9361.1";
-const museBinaryName = `muse-bin-${museQualifiedVersion}`;
-const museQualifiedSha256 = "d8faeec8b3a2507125d97f1a79ae18781d254e8cd376f26531587fb6e043c27d";
-const museQualifiedFingerprint = createHash("sha256").update(JSON.stringify([museQualifiedSha256])).digest("hex");
+const museReviewFloor = "1.5.4";
+export const museFloorNotice = `Muse ${museReviewFloor} or later is needed; run \`muse\` once to update it`;
+const museVersionFileCap = 64;
+const museVersionShape = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u;
 
+// Muse updates itself and deletes older builds, so the build in use is read from the file its own wrapper reads.
 export function resolveQualifiedMuse(repo: string, directories: string[], excluded: readonly string[] = []): string | undefined {
-  const wrapper = resolveReviewExecutable(repo, directories, "muse", undefined, excluded);
-  const binary = wrapper && resolveReviewExecutable(repo, [dirname(wrapper)], museBinaryName, undefined, excluded);
+  const windows = process.platform === "win32";
+  const wrapper = resolveReviewExecutable(repo, directories, windows ? "muse.cmd" : "muse", undefined, excluded);
+  if (wrapper === undefined) return undefined;
   try {
-    return binary && reviewLauncherFingerprint(binary, [repo, ...excluded]) === museQualifiedFingerprint ? binary : undefined;
+    const { body, size } = readRegularFile(join(dirname(wrapper), ".muse-version"), museVersionFileCap);
+    if (size > museVersionFileCap || Buffer.byteLength(body) !== size) return undefined;
+    const version = body.replace(/\r?\n$/u, "");
+    if (!museVersionShape.test(version) || !cliVersionAtLeast(version, museReviewFloor)) return undefined;
+    const name = `muse-bin-${version}${windows ? ".exe" : ""}`;
+    const binary = resolveReviewExecutable(repo, [dirname(wrapper)], name, undefined, excluded);
+    return binary === join(dirname(wrapper), name) ? binary : undefined;
   } catch { return undefined; }
 }
 
-export function stageQualifiedMuse(command: string, scratch: string) {
-  const path = join(scratch, museBinaryName);
+export function stageQualifiedMuse(command: string, scratch: string, expected: string | null | undefined) {
+  if (expected === null) throw new Error("Muse launcher was not fingerprinted");
+  const path = join(scratch, basename(command));
+  const wanted = expected ?? reviewLauncherFingerprint(command);
   copyFileSync(command, path, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
   chmodSync(path, 0o700);
   const digest = reviewLauncherFingerprint(path);
-  if (digest !== museQualifiedFingerprint) throw new Error("Muse launcher changed during preparation");
+  if (digest !== wanted) throw new Error("Muse launcher changed during preparation");
   return { path, digest };
 }
 

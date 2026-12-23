@@ -171,7 +171,7 @@ export function findTopicByCorpusSlug(
   return undefined;
 }
 
-function topicMatches(record: TopicRecord, normalizedSurfaceForm: string): boolean {
+export function topicMatches(record: TopicRecord, normalizedSurfaceForm: string): boolean {
   return [record.displayName, ...record.surfaceForms]
     .some((surfaceForm) => normalizeSurfaceForm(surfaceForm) === normalizedSurfaceForm);
 }
@@ -216,4 +216,41 @@ export function resolveSurfaceForm(
   if (candidates.length === 0) return Object.freeze({status: "unknown"});
   if (candidates.length === 1) return Object.freeze({status: "match", candidate: candidates[0]!});
   return Object.freeze({status: "ambiguous", candidates: Object.freeze(candidates)});
+}
+
+export type ResolutionKind = ResolutionCandidate["kind"];
+
+type CandidateOfKind<Kind extends ResolutionKind> = Extract<ResolutionCandidate, {readonly kind: Kind}>;
+
+export type KindResolution<Kind extends ResolutionKind> =
+  | {readonly status: "match"; readonly candidate: CandidateOfKind<Kind>}
+  | UnknownResolution
+  | {readonly status: "ambiguous"; readonly candidates: readonly CandidateOfKind<Kind>[]};
+
+/** For a caller that states a kind: a candidate of the other kind neither matches nor blocks. */
+export function resolveSurfaceFormAs<Kind extends ResolutionKind>(
+  state: IdentityState,
+  surfaceForm: string,
+  kind: Kind,
+  topicId?: TopicId,
+): KindResolution<Kind> {
+  const resolution = resolveSurfaceForm(state, surfaceForm, topicId);
+  const resolved = resolution.status === "match" ? [resolution.candidate]
+    : resolution.status === "ambiguous" ? resolution.candidates : [];
+  const candidates = resolved.filter((candidate): candidate is CandidateOfKind<Kind> => candidate.kind === kind);
+  const [candidate, second] = candidates;
+  if (candidate === undefined) return Object.freeze({status: "unknown"});
+  if (second === undefined) return Object.freeze({status: "match", candidate});
+  return Object.freeze({status: "ambiguous", candidates: Object.freeze(candidates)});
+}
+
+/** Message text saying which topics hold a name as an active term; null when none does. */
+export function describeTermMatch(state: IdentityState, name: string): string | null {
+  const resolution = resolveSurfaceFormAs(state, name, "term");
+  const candidates = resolution.status === "match" ? [resolution.candidate]
+    : resolution.status === "ambiguous" ? resolution.candidates : [];
+  const topicIds = [...new Set(candidates.map((candidate) => candidate.termInTopic.topicId))];
+  if (topicIds.length === 0) return null;
+  const topicNames = topicIds.map((topicId) => state.topics.get(topicId)!.displayName);
+  return `${name} is a term in ${topicNames.length === 1 ? "topic" : "topics"} ${topicNames.join(", ")}`;
 }

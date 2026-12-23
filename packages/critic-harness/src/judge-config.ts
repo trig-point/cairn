@@ -1,11 +1,15 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveConfigFilePath } from "@cairn/contract/config";
+import { credentialRouteVariables, type CredentialKind } from "./seat-credential.ts";
 import { providerEndpoint, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
 import type { JudgeIdentity } from "./validity-judge.ts";
 import { subscriptionJudgeIdentity } from "./judge-identity-node.ts";
 
 const efforts = new Set(["default", "minimal", "low", "medium", "high", "xhigh", "max"]);
+/** The judge model Google serves directly; MODEL_JUDGE naming it selects the Google route and its rate (CAI-6361). */
+export const GOOGLE_JUDGE_MODEL = "gemini-helium";
+
 const pools = new Set(["default", "dollars", "claude-cap", "codex-cap", "grok-subscription", "muse-cap", "gateway-budget"]);
 
 export interface JudgeTier {
@@ -13,6 +17,7 @@ export interface JudgeTier {
   readonly requestModel: string;
   readonly budgetUsd: string;
   readonly gatewayBaseUrl: string | undefined;
+  readonly route: CredentialKind;
 }
 
 function readJudgeRegistry(environment: NodeJS.ProcessEnv): ReadonlyMap<string, string> {
@@ -60,13 +65,18 @@ export function requireSubscriptionJudgeRegistry(registryPath: string): void {
 }
 
 export function resolveJudgeRoute(environment: NodeJS.ProcessEnv, tier: JudgeTier): CredentialProviderRoute {
-  const personal = tier.identity.pool === "dollars";
-  const configuredGateway = tier.gatewayBaseUrl;
-  const baseUrl = personal ? environment.CAIRN_REVIEW_OPENROUTER_BASE_URL : environment.CAIRN_REVIEW_GATEWAY_BASE_URL;
-  const credentialHeaderFile = personal ? environment.CAIRN_REVIEW_OPENROUTER_HEADER_FILE : environment.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
+  const variables = credentialRouteVariables[tier.route];
+  const baseUrl = environment[variables.base];
+  const credentialHeaderFile = environment[variables.header];
   if (!baseUrl || !credentialHeaderFile) throw new SeatRouteUnavailable("Judge credential handoff is unavailable");
-  const route: CredentialProviderRoute = { kind: personal ? "openrouter" : "gateway", baseUrl, credentialHeaderFile };
-  if (personal) return route;
+  return checkJudgeRoute({ kind: tier.route, baseUrl, credentialHeaderFile }, tier);
+}
+
+/** Holds a route, from the environment or a verified handoff, to the tier: its kind, and a gateway route to the registry URL. */
+export function checkJudgeRoute(route: CredentialProviderRoute, tier: JudgeTier): CredentialProviderRoute {
+  if (route.kind !== tier.route) throw new SeatRouteUnavailable("Judge credential handoff does not match the judge tier");
+  const configuredGateway = tier.gatewayBaseUrl;
+  if (tier.route !== "gateway") return route;
   try {
     const endpoint = providerEndpoint(route);
     if (!configuredGateway || providerEndpoint({ ...route, baseUrl: configuredGateway }).href !== endpoint.href) {
@@ -86,6 +96,7 @@ export function resolveJudgeTier(environment: NodeJS.ProcessEnv): JudgeTier {
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("BUDGET_JUDGE must be positive and finite");
   const billing = environment.CRITIC_BILLING?.trim();
   if (billing && billing !== "work" && billing !== "personal") throw new Error("CRITIC_BILLING must be work or personal");
+  if (judge.model === GOOGLE_JUDGE_MODEL) return googleJudgeTier(judge, budgetUsd);
   const personal = billing === "personal";
   const pool = personal ? "dollars" : "gateway-budget";
   if (judge.pool !== pool) throw new SeatRouteUnavailable(`Judge billing requires POOL_JUDGE=${pool}`);
@@ -100,5 +111,15 @@ export function resolveJudgeTier(environment: NodeJS.ProcessEnv): JudgeTier {
     requestModel: personal ? judge.model : gateway!.model,
     budgetUsd,
     gatewayBaseUrl,
+    route: personal ? "openrouter" : "gateway",
+  };
+}
+
+/** Google always bills the operator's own key, so CRITIC_BILLING neither refuses nor reroutes this judge. */
+function googleJudgeTier(judge: ReturnType<typeof readRole>, budgetUsd: string): JudgeTier {
+  if (judge.pool !== "dollars") throw new SeatRouteUnavailable("The Google judge requires POOL_JUDGE=dollars");
+  return {
+    identity: Object.freeze({ model: judge.model, effort: judge.effort, pool: "dollars" }),
+    requestModel: judge.model, budgetUsd, gatewayBaseUrl: undefined, route: "direct",
   };
 }

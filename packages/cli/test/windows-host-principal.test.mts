@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createWindowsTaskServiceManager, type ServiceDefinition, type ServiceManager } from "@cairn/host-service";
 import { planService, upgradeOwnsDefinitions, type InstallRecord, type ServicePlan } from "../src/host-install-record.ts";
-import { checkWindowsHerdrPrincipal } from "../src/windows-host-principal.ts";
+import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "../src/windows-host-principal.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { legacyActionLines } from "./support/windows-task-definitions.mts";
 
 const taskName = "cairn.herdr";
@@ -177,4 +178,10 @@ void test("a herdr task that drifted outside its launch command is owned as the 
       { refused: refusal === undefined ? [] : [true], count: refusal === undefined ? 0 : 1 }, refusal ?? "comment-only drift");
   }
   assert.equal(upgradeOwnsDefinitions(taskName, saved, definitionSet(task(), `# edited\r\n${launcher(herdr)}`)), true, "the planner owns the same drift");
+});
+
+void test("the installer token check runs the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  await withEmptyPath(context);
+  const problem = await checkWindowsInstallerToken();
+  assert.ok(problem === undefined || problem.startsWith("herdr-principal-refused: elevated administrator"), problem);
 });

@@ -13,9 +13,9 @@ export function physicalPath(path: string, failure: string): string {
   while (true) {
     try { return join(realpathSync(ancestor), ...missing.reverse()); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(failure);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(failure, { cause: error });
       const parent = dirname(ancestor);
-      if (parent === ancestor) throw new Error(failure);
+      if (parent === ancestor) throw new Error(failure, { cause: error });
       missing.push(basename(ancestor)); ancestor = parent;
     }
   }

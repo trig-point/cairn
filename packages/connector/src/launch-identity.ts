@@ -116,9 +116,9 @@ async function initialLaunchFields(request: LaunchIdentityRequest) {
     ...(request.paneId === undefined ? {} : { launchPaneId: request.paneId }),
     ...(launchTerminalId === undefined ? {} : { launchTerminalId }),
     ...(request.bypass === undefined ? {} : { permissionMode: "bypass" as const }),
-    ...(request.settings === undefined || launchTerminalId === undefined ? {} : {
-      launchId: randomUUID(), launchSettings: request.settings,
-    }),
+    // Every start keeps its settings for a later resume; only a known terminal names the launch.
+    ...(request.settings === undefined ? {} : { launchSettings: request.settings }),
+    ...(request.settings === undefined || launchTerminalId === undefined ? {} : { launchId: randomUUID() }),
   };
 }
 
@@ -206,7 +206,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
       agentKind: kind,
       tuple,
       ...codexProfileFields(request, sessionValue),
-      ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo }),
+      ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo, githubRepoVerified: true as const }),
       ...launchFields,
     }, listedTuples);
   } catch (error: unknown) {
@@ -289,7 +289,7 @@ async function openThread(request: LaunchIdentityRequest): Promise<OpenCodexThre
  * One `agent.list` entry as a snapshot: terminal, pane, agent kind, name and provider session are
  * copied; the status reads unknown and the workspace is blank, because nothing here reads them.
  */
-export function listedAgentSnapshot(listed: Readonly<Record<string, unknown>>): RawAgentSnapshot {
+function listedAgentSnapshot(listed: Readonly<Record<string, unknown>>): RawAgentSnapshot {
   return {
     terminal_id: typeof listed.terminal_id === "string" ? listed.terminal_id : "",
     agent_status: "unknown",
@@ -333,7 +333,11 @@ export type ResumeIdentityRequest = Readonly<{
   sessionId: string;
   expectedCodexProfileDigest?: string;
   storeUnreadable?: true;
+  /** This resume checked its folder against the record's saved repository. */
+  repoVerified?: true;
   priorLaunch?: AgentIdentityRecord;
+  /** The resume's model, effort and resolved role; the record takes them as they are. */
+  resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
@@ -365,6 +369,15 @@ function assertPriorLaunch(prior: AgentIdentityRecord | undefined, held: AgentId
 
 async function readResumeStore(identities: ResumeIdentityStore, storeUnreadable: boolean | undefined): Promise<AgentIdentityStoreRead> {
   return storeUnreadable ? { kind: "unreadable", reason: "identity store unreadable at launch admission" } : await identities.read();
+}
+
+function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMode"> | undefined, bypass: boolean): SavedLaunchSettings {
+  return {
+    ...(settings?.model === undefined ? {} : { model: settings.model }),
+    ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
+    ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
+    permissionMode: bypass ? "bypass" : "default",
+  };
 }
 
 /**
@@ -426,13 +439,18 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     throw request.refuse("id-already-recorded", `Cairn agent ID ${cairnAgentId} is already recorded`);
   }
   const launchTerminalId = await resumeTerminal(request);
+  // A relaunch replaces every launch field, so a resume writes its own settings or a later restore loses them.
+  const resumeSettings = request.resumeSettings;
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
     launchTerminalId,
     launchId: randomUUID(),
-    ...(priorLaunch?.launchSettings === undefined ? {} : { launchSettings: { ...priorLaunch.launchSettings, permissionMode: request.bypass ? "bypass" : "default" } }),
+    ...(resumeSettings === undefined ? {} : {
+      launchSettings: resumedLaunchSettings(resumeSettings, request.bypass),
+    }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
+    ...(request.repoVerified ? { githubRepoVerified: true as const } : {}),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
   if (held !== undefined) {

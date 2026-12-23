@@ -1,9 +1,11 @@
+import { normalizeRepositoryKey } from "@cairn/contract";
 import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
-import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
-import { GITHUB_NO_ACCESS, PULL_REQUEST_REF } from "./tracked-work-page.ts";
+import { MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
+import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
 
 /** Every bound not derived from a reply or the caller. One call costs one point at 10 and at 50 aliases, measured Dec 7 2026. */
@@ -24,7 +26,7 @@ const RATE_LIMITED_SENT = "rate-limited-sent";
 const MINIMUM_CALL_POINTS = 1;
 /** The largest value of GraphQL's 32-bit signed `Int`, the type of `pullRequest(number:)`. */
 const GRAPHQL_INT_MAX = 2 ** 31 - 1;
-const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+export const REVISION =/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const GITHUB_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u;
 
 export type SendReport = Readonly<{ owner: string; aliases: number; cost: number | null; remaining: number | null; limit: number | null; resetsAt: number | null }>;
@@ -43,15 +45,12 @@ type PrQuery<Role extends PrRole> = Readonly<{
   terminal: (result: RefreshResult<Role>) => boolean;
 }>;
 
-/**
- * The request timeout bounds the number of sends per read. Merge and keel use refreshIntervalMs, and PR status uses its
- * own polling interval. The refresh interval getter follows connections added or removed while the reader runs.
- */
+/** The request timeout bounds the number of sends per read. Merge and keel use refreshIntervalMs, and PR status uses its own polling interval. */
 export type GitHubMergeReaderOptions = Readonly<{
   access: (owner: string) => Promise<OwnerAccess>;
   /** Owners whose tokens are ready, tried when a URL owner's token cannot see a repository; otherwise, a moved repository stays unreadable. */
   readyOwners?: () => Promise<readonly string[]>;
-  refreshIntervalMs: number | (() => number);
+  refreshIntervalMs: number;
   fetchRequest?: typeof fetch;
   now?: () => Date;
   caps?: Partial<MergeReadCaps>;
@@ -63,20 +62,29 @@ export type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boo
 /** `owner` reads it now; `origin` is the URL owner every read queries by, so GitHub follows a transfer; `tried` are the owners already asked. */
 type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried: readonly string[]; repository: string; number: number; priority: number }>;
 /** `resetsAt` names the hourly window the spend belongs to, as its reply reports it. */
-type Spend = { points: number; resetsAt: number | null; status: boolean };
+type Spend = { points: number; resetsAt: number | null; share: PointsShare | undefined };
+/** Reads held to their own part of the reader's points share. */
+type PointsShare = "status" | "map";
+const SUB_SHARES: Readonly<Record<PointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE };
 /** `refused` is terminal (no access, or a rejected credential generation); `deferred` is temporary (an unchecked row or an unreadable vault). */
 type Resolved = Readonly<{ kind: "ready"; token: string; generation: string }> | Readonly<{ kind: "refused" | "deferred"; reason: string }>;
+/** One owner's key as read from the vault, with the generation it was saved under. */
+export type ReadKey = Extract<Resolved, { kind: "ready" }>;
 export type AccessDecision = Readonly<{ kind: "allowed" }> | Exclude<Resolved, { kind: "ready" }>;
 type Fields = Record<string, unknown>;
 type OwnerState = Readonly<{ gated: GatedRead; access: Resolved }>;
 /** Vault answers for one read: each owner's access and the ready owners are queried once, since each query can launch a Keychain process. */
 type Lookup = Readonly<{ access: (owner: string) => Promise<Resolved>; readyOwners: () => Promise<readonly string[]> }>;
 type Failure = Extract<RefreshResult<"merge">, { outcome: "failed" }>;
+/** One query of a single alias. */
+export type SingleCall = Readonly<{ query: string; variables: Fields }>;
+/** `record` is false when the failure says nothing about what was asked, as for `KeelFileRead`. */
+export type SingleReply = Readonly<{ failure: string; record: boolean }> | Readonly<{ data: Fields; errors: Fields[]; readAt: Date }>;
 
 /**
  * Reads the merge state of pull requests through GitHub's GraphQL API, one alias per PR and one owner per call.
- * Reads queue behind each other, so one call is in flight at a time. Every failure comes back as a `failed`
- * result for each PR it touched, and a PR is only `absent` when GitHub names it missing inside a visible repository.
+ * Reads queue behind each other and each key owner has one call in flight at a time; only `sendCall` goes between a
+ * queued read's calls. Every failure comes back as a `failed` result for each PR it touched, and a PR is only `absent` when GitHub reports it missing inside a visible repository.
  */
 export class GitHubMergeReader {
   readonly #access: GitHubMergeReaderOptions["access"];
@@ -84,7 +92,7 @@ export class GitHubMergeReader {
   readonly #fetch: typeof fetch;
   readonly #now: () => Date;
   readonly #caps: MergeReadCaps;
-  readonly #refreshIntervalMs: () => number;
+  #refreshIntervalMs: () => number;
   readonly #gates = new Map<string, SendGate>();
   readonly #deniedGeneration = new Map<string, string>();
   readonly #readableRepositories = new Map<string, Readonly<{ generation: string; repositories: Set<string> }>>();
@@ -93,6 +101,8 @@ export class GitHubMergeReader {
   readonly #spent = new Map<string, Spend[]>();
   readonly #hourlyPoints = new Map<string, Readonly<{ limit: number; resetsAt: number }>>();
   #tail: Promise<unknown> = Promise.resolve();
+  /** Per owner, settles once every send in line so far has freed the slot. */
+  readonly #slots = new Map<string, Promise<unknown>>();
 
   constructor(options: GitHubMergeReaderOptions) {
     this.#access = options.access;
@@ -100,10 +110,14 @@ export class GitHubMergeReader {
     this.#fetch = options.fetchRequest ?? fetch;
     this.#now = options.now ?? (() => new Date());
     this.#caps = { ...MERGE_READ_CAPS, ...options.caps };
-    const interval = options.refreshIntervalMs;
-    this.#refreshIntervalMs = typeof interval === "number" ? () => interval : interval;
-    const first = this.#refreshIntervalMs();
+    const first = options.refreshIntervalMs;
+    this.#refreshIntervalMs = () => first;
     if (!Number.isFinite(first) || first <= 0) throw new RangeError("The poll interval must be a positive number");
+  }
+
+  /** Tracked Work's shortest interval, asked on each read so it follows connections added or removed while the reader runs. */
+  followRefreshInterval(intervalMs: () => number): void {
+    this.#refreshIntervalMs = intervalMs;
   }
 
   /**
@@ -124,10 +138,33 @@ export class GitHubMergeReader {
     return settledOnAbort(run, signal, () => ({ reads: new Map(refs.map((ref) => [refKey(ref), { result: failed("aborted", this.#now()), terminal: false, sent: false }])), sends: [] }));
   }
 
-  /** The only place that decides an owner's access, from its Settings vault row and any credential generation GitHub rejected. */
+  /** An owner's access, from its Settings vault row and any credential generation GitHub rejected; a sweep also rechecks the latter before it sends. */
   async accessDecision(owner: string): Promise<AccessDecision> {
     const access = await this.#resolveAccess(owner);
     return access.kind === "ready" ? { kind: "allowed" } : access;
+  }
+
+  /** The owner's key for one `sendCall`, or why there is none. */
+  keyFor(owner: string): Promise<Resolved> {
+    return this.#resolveAccess(owner.toLowerCase());
+  }
+
+  /**
+   * A repository's present name, asked with each other ready owner's key until one answers. GitHub follows a move only
+   * for a key that may see the repository, and nothing but the name is read with those keys.
+   */
+  async readNameThroughOtherOwners(repository: string, signal: AbortSignal): Promise<string | undefined> {
+    const [owner, name] = repository.toLowerCase().split("/") as [string, string];
+    for (const candidate of await this.#readyOwners()) {
+      if (signal.aborted) break;
+      if (candidate.toLowerCase() === owner) continue;
+      const reply = await this.sendCall(candidate, { query: NAME_QUERY, variables: { owner, name } }, signal, "map");
+      if ("failure" in reply || reply.errors.length > 0) continue;
+      const found = normalizeRepositoryKey(String(record(reply.data.repository)?.nameWithOwner));
+      // The same name means it has not moved; the owner's key only cannot see it.
+      if (found !== undefined) return found === `${owner}/${name}` ? undefined : found;
+    }
+    return undefined;
   }
 
   /** Reads one project's tasks.md at its repository's default branch, queued behind every other read. */
@@ -137,26 +174,50 @@ export class GitHubMergeReader {
     return settledOnAbort(run, signal, () => ({ result: failed("aborted", this.#now()), record: false }));
   }
 
-  /**
-   * The keel read has its own gated read, so a refusal of this repository is a failed result and never latches the
-   * owner's merge reads. A rate limit or a rejected credential still reaches the owner's shared gate.
-   */
   async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
     const [owner, name] = source.repository.toLowerCase().split("/") as [string, string];
-    const unsent = (reason: string, record = false): KeelFileRead => ({ result: failed(reason, this.#now()), record });
-    const access = await this.#resolveAccess(owner);
-    if (access.kind !== "ready") return unsent(access.reason, access.kind === "refused");
-    const gated: GatedRead = { refusal: null };
-    const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : this.#overBudget(owner, 0, 0));
-    if (refusal !== null) return unsent(refusal);
-    const request = { query: KEEL_QUERY, variables: { owner, name, expression: `${source.ref ?? "HEAD"}:${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md` }, aliases: 1 };
-    const posted = await this.#metered(owner, async () => {
-      const reply = await this.#post(owner, access, gated, request, signal);
-      return { reply, report: "failure" in reply ? null : reply.report };
-    });
-    if ("failure" in posted.reply) return unsent(posted.reply.failure, true);
-    const { data, errors, readAt } = posted.reply;
-    return { result: interpretKeel(source, data.repository, errors, readAt), record: true };
+    const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: `${source.ref ?? "HEAD"}:${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md` } }, signal);
+    if ("failure" in reply) return { result: failed(reply.failure, this.#now()), record: reply.record };
+    return { result: interpretKeel(source, reply.data.repository, reply.errors, reply.readAt), record: true };
+  }
+
+  /**
+   * One call for one owner that waits only for the owner's send slot, not for queued reads. It has its own gated read,
+   * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
+   * still reaches the owner's shared gate.
+   */
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey): Promise<SingleReply> {
+    const key = owner.toLowerCase();
+    return this.#inSlot(key, signal, async (): Promise<SingleReply> => {
+      // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
+      const access = held ?? await this.#resolveAccess(key);
+      if (held !== undefined && this.#deniedGeneration.get(key) === held.generation) return { failure: GITHUB_NO_ACCESS, record: true };
+      if (access.kind !== "ready") return { failure: access.reason, record: access.kind === "refused" };
+      const gated: GatedRead = { refusal: null };
+      const refusal = this.#gateFor(key).admit(gated, () => signal.aborted ? "aborted" : this.#overBudget(key, 0, 0, share));
+      if (refusal !== null) return { failure: refusal, record: false };
+      const posted = await this.#metered(key, async () => {
+        const reply = await this.#post(key, access, gated, { ...call, aliases: 1 }, signal);
+        return { reply, report: "failure" in reply ? null : reply.report };
+      }, share);
+      return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
+    }, () => ({ failure: "aborted", record: false }));
+  }
+
+  /**
+   * Runs `send` when the owner's slot is free, first come first served, and frees it however `send` ends.
+   * An abort while waiting returns `aborted` immediately, and the senders behind still wait for the one holding the slot.
+   */
+  async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result): Promise<Result> {
+    const ahead = this.#slots.get(owner) ?? Promise.resolve();
+    const held = Promise.withResolvers<void>();
+    this.#slots.set(owner, ahead.then(() => held.promise));
+    try {
+      await settledOnAbort(ahead, signal, () => undefined);
+      return signal.aborted ? aborted() : await send();
+    } finally {
+      held.resolve();
+    }
   }
 
   async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
@@ -177,17 +238,22 @@ export class GitHubMergeReader {
       }
       owners.set(owner, state);
       const { gated, access } = state;
-      const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0, query.role === "pr-status"));
-      if (refusal !== null || access.kind !== "ready") {
+      const refusal = await this.#inSlot(owner, signal, async () => {
+        // Since this read looked up its access, a single call may have had the credential rejected.
+        const refused = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : access.kind === "ready" && this.#deniedGeneration.get(owner) === access.generation ? GITHUB_NO_ACCESS : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0, query.role === "pr-status" ? "status" : undefined));
+        if (refused !== null || access.kind !== "ready") return refused ?? GITHUB_NO_ACCESS;
+        sent++;
+        sentToOwner.set(owner, (sentToOwner.get(owner) ?? 0) + 1);
+        const report = await this.#sendChunk(query, owner, access, gated, chunk, signal, reads);
+        if (report !== null) sends.push(report);
+        return null;
+      }, () => "aborted");
+      if (refusal !== null) {
         // A retry that could not proceed leaves the first read's failure.
-        for (const target of chunk) if (!reads.has(refKey(target.ref))) fail(target.ref, refusal ?? GITHUB_NO_ACCESS);
+        for (const target of chunk) if (!reads.has(refKey(target.ref))) fail(target.ref, refusal);
         await this.#queueRetries(queues, chunk, reads, lookup, signal, refusal);
         continue;
       }
-      sent++;
-      sentToOwner.set(owner, (sentToOwner.get(owner) ?? 0) + 1);
-      const report = await this.#sendChunk(query, owner, access, gated, chunk, signal, reads);
-      if (report !== null) sends.push(report);
       await this.#queueRetries(queues, chunk, reads, lookup, signal, null);
     }
     return { reads, sends };
@@ -222,7 +288,7 @@ export class GitHubMergeReader {
 
   /** Sends one chunk, records its points, and stores each PR's outcome in `reads`. */
   async #sendChunk<Role extends PrRole>(query: PrQuery<Role>, owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal, reads: Map<string, PrRead<Role>>): Promise<SendReport | null> {
-    const outcome = await this.#metered(owner, () => this.#send(query, owner, access, gated, chunk, signal), query.role === "pr-status");
+    const outcome = await this.#metered(owner, () => this.#send(query, owner, access, gated, chunk, signal), query.role === "pr-status" ? "status" : undefined);
     for (const target of chunk) {
       const result = outcome.results.get(refKey(target.ref)) ?? failed("no-outcome", this.#now());
       this.#learnMove(target, result, access.generation);
@@ -274,8 +340,8 @@ export class GitHubMergeReader {
   }
 
   /** Runs one send and books its points against the owner's budget: the estimate while it runs, the measured cost after. */
-  async #metered<Outcome extends Readonly<{ report: SendReport | null }>>(owner: string, send: () => Promise<Outcome>, status = false): Promise<Outcome> {
-    const spend: Spend = { points: this.#estimate(owner), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null, status };
+  async #metered<Outcome extends Readonly<{ report: SendReport | null }>>(owner: string, send: () => Promise<Outcome>, share?: PointsShare): Promise<Outcome> {
+    const spend: Spend = { points: this.#estimate(owner), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null, share };
     this.#spent.set(owner, [...this.#spent.get(owner) ?? [], spend]);
     const outcome = await send();
     if (outcome.report !== null) {
@@ -334,8 +400,8 @@ export class GitHubMergeReader {
     return window !== undefined && this.#now().getTime() < window.resetsAt;
   }
 
-  #overBudget(owner: string, sent: number, sentToOwner: number, status = false): string | null {
-    const interval = status ? PR_STATUS_INTERVAL_MS : this.#refreshIntervalMs();
+  #overBudget(owner: string, sent: number, sentToOwner: number, held?: PointsShare): string | null {
+    const interval = held === "status" ? PR_STATUS_INTERVAL_MS : this.#refreshIntervalMs();
     if (sent >= Math.max(1, Math.floor(interval / REQUEST_TIMEOUT_MS))) return "request-budget";
     const window = this.#hourlyPoints.get(owner);
     // A token's limit is known only from a reply, so a read sends one call per owner to learn it before it spends a share.
@@ -344,7 +410,7 @@ export class GitHubMergeReader {
     const recent = this.#recent(owner);
     const cost = this.#estimate(owner);
     if (recent.reduce((total, spend) => total + spend.points, cost) > share) return "points-budget";
-    return status && recent.reduce((total, spend) => total + (spend.status ? spend.points : 0), cost) > share * STATUS_POINTS_SHARE ? "points-budget" : null;
+    return held !== undefined && recent.reduce((total, spend) => total + (spend.share === held ? spend.points : 0), cost) > share * SUB_SHARES[held] ? "points-budget" : null;
   }
 
   async #send<Role extends PrRole>(query: PrQuery<Role>, owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal): Promise<Readonly<{ results: ReadonlyMap<string, RefreshResult<Role>>; report: SendReport | null }>> {
@@ -486,6 +552,11 @@ function queryFor(count: number, role: PrRole): string {
   }`;
 }
 
+const NAME_QUERY = `query RepositoryName($owner: String!, $name: String!) {
+    rateLimit { cost limit remaining resetAt }
+    repository(owner: $owner, name: $name) { nameWithOwner }
+  }`;
+
 const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression: String!) {
     rateLimit { cost limit remaining resetAt }
     repository(owner: $owner, name: $name) {
@@ -578,7 +649,9 @@ function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fiel
   if (read.status !== "read") return fail(read.status === "rejected" ? `keel-rejected:${read.reason}` : `keel-${read.status}`);
   const parsed = sourceSnapshotSchemas.keel.safeParse({
     sections: read.sections,
-    tasks: read.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity }) => ({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity })),
+    tasks: read.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity, waitsFor }) => ({
+      task, section, title, text, checked, ticket, noPr, dependsOn, complexity, ...(waitsFor === undefined ? {} : { waitsFor }),
+    })),
   });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("keel-out-of-limits");
 }
@@ -590,7 +663,7 @@ function githubTime(value: unknown): string | null {
   return typeof value === "string" && GITHUB_TIME.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 }
 
-function record(value: unknown): Fields | undefined {
+export function record(value: unknown): Fields | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 }
 

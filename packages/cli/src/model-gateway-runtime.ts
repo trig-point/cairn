@@ -40,6 +40,7 @@ export type ModelGatewayRuntime = Readonly<{
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
   plan?: ModelGatewayPlanOverride;
+  portProblem?: (kind: "claude" | "codex" | "gemini", port: number) => Promise<string | undefined>;
   telemetry?: (started: bigint, exitCode: number) => Promise<void>;
   /** The Windows CA folder writer for the host install, replaced in a test; a member install uses the writer in its Windows options. */
   createPrivateDirectories?: (directories: readonly string[]) => Promise<void>;

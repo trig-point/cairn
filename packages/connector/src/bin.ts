@@ -10,6 +10,7 @@ import { localReviewSeatPath, startLocalReviewSeat } from "./local-review-seat.t
 import { deriveLaneStartKey } from "./local-socket.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
+import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
@@ -18,7 +19,8 @@ import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.t
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import { CorpusReader } from "./corpus/reader.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
-import { listenForWindowsStop, resolveServiceAgentCli, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
+import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
+  securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
 import { SlashCommandReader } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
@@ -30,7 +32,7 @@ import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cair
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
 import { homedir, hostname } from "node:os";
-import { defaultMachineName } from "@cairn/contract/fleet";
+import { defaultMachineName, harnessVersionIn } from "@cairn/contract/fleet";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +79,7 @@ import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSigne
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
+import { createWindowsHarnessObserver, type WindowsHarnessPort } from "./windows-pane-harness.ts";
 import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
@@ -269,7 +272,7 @@ async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, n
   }) };
 }
 
-function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
+export function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
   return (error: unknown) => {
     if (windowsGitHubReady === undefined) throw error;
     onDiagnostic("Windows GitHub lane commands unavailable", error);
@@ -277,7 +280,7 @@ function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefin
   };
 }
 
-function windowsGitHubLaneReadiness(directory: string | undefined, ready: (() => boolean) | undefined) {
+export function windowsGitHubLaneReadiness(directory: string | undefined, ready: (() => boolean) | undefined) {
   return ready === undefined ? undefined : () => directory !== undefined && ready();
 }
 
@@ -288,7 +291,7 @@ async function releaseLockOnProbeFailure(results: readonly PromiseSettledResult<
     try {
       await nodeLock.release();
     } catch (releaseError: unknown) {
-      throw new AggregateError([error, releaseError], "connector startup probe failed and could not release its node lock");
+      throw new AggregateError([error, releaseError], "connector startup probe failed and could not release its node lock", { cause: releaseError });
     }
     throw error;
   }
@@ -301,8 +304,31 @@ function paneHarnessCollector(harnessProbe: HarnessProbe): NonNullable<Environme
   } };
 }
 
-function harnessServiceEnvironment(environment: NodeJS.ProcessEnv): Readonly<{ serviceEnvironment?: NodeJS.ProcessEnv }> {
-  return process.platform === "win32" ? {} : { serviceEnvironment: environment };
+function windowsHarnessCollector(port: WindowsHarnessPort | undefined, probe: HarnessProbe): Pick<EnvironmentProbeOptions, "windowsHarness"> {
+  return port === undefined ? {} : { windowsHarness: createWindowsHarnessObserver(port, reading => probe.acceptWindowsPaneReading(reading)) };
+}
+
+export function providedWindowsHarnessPaths(environment: NodeJS.ProcessEnv) {
+  const names = Object.keys(environment);
+  const servicePath = environment[names.find(name => name.toUpperCase() === "PATH") ?? "PATH"] ?? "";
+  return (found: AgentCliResolution) => {
+    const pathext = environment[names.find(name => name.toUpperCase() === "PATHEXT") ?? "PATHEXT"];
+    return { searchPath: servicePath.split(";"), ...(found.found ? { winner: found.executable } : {}), ...(pathext ? { pathext } : {}) };
+  };
+}
+
+function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPort | undefined {
+  if (process.platform !== "win32") return undefined;
+  const resolveCli = createWindowsAgentCliResolver(undefined, environment, "provided-path", environment);
+  const providedPaths = providedWindowsHarnessPaths(environment);
+  return {
+    createPrivateDirectory: (directory, signal) => withWindowsScriptSignal(signal, () => securePrivateDirectory(directory)),
+    readVersion: (path, options) => readWindowsCliVersion(path, options, environment, harnessVersionIn),
+    providedPathCopies: (cli, signal) => withWindowsScriptSignal(signal, async () => {
+      const found = await resolveCli(cli);
+      return providedPaths(found);
+    }),
+  };
 }
 
 /**
@@ -328,7 +354,8 @@ export async function buildConnector(
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady,
+    reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
@@ -354,9 +381,8 @@ export async function buildConnector(
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const installed = installedAgentKinds(environment);
-  const geminiGateway = connectorConfig.modelGateway?.gemini !== undefined;
-  const serviceProbeOptions = { ...installedAgentLookup(installed, environment), geminiGateway, onDiagnostic };
-  const probeOptions = { ...serviceProbeOptions, ...agentCli, geminiGateway, onDiagnostic };
+  const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
+  const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
   const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
@@ -397,13 +423,15 @@ export async function buildConnector(
   };
   // The member launch receipt stays a separate service-PATH read; the harness report reads the pane first.
   const readServiceVersion = (kind: Parameters<typeof readAgentVersion>[0]) => readAgentVersion(kind, serviceProbeOptions);
+  const windowsHarnessPort = serviceWindowsHarness(environment);
   const harnessProbe = new HarnessProbe({
     moduleDirectory: dirname(fileURLToPath(import.meta.url)),
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     ...harnessHomes(connectorConfig.transcript, process.env, homedir()),
     routeSources: () => routeSourcesFrom(launchRouteTable, gatewayPorts),
-    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal }),
-    ...harnessServiceEnvironment(environment),
+    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal, shareLookup: true }),
+    serviceEnvironment: environment,
+    windowsHarnessPort,
     requestPaneProbe: () => { environmentProbe.refreshSoon(); },
     onDiagnostic,
   });
@@ -422,6 +450,7 @@ export async function buildConnector(
     platform: process.platform,
     onDiagnostic,
     paneHarness: paneHarnessCollector(harnessProbe),
+    ...windowsHarnessCollector(windowsHarnessPort, harnessProbe),
   });
   const paneKey = (kind: "claude" | "codex") => kind === "claude" ? environmentProbe.current().anthropicApiKey.status : "absent";
   const routeFor = (kind: "claude" | "codex") => launchRoutesWith(launchRouteTable, modelGateway)[kind];
@@ -510,6 +539,7 @@ export async function buildConnector(
     reviewCredentials: () => reviewCapacity === undefined
       ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
+    paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     ...(config.reviewHistory?.subscriptionJudge && {
       subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
     }),
@@ -691,7 +721,7 @@ export async function buildConnector(
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
-    launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed) => launchArgsWith(
+    launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       workingDirectory,
@@ -701,7 +731,7 @@ export async function buildConnector(
         if (typeof pane?.cwd !== "string" || pane.cwd.length === 0) throw new Error("Pane directory unavailable");
         return pane.cwd;
       },
-      undefined, managed,
+      undefined, managed, requireGateway,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
@@ -739,7 +769,7 @@ export async function buildConnector(
       codexServer: sharedCodexAppServer,
       startMuseServer: () => createMuseServeClient(homedir(), onDiagnostic),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
-        onDiagnostic, environment, geminiGateway, request.gatewayRoute),
+        onDiagnostic, environment, request.gatewayRoute),
     }),
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     daemonClient,
@@ -787,7 +817,7 @@ export async function buildConnector(
       startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>
         createCodexAppServer(connectorConfig.transcript, diagnostic, undefined, configArgs, invocation, environment),
       startMuseSessionServer: (cwd) => createMuseServeClient(cwd, onDiagnostic),
-      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, geminiGateway, route),
+      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, route),
       timer: {
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -1064,6 +1094,7 @@ async function runConnector(
       stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
       reviewRuntimeRepository: listenerConfig.scheduledReviewRepository,
       secret: credential.secret, connector, onDiagnostic: writeDiagnostic,
+      checkSpawnReadiness: () => connector.checkSpawnReadiness(),
       onWindowsGitHubFailure: () => { windowsGitHubReady = false; },
     });
     if (!stopAnnounced) {

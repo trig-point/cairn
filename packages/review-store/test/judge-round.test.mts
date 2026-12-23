@@ -8,9 +8,11 @@ import ts from "typescript";
 import type { ReviewHistoryOperation, ReviewHistoryResult } from "@cairn/contract/fleet";
 import type { JudgeClaimReply, JudgeTerminalReceipt } from "@cairn/contract/judge-history";
 import { provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
+import { JudgeRoundTooLargeError, type JudgeTier } from "@cairn/critic-harness/judge-execution";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "../src/index.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type ReviewJudgeRoundOptions, type SubscriptionJudgeAdmission } from "../src/judge-round.ts";
+import { loadSql } from "./support.mts";
 
 // Requirement 22 refuses judge scoring on Windows (judge-scorer.ts resolveJudgeScorer), so the scoring path runs off Windows only.
 const judgeScoringSkip = process.platform === "win32" ? "judge scoring is refused on Windows" : false;
@@ -18,7 +20,8 @@ const judgeScoringSkip = process.platform === "win32" ? "judge scoring is refuse
 const targetRef = `main@${"a".repeat(40)}`;
 const input = { roundKey: JSON.stringify(["owner/repo", "round", targetRef]), repoRoot: join(tmpdir(), "absent-judge-checkout") };
 const run = (status: string, stale = false) =>
-  ({ judgeRunId: `${status}-run`, status, stale, costUsd: 0.5, costStatus: "known", costUnavailable: null, message: "done" });
+  ({ judgeRunId: `${status}-run`, status, stale, costUsd: 0.5, costStatus: "known", costUnavailable: null, message: "done",
+    ...(status === "failed" ? { failureCode: "transport_failed" } : {}) });
 const judge = (result: Extract<ReviewHistoryResult, { outcome: "judge-result" }>["result"]): ReviewHistoryResult =>
   ({ outcome: "judge-result", result });
 const unconfirmed: ReviewHistoryResult = { outcome: "delivery-unconfirmed" };
@@ -228,8 +231,9 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     const admissionDb = new DatabaseSync(join(directory, "admission.sqlite"));
     const databasePath = join(root, "history.sqlite");
     const sql = new DatabaseSync(databasePath);
-    for (const name of ["revision-2", "judge-revision-2"].map(stem => stem + ".sql")) sql.exec(readFileSync(new URL(name, import.meta.url), "utf8"));
-    sql.exec("INSERT INTO store_meta VALUES ('schema_revision', '2'); PRAGMA journal_mode = WAL");
+    loadSql(sql, ...["revision-2", "judge-revision-2"].map(stem => readFileSync(new URL(stem + ".sql", import.meta.url), "utf8")),
+      "INSERT INTO store_meta VALUES ('schema_revision', '2')");
+    sql.exec("PRAGMA journal_mode = WAL");
     sql.exec("UPDATE store_meta SET value = value WHERE key = 'schema_revision'");
     const captured = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {
       fixtures: [{ input: Parameters<ReturnType<typeof openReviewRoundWriter>["recordRound"]>[0];
@@ -281,8 +285,39 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     assert.equal(await settled(oldId), false);
     assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit }), undefined);
     assert.deepEqual([claims, failures, await settled(oldId)], [1, 0, false]);
-    assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...settings, invocationId: "fresh", admission: admit }), undefined);
+    assert.equal((await recoverSubscriptionJudgeRound(request, call, { ...settings, invocationId: "fresh", admission: admit }))?.result.status, "failed");
     assert.deepEqual([claims, failures, await settled(oldId)], [1, 0, true]);
     await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit });
     assert.equal(failures, 1);
   });
+
+void test("a paid round runs inside its admission with the claimed finding count, names its tier, and hands back the receipt", { skip: judgeScoringSkip }, async context => {
+  const options = executionOptions(context);
+  const admitted: [string, number][] = [];
+  const receipts: string[] = [];
+  let tier: JudgeTier | undefined;
+  const { result } = await execute({ ...options, onTier: resolved => { tier = resolved; },
+    onTerminalReceipt: verified => { receipts.push(verified.status); },
+    admitExecution: (judgeRunId, findings, run) => { admitted.push([judgeRunId, findings]); return run(options.execution!); },
+  }, [noRuns, grant(), preflight, receipt("completed")]);
+  assert.equal(result.status, "completed");
+  assert.deepEqual(admitted, [["id-1", 1]]);
+  assert.deepEqual(receipts, ["completed"]);
+  assert.deepEqual(tier && { ...tier.identity, route: tier.route }, { model: "deepseek/deepseek-v4-flash-0731", effort: "default", pool: "dollars", route: "openrouter" });
+});
+
+void test("a paid round its admission refuses is recorded as a named failure, never left claimed", async context => {
+  for (const [error, code, costStatus] of [
+    [new JudgeRoundTooLargeError("A round of 1 findings needs 939000 ms, over the 900000 ms ceiling"), "budget_exhausted", "known"],
+    [new Error("Paid review admission is full"), "transport_failed", "unknown"],
+  ] as const) {
+    const receipts: string[] = [];
+    const { result, operations } = await execute({ ...executionOptions(context), onTerminalReceipt: verified => { receipts.push(verified.status); },
+      admitExecution: () => Promise.reject(error) }, [noRuns, grant(), preflight, receipt("failed")]);
+    assert.equal(operations[3]?.name, "judge.fail");
+    assert.deepEqual(operations[3]?.name === "judge.fail" && [operations[3].arguments.details.code, operations[3].arguments.details.message],
+      [code, error.message]);
+    assert.deepEqual(result.ok === false && result.status === "failed" && [result.code, result.costStatus], [code, costStatus]);
+    assert.deepEqual(receipts, ["failed"]);
+  }
+});

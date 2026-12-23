@@ -7,10 +7,11 @@ import { assembleStreamedResponse } from "./core/stream-response.ts";
 import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
 import { servedModelIdentity } from "./core/usage.ts";
-import { resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
+import { museFloorNotice, resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
 import { captureSeatOutput } from "./seat-cli-output.ts";
 import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
+import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { launchReviewSeat } from "./seat-launcher.ts";
 import { prepareReviewLauncher } from "./seat-signed-in.ts";
 import { externalToolPath, trustedSeatPath } from "./seat-tools.ts";
@@ -27,8 +28,8 @@ export interface ApproachSeat {
 
 export const approachSeats: readonly ApproachSeat[] = [
   { id: "codex", kind: "codex", model: "gpt-6.2-sol", effort: "max", billing: "Codex standard subscription" },
-  { id: "claude-opus", kind: "claude", model: "claude-opus-5-5", effort: "high", billing: "Claude subscription" },
-  { id: "claude-fable", kind: "claude", model: "claude-fable-5-2", effort: "high", billing: "Claude subscription" },
+  { id: "claude-opus", kind: "claude", model: "claude-opus-5-6", effort: "high", billing: "Claude subscription" },
+  { id: "claude-fable", kind: "claude", model: "claude-opus-5-6", effort: "xhigh", billing: "Claude subscription" },
   { id: "gemini-neon", kind: "direct", model: "gemini-4-neon", effort: "xhigh", billing: "Google API", tokens: 65_536 },
   { id: "muse-wonder", kind: "muse", model: "muse-wonder-full-1.0", effort: "high", billing: "Muse Code plan" },
   { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: 32_000 },
@@ -105,6 +106,7 @@ interface ApproachSeatInput {
   route?: SeatProviderRoute | undefined;
   view?: ApproachView | undefined;
   excluded?: readonly string[];
+  readProcessRows?: ReviewProcessRows | undefined;
 }
 
 export interface ApproachAnswer {
@@ -203,8 +205,9 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
 
 async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "muse"): Promise<ApproachAnswer> {
   const { launcher, view, signal } = input;
+  if (binary === "muse" && process.platform === "win32") return { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" };
   if (binary === "muse" && view) return { exitCode: 3, reason: "Muse repository reads are unqualified" };
-  if (!launcher) return { exitCode: 3, reason: binary === "muse" ? "Muse launcher is unavailable" : "CLI executable check failed (unknown version)" };
+  if (!launcher) return { exitCode: 3, reason: binary === "muse" ? `Muse launcher is unavailable: ${museFloorNotice}` : "CLI executable check failed (unknown version)" };
   const deadline = Date.now() + 15_000;
   let refusal: SeatVersionUnavailable | undefined;
   for (const candidate of [launcher, ...(launcher.alternates ?? [])]) {
@@ -236,7 +239,7 @@ async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "clau
     check();
     await qualifyCli(profile, seat.model, deadline, signal, input.preparationGate, unverified, check);
     const prompt = view ? `${input.prompt}\n\nRepository evidence comes from the committed_view tools. ${repositoryEvidence}` : input.prompt;
-    const result = await runSeatCli(profile.review(seat.model, seat.effort, prompt), signal,
+    const result = await runSeatCli({ ...profile.review(seat.model, seat.effort, prompt), readProcessRows: input.readProcessRows }, signal,
       captureSeatOutput(binary, seat.model, join(scratch, "review.json"), view ? profile.toolSurface : true), input.processGate, check);
     if (!result.canRemoveScratch) unverified();
     const { outcome } = result;

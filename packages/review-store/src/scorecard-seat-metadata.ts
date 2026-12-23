@@ -24,6 +24,9 @@ const poolBySeat = new Map<string, ReviewPool>(
 const revisionFivePools = new Map<string, ReviewPool>([
   ...poolBySeat,
   ["ergo-1.0-gw", "gateway-budget"],
+  ["deepseek-v4.1-flash-1214-gw", "gateway-budget"],
+  ["kimi-k3.1-pro-gw", "gateway-budget"],
+  ["minimax-m3.1-flash-gw", "gateway-budget"],
   ["gemini-4-neon", "dollars"],
 ]);
 

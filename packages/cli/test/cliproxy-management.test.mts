@@ -196,7 +196,7 @@ void test("Gemini pool adds, lists, rotates and removes by fingerprint with ever
     assert.deepEqual(group?.models, [
       { name: "gemini-4-neon" }, { name: "gemini-4-neon-low" }, { name: "gemini-4-neon-medium" },
       { name: "gemini-4-neon-high" }, { name: "gemini-4-neon-xhigh" }, { name: "gemini-3.1-flash-lite-preview" },
-      { name: "gemini-4-hydrogen" }, { name: "gemini-3.8-flash" },
+      { name: "gemini-4-hydrogen" }, { name: "gemini-3.8-flash" }, { name: "gemini-helium" },
     ]);
     assert.ok(group);
     assert.equal(group.priority, 0);
@@ -229,6 +229,38 @@ void test("Gemini pool adds, lists, rotates and removes by fingerprint with ever
   }
 });
 
+void test("Gemini pool reads an entry with a shorter model list and writes every entry with the current one", async () => {
+  const { manage, requests, engine } = fakeGateway("darwin");
+  const pool = createCliproxyGeminiPool(manage);
+  const [first, second] = [secret(), secret()];
+  const earlier = [
+    "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+    "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash",
+  ].map(name => ({ name }));
+  const stored = { stdout: reply(200, JSON.stringify([first, second].map(key => storedEntry(key, earlier))), ETAG) };
+  engine.replies.push(stored, stored, { stdout: reply(200, '{"status":"ok"}', NEXT_ETAG) });
+  assert.deepEqual(await pool.list(), [fingerprint(first), fingerprint(second)]);
+  await pool.change({ action: "add", key: secret() });
+  const written = JSON.parse(values(requests.at(-1)!.input, "data-binary")[0]!) as Array<{ models: unknown[] }>;
+  const current = [...earlier, { name: "gemini-helium" }];
+  assert.deepEqual(written.map(group => group.models), [current, current, current]);
+});
+
+void test("Gemini pool refuses an entry whose models are unknown, repeated, extended or missing", async () => {
+  const { manage, requests, engine } = fakeGateway("win32");
+  const pool = createCliproxyGeminiPool(manage);
+  const known = { name: "gemini-helium" };
+  for (const models of [[known, { name: "gemini-unknown" }], [known, known], [{ ...known, alias: "other" }], [], undefined, ["gemini-helium"]]) {
+    engine.replies.push({ stdout: reply(200, JSON.stringify([storedEntry(secret(), models)]), ETAG) });
+    await assert.rejects(pool.change({ action: "add", key: secret() }), /entry differs/u, JSON.stringify(models));
+  }
+  assert.equal(requests.every(request => values(request.input, "request")[0] === "GET"), true);
+});
+
+function storedEntry(key: string, models: unknown) {
+  return { name: `cairn-${fingerprint(key)}`, priority: 0, "proxy-url": "direct", "request-retry": 0, models, keys: [{ "api-key": key }] };
+}
+
 void test("Gemini pool refuses unreadable, malformed and drifted reads before writing", async () => {
   const { manage, requests, engine } = fakeGateway("win32");
   const pool = createCliproxyGeminiPool(manage);
@@ -249,6 +281,15 @@ void test("Gemini pool returns a stale If-Match conflict without retrying the wr
   await assert.rejects(createCliproxyGeminiPool(manage).change({ action: "add", key: secret() }), /pool changed. Retry/u);
   assert.deepEqual(requests.map(request => values(request.input, "request")[0]), ["GET", "PUT"]);
   assert.ok(values(requests[1]!.input, "header").includes(`If-Match: ${ETAG}`));
+});
+
+void test("Gemini pool keeps a key that became the last one since the caller looked", async () => {
+  const { manage, requests, engine } = fakeGateway("darwin");
+  const key = secret();
+  const models = [{ name: "gemini-helium" }];
+  engine.replies.push({ stdout: reply(200, JSON.stringify([storedEntry(key, models)]), ETAG) });
+  await assert.rejects(createCliproxyGeminiPool(manage).change({ action: "remove", fingerprint: fingerprint(key), keepLast: true }), /pool changed. Retry/u);
+  assert.deepEqual(requests.map(request => values(request.input, "request")[0]), ["GET"]);
 });
 
 void test("Gemini pool requires confirmation of a changed configuration after writing", async () => {

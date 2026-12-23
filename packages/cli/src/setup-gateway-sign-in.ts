@@ -1,5 +1,7 @@
 import type { InstallOutcome } from "./install-types.ts";
+import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
+import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
 import { SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 
@@ -7,6 +9,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
   print: (line: string) => void;
   interactive: boolean;
   bootstrap?: boolean;
+  restartHerdr?: boolean;
   suspendQuestions?: () => () => void;
   applies: (context: SetupContext<Answers>) => boolean;
   check: (context: SetupContext<Answers>, signal: AbortSignal) => Promise<SetupCheck>;
@@ -25,13 +28,15 @@ export function createSetupGatewaySignIn<Answers>(options: {
       }, handoffs);
       // The install asks the person to start and finish each sign-in.
       const result = await (options.interactive && handoffs?.waitOnPerson !== undefined ? handoffs.waitOnPerson(install) : install());
+      herdrResumeLines(result.herdrResume).forEach(options.print);
+      context.herdrResume?.push(...result.herdrResume ?? []);
       signal.throwIfAborted();
       completed = observed && result.status === "written";
       return result;
     } finally { restore?.(); }
   };
   const step: SetupStep<Answers> = {
-    id: "gateway-sign-in", applies: options.applies,
+    id: "gateway-sign-in", applies: options.applies, ...(options.restartHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
     check: async (context, signal) => {
       const installed = await options.check(context, signal);
       if (installed.state !== "done-and-ours") return installed;

@@ -3,9 +3,11 @@ import type { FreeLanes, ProjectDetail, TrackedWorkSection } from "@cairn/contra
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
 import type { MapInput } from "../../../shared/keel-map/keelMap.ts";
 import { refKey } from "../issues/issuesModel.ts";
+import { ownerName, ticketElsewhere } from "../issuesBottomModel.ts";
 
 /**
- * The map's tasks from the page keel. A ticket key shows only where the page proves the mapping and holds the ticket.
+ * The map's tasks from the page keel. A ticket key shows where the page proves the mapping and holds the ticket, or says
+ * the ticket is elsewhere.
  * Parts show only while the page knows more than 0 lanes are free; absent free lanes read as unknown.
  */
 export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInput | null {
@@ -19,14 +21,17 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
     criticalPath: keel.criticalPath,
     tasks: keel.tasks.map((task) => {
       const title = titles.get(task.section);
+      const elsewhere = ticketElsewhere(task);
       return {
         task: task.task,
-        ticket: tickets.get(task.task) ?? null,
+        ticket: elsewhere?.identifier ?? tickets.get(task.task) ?? null,
+        ...(elsewhere === null ? {} : { elsewhere: { owner: ownerName(elsewhere), state: elsewhere.where === "tracked" ? elsewhere.workflowStateName : null } }),
         dependsOn: task.dependsOn,
         wave: task.wave,
         ...(splitting && task.part !== undefined ? { part: task.part } : {}),
         state: task.state,
         ...(task.warning === undefined ? {} : { warning: task.warning }),
+        ...(task.waitsFor === undefined ? {} : { waitsFor: task.waitsFor }),
         section: { id: String(task.section), label: title === undefined ? MAP_STYLE.untitledSection(task.section) : `${task.section}. ${title}` },
       };
     }),

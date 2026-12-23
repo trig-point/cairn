@@ -14,7 +14,7 @@ type Snapshot = {
   connected: boolean;
 };
 
-export type FleetHealthReading = Snapshot | { kind: "loading" | "unavailable" | "denied" | "upgrade" };
+export type FleetHealthReading = Snapshot | { kind: "loading" | "unavailable" | "denied" };
 export interface FleetHealthReader {
   read: () => FleetHealthReading;
   subscribe: (listener: () => void) => () => void;
@@ -29,7 +29,7 @@ const loading: FleetHealthReading = { kind: "loading" };
 export function createFleetHealthReader(send: (payload: string) => boolean, now = () => performance.now()) {
   const listeners = new Set<() => void>();
   let reading: FleetHealthReading = loading;
-  let connection: "connecting" | "connected" | "offline" | "upgrade" = "connecting";
+  let connection: "connecting" | "connected" | "offline" = "connecting";
   let active = false;
   let hostNodeId: string | undefined;
   let pending: { requestId: string; requestedAt: number; timeout: ReturnType<typeof setTimeout> } | undefined;
@@ -81,10 +81,6 @@ export function createFleetHealthReader(send: (payload: string) => boolean, now 
     if (healthError) {
       const error = errorSchema.safeParse(frame);
       if (error.success && error.data.code === "unauthorized") publish({ kind: "denied" });
-      else if (error.success && error.data.code === "unknown-message-type") {
-        connection = "upgrade";
-        publish({ kind: "upgrade" });
-      }
       else unavailable();
     } else if (now() - requestedAt >= requestDeadlineMs) {
       unavailable();
@@ -105,8 +101,7 @@ export function createFleetHealthReader(send: (payload: string) => boolean, now 
     },
     activate: () => {
       active = true;
-      if (connection === "upgrade") publish({ kind: "upgrade" });
-      else if (connection === "offline" || connection === "connected" && hostNodeId === undefined) unavailable();
+      if (connection === "offline" || connection === "connected" && hostNodeId === undefined) unavailable();
       refresh();
       return () => {
         active = false;
@@ -120,14 +115,13 @@ export function createFleetHealthReader(send: (payload: string) => boolean, now 
   return {
     reader,
     receive,
-    connect: (supported: boolean, nodeId: string | undefined) => {
+    connect: (nodeId: string | undefined) => {
       clearPending();
       if (hostNodeId !== nodeId) publish(loading);
       hostNodeId = nodeId;
-      connection = supported ? "connected" : "upgrade";
+      connection = "connected";
       if (!active) return;
-      if (!supported) publish({ kind: "upgrade" });
-      else if (nodeId === undefined) unavailable();
+      if (nodeId === undefined) unavailable();
       else {
         if (reading.kind !== "ready") publish(loading);
         refresh();

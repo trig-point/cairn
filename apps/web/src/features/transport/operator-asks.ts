@@ -1,20 +1,47 @@
-import type { AskOperation, AskResult, DirectorSnapshot, OperatorAskRequestMessage, ServerMessage } from "@cairn/contract";
+import type { AskOperation, AskResult, ClientMessage, DirectorSnapshot, ErrorMessage, ServerMessage } from "@cairn/contract";
 import { createClientRequestId } from "./hello.ts";
 
 type Pending = { settle: (result: AskResult | Error) => void };
+
+/** The host's refusal, with the code that tells an ended sign-in from any other. */
+export class AskRefusal extends Error {
+  readonly code: ErrorMessage["code"];
+  constructor(message: string, code: ErrorMessage["code"]) {
+    super(message);
+    this.code = code;
+  }
+}
 let nextConnection = 0;
-const answerActions: ReadonlySet<AskOperation["action"]> = new Set(["post-answer", "get-answer", "open-answer", "list-answers"]);
 
 export function createOperatorAskTransport(send: (text: string) => boolean) {
   const pending = new Map<string, Pending>();
   const listeners = new Set<() => void>();
   const directorListeners = new Set<(snapshot: DirectorSnapshot) => void>();
   let connection = 0;
-  let answersSupported = false;
-  let directorSupported = false;
   function publish(next: number): void {
     connection = next;
     for (const listener of listeners) listener();
+  }
+  async function exchange(message: ClientMessage & Readonly<{ requestId: string }>): Promise<AskResult> {
+    if (!connection) throw new Error("Operator asks unavailable");
+    const { requestId } = message;
+    return new Promise((resolve, reject) => {
+      const settle = (result: AskResult | Error) => {
+        clearTimeout(timer);
+        pending.delete(requestId);
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+      };
+      const timer = setTimeout(() => settle(new Error("Ask request timed out")), 10_000);
+      pending.set(requestId, { settle });
+      try {
+        if (send(JSON.stringify(message))) return;
+      } catch {
+        settle(new Error("Ask request could not be sent"));
+        return;
+      }
+      settle(new Error("Ask request could not be sent"));
+    });
   }
   return {
     client: {
@@ -23,37 +50,18 @@ export function createOperatorAskTransport(send: (text: string) => boolean) {
         return () => { listeners.delete(listener); };
       },
       connection: () => connection,
-      directorSupported: () => directorSupported,
       subscribeDirector: (listener: (snapshot: DirectorSnapshot) => void) => {
         directorListeners.add(listener);
         return () => { directorListeners.delete(listener); };
       },
-      async request(operation: AskOperation): Promise<AskResult> {
-        if (!connection) throw new Error("Operator asks unavailable");
-        if (!answersSupported && answerActions.has(operation.action)) throw new Error("Operator answers unavailable");
-        if (!directorSupported && (operation.action === "get-director" || operation.action === "set-director")) {
-          throw new Error("Director designation unavailable");
-        }
-        const requestId = createClientRequestId("operator-ask");
-        const request: OperatorAskRequestMessage = { type: "operator.ask.request", requestId, operation };
-        return new Promise((resolve, reject) => {
-          const settle = (result: AskResult | Error) => {
-            clearTimeout(timer);
-            pending.delete(requestId);
-            if (result instanceof Error) reject(result);
-            else resolve(result);
-          };
-          const timer = setTimeout(() => settle(new Error("Ask request timed out")), 10_000);
-          pending.set(requestId, { settle });
-          try {
-            if (send(JSON.stringify(request))) return;
-          } catch {
-            settle(new Error("Ask request could not be sent"));
-            return;
-          }
-          settle(new Error("Ask request could not be sent"));
-        });
-      },
+      request: (operation: AskOperation): Promise<AskResult> =>
+        exchange({ type: "operator.ask.request", requestId: createClientRequestId("operator-ask"), operation }),
+      run: (askId: string, updatedAt: string, endedRunId?: string): Promise<AskResult> => exchange({
+        type: "operator.ask.run", requestId: createClientRequestId("operator-ask-run"), askId, runId: crypto.randomUUID(), updatedAt,
+        ...(endedRunId === undefined ? {} : { endedRunId }),
+      }),
+      output: (askId: string): Promise<AskResult> =>
+        exchange({ type: "operator.ask.output", requestId: createClientRequestId("operator-ask-output"), askId }),
     },
     receive(message: ServerMessage): boolean {
       if (message.type !== "operator.ask.result" && message.type !== "error") return false;
@@ -64,12 +72,10 @@ export function createOperatorAskTransport(send: (text: string) => boolean) {
         }
         return message.type === "operator.ask.result";
       }
-      request.settle(message.type === "error" ? new Error(message.message) : message.result);
+      request.settle(message.type === "error" ? new AskRefusal(message.message, message.code) : message.result);
       return true;
     },
-    connect(answers: boolean, director = false) {
-      answersSupported = answers;
-      directorSupported = director;
+    connect() {
       publish(++nextConnection);
     },
     disconnect() {

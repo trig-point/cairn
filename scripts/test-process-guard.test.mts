@@ -1,13 +1,35 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { isolatedLocalAppData } from "./test-process-guard.mts";
+import { countingSpawn, countingSync, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
+
+/** A test file whose one case starts the program once for each argument list. */
+function launching(program: string, ...argumentLists: string[][]): string {
+  return `import { spawnSync } from "node:child_process";\nimport test from "node:test";\ntest("launches", () => { for (const list of ${JSON.stringify(argumentLists)}) spawnSync(${JSON.stringify(program)}, list, { windowsHide: true }); });\n`;
+}
+
+/** Runs one test file under "node --test" with the guard, as a package script does. */
+function runTestFile(source: string) {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-guard-runner-"));
+  try {
+    const probe = join(directory, "probe.test.mjs");
+    writeFileSync(probe, source);
+    const environment: NodeJS.ProcessEnv = { ...process.env };
+    delete environment["CAIRN_TEST_PROCESS_GUARD_DIR"];
+    delete environment["CAIRN_TEST_PROCESS_GUARD_LOG"];
+    delete environment["NODE_TEST_CONTEXT"];
+    const run = spawnSync(process.execPath, ["--import", guard, "--test", "--test-reporter=spec", probe], { cwd: directory, env: environment, encoding: "utf8", windowsHide: true });
+    return { status: run.status, output: `${run.stdout}\n${run.stderr}` };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
 
 /** Runs a probe file under its own guard, as a test file runs under `node --test --import`. */
 function runProbe(source: string) {
@@ -28,21 +50,9 @@ function runProbe(source: string) {
 }
 
 void test("CAI-3172: under node --test, as package scripts run it, a passing test file that starts docker fails the run", { skip: shimsSkipped }, () => {
-  const directory = mkdtempSync(join(tmpdir(), "cairn-guard-runner-"));
-  try {
-    const probe = join(directory, "probe.test.mjs");
-    writeFileSync(probe, `import { spawnSync } from "node:child_process";\nimport test from "node:test";\ntest("swallows the failure", () => { spawnSync("docker", ["info"]); });\n`);
-    const environment: NodeJS.ProcessEnv = { ...process.env };
-    delete environment["CAIRN_TEST_PROCESS_GUARD_DIR"];
-    delete environment["CAIRN_TEST_PROCESS_GUARD_LOG"];
-    delete environment["NODE_TEST_CONTEXT"];
-    const run = spawnSync(process.execPath, ["--import", guard, "--test", "--test-reporter=spec", probe], { cwd: directory, env: environment, encoding: "utf8", windowsHide: true });
-    const output = `${run.stdout}\n${run.stderr}`;
-    assert.equal(run.status, 1, output);
-    assert.match(output, /probe\.test\.mjs started the real docker info/u);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const run = runTestFile(launching("docker", ["info"]));
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /probe\.test\.mjs started the real docker info/u);
 });
 void test("CAI-3789: on Windows a test run's LOCALAPPDATA is under the guard folder, never the machine's", () => {
   assert.equal(isolatedLocalAppData("win32", "C:\\Temp\\cairn-test-guard-x"), join("C:\\Temp\\cairn-test-guard-x", "AppData", "Local"));
@@ -50,9 +60,190 @@ void test("CAI-3789: on Windows a test run's LOCALAPPDATA is under the guard fol
   if (process.platform === "win32") assert.ok(process.env["LOCALAPPDATA"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["LOCALAPPDATA"]);
 });
 
+void test("CAI-6365: a Windows test run keeps its own LOCALAPPDATA but PowerShell's module cache stays the machine's", () => {
+  const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
+  const isolated = join(guardDirectory, "AppData", "Local");
+  const original = "D:\\Profiles\\runner\\AppData\\Local";
+  const imageCache = "D:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache";
+  assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: original, PSModuleAnalysisCachePath: imageCache }), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: imageCache }, "an inherited cache path is kept exactly");
+  for (const unset of [undefined, ""]) {
+    assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: original, PSModuleAnalysisCachePath: unset }), {
+      LOCALAPPDATA: isolated,
+      PSModuleAnalysisCachePath: join(original, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
+    }, `cache path ${String(unset)} falls back to the per-user default`);
+    for (const missing of [undefined, ""]) {
+      assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: missing, PSModuleAnalysisCachePath: unset }), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: join(isolated, "ModuleAnalysisCache") }, `no original ${String(missing)} falls back to the guard folder`);
+    }
+  }
+  assert.equal(isolatedWindowsVariables("darwin", "/tmp/cairn-test-guard-x", { LOCALAPPDATA: "/tmp/cairn-test-runner", PSModuleAnalysisCachePath: imageCache }), undefined);
+  if (process.platform === "win32") {
+    const guardFolder = process.env["CAIRN_TEST_PROCESS_GUARD_DIR"];
+    assert.ok(guardFolder !== undefined && guardFolder !== "", "the guard is loaded");
+    const cache = process.env["PSModuleAnalysisCachePath"] ?? "";
+    assert.ok(cache.endsWith("ModuleAnalysisCache") && !cache.startsWith(guardFolder), cache);
+  }
+});
+
 void test("CAI-3172: a process that starts no guarded program exits as it would without the guard", () => {
   const run = runProbe(`spawnSync(process.execPath, ["--version"]); console.log(process.env.PATH);`);
   assert.equal(run.status, 0, run.stderr);
   assert.doesNotMatch(run.stderr, /Cairn test guard/u);
   assert.equal(run.stdout.trim().split(delimiter)[0] === run.directory, process.platform === "win32");
+});
+
+void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder under the guard folder and the XDG folders are unset, whether or not HOME was set", () => {
+  const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
+  const home = join(guardDirectory, "home");
+  const kept = { LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local", APPDATA: "D:\\Profiles\\runner\\AppData\\Roaming" };
+  const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache" };
+  for (const inherited of [inheritedSet, {}]) {
+    const environment: NodeJS.ProcessEnv = { ...inherited, ...kept };
+    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, join(home, "AppData", "Roaming")]);
+    assert.deepEqual(environment, { HOME: home, USERPROFILE: home, ...kept }, `inherited ${JSON.stringify(inherited)}`);
+  }
+  const posix: NodeJS.ProcessEnv = { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" };
+  assert.deepEqual(isolateWindowsHome("darwin", "/tmp/cairn-test-guard-x", posix), []);
+  assert.deepEqual(posix, { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" });
+  if (process.platform === "win32") {
+    assert.ok(process.env["HOME"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["HOME"]);
+    assert.equal(process.env["USERPROFILE"], process.env["HOME"]);
+    assert.equal(process.env["XDG_STATE_HOME"], undefined);
+  }
+});
+
+const file = "packages/x/test/y.test.mts";
+const starts = (count: number) => () => "C:\\Windows\\powershell.exe\n".repeat(count);
+const allows = (count: number) => () => JSON.stringify({ [file]: { count, reason: "restarts a crashed session" } });
+const noAllowances = () => { throw Object.assign(new Error("absent"), { code: "ENOENT" }); };
+
+void test("CAI-6454: a file over its allowance fails with its name, count and limit", () => {
+  const over = judgeStarts(file, starts(2), noAllowances, false).failure ?? "";
+  assert.match(over, /^packages\/x\/test\/y\.test\.mts started powershell\.exe 2 times; its allowance is 1\. .*withIsolatedPowerShell/u);
+  assert.match(judgeStarts(file, starts(4), allows(3), true).failure ?? "", /4 times; its allowance is 3\./u);
+});
+
+void test("CAI-6454: a file at its allowance passes", () => {
+  assert.deepEqual(judgeStarts(file, starts(0), noAllowances, false), {});
+  assert.deepEqual(judgeStarts(file, starts(1), noAllowances, false), {});
+  assert.deepEqual(judgeStarts(file, starts(3), allows(3), false), {});
+});
+
+void test("CAI-6454: an entry above the real count passes with one line asking to lower it, unless cases were filtered out", () => {
+  const below = judgeStarts(file, starts(2), allows(3), false);
+  assert.equal(below.failure, undefined);
+  assert.match(below.notice ?? "", /2 times; lower its entry of 3 in/u);
+  assert.deepEqual(judgeStarts(file, starts(2), allows(3), true), {});
+  for (const count of [0, 1]) assert.match(judgeStarts(file, starts(count), allows(3), false).notice ?? "", new RegExp(`${count} times; remove its entry from`, "u"));
+});
+
+void test("CAI-6454: in a suite no Windows CI job runs, only a file with an entry is judged", () => {
+  const listed = (path: string) => () => JSON.stringify({ [path]: { count: 2, reason: "measured by the one job that runs it" } });
+  for (const path of ["scripts/a.test.mts", "apps/web/test/a.test.mts", "packages/journeys/test/a.test.mts"]) {
+    assert.deepEqual(judgeStarts(path, starts(9), noAllowances, false), {}, path);
+    assert.match(judgeStarts(path, starts(3), listed(path), false).failure ?? "", /3 times; its allowance is 2\./u);
+  }
+  for (const path of ["packages/journeys-kit/test/a.test.mts", "packages/x/scripts/a.test.mts", "apps/other/a.test.mts"]) {
+    assert.match(judgeStarts(path, starts(2), noAllowances, false).failure ?? "", /its allowance is 1\./u, path);
+  }
+});
+
+void test("CAI-6454: a test file reached through a junction or symlink has the same allowance key", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-guard-link-"));
+  try {
+    const root = join(directory, "repository");
+    mkdirSync(join(root, "packages"), { recursive: true });
+    writeFileSync(join(root, "packages", "y.test.mjs"), "");
+    const link = join(directory, "link");
+    symlinkSync(root, link, "junction");
+    assert.equal(startsKey(root, join(link, "packages", "y.test.mjs")), "packages/y.test.mjs");
+    assert.equal(startsKey(link, join(root, "packages", "y.test.mjs")), "packages/y.test.mjs");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+void test("CAI-6454: an entry for a file that no longer exists fails", () => {
+  const entry = { [file]: { count: 2, reason: "restarts a crashed session" } };
+  assert.deepEqual(staleStartAllowances(entry, () => false), [`scripts/powershell-start-allowances.json: ${file} no longer exists; remove its entry`]);
+  assert.deepEqual(staleStartAllowances(entry, () => true), []);
+  const listed = readStartAllowances(() => readFileSync(new URL("./powershell-start-allowances.json", import.meta.url), "utf8"));
+  assert.deepEqual(staleStartAllowances(listed, (name) => existsSync(new URL(`../${name}`, import.meta.url))), []);
+});
+
+void test("CAI-6454: a count or allowance that cannot be read fails instead of passing as zero", () => {
+  const denied = () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); };
+  for (const [log, allowances] of [[noAllowances, noAllowances], [denied, noAllowances], [starts(0), denied], [starts(0), () => "{"], [starts(0), allows(1)]] as const) {
+    assert.match(judgeStarts(file, log, allowances, false).failure ?? "", /could not be checked/u);
+  }
+});
+
+void test("CAI-6454: a counted asynchronous launch gets the caller's options and returns and throws as before", () => {
+  const recorded: string[] = [];
+  const record = (program: string) => { recorded.push(program); };
+  const options = { file: "powershell.exe", windowsHide: true };
+  const answer = {};
+  const spawned = countingSpawn(function (this: { pid?: number }, received: unknown) { assert.equal(received, options); this.pid = 7; return answer; }, record);
+  assert.equal(spawned.call({}, options), answer);
+  assert.equal(countingSpawn(() => answer, record).call({}, options), answer);
+  const refusal = new Error("refused");
+  assert.throws(() => countingSpawn(() => { throw refusal; }, record).call({}, options), (error) => error === refusal);
+  assert.deepEqual(recorded, ["powershell.exe"]);
+});
+
+void test("CAI-6454: a counted synchronous launch gets the caller's arguments and returns and throws as before", () => {
+  const recorded: string[] = [];
+  const record = (program: string) => { recorded.push(program); };
+  const argumentList = ["-NoProfile"];
+  const options = { windowsHide: true };
+  const answer = { pid: 7 };
+  const run = countingSync((...received) => { assert.deepEqual(received, ["powershell.exe", argumentList, options]); assert.equal(received[2], options); return answer; }, record);
+  assert.equal(run("powershell.exe", argumentList, options), answer);
+  for (const pid of [7, 0]) {
+    const failure = Object.assign(new Error("failed"), { pid });
+    assert.throws(() => countingSync(() => { throw failure; }, record)(`started-${pid}`), (error) => error === failure);
+  }
+  countingSync(() => ({ pid: 0 }), record)("never-started");
+  countingSync(() => "output", record)("returned-output");
+  countingSync(() => answer, record)("echo", [], { shell: "powershell.exe" });
+  countingSync(() => "output", record, true)("powershell.exe -v", options);
+  assert.deepEqual(recorded, ["powershell.exe", "started-7", "returned-output", "powershell.exe", "cmd.exe"]);
+});
+
+// Node's error shapes: execFileSync and execSync throw this, and spawnSync returns it as its error.
+const failedStart = (code: string) => Object.assign(new Error(code), { code, pid: 7 });
+
+void test("CAI-6567: a synchronous start that ran out of its time limit is not counted, so only its retry is", () => {
+  const recorded: string[] = [];
+  const record = (program: string) => { recorded.push(program); };
+  const failure = failedStart("ETIMEDOUT");
+  assert.throws(() => countingSync(() => { throw failure; }, record)("timed-out"), (error) => error === failure);
+  const answer = { pid: 7, error: failure };
+  assert.equal(countingSync(() => answer, record)("timed-out"), answer);
+  countingSync(() => "output", record)("retry");
+  assert.deepEqual(recorded, ["retry"]);
+});
+
+void test("CAI-6567: a start that fails for any other reason is still counted, and so is its retry", () => {
+  const recorded: string[] = [];
+  const record = (program: string) => { recorded.push(program); };
+  const failure = failedStart("ENOBUFS");
+  assert.throws(() => countingSync(() => { throw failure; }, record)("threw"), (error) => error === failure);
+  countingSync(() => ({ pid: 7, error: failure }), record)("answered");
+  countingSync(() => "output", record)("retry");
+  assert.deepEqual(recorded, ["threw", "answered", "retry"]);
+});
+
+void test("CAI-6454: only powershell.exe counts, by its file name", () => {
+  for (const program of ["powershell", "PowerShell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]) assert.equal(isPowerShell(program), true, program);
+  for (const program of ["pwsh.exe", "cmd.exe", "powershell.exe.bak", "C:\\powershell\\node.exe"]) assert.equal(isPowerShell(program), false, program);
+});
+
+void test("CAI-6454: on Windows, under the real runner, a file that starts two cold powershell.exe processes fails", { skip: process.platform !== "win32" && "starts are counted only on Windows" }, () => {
+  const run = runTestFile(launching("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "1"], ["-NoProfile", "-NonInteractive", "-Command", "2"]));
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /probe\.test\.mjs started powershell\.exe 2 times; its allowance is 1\./u);
+});
+
+void test("CAI-6454: off Windows no starts are counted", { skip: process.platform === "win32" && "Windows counts starts" }, () => {
+  assert.equal(process.env["CAIRN_TEST_PROCESS_GUARD_STARTS"], undefined);
 });

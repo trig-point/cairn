@@ -98,8 +98,7 @@ export async function inventory(harness: JourneyHarness) {
   try {
     await client.connect();
     for (const nodeId of harness.plane!.members) {
-      const reply = await response(client, { type: "directory.resolve", requestId: randomUUID(), nodeId, path: "." });
-      assert.equal(reply.type, "directory.resolved", JSON.stringify(reply));
+      await socketRead(client, nodeId);
     }
     const lanes = new Map<string, object>();
     for (const message of client.messages) {
@@ -120,13 +119,28 @@ export async function claim(client: PlaneClient, lane: Lane): Promise<number> {
   return reply.epoch;
 }
 
-export async function prompt(client: PlaneClient, lane: Lane, epoch: number, text: string): Promise<void> {
+/** Sends a prompt and returns the wait for its result, so a caller can act while the prompt is held. */
+export function sendPrompt(client: PlaneClient, lane: Pick<Lane, "nodeId" | "sessionId"> & { occurrenceId?: string }, epoch: number, text: string): () => Promise<void> {
   const requestId = randomUUID();
-  client.send({ type: "session.prompt", requestId, nodeId: lane.nodeId,
-    sessionId: lane.sessionId, occurrenceId: lane.occurrenceId, epoch, prompt: text, takeover: true });
+  client.send({ type: "session.prompt", requestId, nodeId: lane.nodeId, sessionId: lane.sessionId,
+    ...(lane.occurrenceId === undefined ? {} : { occurrenceId: lane.occurrenceId }), epoch, prompt: text, takeover: true });
+  return () => promptAccepted(client, requestId);
+}
+
+async function promptAccepted(client: PlaneClient, requestId: string): Promise<void> {
   const reply = await client.wait((message) => "requestId" in message && message.requestId === requestId
     && message.type !== "prompt.delivered", "Prompt never settled");
   assert.equal(reply.type, "prompt.accepted", JSON.stringify(reply));
+}
+
+export async function prompt(client: PlaneClient, lane: Lane, epoch: number, text: string): Promise<void> {
+  await sendPrompt(client, lane, epoch, text)();
+}
+
+/** Frames on one socket are read in order, so this reply proves the plane already took every earlier one. */
+export async function socketRead(client: PlaneClient, nodeId: string): Promise<void> {
+  const reply = await response(client, { type: "directory.resolve", requestId: randomUUID(), nodeId, path: "." });
+  assert.equal(reply.type, "directory.resolved", JSON.stringify(reply));
 }
 
 export function currentLane(client: PlaneClient, previous: Lane): Lane {

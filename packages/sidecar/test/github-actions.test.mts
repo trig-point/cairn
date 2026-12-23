@@ -14,6 +14,7 @@ const page = (key: string, rows: unknown[] = [], total = rows.length) => ({ tota
 function fixture(runners: unknown[] = [], jobs: unknown[] = [], runnerToNode: Record<string, string | null> = {},
   responses: Record<string, () => Response> = {}) {
   const requests: string[] = [];
+  const sightings: string[] = [];
   let now = 100;
   const respond = (url: string) => {
     const route = url.split("/actions/")[1]!;
@@ -29,8 +30,9 @@ function fixture(runners: unknown[] = [], jobs: unknown[] = [], runnerToNode: Re
     { repository: "example/project", token: new SecretValue("fixture"), runnerToNode },
     (url) => Promise.resolve(respond(url)),
     () => now,
+    (repository) => sightings.push(repository),
   );
-  return { activity, requests, advance: (elapsed: number) => { now += elapsed; } };
+  return { activity, requests, sightings, advance: (elapsed: number) => { now += elapsed; } };
 }
 
 void test("attributes an assigned Actions job and runner to the configured node", async () => {
@@ -137,4 +139,28 @@ void test("defers the next Actions read until GitHub Retry-After elapses", async
     await activity.refresh();
     assert.equal(requests.length, 2);
   }
+});
+
+void test("a successful Actions read records a sighting of the configured repository and a refused one records none", async () => {
+  const read = fixture();
+  await read.activity.refresh();
+  assert.deepEqual(read.sightings, ["example/project"]);
+  const refused = () => new Response(null, { status: 401 });
+  const failed = fixture([], [], {}, {
+    "runners?per_page=100&page=1": refused,
+    "runs?status=requested&per_page=100&page=1": refused,
+  });
+  await failed.activity.refresh();
+  assert.deepEqual(failed.sightings, []);
+});
+
+void test("Actions records a sighting at most once an hour", async () => {
+  const { activity, sightings, advance } = fixture();
+  await activity.refresh();
+  advance(3_599_999);
+  await activity.refresh();
+  assert.equal(sightings.length, 1);
+  advance(1);
+  await activity.refresh();
+  assert.equal(sightings.length, 2);
 });

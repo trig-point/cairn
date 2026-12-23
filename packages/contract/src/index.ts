@@ -3,46 +3,28 @@ export {
   isLoopbackBind,
   isMissingOperatorEmailHealth,
   CLIENT_HELLO_TIMEOUT_MILLISECONDS,
-  CORPUS_APPROVAL_PROTOCOL_VERSION_MIN,
-  OPERATOR_ASKS_PROTOCOL_VERSION_MIN,
-  ASK_ANSWER_DELIVERY_PROTOCOL_VERSION_MIN,
-  REVIEW_ROUND_ASK_PROTOCOL_VERSION_MIN,
-  ASK_TICKET_PROTOCOL_VERSION_MIN,
-  OPERATOR_ANSWERS_PROTOCOL_VERSION_MIN,
-  KILL_TAKEOVER_PROTOCOL_VERSION_MIN,
-  JOIN_REQUESTS_PROTOCOL_VERSION_MIN,
   JOIN_REQUESTS_CAPABILITY,
-  JOIN_ANSWER_PROTOCOL_VERSION_MIN,
   JOIN_ANSWER_CAPABILITY,
+  JOIN_ANSWER_ROLE_CAPABILITY,
   GEMINI_KIND_CAPABILITY,
   REPORT_QUEUED_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
-  OCCURRENCE_TARGET_PROTOCOL_VERSION_MIN,
-  SESSION_LIST_PROTOCOL_VERSION_MIN,
   PROTOCOL_VERSION_MAX,
-  DIRECTOR_DESIGNATION_PROTOCOL_VERSION_MIN,
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   AGENT_REPORT_BROWSER_VERSION_MIN,
-  OPERATOR_RULING_VERSION_MIN,
-  EFFORT_KEYS_PROTOCOL_VERSION_MIN,
-  FLEET_HEALTH_PROTOCOL_VERSION_MIN,
   PROTOCOL_VERSION_MIN,
-  RESTART_PROTOCOL_VERSION_MIN,
-  CORPUS_FOLDER_PROTOCOL_VERSION_MIN,
-  TAKEOVER_INPUT_PROTOCOL_VERSION_MIN,
   SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_HEALTHZ_PATH,
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
   SIDECAR_WEBSOCKET_PATH,
   SETUP_PROBE_DIRECTORY,
-  STUCK_STARTS_PROTOCOL_VERSION_MIN,
 } from "./protocol.ts";
-export { directorForLegacyPeer, isAgentRole, isGroupLeader, type AgentRole } from "./agent-role.ts";
+export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  extractPromptSenderLine, extractPromptSenderLines, formatPromptSenderLine, isSlashPrompt, prependPromptSenderLine, resolveRelativeAgentSender,
-  type PromptSender, type PromptSenderKind, type PromptSenderRef, type PromptSenderRelation, type PromptSenderVia,
+  formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender,
+  type PromptSender, type PromptSenderHeader, type PromptSenderKind, type PromptSenderRef, type PromptSenderRelation, type PromptSenderVia,
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
 export {
@@ -123,6 +105,7 @@ export {
   realAgentName,
 } from "./fleet/agent-grouping.ts";
 export { sameLaunchSeat, type LaunchSeat } from "./fleet/launch-seat.ts";
+export { waitingOnRun } from "./fleet/run-wait.ts";
 export {
   LAUNCH_ENVIRONMENT_UNCHECKED_REASONS,
   LAUNCH_ROUTE_LABEL_PATTERN,
@@ -178,7 +161,7 @@ export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
-export { CONNECTOR_UPLINK_PATH, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
+export { CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
@@ -190,6 +173,7 @@ export {
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./launchd-missing.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
@@ -197,6 +181,23 @@ export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEA
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, requestProviderModes, type ProviderModeChange, type ProviderModes } from "./provider-settings.ts";
 export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";
+export {
+  LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
+  type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
+} from "./linear-ticket.ts";
+export {
+  GITHUB_PULL_REQUEST_PATH, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
+  type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
+} from "./github-pull-request.ts";
+export {
+  GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,
+  type GitHubCommit, type GitHubCommitRequest, type GitHubCommitResponse,
+} from "./github-commit.ts";
+export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
+export { parseLinearTarget, projectRegistrationInput } from "./linear-target.ts";
+export { normalizeRepositoryKey } from "./repository-key.ts";
+export { architectureModelSchema } from "./architecture/model-check.ts";
+export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, requestRepositoryList, requestRepositoryMap, releaseRepositoryOnboarding, saveRepositoryLayout, startRepositoryOnboarding, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryOnboardingStart, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 export {

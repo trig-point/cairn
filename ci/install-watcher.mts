@@ -5,12 +5,13 @@ import { join, resolve } from "node:path";
 import { debuglog, isDeepStrictEqual, promisify } from "node:util";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN, notificationConfigSchema } from "../packages/contract/src/config.ts";
 import { emitCommandRun } from "../packages/cli/src/command-telemetry.ts";
-import { missingBuildFile, publisherState } from "../packages/journeys/support/install-build.mts";
+import { publisherState } from "../packages/journeys/support/install-build.mts";
+import { fetchPublishedFile } from "../packages/journeys/support/install-download.mts";
 import { writeInstallJson, type InstallPlatform, type InstallStage } from "../packages/journeys/support/install-stage-receipts.mts";
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
-import { bootstrapKeys, publicKeys } from "../scripts/archive-names.mts";
-import { downloadInstallJson, findInstallRun, findSlotBuild, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, repository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
+import { RELEASE_DOWNLOADS, bootstrapKeys, publicKeys } from "../scripts/archive-names.mts";
+import { downloadInstallJson, findInstallRun, findSlotBuild, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
 import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
 
 const platforms: readonly InstallPlatform[] = ["macos", "windows"];
@@ -300,7 +301,7 @@ function installAlert(slot: Slot, platform: InstallPlatform, result: Final): Not
   const name = platform === "macos" ? "macOS" : "Windows";
   return {
     title: `${name} Install, ${slot.date}`, message: alertMessage(slot, result),
-    click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/${slot.run ? `runs/${slot.run.id}` : `workflows/${workflow}`}`,
+    click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/${slot.run ? `runs/${slot.run.id}` : `workflows/${workflow}`}`,
   };
 }
 
@@ -368,6 +369,24 @@ export function github(args: string[], timeout = 30_000): Promise<string> {
   finally { process.stderr.write = stderr; }
 }
 
+/**
+ * The first build file `downloads` does not serve yet, or "" when all are served. Only a release download may redirect,
+ * once, to a GitHub asset host; any other status or redirect throws. The downloads host gets a nonce past cached 404s.
+ */
+export async function unpublishedBuildFile(downloads: string, keys: readonly string[], signal: AbortSignal, nonce: string, request: typeof fetch = fetch): Promise<string> {
+  const bounded: typeof fetch = (input, init) => request(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+  for (const key of keys) {
+    const url = `${downloads.replace(/\/$/u, "")}/${key}`;
+    const response = await fetchPublishedFile(url.startsWith(`${RELEASE_DOWNLOADS}/`) ? url : `${url}?verify=${nonce}`, bounded);
+    await response.body?.cancel();
+    if (response.status === 200) continue;
+    const missing = `Install build is not published: ${url} (HTTP ${response.status})`;
+    if (response.status === 404) return missing;
+    throw new Error(missing);
+  }
+  return "";
+}
+
 const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
 const api: typeof github = (args, budget) => github(args[0] === "api" ? ["api", "--hostname", githubHost, ...args.slice(1)] : args, budget);
 const githubWatcher = (downloads: string, token: string, step: Watcher["step"]): Watcher => ({
@@ -376,13 +395,13 @@ const githubWatcher = (downloads: string, token: string, step: Watcher["step"]):
   published: async (build, deadline) => {
     const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
     const keys = [...Object.values(publicKeys(build)), ...Object.values(bootstrapKeys(build))];
-    const missing = await missingBuildFile(downloads, keys, fetch, { signal, nonce: String(Date.now()) });
-    return !missing && await publisherState(build, { repository, apiUrl: GITHUB_API_ORIGIN, token }, signal, fetch,
+    const missing = await unpublishedBuildFile(downloads, keys, signal, String(Date.now()));
+    return !missing && await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token, downloads }, signal, fetch,
       url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)) === "verified";
   },
   dispatch: async (date, build, budget) => {
     try {
-      await api(["api", "--include", "--method", "POST", `repos/${repository}/actions/workflows/${workflow}/dispatches`,
+      await api(["api", "--include", "--method", "POST", `repos/${runRepository}/actions/workflows/${workflow}/dispatches`,
         "-f", "ref=main", "-f", `inputs[slot]=${date}`, "-f", `inputs[install-build]=${build}`], Math.min(budget, 30_000));
     } catch (error) {
       const { stdout, killed } = error as { stdout?: unknown; killed?: boolean };
@@ -395,7 +414,7 @@ const githubWatcher = (downloads: string, token: string, step: Watcher["step"]):
   findRun: (date, deadline) => findInstallRun(api, date, deadline),
   readRun: async run => {
     const artifacts = await listInstallArtifacts(api, run);
-    const download = (name: string, file: string) => downloadInstallJson(github, run, name, file, `${githubHost}/${repository}`);
+    const download = (name: string, file: string) => downloadInstallJson(github, run, name, file, `${githubHost}/${runRepository}`);
     return (platform, build, deadline, expired) => readInstallEvidence(download, run, artifacts, platform, build, deadline, expired);
   },
   sendAlert: sendPhoneAlert,

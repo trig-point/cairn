@@ -12,9 +12,10 @@ import { reviewAdmissionPlatform as platform } from "./platform.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
 import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses, paidLaunchRetainReason,
   retryIncompleteCensus, signalCalibrationProcess, validPaidLaunchIdentity, type BoundPaidLaunch,
-  type CalibrationLaunch, type ProcessBaseline } from "./calibration-processes.ts";
+  type CalibrationLaunch, type ProcessBaseline, type ReviewProcessRows } from "./calibration-processes.ts";
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
+import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -86,15 +87,19 @@ export type ReviewRequestResult = Readonly<{ exitCode: number; stdout: string; s
 export type ReviewRequestState = { kind: "queued" } | { kind: "wait" } | { kind: "finished"; result: ReviewRequestResult };
 export class ReviewRequestTaken extends Error {}
 class AdmissionRefusal extends Error {}
+/** Thrown inside a reconcile so it rolls back before paid recovery runs. */
+class UnknownOwner extends Error { constructor() { super(unknownOwnership); } }
 type Step = Owner & { id: string; cutoff: number; slots: number; budget: number; spacing: number; expires: number; phase: string;
   lease: number; wall_expires: number; stamp: number | null; drained: number | null; recovery_ms: number; approval: string };
 type PaidLaunch = Omit<CalibrationLaunch, "role"> & { role: string };
 const noPaidChild = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === 0 && launch.birth === null;
+// The command waits for a go that follows the receipt, so a dead owner's launch without one never ran.
+const unreceipted = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === null && launch.birth === null;
 const paidRecoveryCandidate = (panel: Panel) => panel.id.startsWith("@paid:") && panel.step === null && !panel.settled &&
   (panel.phase === "reserved" || panel.phase === "running" || panel.phase === "unresolved");
 function paidReceiptProblem(launch: PaidLaunch): string | undefined {
   if (launch.role !== "paid-permit") return "unexpected launch role";
-  if (launch.pid === null) return "launch receipt pending";
+  if (launch.pid === null) return unreceipted(launch) ? undefined : "launch receipt malformed";
   if (launch.pid > 0 && launch.birth === null) return "launch birth missing";
   if (noPaidChild(launch) || validPaidLaunchIdentity(launch.pid, launch.birth)) return undefined;
   return "launch receipt malformed";
@@ -108,7 +113,8 @@ export type ReviewStep = Readonly<{ approval: string; maxConcurrentPanels: numbe
   recoveryMs: number }>;
 export type RecoverySample = Readonly<{ at: number; healthy: boolean }>;
 type AdmissionHost = Readonly<{ boot: string; now(): number; wall(): number; inspect(pid: number, remainingMs?: number): string;
-  launchIdentity?: typeof inspectCalibrationLaunch; observeLaunches?: typeof observeCalibrationProcesses }>;
+  launchIdentity?: typeof inspectCalibrationLaunch; observeLaunches?: typeof observeCalibrationProcesses;
+  readRecoveryRows?: ReviewProcessRows }>;
 
 function missing(error: unknown): boolean { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 function sqliteBusy(error: unknown): boolean {
@@ -274,7 +280,7 @@ export class ReviewAdmission {
     const reservation = `@paid:${id}`;
     const reported = new Set<string>();
     try {
-      admission.recoverPaid(window, signal, reported);
+      admission.recoverPaid(() => checkPaidReviewTime(window, signal), reported, window.readRecoveryRows);
       admission.reservePaid(reservation, profile, window, signal);
       return await withPaidReviewPermit(window, signal,
         start => admission.launchPaid(reservation, window, signal, reported, start),
@@ -304,7 +310,7 @@ export class ReviewAdmission {
     }), true);
   }
 
-  private provePaidExit(panel: Panel, launches: PaidLaunch[], remaining: () => number, current?: Panel, readRows?: PaidReviewWindow["readRecoveryRows"]) {
+  private provePaidExit(panel: Panel, launches: PaidLaunch[], remaining: () => number, current?: Panel, readRows?: ReviewProcessRows) {
     remaining();
     const evidence = this.panelEvidence(panel, remaining);
     const pid = launches.find(launch => launch.pid !== null)?.pid ?? undefined;
@@ -315,9 +321,10 @@ export class ReviewAdmission {
     for (const launch of launches) {
       const problem = paidReceiptProblem(launch);
       if (problem) return { pid: launch.pid ?? undefined, reason: problem };
-      if (launch.pid !== 0) bound.push({ pid: launch.pid!, birth: launch.birth! });
+      if (launch.pid) bound.push({ pid: launch.pid, birth: launch.birth! });
     }
-    if (!bound.length) return panel.phase === "reserved" ? undefined : { pid, reason: "no bound launch receipt" };
+    if (!bound.length) return panel.phase === "reserved" || panel.phase === "unresolved" && launches.some(unreceipted)
+      ? undefined : { pid, reason: "no bound launch receipt" };
     if (current && this.evidence(current, remaining) !== "alive") return { pid, reason: "successor owner unverified" };
     const retained = paidLaunchRetainReason(bound, remaining, readRows);
     return retained && { pid: retained.pid ?? pid, reason: retained.reason };
@@ -337,8 +344,7 @@ export class ReviewAdmission {
     });
   }
 
-  private recoverPaid(window: PaidReviewWindow, signal: AbortSignal, reported: Set<string>, currentId?: string): void {
-    const remaining = () => checkPaidReviewTime(window, signal);
+  private recoverPaid(remaining: () => number, reported: Set<string>, readRows?: ReviewProcessRows, currentId?: string): void {
     const snapshot = this.paidRecoverySnapshot(currentId);
     const report = (panel: Panel, reason: string, pid?: number) => {
       if (reported.has(panel.id)) return;
@@ -346,7 +352,7 @@ export class ReviewAdmission {
       process.stderr.write(`Paid review retained ${panel.id}${pid === undefined ? "" : ` PID ${pid}`}: ${reason}\n`);
     };
     for (const { panel, launches } of snapshot.rows) {
-      const retained = this.provePaidExit(panel, launches, remaining, snapshot.current, window.readRecoveryRows);
+      const retained = this.provePaidExit(panel, launches, remaining, snapshot.current, readRows);
       if (retained) {
         if (retained.reason) report(panel, retained.reason, retained.pid);
         continue;
@@ -375,7 +381,7 @@ export class ReviewAdmission {
       if (unknown) throw new Error(unknownOwnership);
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
         .run(id, owner.boot, owner.pid, owner.birth, profile);
-      if (!this.eligible(this.panel(id))) throw new AdmissionRefusal("Review capacity unavailable");
+      if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
       this.setPhase(id, "reserved");
       checkPaidReviewTime(window, signal);
     }, false, this.observe(remaining));
@@ -383,8 +389,8 @@ export class ReviewAdmission {
 
   private async launchPaid<TResult>(id: string, window: PaidReviewWindow, signal: AbortSignal,
     reported: Set<string>, start: (record: SeatLaunchRecord) => TResult): Promise<Awaited<TResult>> {
-    this.recoverPaid(window, signal, reported, id);
     const remaining = () => checkPaidReviewTime(window, signal);
+    this.recoverPaid(remaining, reported, window.readRecoveryRows, id);
     const observation = this.observe(remaining);
     return await platform.lock(join(this.install.path, lockName), this.install.lock, () => {
       checkPaidReviewTime(window, signal);
@@ -408,7 +414,7 @@ export class ReviewAdmission {
 
   private checkPaidCapacity(panel: Panel): void {
     if (panel.phase === "reserved" && !this.eligible(panel)) {
-      throw new AdmissionRefusal("Review capacity unavailable");
+      throw new ReviewCapacityUnavailable();
     }
   }
 
@@ -680,11 +686,12 @@ export class ReviewAdmission {
     const began = this.host.now();
     let update = began;
     let recovery: RecoveryWindow | undefined;
+    const reported = new Set<string>();
     try {
       while (true) {
         signal.throwIfAborted();
-        const granted = this.reconcile(unknown => {
-          if (unknown) throw new Error(unknownOwnership);
+        const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile(unknown => {
+          if (unknown) throw new UnknownOwner();
           const panel = this.panel(id);
           if (!this.eligible(panel)) return false;
           this.setPhase(id, "reserved");
@@ -694,7 +701,7 @@ export class ReviewAdmission {
               .run(id, panel.fingerprint, panel.boot, panel.pid, panel.birth);
           }
           return true;
-        });
+        }));
         if (granted) return;
         if (sampleHost) recovery = await this.reclaimStoppedCalibration(id, sampleHost, signal, recovery);
         if (this.host.now() - update >= 2_000) {
@@ -706,6 +713,26 @@ export class ReviewAdmission {
         await delay(pollMs, undefined, { signal });
       }
     } catch (error) { await this.finish(id, true); throw error; }
+  }
+
+  private recoveringUnknownOwner<TResult>(signal: AbortSignal, reported: Set<string>, attempt: () => TResult): TResult {
+    try { return attempt(); }
+    catch (error) {
+      if (!(error instanceof UnknownOwner) || platform.windows) throw error;
+    }
+    const deadline = performance.now() + recoveryProbeMs;
+    try {
+      this.recoverPaid(() => {
+        const left = deadline - performance.now();
+        if (left <= 0) throw new DOMException("Paid review recovery expired", "TimeoutError");
+        return left;
+      }, reported, this.host.readRecoveryRows);
+    } catch (cause) {
+      signal.throwIfAborted();
+      throw new Error(unknownOwnership, { cause });
+    }
+    signal.throwIfAborted();
+    return attempt();
   }
 
   private waitingHolder(id: string): number | undefined {
@@ -728,18 +755,12 @@ export class ReviewAdmission {
     return { step, launches, identity: JSON.stringify([step, panels, launches]) };
   }
 
-  private calibrationProcessesExited({ step, launches }: StoppedCalibration, id: string): boolean {
+  private calibrationProcessesExited({ step, launches }: StoppedCalibration): boolean {
     if (this.evidence(step) !== "dead") return false;
     // The launch gate commits intent before releasing a worker.
     if (step.boot !== this.host.boot || launches.every(launch => launch.pid === 0)) return true;
     try {
-      const waiting = this.panel(id);
-      const regular = new Set<string>();
-      if (waiting.phase === "queued" && waiting.step === null && waiting.pid === process.pid && this.evidence(waiting) === "alive") {
-        const birth = (this.host.launchIdentity ?? inspectCalibrationLaunch)(waiting.pid);
-        if (birth !== "unknown") regular.add(birth);
-      }
-      const census = (this.host.observeLaunches ?? observeCalibrationProcesses)(launches, new Map(), undefined, regular);
+      const census = (this.host.observeLaunches ?? observeCalibrationProcesses)(launches, new Map());
       return census.complete && census.live.length === 0;
     } catch (error) {
       if (error instanceof IncompleteReviewProcessCensus) throw error;
@@ -767,7 +788,7 @@ export class ReviewAdmission {
     const now = this.host.now();
     let window = prior?.identity === stopped.identity ? prior : undefined;
     if (!window) {
-      if (!this.retryCalibrationCensus(() => this.calibrationProcessesExited(stopped, id), signal)) return undefined;
+      if (!this.retryCalibrationCensus(() => this.calibrationProcessesExited(stopped), signal)) return undefined;
       const plan = readRecoveryPlan(this.install.path, this.node, stopped.step);
       if (!plan) return undefined;
       window = { identity: stopped.identity, plan, next: now };
@@ -786,7 +807,7 @@ export class ReviewAdmission {
     const planIdentity = window.plan.identity;
     this.retryCalibrationCensus(deadline => this.locked(() => {
       if (performance.now() >= deadline) return;
-      if (!this.calibrationProcessesExited(stopped, id) ||
+      if (!this.calibrationProcessesExited(stopped) ||
         readRecoveryPlan(this.install.path, this.node, stopped.step)?.identity !== planIdentity) return;
       signal.throwIfAborted();
       transaction(this.database, () => {

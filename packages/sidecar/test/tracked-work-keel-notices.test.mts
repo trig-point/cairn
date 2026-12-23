@@ -16,7 +16,7 @@ import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
+import { agent, restoredAgent } from "./tracked-work-fleet-fixture.mts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
 const NOW = Date.parse("2026-12-18T12:00:00.000Z");
@@ -128,7 +128,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
     store,
     reports: { submitNotice: (target, text, receipts) => {
       sent.push({ target, text, receipts: receipts! });
-      if (writesAtOnce) { receipts!.written(); receipts!.settled(true); }
+      if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
     director: () => { counts.director += 1; return DIRECTOR; },
@@ -138,7 +138,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const evaluate = (evaluatedAt = READY, pass = notices.pass()) => {
     for (const item of store.listItems()) notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: POLICY, refreshIntervalMs: INTERVAL }, pass);
   };
-  const deliver = (index = sent.length - 1) => { sent[index]!.receipts.written(); sent[index]!.receipts.settled(true); };
+  const deliver = (index = sent.length - 1) => { sent[index]!.receipts.written(); sent[index]!.receipts.settled("written"); };
   return { notices, sent, counts, diagnostics, state, evaluate, deliver };
 }
 
@@ -274,7 +274,7 @@ void test("CAI-6167: a not-written notice leaves no record and waits one refresh
   const run = harness(store);
   run.state.clock = READY;
   run.evaluate();
-  run.sent[0]!.receipts.settled(false);
+  run.sent[0]!.receipts.settled("not-written");
   assert.deepEqual(recorded(store, first), []);
   const orchestrated = run.state.fleet;
   run.state.fleet = { ...orchestrated, roster: [] };
@@ -296,7 +296,7 @@ void test("CAI-6167: a written receipt that arrives after a not-written settle s
   observe(store, "project-1", BOARD);
   const run = harness(store);
   run.evaluate();
-  run.sent[0]!.receipts.settled(false);
+  run.sent[0]!.receipts.settled("not-written");
   run.sent[0]!.receipts.written();
   assert.deepEqual(recorded(store, itemId), ["id-CAI-2", "id-CAI-3"]);
 });
@@ -542,8 +542,8 @@ void test("CAI-6167: a shorter refusal never shortens a longer floor already set
   run.state.clock = READY;
   evaluate(READY);
   const toSlow = run.sent.findIndex(({ text }) => text.includes("Board project-1"));
-  run.sent[toSlow]!.receipts.settled(false);
-  run.sent[1 - toSlow]!.receipts.settled(false);
+  run.sent[toSlow]!.receipts.settled("not-written");
+  run.sent[1 - toSlow]!.receipts.settled("not-written");
   evaluate(READY + INTERVAL);
   assert.equal(run.sent.length, 2, "the pane keeps the slow item's 45 minute floor");
   evaluate(READY + 45 * MINUTE);
@@ -610,4 +610,33 @@ void test("CAI-6167: in one poll pass, a ticket the second item's read brings in
   assert.deepEqual(loadItemEvidence(store, store.item("item-c")!).membership[0]?.confirmed?.snapshot?.members.map(({ issueRef }) => issueRef), [issue("CAI-51")]);
   assert.deepEqual(run.sent.map(({ text, target }) => [text.match(/in (Board [a-z-]+)/u)?.[1], target]), [["Board project-a", BOSS_TARGET], ["Board project-b", BOSS_TARGET]]);
   assert.deepEqual([run.counts.fleet, run.counts.director], [1, 0]);
+});
+
+void test("CAI-5428: the page and the notices read a stored name the same way, and the director is told when it is not running or not unique", async (context) => {
+  const named = (id: string) => withOccurrence(agent({ id, node: "mini" }), `occ-${id}`);
+  const target = (id: string): NoticeTarget => ({ nodeId: "mini", sessionId: "s", occurrenceId: `occ-${id}` });
+  const silent = (reason: NotReportingMachine["reason"]) => new Map([["quiet", { machine: "quiet", reason }]]);
+  const noSession = named("providers-orch");
+  const cases: readonly Readonly<{ name: string; fleet: Partial<FleetReading>; state: string; to: NoticeTarget | null; why?: string }>[] = [
+    { name: "running, beside the lanes' own orchestrator", fleet: { roster: [BOSS, BUILDER, named("providers-orch")] }, state: "running", to: target("providers-orch") },
+    { name: "running under its restored name", fleet: { roster: [BOSS, BUILDER, withOccurrence(restoredAgent({ id: "pane-4", node: "mini" }, "providers-orch"), "occ-pane-4")] }, state: "running", to: target("pane-4") },
+    { name: "running with no session yet", fleet: { roster: [BOSS, BUILDER, { ...noSession, message: { ...noSession.message, sessionId: null } }] }, state: "running", to: null },
+    { name: "two agents of that name", fleet: { roster: [BOSS, BUILDER, named("providers-orch"), agent({ id: "providers-orch" })] }, state: "ambiguous", to: DIRECTOR, why: "More than one agent is named providers-orch, its orchestrator." },
+    { name: "none, with its machine offline", fleet: { notReporting: silent("offline") }, state: "not-running", to: DIRECTOR, why: "Its orchestrator providers-orch is not running." },
+    { name: "none, with a stale roster", fleet: { notReporting: silent("roster-stale") }, state: "unknown", to: null },
+    { name: "none, and no machine can stamp", fleet: { stamping: new Set() }, state: "not-running", to: null },
+  ];
+  for (const row of cases) await context.test(row.name, (inner) => {
+    const store = storeFor(inner);
+    assert.equal(store.setOrchestratorName(register(store), "providers-orch").kind, "saved");
+    observe(store, "project-1", BOARD);
+    const run = harness(store, row.fleet);
+    const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+    const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: READY, items, policyFor: () => POLICY, neglectWindowMs: new Map(), claims: [], fleet: run.state.fleet });
+    assert.deepEqual(page.rail[0]?.namedOrchestrator, { name: "providers-orch", state: row.state });
+    assert.equal(page.rail[0]?.orchestrator !== null, row.state === "running");
+    run.evaluate();
+    assert.deepEqual(run.sent.map((sent) => sent.target), row.to === null ? [] : [row.to]);
+    if (row.to !== null) assert.ok(run.sent[0]!.text.endsWith(`on the default branch.${row.why === undefined ? "" : ` ${row.why}`}`), run.sent[0]!.text);
+  });
 });

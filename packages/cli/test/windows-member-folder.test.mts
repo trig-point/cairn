@@ -30,6 +30,16 @@ async function memberFolderFixture(sandbox: Awaited<ReturnType<typeof memberFixt
   await mkdir(localAppData);
   const folder = join(localAppData, "Cairn");
   await mkdir(folder);
+  // Member install refuses an elevated token before it creates this folder, so the folder it protects is owned by this
+  // user. Under an elevated test process Windows makes Administrators the owner instead, so set the owner Cairn would see.
+  const owned = await runScript(undefined, "member-folder-fixture-owner", `
+& ([IO.Path]::Combine($env:SystemRoot, 'System32', 'icacls.exe')) ${quote(folder)} /setowner ('*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Fixture owner change failed: $LASTEXITCODE" }
+Emit @{ status = 'owned' }
+`);
+  assert.ok("answer" in owned, JSON.stringify(owned));
+  const ownedFolder = await readFolder(folder);
+  assert.equal(ownedFolder.owner, ownedFolder.user, "the fixture folder is not owned by this user");
   const reads: string[] = [];
   const context = {
     ...windows.context,

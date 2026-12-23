@@ -11,7 +11,7 @@ import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { runDirectorCommand } from "../src/director-command.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/backup-hang-ceiling.mts";
-import { launchCairnBin } from "./support/installation-home-guard.mts";
+import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 
 type Result = DirectorInboxResultMessage["result"];
@@ -41,13 +41,22 @@ async function member(context: TestContext, paneId: string, url?: string) {
 }
 
 async function run(context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) {
-  const { child, exited } = launchCairnBin(process.execPath, [bin, "director", ...args], environment);
+  const { child, exited } = launchCairnBin(process.execPath, [...REFUSE_CLI_MAIN, bin, "director", ...args], environment);
   context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
   const { code } = await exited;
+  return { code, stdout, stderr };
+}
+
+/** The command `cairn director` dispatches to, in this process; print and warn end lines as plane-json-command's do. */
+async function call(environment: NodeJS.ProcessEnv, ...args: string[]) {
+  let stdout = "";
+  let stderr = "";
+  const code = await runDirectorCommand(args, { environment: { ...environment },
+    print: text => { stdout += text; return Promise.resolve(); }, warn: line => { stderr += `${line}\n`; } });
   return { code, stdout, stderr };
 }
 
@@ -106,23 +115,23 @@ void test("member post reaches the director and inbox operations use the lane wi
   assert.deepEqual(entry.body, { ...body, kind: "decision" });
   const id = entry.id;
 
-  const read = await run(context, reader.environment, "read");
+  const read = await call(reader.environment, "read");
   assert.equal(read.code, 0, read.stderr);
   assert.deepEqual(JSON.parse(read.stdout), { ok: true, result: { kind: "unread", entries: [entry], hasMore: false } });
   for (const action of ["escalate", "ack"]) {
-    const changed = await run(context, reader.environment, action, id);
+    const changed = await call(reader.environment, action, id);
     assert.equal(changed.code, 0, changed.stderr);
     assert.deepEqual(JSON.parse(changed.stdout), { ok: true, result: { kind: "entry", entry } });
   }
-  const empty = await run(context, reader.environment, "read");
+  const empty = await call(reader.environment, "read");
   assert.equal(empty.code, 0, empty.stderr);
   assert.deepEqual(JSON.parse(empty.stdout), { ok: true, result: { kind: "unread", entries: [], hasMore: false } });
 
   const statusBody = await jsonFile(orch.environment, status);
-  const saved = await run(context, orch.environment, "status", "--body-file", statusBody);
+  const saved = await call(orch.environment, "status", "--body-file", statusBody);
   assert.equal(saved.code, 0, saved.stderr);
   assert.deepEqual(JSON.parse(saved.stdout), { ok: true, result: { kind: "status-saved" } });
-  const listed = await run(context, reader.environment, "status", "--read");
+  const listed = await call(reader.environment, "status", "--read");
   assert.equal(listed.code, 0, listed.stderr);
   assert.deepEqual(JSON.parse(listed.stdout), { ok: true, result: { kind: "status", snapshots: [{ sender, body: status }] } });
   const expected = [
@@ -143,7 +152,7 @@ void test("unknown entry exits separately from other refusals", { timeout }, asy
   const missing = await run(context, environment, "ack", randomUUID());
   assert.equal(missing.code, 6, missing.stderr);
   assert.partialDeepStrictEqual(JSON.parse(missing.stdout), { code: "not-found" });
-  const forbidden = await run(context, environment, "escalate", randomUUID());
+  const forbidden = await call(environment, "escalate", randomUUID());
   assert.equal(forbidden.code, 5, forbidden.stderr);
   assert.partialDeepStrictEqual(JSON.parse(forbidden.stdout), { code: "refused" });
 });
@@ -155,11 +164,11 @@ void test("invalid bodies fail before opening the plane connection", { timeout }
   for (const contents of ["", "{", "null", JSON.stringify({ ...body, evidence: "/private" }), JSON.stringify(body)]) {
     await writeFile(path, contents);
     const args = contents === JSON.stringify(body) ? ["status"] : ["post", "--kind", "decision"];
-    const refused = await run(context, environment, ...args, "--body-file", path);
+    const refused = await call(environment, ...args, "--body-file", path);
     assert.equal(refused.code, 2, refused.stderr);
     assert.partialDeepStrictEqual(JSON.parse(refused.stdout), { code: "invalid" });
   }
-  const missing = await run(context, environment, "status", "--body-file", path + ".missing");
+  const missing = await call(environment, "status", "--body-file", path + ".missing");
   assert.equal(missing.code, 2, missing.stderr);
   assert.deepEqual(host.received, []);
 });
@@ -170,7 +179,7 @@ void test("missing config and a closed host have different exit codes", { timeou
   await closed.close();
   const unreachable = await member(context, "member-director", closed.endpoint.url);
   for (const [caller, code, reason] of [[missing, 3, "not-configured"], [unreachable, 4, "host-unreachable"]] as const) {
-    const result = await run(context, caller.environment, "read");
+    const result = await call(caller.environment, "read");
     assert.equal(result.code, code, result.stderr);
     assert.partialDeepStrictEqual(JSON.parse(result.stdout), { code: reason });
   }

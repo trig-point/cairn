@@ -7,7 +7,7 @@ import type { ToolClock } from "./herdr-signing/mac-tools.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent } from "./lane-start.ts";
 
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
-import { openPlaneConnection, type OpenPlaneConnection, type PlaneConnection } from "./setup-plane-client.ts";
+import { openPlaneConnection, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
@@ -26,7 +26,7 @@ export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   evidence: readonly ServerMessage[];
 }>;
 type Runtime = Readonly<{
-  loadEndpoint: (environment: NodeJS.ProcessEnv) => Promise<import("./setup-plane-client.ts").PlaneEndpoint>;
+  loadEndpoint: (environment: NodeJS.ProcessEnv) => Promise<import("@cairn/host-service/plane-client").PlaneEndpoint>;
   openPlane?: OpenPlaneConnection;
   signal?: AbortSignal;
   cleanupSignal?: () => AbortSignal;

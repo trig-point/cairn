@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CORPUS_FOLDER_PROTOCOL_VERSION_MIN, type CorpusReadMessage, type ServerMessage } from "@cairn/contract";
+import { PROTOCOL_VERSION_MIN, type CorpusReadMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
 import {
   HostFolderCorpusReader,
@@ -165,7 +165,7 @@ async function createFixture(): Promise<CorpusCancelFixture> {
   const context: RouterHandlerContext = {
     ownerId: "corpus-cancel-owner",
     nodeIdDefault: NODE_ID,
-    version: CORPUS_FOLDER_PROTOCOL_VERSION_MIN,
+    version: PROTOCOL_VERSION_MIN,
     peerCapabilities: [],
     send: (message) => messages.push(message),
     sendWithCompletion: () => Promise.resolve(),
@@ -286,7 +286,7 @@ void test("the router handles corpus.cancel out of band without reordering queue
   const socket = new ScriptedSocket();
   router.onConnection({
     socket: socket as unknown as WebSocket,
-    version: CORPUS_FOLDER_PROTOCOL_VERSION_MIN,
+    version: PROTOCOL_VERSION_MIN,
     peerCapabilities: [],
     ownerId: "router-corpus-cancel-owner",
   } satisfies SidecarConnection);

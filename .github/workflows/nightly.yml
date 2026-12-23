@@ -1,5 +1,5 @@
 name: Nightly
-run-name: ${{ inputs.runner-probe != '' && 'Runner probe' || inputs.windows-only && 'Nightly Windows only' || 'Nightly' }}
+run-name: ${{ inputs.windows-only && 'Nightly Windows only' || 'Nightly' }}
 
 on:
   schedule:
@@ -10,11 +10,6 @@ on:
         description: Run only Windows tests
         type: boolean
         default: false
-      runner-probe:
-        description: 'Runner label to probe; empty runs the nightly'
-        type: string
-        default: ''
-        required: false
       journey-tag:
         description: 'Journey tag to run'
         type: choice
@@ -25,7 +20,7 @@ on:
           - regression
 
 concurrency:
-  group: ${{ inputs.windows-only && inputs.runner-probe == '' && format('nightly-windows-{0}', github.ref) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && format('nightly-{0}', github.ref) || 'nightly' }}
+  group: ${{ inputs.windows-only && format('nightly-windows-{0}', github.ref) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && format('nightly-{0}', github.ref) || 'nightly' }}
   cancel-in-progress: false
   queue: max
 
@@ -38,40 +33,8 @@ env:
   CAIRN_TEST_SELECTION: nightly
 
 jobs:
-  runner-probe:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-probe != '' }}
-    runs-on: [self-hosted, "${{ inputs['runner-probe'] }}"]
-    timeout-minutes: 5
-    steps:
-      - name: Add Git gzip to PATH
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
-          $candidates = @((Join-Path $gitRoot 'usr\bin'), 'C:\Program Files\Git\usr\bin')
-          $gzipDirectory = $candidates | Where-Object { Test-Path (Join-Path $_ 'gzip.exe') } | Select-Object -First 1
-          if (-not $gzipDirectory) { throw 'gzip.exe is missing from Git for Windows usr\bin.' }
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value $gzipDirectory
-      - name: Windows account and gzip
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          whoami
-          "HOME=$HOME"
-          "SESSIONNAME=$env:SESSIONNAME"
-          "SessionId=$((Get-Process -Id $PID).SessionId)"
-          (Get-Command gzip -ErrorAction Stop).Source
-      - name: Unix account
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          id
-          printf 'HOME=%s\n' "$HOME"
-          ps -p $$ -o tty=,command=
-          command -v gzip
-
   select:
-    if: ${{ inputs.runner-probe == '' && !inputs.windows-only }}
+    if: ${{ !inputs.windows-only }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -87,13 +50,34 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-nightly-run.mts
 
-  windows:
-    if: ${{ !cancelled() && inputs.runner-probe == '' && (inputs.windows-only || needs.select.outputs.run == 'true') }}
+  windows-legs:
+    name: windows (${{ matrix.leg }})
+    if: ${{ !cancelled() && (inputs.windows-only || needs.select.outputs.run == 'true') }}
     needs: [select]
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The rest leg is defined by exclusion, so a new package lands there by itself.
+        # Three cli files reach the 150 s file limit when three run at once, and none pass 102 s when two do.
+        include:
+          - { leg: cli 1/6, shard: 1/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 2/6, shard: 2/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 3/6, shard: 3/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 4/6, shard: 4/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 5/6, shard: 5/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 6/6, shard: 6/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: sidecar 1/2, shard: 1/2, packages: '--only @cairn/sidecar' }
+          - { leg: sidecar 2/2, shard: 2/2, packages: '--only @cairn/sidecar' }
+          - { leg: connector 1/2, shard: 1/2, packages: '--only @cairn/connector' }
+          - { leg: connector 2/2, shard: 2/2, packages: '--only @cairn/connector' }
+          - { leg: corpus and review store, packages: '--only @cairn/corpus-core --only @cairn/review-store' }
+          - { leg: rest, packages: '--exclude @cairn/cli --exclude @cairn/sidecar --exclude @cairn/connector --exclude @cairn/corpus-core --exclude @cairn/review-store --exclude @cairn/web --exclude @cairn/journeys', rest: true }
     env:
       CAIRN_TEST_SELECTION: nightly
+      CAIRN_TEST_SHARD: ${{ matrix.shard }}
+      CAIRN_TEST_CONCURRENCY: ${{ matrix.files }}
       TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
       TURBO_SCM_HEAD: ${{ github.sha }}
     # Use Windows PowerShell for every step.
@@ -151,49 +135,32 @@ jobs:
       - name: Resolve test package selection
         id: selection
         run: |
-          $json = pnpm turbo run test typecheck --dry=json
+          $json = pnpm turbo run test --dry=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'turbo-test-selection.json'), ($json -join "`n"))
-          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "scope=full`n")
 
       - name: Build packages before tests
         id: build
         run: pnpm turbo run build
 
-      - name: Typecheck by package
-        id: typecheck
-        timeout-minutes: 30
-        env:
-          SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
-        run: |
-          $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
-          node scripts/package-task-report.mts --task typecheck --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 10 @allowEmpty
-
       - name: Test by package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: tests
-        timeout-minutes: 100
+        timeout-minutes: 12
         env:
-          SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
-          # Listed files run separately at lower concurrency.
-          CAIRN_TEST_SELECTION: pr
+          LEG_PACKAGES: ${{ matrix.packages }}
         run: |
-          $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
-          node scripts/nightly-triage.mts --execute "Test by package" scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 10 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
+          $packageArgs = $env:LEG_PACKAGES -split ' '
+          node scripts/nightly-triage.mts --execute "Test by package" scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 10 @packageArgs
 
-      - name: Run listed package test files
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        id: listed
-        timeout-minutes: 55
-        run: |
-          node scripts/nightly-triage.mts --execute "Run listed package test files" scripts/ci-nightly-selection.mts --run --test-concurrency=1
-          $listedExitCode = $LASTEXITCODE
-          node scripts/nightly-triage.mts --execute "Gateway supervisor fixtures" scripts/run-package-tests.mts --import ./scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-file-progress.mts --test-reporter-destination=stdout packages/journeys/test/gateway-supervisor.test.mts
-          if ($listedExitCode -ne 0) { exit $listedExitCode }
-          exit $LASTEXITCODE
+      - name: Gateway supervisor fixtures
+        if: ${{ !cancelled() && matrix.rest && steps.build.outcome == 'success' }}
+        id: gateway
+        timeout-minutes: 12
+        run: node scripts/nightly-triage.mts --execute "Gateway supervisor fixtures" scripts/run-package-tests.mts --import ./scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-file-progress.mts --test-reporter-destination=stdout packages/journeys/test/gateway-supervisor.test.mts
 
       - name: Save Turbo build outputs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.turbo_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && matrix.rest && steps.build.outcome == 'success' && steps.turbo_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: .turbo/cache
@@ -202,7 +169,11 @@ jobs:
       - name: Report unfinished package test files
         id: progress
         if: always()
-        run: node scripts/test-file-progress.mts --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --exclude '@cairn/journeys'
+        env:
+          LEG_PACKAGES: ${{ matrix.packages }}
+        run: |
+          $packageArgs = $env:LEG_PACKAGES -split ' '
+          node scripts/test-file-progress.mts --selection "$env:RUNNER_TEMP\turbo-test-selection.json" @packageArgs
 
       - name: Windows results
         if: always()
@@ -210,19 +181,22 @@ jobs:
           INSTALL: ${{ steps.install.outcome }}
           SELECTION: ${{ steps.selection.outcome }}
           BUILD: ${{ steps.build.outcome }}
-          TYPECHECK: ${{ steps.typecheck.outcome }}
           TESTS: ${{ steps.tests.outcome }}
-          LISTED: ${{ steps.listed.outcome }}
+          GATEWAY_OK: ${{ steps.gateway.outcome == (matrix.rest && 'success' || 'skipped') }}
           PROGRESS: ${{ steps.progress.outcome }}
         run: |
-          $line = "Windows: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, typecheck $env:TYPECHECK, tests $env:TESTS, listed files $env:LISTED, test files $env:PROGRESS"
+          $line = "Windows: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, tests $env:TESTS, gateway expected $env:GATEWAY_OK, test files $env:PROGRESS"
           $line
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line
-          foreach ($outcome in @($env:INSTALL, $env:SELECTION, $env:BUILD, $env:TYPECHECK, $env:TESTS, $env:LISTED, $env:PROGRESS)) {
+          foreach ($outcome in @($env:INSTALL, $env:SELECTION, $env:BUILD, $env:TESTS, $env:PROGRESS)) {
             if ($outcome -ne 'success') {
               "::error title=Windows results::$line"
               exit 1
             }
+          }
+          if ($env:GATEWAY_OK -ne 'true') {
+            "::error title=Windows results::$line"
+            exit 1
           }
       - name: Send test file durations to Grafana
         if: always()
@@ -233,41 +207,17 @@ jobs:
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
 
-  windows-restart:
-    if: github.event_name == 'schedule'
-    runs-on: [self-hosted, Windows, replica]
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: powershell
+  # The release deploy gate and the timing streak accept only a job named exactly `windows`.
+  windows:
+    if: ${{ always() && (inputs.windows-only || needs.select.outputs.run == 'true') }}
+    needs: [select, windows-legs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
-        with:
-          version: 11.2.2
-          run_install: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.23.4
-          cache: pnpm
-      - name: Install
-        run: pnpm install --frozen-lockfile
-      - name: Build connector and dependencies
-        run: pnpm turbo run build --filter=@cairn/connector...
-      - name: Test Windows connector restart
-        working-directory: packages/connector
-        timeout-minutes: 5
-        run: |
-          $testName = 'a Windows restart ends the previous connector before its replacement takes the node lock'
-          $reportPath = Join-Path $env:RUNNER_TEMP 'cairn-windows-restart.xml'
-          node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test "--test-name-pattern=^${testName}$" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit "--test-reporter-destination=$reportPath" test/bin.test.mts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cases = @(Select-Xml -LiteralPath $reportPath -XPath '/testsuites/testcase')
-          if ($cases.Count -ne 1 -or $cases[0].Node.GetAttribute('name') -cne $testName -or $cases[0].Node.SelectSingleNode('skipped|failure|error')) {
-            throw 'Windows connector restart test did not pass.'
-          }
+      - name: Require every Windows leg
+        env:
+          LEGS: ${{ needs['windows-legs'].result }}
+        run: test "$LEGS" = success
 
   macos:
     if: ${{ !inputs.windows-only && needs.select.outputs.run == 'true' }}
@@ -332,6 +282,8 @@ jobs:
         run: exec node ci/install-chromium.mts
       - name: Root script tests
         run: node scripts/nightly-triage.mts --execute "Root script tests" scripts/run-script-tests.mts
+      - name: Architecture model check
+        run: node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json
       - name: Validate nightly file inventory
         run: node scripts/ci-nightly-selection.mts
       - name: Run listed package test files
@@ -564,35 +516,34 @@ jobs:
 
   nightly-result:
     if: >-
-      ${{ !cancelled() && inputs.runner-probe == '' &&
+      ${{ !cancelled() &&
           (inputs.windows-only || github.event_name == 'schedule' || needs.windows.result != 'skipped' || needs.macos.result != 'skipped' ||
            needs.checks.result != 'skipped' || needs.journeys.result != 'skipped') }}
-    needs: [windows, windows-restart, macos, checks, journeys]
+    needs: [windows, macos, checks, journeys]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Report test job results
         env:
           WINDOWS: ${{ needs.windows.result }}
-          WINDOWS_RESTART: ${{ needs['windows-restart'].result }}
           MACOS: ${{ needs.macos.result }}
           CHECKS: ${{ needs.checks.result }}
           JOURNEYS: ${{ needs.journeys.result }}
-        run: printf 'Windows %s, Windows restart %s, macOS %s, checks %s, journeys %s\n' "$WINDOWS" "$WINDOWS_RESTART" "$MACOS" "$CHECKS" "$JOURNEYS" >> "$GITHUB_STEP_SUMMARY"
+        run: printf 'Windows %s, macOS %s, checks %s, journeys %s\n' "$WINDOWS" "$MACOS" "$CHECKS" "$JOURNEYS" >> "$GITHUB_STEP_SUMMARY"
       - name: Fail when a test job did not pass
         if: >-
           ${{ (inputs.windows-only && needs.windows.result != 'success') ||
-              (!inputs.windows-only && ((github.event_name == 'schedule' && needs['windows-restart'].result != 'success') ||
-              ((needs.windows.result != 'skipped' || needs.macos.result != 'skipped' ||
+              (!inputs.windows-only &&
+              (needs.windows.result != 'skipped' || needs.macos.result != 'skipped' ||
                 needs.checks.result != 'skipped' || needs.journeys.result != 'skipped') &&
                (needs.macos.result != 'success' || needs.checks.result != 'success' ||
                 needs.journeys.result != 'success' ||
-                needs.windows.result != 'success')))) }}
+                needs.windows.result != 'success')) }}
         run: exit 1
 
   timing-comment:
     continue-on-error: true
-    if: ${{ always() && inputs.runner-probe == '' && !inputs.windows-only }}
+    if: ${{ always() && !inputs.windows-only }}
     needs: [select, windows, macos, checks, journeys]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -647,8 +598,8 @@ jobs:
 
   triage:
     continue-on-error: true
-    if: ${{ always() && github.ref == 'refs/heads/main' && inputs.runner-probe == '' && !inputs.windows-only }}
-    needs: [select, windows, windows-restart, macos, checks, journeys, guard-catches, timing-comment, nightly-result]
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.windows-only }}
+    needs: [select, windows, macos, checks, journeys, guard-catches, timing-comment, nightly-result]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

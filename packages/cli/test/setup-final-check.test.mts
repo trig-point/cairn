@@ -14,12 +14,15 @@ import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runSetupCheck } from "../src/setup-check.ts";
 import { setupPartsPath } from "../src/setup-parts.ts";
 import { writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
+import { protectedAccessEntries, type NativeAccessEntry, type NativeFileReading } from "@cairn/host-service";
+import { receiptSite, recordNewFolders } from "../src/install-receipt-writes.ts";
 
 await test("probe directory check retains the missing-home reason", async () => {
   assert.deepEqual(await setupProbeDirectoryStep().check({ answers: {} as SetupAnswers, environment: {}, platform: "darwin", repositoryRoot: "/unused" }, new AbortController().signal),
     { state: "unknown", reason: "Home directory missing." });
 });
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const TEST = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
@@ -164,7 +167,53 @@ await test("Windows final runtime opts into EOF cancellation", TEST, async conte
   const world = await fixture(context);
   await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
   await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(report()))});`);
-  const environment = { ...world.context.environment, SystemRoot: process.env.SystemRoot ?? "C:\\Windows" };
+  const environment = { ...world.context.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) };
   const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
   assert.equal((await runtime.plane(new AbortController().signal)).ok, true);
+});
+
+const SETUP_USER = "S-1-5-21-1-2-3-1001";
+/** A profile whose setup-check folder exists with one more read entry, for the built-in Guests group, than Cairn writes. */
+async function extraEntryFolder(testContext: TestContext, { flags, recorded: ours }: { flags: number; recorded: boolean }) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "setup-probe-")));
+  testContext.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "local") };
+  const context: SetupContext<SetupAnswers> = { answers: {} as SetupAnswers, environment, platform: "win32", repositoryRoot: root };
+  const folder = join(root, ".cairn", "setup-check");
+  if (ours) await recordNewFolders(receiptSite(environment, "win32", "setup"), folder, root);
+  await mkdir(folder, { recursive: true });
+  const extra: NativeAccessEntry = { type: 0, flags, sid: "S-1-5-32-546", mask: 0x12_00a9 };
+  let entries = [...protectedAccessEntries(SETUP_USER), extra];
+  let writes = 0;
+  const step = setupProbeDirectoryStep({
+    inspect: (path): Promise<NativeFileReading> => Promise.resolve({ kind: "read", private: !entries.includes(extra), reparse: false, owner: SETUP_USER, user: SETUP_USER,
+      realPath: path, identity: { volume: "0A00004F", fileId: "00000000004295A5" }, accessList: { present: true, protected: !entries.includes(extra), entries } }),
+    protect: () => { writes += 1; entries = [...protectedAccessEntries(SETUP_USER)]; return Promise.resolve("protected" as const); },
+  });
+  const check = () => step.check(context, new AbortController().signal);
+  const act = () => step.action(context, {} as never, new AbortController().signal);
+  return { check, act, writes: () => writes };
+}
+const INHERITED = 0x13;
+const EXPLICIT = 0x03;
+
+await test("the setup check folder Cairn made is narrowed when its only extra entry is inherited", TEST, async context => {
+  const world = await extraEntryFolder(context, { flags: INHERITED, recorded: true });
+  assert.deepEqual(await world.check(), { state: "absent" });
+  await world.act();
+  assert.deepEqual([world.writes(), await world.check()], [1, { state: "done-and-ours" }]);
+});
+
+await test("a setup check folder with an explicit entry for another account is refused unchanged", TEST, async context => {
+  const world = await extraEntryFolder(context, { flags: EXPLICIT, recorded: true });
+  assert.equal((await world.check()).state, "unknown");
+  await assert.rejects(world.act(), /unsafe protected directory/u);
+  assert.equal(world.writes(), 0);
+});
+
+await test("a setup check folder the receipt does not show Cairn made is refused unchanged", TEST, async context => {
+  const world = await extraEntryFolder(context, { flags: INHERITED, recorded: false });
+  assert.equal((await world.check()).state, "unknown");
+  await assert.rejects(world.act(), /unsafe protected directory/u);
+  assert.equal(world.writes(), 0);
 });

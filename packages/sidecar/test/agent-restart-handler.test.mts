@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
+import { SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
 import test from "node:test";
 
 import { LEASE_RENEW_CAPABILITY } from "@cairn/contract";
@@ -21,6 +22,8 @@ import type {
   RosterCompleteListener,
 } from "../src/feed/index.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { composeRestartLaunches } from "../src/compose.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { SerialDispatcher } from "../src/router/router.ts";
@@ -36,12 +39,15 @@ import {
   type RestartStep,
 } from "../src/restart/index.ts";
 import type { RestartEffect } from "../src/restart/journal.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
 import { PLAIN_SHELL_SCREEN, readPromptFixture } from "./feed-question-harness.mts";
 import { openUplinkSocket, startUplink } from "./connector-uplink-harness.mts";
 import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const NODE_ID = "office-mac";
+const REMOVED_NODE = "removed-machine";
+const OTHER_NODE = "other-machine";
 const OPERATOR = "operator-browser";
 const operatorCurrent = () => true;
 const SESSION_ID = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
@@ -76,6 +82,7 @@ function agent(overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot {
 /** The retained records and roster ticks of one machine, applied by hand. */
 class FakeFeed implements RestartFeedView {
   readonly records = new Map<string, Readonly<{ snapshot: RawAgentSnapshot; occurrenceId: string }>>();
+  readonly elsewhere = new Map<string, readonly RawAgentSnapshot[]>();
   readonly #observers = new Set<RawRecordObserver>();
   readonly #rosterListeners = new Set<RosterCompleteListener>();
 
@@ -97,6 +104,9 @@ class FakeFeed implements RestartFeedView {
   }
 
   public observeRawRecords(nodeId: string, observer: RawRecordObserver): () => void {
+    // The real consumer throws for a machine the registry removed.
+    if (nodeId === REMOVED_NODE) throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    for (const record of this.elsewhere.get(nodeId) ?? []) observer({ generation: 1, record, occurrenceId: "elsewhere" });
     if (nodeId === NODE_ID) {
       for (const { snapshot, occurrenceId } of this.records.values()) {
         observer({ generation: 1, record: snapshot, occurrenceId });
@@ -151,7 +161,7 @@ class FakePort implements RestartPort {
   startStep: RestartStep = { kind: "done" };
   typeStep: RestartStep = { kind: "done" };
   enterStep: RestartStep = { kind: "done" };
-  process = { pid: 140, startedAtMs: 1_000 };
+  process = { pid: 140, startedAtMs: 1_000, conversation: "own-login" as const };
 
   public readProcess(): Promise<typeof this.process | undefined> {
     return Promise.resolve(this.process);
@@ -203,10 +213,13 @@ class FakePort implements RestartPort {
     return Promise.resolve(this.typeStep);
   }
 
-  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep> {
+  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
+    beforeDispatch?: () => void): Promise<RestartStep> {
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
-    return Promise.resolve(effect?.admit() === false ? { kind: "refused", code: "not-authorized" } : this.startStep);
+    if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
+    beforeDispatch?.();
+    return Promise.resolve(this.startStep);
   }
 
   public writes(): readonly PortCall[] {
@@ -268,11 +281,14 @@ function world(options: Readonly<{
   omitGeminiRoute?: boolean;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
+  launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
   claimLease?: boolean;
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
+  trackLaunch?: RestartHandlerOptions["trackLaunch"];
   onDiagnostic?: (error: unknown) => void;
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
@@ -292,10 +308,11 @@ function world(options: Readonly<{
     ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
+    ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+    ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
-    launchRecordFor: (_nodeId, _paneId, agentName) =>
-      options.launchRecord?.agentName === agentName && feed.records.has(TERMINAL) ? options.launchRecord : undefined,
+    launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
     ...WAITS,
     schedule: timers.schedule,
     mintAgentId: () => MINTED_AGENT_ID,
@@ -367,6 +384,69 @@ function errorOf(response: ServerMessage): ErrorMessage {
 function hasWrite(port: FakePort, write: PortCall["write"]): boolean {
   return port.calls.some((call) => call.write === write);
 }
+
+async function relaunchPayload(snapshot: RawAgentSnapshot, others: readonly RawAgentSnapshot[],
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"], elsewhere?: readonly RawAgentSnapshot[]) {
+  const target = world({ snapshot, geminiRouteFor: () => GEMINI_GATEWAY, ...(storedRoleFor === undefined ? {} : { storedRoleFor }) });
+  for (const other of others) target.feed.apply(other);
+  if (elsewhere !== undefined) target.feed.elsewhere.set(OTHER_NODE, elsewhere);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply({ ...snapshot, permission_mode: "bypass", state_change_seq: 14 }, "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  return start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
+}
+
+const ABSENT = "absent";
+
+void test("a relaunch's role on the wire follows the evidence: a found role, null only for a checked absence, and nothing otherwise", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-restart-role-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const unbound = agent({ cairn_agent_id: null, cairn_agent_id_status: "unproven" });
+  for (const [label, snapshot, designated, sessionRole, closed, expected] of [
+    ["found under the Cairn ref", agent(), true, undefined, false, "director"],
+    ["bound, no role under either ref", agent(), false, undefined, false, null],
+    ["unreadable identity store", agent({ cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), true, undefined, false, ABSENT],
+    ["found under the session ref", unbound, false, "orchestrator", false, "orchestrator"],
+    ["role store cannot be read", agent(), true, undefined, true, ABSENT],
+    ["set under the Cairn ref while the director designation cannot be read", agent(), "throws", undefined, false, "orchestrator"],
+  ] as const) {
+    const designation = { ref: { kind: "cairn" as const, node: NODE_ID, value: CAIRN_AGENT_ID }, label: "boss", updatedAt: "2026-12-20T08:00:00.000Z" };
+    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`), readDesignatedDirector: () => {
+      if (designated === "throws") throw new Error("designation unreadable");
+      return designated ? designation : null;
+    } });
+    if (designated === "throws") store.setRole({ kind: "cairn", node: NODE_ID, value: CAIRN_AGENT_ID }, "orchestrator");
+    if (sessionRole !== undefined) store.setRole({ kind: "session", node: NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, sessionRole);
+    if (closed) store.close();
+    const payload = await relaunchPayload(snapshot, [], storedRoleLookup(store, () => undefined));
+    store.close();
+    assert.equal("agentRole" in payload ? payload.agentRole : ABSENT, expected, label);
+  }
+});
+
+void test("a relaunch's parent on the wire follows the evidence: a found ID, null only for a proven absence, and nothing otherwise", async () => {
+  const parentId = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const noParent = { parent_name: null, parent_node: null } as const;
+  const link = (kind: "cairn" | "session", value: string) => agent({ ...noParent, parent_link: { ref: { kind, node: NODE_ID, value }, label: "orch" } });
+  const parent = agent({ ...noParent, terminal_id: "term_orch", name: "claude-cairn-orch", cairn_agent_id: parentId, pane_id: "w1:p1" });
+  for (const [label, snapshot, others, elsewhere, expected] of [
+    ["Cairn parent link", link("cairn", parentId), [], undefined, parentId],
+    ["named parent", agent(), [parent], undefined, parentId],
+    ["same-machine parent", agent({ parent_node: null }), [parent], undefined, parentId],
+    ["parent on another machine", agent({ parent_node: OTHER_NODE }), [], [parent], parentId],
+    ["no parent", agent(noParent), [], undefined, null],
+    ["no parent, identity store unreadable", agent({ ...noParent, cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), [], undefined, ABSENT],
+    ["parent's machine removed", agent({ parent_node: REMOVED_NODE }), [], undefined, ABSENT],
+  ] as const) {
+    const payload = await relaunchPayload(snapshot, others, undefined, elsewhere);
+    assert.equal("parentAgentId" in payload ? payload.parentAgentId : ABSENT, expected, label);
+  }
+});
 
 void test("an idle agent is stopped at an empty box and resumed in bypass in the same pane", async () => {
   const target = world({ geminiRouteFor: () => GEMINI_GATEWAY });
@@ -512,7 +592,7 @@ void test("a Gemini switch confirms the replacement process has the requested mo
       let readReplacement = false;
       target.port.readProcess = () => {
         readReplacement = true;
-        return Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: correctMode ? mode : previousMode });
+        return Promise.resolve({ pid: 175, startedAtMs: 2_000, conversation: "own-login", permissionMode: correctMode ? mode : previousMode });
       };
       target.port.screen = emptyBox;
       target.feed.apply({ ...snapshot, permission_mode: mode === "bypass" ? "bypass" : undefined }, "occurrence-2");
@@ -544,7 +624,8 @@ void test("Gemini requires an explicit direct route before contacting the connec
   }
 });
 
-void test("Gemini restart withholds a direct report only for the member that acknowledged the fleet gateway", async () => {
+// Test contract corrected because: a none report stands for every member; the switch is decided by the conversation's own login.
+void test("Gemini restart keeps a member's none report whether or not it acknowledged the fleet gateway", async () => {
   const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;
   const configured = { ...gateway, balancers: ["claude", "gemini"] } as const;
   for (const capable of [false, true]) {
@@ -570,30 +651,48 @@ void test("Gemini restart withholds a direct report only for the member that ack
       return server;
     }, async server => {
       assert.equal(server.launchRoutesFor(NODE_ID)?.gemini?.route, "none");
-      const expected = capable ? "configured" : "none";
-      for (const selection of [configured, gateway, { ...gateway, balancersUnavailable: true }] as const) {
-        assert.equal(server.launchRoutesFor(NODE_ID, selection)?.gemini?.route, expected);
-      }
-      assert.equal(server.launchRoutesFor(NODE_ID, { ...gateway, balancers: ["claude"] })?.gemini?.route, "none");
-      const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId, configured)?.gemini });
+      const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId)?.gemini });
       const pending = target.switchMode();
-      if (capable) {
-        assert.equal(errorOf(await pending).message, "Gemini gateway cannot switch permissions");
-        assert.deepEqual(target.port.writes(), []);
-      } else {
-        await until(() => hasWrite(target.port, "type"), "older member sends exit text");
-        target.port.screen = GEMINI_MENU;
-        target.feed.roster();
-        await until(() => hasWrite(target.port, "keys"), "older member submits exit");
-        departs(target);
-        await until(() => hasWrite(target.port, "start"), "older member relaunches");
-        target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass" });
-        target.port.screen = GEMINI_EMPTY;
-        target.feed.apply(target.snapshot, "occurrence-2");
-        assert.equal(resultOf(await pending).outcome, "restarted");
-      }
+      await until(() => hasWrite(target.port, "type"), "the member sends exit text");
+      target.port.screen = GEMINI_MENU;
+      target.feed.roster();
+      await until(() => hasWrite(target.port, "keys"), "the member submits exit");
+      departs(target);
+      await until(() => hasWrite(target.port, "start"), "the member relaunches");
+      target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass", conversation: "own-login" });
+      target.port.screen = GEMINI_EMPTY;
+      target.feed.apply(target.snapshot, "occurrence-2");
+      assert.equal(resultOf(await pending).outcome, "restarted");
     });
   }
+});
+
+void test("Gemini switches permissions only for a conversation the member reports as own-login", async () => {
+  for (const [conversation, message] of [
+    ["gateway", "Gemini gateway cannot switch permissions"],
+    ["unreadable", "Gemini conversation records cannot be read"],
+  ] as const) {
+    for (const read of [1, 2] as const) {
+      const target = geminiWorld();
+      const asked: Array<string | undefined> = [];
+      target.port.readProcess = (...request: readonly unknown[]) => {
+        asked.push(request[3] as string | undefined);
+        const { conversation: own, ...process } = target.port.process;
+        return Promise.resolve({ ...process, permissionMode: "default" as const, conversation: asked.length < read ? own : conversation });
+      };
+      let settled = false;
+      const pending = target.switchMode().finally(() => { settled = true; });
+      await until(() => settled || hasWrite(target.port, "type"), "a refusal or a pane write");
+      assert.deepEqual(target.port.writes(), [], `${String(conversation)} at read ${String(read)}`);
+      assert.equal(errorOf(await pending).message, message);
+      assert.deepEqual(asked, Array.from({ length: read }, () => SESSION_ID));
+    }
+  }
+  const own = geminiWorld();
+  const pending = own.switchMode();
+  await until(() => hasWrite(own.port, "type"), "an own-login conversation is switched");
+  own.timers.fireAll();
+  await pending;
 });
 
 void test("Gemini rechecks the gateway route after process reads and before typing exit", async () => {
@@ -882,8 +981,16 @@ void test("a switch reads the live permission mode before the launch stamp", asy
   }
 });
 
-void test("an agent Cairn never recorded gets a new ID and reports the flags its relaunch dropped", async () => {
+void test("an agent Cairn never recorded gets a new ID and reports the flags its relaunch dropped", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "restarted-launch-"));
+  const path = join(directory, "attempts.sqlite");
+  const open = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  let reservations = open();
+  context.after(() => {
+    try { reservations.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
   const target = world({
+    ...composeRestartLaunches(reservations, nodeId => ({ nodeId, generation: 1, management: false })),
     snapshot: agent({
       cairn_agent_id: null,
       cairn_agent_id_status: "none",
@@ -898,7 +1005,33 @@ void test("an agent Cairn never recorded gets a new ID and reports the flags its
   assert.equal(start?.write === "start" ? start.payload.cairnAgentId : undefined, MINTED_AGENT_ID);
   target.port.screen = BYPASS_BOX;
   target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
-  assert.deepEqual(resultOf(await pending).droppedFlags, ["--add-dir", "other arguments"]);
+  assert.partialDeepStrictEqual(resultOf(await pending), { outcome: "restarted", droppedFlags: ["--add-dir", "other arguments"] });
+  reservations.close();
+  reservations = open();
+  assert.partialDeepStrictEqual(reservations.withLaunchStore(true, launches =>
+    launches.lookup(NODE_ID, 1, TERMINAL, CAIRN_AGENT_ID)), { model: "claude-opus-5-5" });
+});
+
+void test("a replacement in the same pane and name restarts without the previous launch settings", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const { launches } = reservations;
+  const previous = launches.transaction(() => launches.insert("previous", { nodeId: NODE_ID, generation: 1, management: false },
+    { agentName: "scratch-lane", harness: "claude", model: "claude-opus-5-5", effort: "high" }));
+  assert.equal(launches.bind(previous, PANE, "previous-terminal"), true);
+  assert.equal(launches.arm(previous, PANE, MINTED_AGENT_ID), true);
+  launches.live(previous, PANE, "previous-terminal", MINTED_AGENT_ID);
+  const target = world({ snapshot: agent({ observed_launch: { source: "observed", otherFlags: [] } }),
+    launchRecordFor: (nodeId, ...keys) => launches.lookup(nodeId, 1, ...keys) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the replacement relaunch");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  const start = target.port.calls.find(call => call.write === "start");
+  assert.deepEqual([start?.payload.model, start?.payload.effort], [undefined, undefined]);
 });
 
 void test("refusals that stop nothing", async (context) => {

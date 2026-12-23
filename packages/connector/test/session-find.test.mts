@@ -115,7 +115,7 @@ void test("a local Claude resume finds the one conversation moved under another 
   const find = (claudeHome: string, movedClaude?: true) => createSessionLister({
     claudeHome, platform: "darwin", codexServer: { call: () => Promise.reject(new Error("Expected a Claude lookup")) },
   }).find({ kind: "claude", sessionId: SESSION, aliases: directoryAliases(CHOSEN, CHOSEN, "darwin"), resolvedDirectory: CHOSEN,
-    signal: new AbortController().signal, remainingMs: () => 1_000, ...(movedClaude === undefined ? {} : { movedClaude }) });
+    signal: new AbortController().signal, remainingMs: () => 1_000, gatewayRoute: undefined, ...(movedClaude === undefined ? {} : { movedClaude }) });
   await withClaudeHome([moved], async (claudeHome) => {
     assert.equal(await find(claudeHome, true), true);
     assert.equal(await find(claudeHome), false, "not a local resume");

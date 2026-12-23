@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.test.json && tsc --noEmit --project .storybook/tsconfig.json && tsc --noEmit --project tsconfig.config.json"
   },
   "dependencies": {
+    "@cairn/chat-view": "workspace:*",
     "@cairn/contract": "workspace:*",
     "@headless-tree/core": "1.7.0",
     "@headless-tree/react": "1.7.0",

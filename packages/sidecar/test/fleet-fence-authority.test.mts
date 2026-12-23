@@ -8,6 +8,7 @@ import test from "node:test";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import {
   CONNECTOR_PROTOCOL_VERSION,
+  CONNECTOR_PROTOCOL_VERSION_MIN,
   UPLINK_ACTION_NAMES,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
@@ -20,7 +21,9 @@ import {
   type DispatchedSettlement,
   type LeaseTransition,
 } from "../src/connector-uplink/machine-authority.ts";
+import type { MutationLeaseAuthority } from "../src/connector-uplink/action-dispatcher.ts";
 import {
+  SPAWN_NODE_ID,
   SPAWN_REQUESTER,
   spawnHarness,
   type SpawnHarness,
@@ -32,7 +35,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   Readonly<{
     action: UplinkActionName;
     mutation: boolean;
-    scope: "spawn" | "lease" | "view" | "read";
+    scope: "spawn" | "lease" | "view" | "read" | "operator";
     evidence: "workspace" | "readiness" | "none";
   }>
 > = [
@@ -64,6 +67,11 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "process.status", mutation: false, scope: "read", evidence: "none" },
   { action: "transcript.read", mutation: false, scope: "read", evidence: "none" },
   { action: "transcript.item.read", mutation: false, scope: "read", evidence: "none" },
+  { action: "terminal.open", mutation: true, scope: "operator", evidence: "none" },
+  { action: "terminal.list", mutation: false, scope: "read", evidence: "none" },
+  { action: "terminal.close", mutation: true, scope: "operator", evidence: "none" },
+  { action: "terminal.run", mutation: true, scope: "operator", evidence: "none" },
+  { action: "terminal.run.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.rename", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
@@ -710,6 +718,21 @@ function authorityMutationOptions(mutation = true): Readonly<{
   return { deadline: Deadline.after(1_000, monotonicNowMs), mutation };
 }
 
+void test("a start reply observer that throws does not change the reply", async () => {
+  const observed: string[] = [];
+  const harness = spawnHarness(SPAWN_NODE_ID, {
+    protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    onStartReply: reply => {
+      observed.push(reply.action);
+      throw new Error("observer failed");
+    },
+  });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "revoked" } });
+  assert.deepEqual((await harness.port.recoverAttempt(SPAWN_NODE_ID, "attempt"))?.outcome, { kind: "revoked" });
+  assert.deepEqual(observed, ["agent.start.attempt"]);
+});
+
 async function createdSpawnAuthority(): Promise<Readonly<{
   harness: SpawnHarness;
   pane: Awaited<ReturnType<SpawnHarness["port"]["createPane"]>>;
@@ -764,4 +787,78 @@ void test("a lease holder can close an external pane without create evidence", a
     throw new Error("lease-holder close must dispatch");
   }
   await close.settled;
+});
+
+void test("every mutation that names a pane passes the terminal write check before it is sent", () => {
+  // Written out so that a new mutation fails here until someone decides whether it names a pane.
+  const namesPane: Readonly<Record<string, boolean>> = {
+    "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true, "terminal.run": true,
+    "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true,
+    "bulk-move.hold": false, "agent.start.attempt": false, "workspace.create": false, "review-round.write": false,
+    "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,
+  };
+  assert.deepEqual(Object.entries(ACTION_AUTHORITY_TABLE).filter(([, row]) => row.mutation).map(([action]) => action).sort(),
+    Object.keys(namesPane).sort());
+  const world = acknowledgedRegistry();
+  const asked: string[] = [];
+  world.authority.usePaneWriteCheck((_nodeId, paneId, ownerId) => { asked.push(`${paneId} ${ownerId}`); return false; });
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "s" }, ownerId: "lane-report", epoch: 1 };
+  for (const [action, hasPane] of Object.entries(namesPane)) {
+    if (!hasPane) continue;
+    const outcome = world.authority.dispatch(NODE_ID, caller, action as "pane.input", { paneId: "pane-1", text: "" },
+      authorityMutationOptions());
+    assert.deepEqual([action, outcome.kind === "refused" && outcome.reason], [action, "not-authorized"]);
+  }
+  assert.equal(asked.length, Object.values(namesPane).filter(Boolean).length);
+  assert.equal(world.dispatches.length, 0);
+});
+
+void test("a terminal open or close goes out only under its own operator grant", () => {
+  const world = acknowledgedRegistry();
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "owner", epoch: 0 };
+  for (const action of ["terminal.open", "terminal.close", "terminal.run"] as const) {
+    const send = (operatorGrant?: () => boolean) => world.authority.dispatch(NODE_ID, caller, action, { id: "one" } as never,
+      { ...authorityMutationOptions(), ...(operatorGrant === undefined ? {} : { operatorGrant }) });
+    for (const refused of [send(), send(() => false)]) {
+      assert.deepEqual([action, refused.kind === "refused" && refused.reason], [action, "not-authorized"]);
+    }
+    assert.equal(send(() => true).kind, "dispatched", action);
+  }
+  assert.equal(world.dispatches.length, 3);
+});
+
+void test("a lane's lease is granted while an open is unanswered", () => {
+  const unresolved: { fence: number; leaseAuthority?: MutationLeaseAuthority }[] = [];
+  let listener: ((event: LeaseTransition) => void) | undefined;
+  const dispatcher: AuthorityDispatcherPort = {
+    dispatch: (_node, _action, _payload, options) => {
+      unresolved.push({ fence: options.fence, ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }) });
+      return new Promise(() => undefined);
+    },
+    resolveMutations: () => undefined,
+    unresolvedMutations: () => unresolved.map((entry, index) => ({ requestId: String(index), ...entry })),
+  };
+  const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+  const leg = {};
+  authority.controlAdmitted(NODE_ID, leg);
+  authority.observeLeases({ onLeaseEvent: (next) => { listener = next; return () => undefined; } });
+  authority.fenceAcknowledged(NODE_ID, leg, { type: "connector.fence.ack", fence: authority.inspect(NODE_ID).fence, legId: "leg", daemonGeneration: 1 });
+  const open = authority.dispatch(NODE_ID, { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "operator", epoch: 0 },
+    "terminal.open", { id: "one", workingDirectory: "/repo" }, { ...authorityMutationOptions(), operatorGrant: () => true });
+  assert.equal(open.kind, "dispatched");
+  const fence = authority.inspect(NODE_ID).fence;
+  listener!({ kind: "granted", key: { nodeId: NODE_ID, sessionId: "agent" }, ownerId: "lane", epoch: 1 });
+  assert.equal(authority.inspect(NODE_ID).fence, fence);
+});
+
+void test("pane.input is lease-scoped without an operator grant and needs none but the grant with one", () => {
+  const world = acknowledgedRegistry();
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "owner", epoch: 0 };
+  const send = (operatorGrant?: () => boolean) => world.authority.dispatch(NODE_ID, caller, "pane.input", { paneId: "p1", text: "a" },
+    { ...authorityMutationOptions(), ...(operatorGrant === undefined ? {} : { operatorGrant }) });
+  for (const refused of [send(), send(() => false)]) {
+    assert.equal(refused.kind === "refused" && refused.reason, "not-authorized");
+  }
+  assert.equal(send(() => true).kind, "dispatched");
+  assert.equal(world.dispatches.length, 1);
 });

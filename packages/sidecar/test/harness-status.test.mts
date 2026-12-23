@@ -185,7 +185,9 @@ void test("a pane-sourced reading with alternates reaches the browser from the h
     const alternate = { path: "/opt/homebrew/bin/codex", origin: "both", version: { status: "read", value: { version: "0.170.0" } } } as const;
     const withPane = (version: string): HarnessReport => ({ ...harness(commitA, 712),
       codex: { status: "read", value: { version }, source: "pane", path: "/opt/member/bin/codex", alternates: [alternate], alternatesTruncated: { total: 9 } },
-      muse: { status: "unknown", reason: "not-a-file", source: "pane" } });
+      muse: { status: "unknown", reason: "not-a-file", source: "pane" },
+      agy: { status: "read", value: { version: "1.6.1" }, source: "pane", path: "/opt/member/bin/agy",
+        alternates: [{ path: "/opt/homebrew/bin/agy", origin: "service", version: { status: "read", value: { version: "1.5.0" } } }] } });
     openLeg(memory, HOST.secret, harness(commitA, 712));
     const member = openLeg(memory, MEMBER.secret, withPane("0.180.0"));
     assert.deepEqual(latest(MEMBER.nodeId)?.harness?.report, withPane("0.180.0"));

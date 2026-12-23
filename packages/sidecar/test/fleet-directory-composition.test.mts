@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -25,6 +25,9 @@ import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket } from "./connector-uplink-harness.mts";
 import { closeWebSocket, withTestDeadline } from "./helpers.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 // These connectors send no harness report, so every compared field reads unknown, not reported (CAI-2440).
 const notReported = { state: "unknown", reason: "not-reported" } as const;
@@ -263,10 +266,14 @@ void test("composeSidecar routes remote directory.list through the uplink and re
       type: "agent.feed.status",
       nodeId: REMOTE_NODE_ID,
       status: "feed-available",
+      rosterComplete: false,
       actionCapabilities: [...REMOTE_READ_CAPABILITIES],
       harness: notReportedHarness,
     });
-    assert.deepEqual(await localAvailableStatus, {
+    // The local list races the page's subscribe, so only the flag's presence is fixed here.
+    const { rosterComplete: localRosterComplete, ...localStatus } = await localAvailableStatus;
+    assert.equal(typeof localRosterComplete, "boolean");
+    assert.deepEqual(localStatus, {
       type: "agent.feed.status",
       nodeId: LOCAL_NODE_ID,
       status: "feed-available",
@@ -288,6 +295,7 @@ void test("composeSidecar routes remote directory.list through the uplink and re
       type: "agent.feed.status",
       nodeId: REMOTE_NODE_ID,
       status: "feed-available",
+      rosterComplete: false,
       actionCapabilities: [...REMOTE_ACTION_CAPABILITIES],
       harness: notReportedHarness,
     });

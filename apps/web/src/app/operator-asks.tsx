@@ -8,7 +8,7 @@ const noSubscription = () => () => undefined;
 type OpenAsks = number | "loading" | "unavailable";
 type AskSession = {
   client?: OperatorAskClient | undefined; connection: number; count?: number | undefined; openAsks?: OpenAsks | undefined;
-  /** Unread operator answers on the same read as the open asks; absent when that read failed or the host predates answers. */
+  /** Unread operator answers on the same read as the open asks; absent when that read failed. */
   unreadAnswers?: number | undefined;
 };
 const AskContext = createContext<AskSession>({ connection: 0 });

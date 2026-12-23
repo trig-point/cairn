@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { SteppedAdmissionClock } from "../member-install-fixture.mts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,6 +18,8 @@ import { startSpawnRelayListener, loadSpawnRelayKey, nodeLockPath } from "@cairn
 import { secureWindowsDirectories, withSharedPowerShell } from "@cairn/host-service";
 import { after, before } from "node:test";
 import { openLaneStartJournal } from "../../src/lane-start-journal.ts";
+import { runLaneStartCommand } from "../../src/lane-start.ts";
+import { runLaneStartsCommand } from "../../src/lane-starts.ts";
 import { startFakePlane, type FakePlaneOptions } from "./setup-plane.mts";
 
 export const pins = { model: "gpt-test", effort: "high" } as const;
@@ -53,6 +57,11 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
   };
   const environment: NodeJS.ProcessEnv = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   delete environment.HERDR_PANE_ID;
+  // Every start asks the installed lane checker, so no case may see the developer's own agent-config.
+  const machineUserInfo = os.userInfo;
+  os.userInfo = (() => ({ ...machineUserInfo(), homedir: root })) as typeof os.userInfo;
+  syncBuiltinESMExports();
+  cleanups.push(() => { os.userInfo = machineUserInfo; syncBuiltinESMExports(); return Promise.resolve(); });
   const state = { type: "agent.state", state: "waiting", sessionId: "session", questionId: null, parentAgentId: null } as const;
   const parent = { ...state, nodeId: "host", name: "crew-orch", paneId: "p-orch", agentId: "parent", occurrenceId: "parent-occurrence" };
   const alternate = { ...parent, name: "another-orch", agentId: "other-parent", occurrenceId: "other-parent-occurrence" };
@@ -66,10 +75,12 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     fenceSettled: false,
     onFenceRead: (): void => undefined,
     refuseFeed: false,
+    unauthorized: false,
+    canarySupported: true,
   };
   try {
     const statuses: AgentFeedStatusMessage[] = ["host", "member"].map(nodeId => ({ type: "agent.feed.status", nodeId, status: "feed-available" }));
-    const plane = await startFakePlane({ statuses, agents, feedError: () => hooks.refuseFeed,
+    const plane = await startFakePlane({ statuses, agents, feedError: () => hooks.refuseFeed, unauthorized: () => hooks.unauthorized,
       protocols: machineSubprotocols("PRIVATE-CREDENTIAL-CANARY"), ...planeOptions });
     cleanups.push(() => plane.close());
     const { config, configPath, credentialPath, stateRoot } = await writeLaneStartConfig(root, environment, plane.endpoint.url);
@@ -82,6 +93,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     const resumes: unknown[] = [];
     const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(stateRoot), privateWindowsPipe: {},
       key, relay: request => { requests.push(request); hooks.onRelay(); return Promise.resolve(hooks.reply); },
+      startOnlyReady: () => hooks.canarySupported ? "ready" : "start-only-unsupported",
       resumeInPane: target => {
         resumes.push(target);
         return Promise.resolve();
@@ -103,6 +115,25 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
       const [exit] = await once(child, "close") as [number | null];
       return { exit, stdout, stderr };
     };
+    // Calls the command `cairn lane` dispatches to, with what a launch would give it: its own environment copy,
+    // the fixture's account home, the system clock and non-terminal progress on stderr.
+    const callCli = async (extra: string[], command = args) => {
+      let stdout = "", stderr = "";
+      // A launch has a start time of its own, after every earlier start settled; the next millisecond guarantees that here.
+      const invokedAt = Math.floor(performance.timeOrigin + performance.now()) + 1;
+      const commandOptions = { invokedAt, environment: { ...environment }, heartbeat: true, signal: new AbortController().signal,
+        progress: { isTerminal: false, write: (text: string) => { stderr += text; } },
+        print: (line: string) => { stdout += `${line}\n`; }, warn: (line: string) => { stderr += `${line}\n`; } };
+      const [first, ...rest] = [...command, ...extra];
+      const accountUserInfo = os.userInfo;
+      os.userInfo = (() => ({ ...accountUserInfo(), homedir: root })) as typeof os.userInfo;
+      syncBuiltinESMExports();
+      try {
+        const exit: number | null = first === "starts" ? await runLaneStartsCommand(rest, commandOptions)
+          : await runLaneStartCommand([...command, ...extra], commandOptions);
+        return { exit, stdout, stderr };
+      } finally { os.userInfo = accountUserInfo; syncBuiltinESMExports(); }
+    };
     const tooling = join(root, "Developer", "agent-config", "codex", "cairn-tooling");
     const cacheKey = createHash("sha256").update(basename(nodeLockPath(stateRoot, "host"))).digest("hex");
     const cache = join(stateRoot, "agent-profiles", cacheKey);
@@ -120,7 +151,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     };
     return {
       root, environment, state, parent, alternate, agents, statuses, facts, clock, progress, hooks, plane, config, configPath, credentialPath,
-      stateRoot, brief, briefPath, args, requests, key, resumes, resumeSessionId: randomUUID(), output, warnings, options, runCli,
+      stateRoot, brief, briefPath, args, requests, key, resumes, resumeSessionId: randomUUID(), output, warnings, options, runCli, callCli,
       tooling, cache, publishProfile, placementOffer, lastPlacement, close,
     };
   } catch (error) {
@@ -145,13 +176,35 @@ export function laneStartFixtureHooks(prepare?: (fixture: LaneStartFixture) => P
   };
 }
 
+/**
+ * A `herdr` that answers `agent get w1:p9` with CAIRN_TEST_PARENT_REPLY on every platform: a copy of node,
+ * whose preload replies before node reads "agent" as a script. Returns the environment that finds it.
+ */
+export async function installFakeHerdr(root: string): Promise<NodeJS.ProcessEnv> {
+  const directory = join(root, "fake-herdr");
+  await mkdir(directory, { recursive: true });
+  await copyFile(process.execPath, join(directory, process.platform === "win32" ? "herdr.exe" : "herdr"));
+  const preload = join(directory, "reply.mjs");
+  await writeFile(preload, `import { basename } from "node:path";
+if (/^herdr(\\.exe)?$/.test(basename(process.execPath))) {
+  const asked = JSON.stringify([basename(process.argv[1] ?? ""), ...process.argv.slice(2)]);
+  if (asked !== '["agent","get","w1:p9"]') process.exit(2);
+  process.stdout.write(process.env.CAIRN_TEST_PARENT_REPLY ?? "");
+  process.exit(0);
+}
+`);
+  return { HERDR_PANE_ID: "w1:p9", PATH: directory, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+}
+
 /** Installs the approval checker that the managed-approval case builds step by step. */
 export async function writeApprovalChecker(fixture: LaneStartFixture) {
   await mkdir(fixture.tooling, { recursive: true });
   await writeFile(join(fixture.tooling, "lane-ticket-check.mts"), "");
   await writeFile(join(fixture.tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + 'if (process.env.CAIRN_TEST_APPROVAL_ARGV !== undefined) writeFileSync(process.env.CAIRN_TEST_APPROVAL_ARGV, JSON.stringify(process.argv.slice(2)));\n'
-    + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
+    + 'process.stderr.write(process.env.CAIRN_TEST_APPROVAL_STDERR ?? "");\n'
+    + 'const answer = process.argv.includes("--ticket") ? process.env.CAIRN_TEST_APPROVAL : "start approved\\n";\n'
+    + 'if (answer === undefined) process.exitCode = 1; else process.stdout.write(answer);\n');
   fixture.environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
 }
 
@@ -167,8 +220,9 @@ export type RecordedGroupingMode = "grouped" | "unpinned" | "read-rejected" | "r
   | "assigned-leader" | "assigned-elsewhere" | "unreadable" | "child-flag-receipt" | "child-flag-legacy"
   | "retry-receipt" | "retry-legacy";
 
-export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: RecordedGroupingMode) {
-  const { parent, alternate, state, facts, args, requests, agents, plane, hooks, lastPlacement, placementOffer, runCli, stateRoot, resumeSessionId } = fixture;
+export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: RecordedGroupingMode, via: "runCli" | "callCli" = "callCli") {
+  const { parent, alternate, state, facts, args, requests, agents, plane, hooks, lastPlacement, placementOffer, stateRoot, resumeSessionId } = fixture;
+  const start = fixture[via];
   const leader = { ...parent, nodeId: "third", sessionId: "leader-session", agentKind: "codex" as const,
     parentRef: { kind: "name", node: alternate.nodeId, value: alternate.name } as const };
   const elsewhere = { ...alternate, sessionId: "elsewhere-session", agentKind: "codex" as const };
@@ -216,7 +270,7 @@ export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: Re
       if (mode === "unpinned" || mode === "assigned-elsewhere" || mode.startsWith("child-flag-")) plane.closePeers();
     };
     const options = managed.map(value => value === "crew-orch" ? lane.name : value);
-    const result = await runCli(resumed ? [...options, "--resume", resumeSessionId] : options, candidate);
+    const result = await start(resumed ? [...options, "--resume", resumeSessionId] : options, candidate);
     assert.equal(requests.length, before + (readFailure !== undefined || retry ? 4 : 3));
     if (readFailure !== undefined || retry) assert.deepEqual(requests[before + 3], requests[before]);
     assert.deepEqual(requests[before + 2], requests[before]);

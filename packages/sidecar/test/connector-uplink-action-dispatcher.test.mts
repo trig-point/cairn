@@ -28,6 +28,7 @@ import {
   sendActionOnLeg,
   uplinkLegFromWebSocket,
   type ConnectorUplinkServer,
+  observeFrameForLeg,
 } from "../src/connector-uplink/server.ts";
 import {
   fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor,
@@ -996,4 +997,102 @@ void test("the connector answers a checkpoint over the admitted uplink", async (
       console.log(JSON.stringify(result));
     }
   }, "checkpoint connector round trip");
+});
+
+void test("an old connector is never sent a terminal action or an expected terminal id", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, control }) => {
+      const oldConnector = control(["pane.input"]);
+      const dispatcher = server.actionDispatcher;
+      const options = { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: true };
+      for (const settlement of [
+        dispatcher.dispatch(CREDENTIAL.nodeId, "terminal.open", { id: "one", workingDirectory: "/work" }, options),
+        dispatcher.dispatch(CREDENTIAL.nodeId, "pane.input", { paneId: "pane-a", text: "ls", expectedTerminalId: "term-a" }, options),
+      ]) {
+        const refused = await awaitUplinkOperation(settlement, "old connector");
+        assert.equal(refused.outcome, "unsupported");
+        assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Cairn on ${CREDENTIAL.nodeId}`);
+      }
+      assert.equal(actionRequests(oldConnector).length, 0);
+      const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p" } as const;
+      assert.equal(observeFrameForLeg({}, { ...observe, expectedTerminalId: "term-a" }), undefined);
+      assert.deepEqual(observeFrameForLeg({}, observe), observe);
+    },
+    "terminal support absent",
+  );
+});
+
+void test("a connector with terminals but no terminalClose refuses terminal.close by name", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, memory }) => {
+      const socket = memory.dialRawLeg(CREDENTIAL.secret, "none");
+      assert.ok(socket !== undefined);
+      socket.send(serializeFrame({
+        type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf",
+        daemonProtocolVersion: 20, capabilities: ["pane.input"], terminals: true,
+      }));
+      socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+      while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const dispatcher = server.actionDispatcher;
+      const refused = await awaitUplinkOperation(dispatcher.dispatch(CREDENTIAL.nodeId, "terminal.close",
+        { id: "one", paneId: "pane-a", expectedTerminalId: "term-a" },
+        { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: true }), "close on a connector without it");
+      assert.equal(refused.outcome, "unsupported");
+      assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Cairn on ${CREDENTIAL.nodeId}`);
+      for (const action of ["terminal.run", "terminal.run.read"] as const) {
+        const run = await awaitUplinkOperation(dispatcher.dispatch(CREDENTIAL.nodeId, action,
+          { paneId: "pane-a", expectedTerminalId: "term-a", folder: "/w", command: "true", nonce: "abc123def456" },
+          { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: action === "terminal.run" }), action);
+        assert.equal(run.outcome === "unsupported" ? run.message : run.outcome, `Update Cairn on ${CREDENTIAL.nodeId}`, action);
+      }
+    },
+    "terminal close absent",
+  );
+});
+
+void test("a hello's terminals flag offers the terminal actions on that machine", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, memory }) => {
+      const socket = memory.dialRawLeg(CREDENTIAL.secret, "none");
+      assert.ok(socket !== undefined);
+      socket.send(serializeFrame({
+        type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf",
+        daemonProtocolVersion: 20, capabilities: ["pane.input"], terminals: true, terminalClose: true, terminalRun: true,
+      }));
+      socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+      while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const offered = server.offeredCapabilitiesFor(CREDENTIAL.nodeId);
+      assert.deepEqual(offered, ["pane.input", "terminal.open", "terminal.list", "terminal.close", "terminal.run", "terminal.run.read"]);
+    },
+    "terminals flag offered",
+  );
+});
+
+void test("an observe.open with an expected terminal id fails at once on a connector without the flag", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, control }) => {
+      const oldConnector = control(["pane.input"]);
+      const target = { nodeId: CREDENTIAL.nodeId, sessionId: "session-a", paneId: "pane-a", expectedTerminalId: "term-a" };
+      let opened = server.open(target, 1_024);
+      while (opened.kind !== "opened") {
+        await new Promise((resolve) => setImmediate(resolve));
+        opened = server.open(target, 1_024);
+      }
+      opened.source.subscribe(() => undefined);
+      await assert.rejects(awaitUplinkOperation(opened.source.readSnapshot(), "withheld observation"),
+        { message: `Update Cairn on ${CREDENTIAL.nodeId}` });
+      assert.deepEqual(oldConnector.received.filter((frame) => frame.type.startsWith("connector.observe.")), []);
+      const other = server.open({ ...target, expectedTerminalId: "term-b" }, 1_024);
+      assert.ok(other.kind === "opened" && other.source !== opened.source, "another expected terminal gets its own stream");
+    },
+    "observation withheld",
+  );
 });

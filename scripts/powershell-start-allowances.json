@@ -1,0 +1,370 @@
+{
+  "packages/cli/test/admission-windows.test.mts": {
+    "count": 10,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/admit-pending-review-controls.test.mts": {
+    "count": 10,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/admit-windows-host.test.mts": {
+    "count": 6,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/backup-init.test.mts": {
+    "count": 12,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/backup-windows-channel.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/backup-windows-key.test.mts": {
+    "count": 27,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/backup-windows-run.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/corpus-data-config.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/corpus-init-windows.test.mts": {
+    "count": 28,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/corpus-pending.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/corpus-windows.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/host-admission-completion.test.mts": {
+    "count": 48,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/host-install-identity.test.mts": {
+    "count": 16,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/install-herdr-consent.test.mts": {
+    "count": 20,
+    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install"
+  },
+  "packages/cli/test/install-host-release-link.test.mts": {
+    "count": 7,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/install-host-windows.test.mts": {
+    "count": 16,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/install-host.test.mts": {
+    "count": 52,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/install-member-config-copy.test.mts": {
+    "count": 4,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/install-member.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/install.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/lane-placement.test.mts": {
+    "count": 18,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/lane-reopen.test.mts": {
+    "count": 16,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/lane-start-journal.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/lane-start.test.mts": {
+    "count": 69,
+    "reason": "real lane starts: the herdr caller cases run on Windows too, plus the stored-role parent test"
+  },
+  "packages/cli/test/lane-starts.test.mts": {
+    "count": 6,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/managed-lane-start.test.mts": {
+    "count": 33,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/member-revoke.test.mts": {
+    "count": 22,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/outside-command.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/release-name-scan.test.mts": {
+    "count": 4,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/revoke-cleanup.test.mts": {
+    "count": 4,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-cloudflare-tunnel.test.mts": {
+    "count": 20,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-cloudflare.test.mts": {
+    "count": 11,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-command-flows.test.mts": {
+    "count": 47,
+    "reason": "43 measured when this guard was added; the CAI-6477 case runs one whole setup command"
+  },
+  "packages/cli/test/setup-command-tools.test.mts": {
+    "count": 13,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-final-check.test.mts": {
+    "count": 7,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-parts.test.mts": {
+    "count": 98,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-questions.test.mts": {
+    "count": 150,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-runner.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-selection.test.mts": {
+    "count": 6,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-tool-process.test.mts": {
+    "count": 8,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-tool-windows-job-native.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-tool-windows-runner-native.test.mts": {
+    "count": 11,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/setup-windows-tool-resolution.test.mts": {
+    "count": 17,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/uninstall-footprint.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/uninstall-gateway-client.test.mts": {
+    "count": 4,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/uninstall-legacy-corpus.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/uninstall.test.mts": {
+    "count": 9,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/windows-host-install-smoke.test.mts": {
+    "count": 10,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/windows-member-folder.test.mts": {
+    "count": 4,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/cli/test/windows-private-publication.test.mts": {
+    "count": 10,
+    "reason": "has a case that writes through isolated PowerShell processes on purpose; the other starts are not reduced yet"
+  },
+  "packages/connector/test/actions-executor.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/bin.test.mts": {
+    "count": 44,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/codex-version-probe.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/environment-probe.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gateway-key-actions.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gateway-key-ancestor-windows.test.mts": {
+    "count": 32,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gateway-key-file.test.mts": {
+    "count": 24,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gateway-key-folder-windows.test.mts": {
+    "count": 16,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gateway-key-retention.test.mts": {
+    "count": 33,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gateway-shutdown.test.mts": {
+    "count": 11,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/gemini-ingress.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/github-git-relay.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/github-lane-command.test.mts": {
+    "count": 15,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/launch-models-runner.test.mts": {
+    "count": 4,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/local-listeners.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/local-review-history.test.mts": {
+    "count": 23,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/model-gateway-lazy.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/model-gateway-route.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/pane-cli-probe-windows-macos.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/publication-job.test.mts": {
+    "count": 8,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/shutdown.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/spawn-relay-local.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/transcript-codex-mapping-bin.test.mts": {
+    "count": 5,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/connector/test/windows-lane-native.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/native-file-helper.test.mts": {
+    "count": 10,
+    "reason": "tests helper start failures, exits and hangs on purpose"
+  },
+  "packages/host-service/test/native-file.test.mts": {
+    "count": 2,
+    "reason": "runs failing replaces in isolated PowerShell processes on purpose"
+  },
+  "packages/host-service/test/profile-storage-privacy.test.mts": {
+    "count": 8,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-atomic-guardian-cleanup.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-atomic-session.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-atomic-supervisor-faults.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-atomic-supervisor-session.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-job.test.mts": {
+    "count": 8,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-powershell.test.mts": {
+    "count": 13,
+    "reason": "tests PowerShell starts, dead helpers and isolated sessions on purpose"
+  },
+  "packages/host-service/test/windows-release-link.test.mts": {
+    "count": 9,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/host-service/test/windows-task.test.mts": {
+    "count": 28,
+    "reason": "measured when this guard was added; not reduced yet; CAI-6480 added three packaged-stop cases"
+  },
+  "packages/host-service/test/windows-user-path.test.mts": {
+    "count": 18,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/journeys/test/gateway-supervisor.test.mts": {
+    "count": 29,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/sidecar/test/compose-lane.test.mts": {
+    "count": 9,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/sidecar/test/compose-local-connector.test.mts": {
+    "count": 2,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/sidecar/test/connector-uplink-round-trip.test.mts": {
+    "count": 10,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/sidecar/test/provider-settings.test.mts": {
+    "count": 3,
+    "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/sidecar/test/self-revoke.test.mts": {
+    "count": 17,
+    "reason": "measured when this guard was added; not reduced yet"
+  }
+}

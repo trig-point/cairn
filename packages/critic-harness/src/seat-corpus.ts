@@ -4,7 +4,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ContentBlock } from "@modelcontextprotocol/sdk/types.js";
 import { MESSAGE_LIMIT, startToolProcess } from "./seat-stdio.ts";
 
-export function connectCorpus(server: string, settings: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal }) {
+export function connectCorpus(server: string, settings: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; inSeatSession?: boolean }) {
   const client = new Client({ name: "cairn-critic", version: "1" });
   const buffer = new ReadBuffer({ maxBufferSize: MESSAGE_LIMIT });
   let connection: ReturnType<typeof startToolProcess> | undefined;

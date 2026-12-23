@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { AgentStateMessage } from "@cairn/contract";
+import { PROTOCOL_VERSION_MIN, type AgentStateMessage } from "@cairn/contract";
 import { reduceFleetMessage } from "../src/shared/fleet/liveMapper.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import type { AgentRow, FleetSnapshot } from "../src/shared/fleet/model.ts";
@@ -54,7 +54,7 @@ void test("a first frame that is unknown reads unknown input and an unknown proc
   assert.equal(row.questionId, null);
 });
 
-void test("a page whose sidecar has not proved protocol 26 trusts no screen inference", () => {
+void test("a page trusts screen inference only after hello", () => {
   const source = new LiveFleetSource({ requireInputInference: true, now: () => OBSERVED_AT });
   source.receive({ type: "agent.feed.status", nodeId: "machine-a", status: "feed-available" });
   source.receive(stateFrame("waiting", "waiting"));
@@ -73,10 +73,7 @@ void test("a page whose sidecar has not proved protocol 26 trusts no screen infe
   };
   assert.deepEqual(readingsOf(), unavailable, "no version proved yet");
 
-  source.setNegotiatedVersion(25);
-  assert.deepEqual(readingsOf(), unavailable, "a version-25 sidecar");
-
-  source.setNegotiatedVersion(26);
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MIN);
   assert.deepEqual(readingsOf(), {
     waiting: ["waiting", undefined, null],
     asking: ["question", undefined, "question-asking"],
@@ -97,7 +94,7 @@ void test("a row already reading unknown loses its screen reason when the connec
     source.snapshot().agents.map((agent) => [agent.id, [agent.assignment, agent.inputUnknownReason]]),
   );
 
-  source.setNegotiatedVersion(26);
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MIN);
   assert.deepEqual(readingsOf(), {
     unreadable: ["unknown", "screen-unreadable"],
     pending: ["unknown", "screen-pending"],
@@ -107,5 +104,5 @@ void test("a row already reading unknown loses its screen reason when the connec
   assert.deepEqual(readingsOf(), {
     unreadable: ["unknown", "inference-unavailable"],
     pending: ["unknown", "inference-unavailable"],
-  }, "a reconnect trusts no retained screen reason until the hello proves 26 again");
+  }, "a reconnect trusts no retained screen reason until a new hello");
 });

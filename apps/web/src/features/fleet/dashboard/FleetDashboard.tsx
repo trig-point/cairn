@@ -40,6 +40,8 @@ export interface FleetDashboardProps {
   readonly notices?: React.ReactNode;
   /** Shown above the saved group boxes when the fleet has no agents. */
   readonly empty?: React.ReactNode;
+  /** Shown after the boxes, where a phone, which has no rail, lists what the rail would. */
+  readonly footer?: React.ReactNode;
   /** `list` puts every box on its own line with one card per line, for a phone. */
   readonly variant?: "board" | "list";
 }
@@ -290,8 +292,9 @@ function OrchestratorContent({
 }): React.JSX.Element {
   return (
     <>
-      <HeadRow head={block.head} lanes={block.cards} context={context} />
+      <HeadRow head={block.head} lanes={block.descendantLanes} context={context} />
       <Lanes><CardGrid cards={block.cards} context={context} wide={wide} /></Lanes>
+      {block.childGroups?.map((child) => <NamedBlock key={child.key} block={child} context={context} />)}
     </>
   );
 }
@@ -361,6 +364,7 @@ export function FleetDashboard({
   onPreSessionSelect,
   notices,
   empty,
+  footer,
   variant = "board",
 }: FleetDashboardProps): React.JSX.Element {
   const groupsStatus = railGroupsStatus(railGroups.snapshot);
@@ -401,6 +405,7 @@ export function FleetDashboard({
           </div>
         ) : null}
         {lines.map((line) => <Line key={line.map((box) => box.key).join("\u0000")} line={line} context={context} />)}
+        {footer}
       </div>
     </div>
   );

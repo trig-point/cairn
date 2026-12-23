@@ -15,6 +15,7 @@ import noInternalModuleMockRule from "./eslint-rules/no-internal-module-mock.mjs
 import noTestChildProcessRule from "./eslint-rules/no-test-child-process.mjs";
 import noTestLayoutMatrixRule from "./eslint-rules/no-test-layout-matrix.mjs";
 import noTestSleepRule from "./eslint-rules/no-test-sleep.mjs";
+import noSwallowedErrorRule from "./eslint-rules/no-swallowed-error.mjs";
 import webNodeImportClosureRule from "./scripts/web-node-import-closure-rule.mts";
 
 const includeWebBoundaryFixtures =
@@ -26,6 +27,7 @@ const webBoundaryInventory = loadConfig("./scripts/web-boundary-inventory.json")
 const windowsHideAllowances = loadConfig("./scripts/windows-hide-allowances.json");
 const setupCommandAllowances = loadConfig("./scripts/setup-command-allowances.json");
 const testShapeAllowances = loadConfig("./scripts/test-shape-allowances.json");
+const swallowedErrorAllowances = loadConfig("./scripts/no-swallowed-error-allowances.json");
 const cairnPlugin = {
   rules: {
     "no-caller-keyed-plain-record": noCallerKeyedPlainRecordRule,
@@ -39,12 +41,15 @@ const cairnPlugin = {
     "no-test-sleep": noTestSleepRule,
     "no-internal-module-mock": noInternalModuleMockRule,
     "no-assertion-free-test": noAssertionFreeTestRule,
+    "no-swallowed-error": noSwallowedErrorRule,
   },
 };
 
 function regexAlternatives(values) {
   return values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 }
+
+const browserSourceFiles = webBoundaryInventory.browserSourceRoots.map((root) => `${root}/**/*.{ts,tsx,mts,cts}`);
 
 const browserNodeBuiltinImportPattern =
   `^(?:node:)?(?:${regexAlternatives(webBoundaryInventory.nodeBuiltins)})(?:/.*)?$`;
@@ -95,11 +100,26 @@ export default typescriptEslint.config(
   eslint.configs.recommended,
   {
     files: ["apps/web/{test,tests}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "apps/web/src/**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+      "packages/chat-view/{src,test}/**/*.{ts,tsx,mts}",
       ...(includeEslintRuleFixtures ? ["scripts/__eslint_rule_fixtures__/test-layout-matrix*.mts"] : [])],
     plugins: { cairn: cairnPlugin },
     rules: { "cairn/no-test-layout-matrix": ["error", testShapeAllowances["no-test-layout-matrix"]] },
   },
   ...typescriptEslint.configs.recommendedTypeChecked,
+  {
+    files: [
+      "packages/*/src/**/*.{ts,tsx,mts,cts}",
+      "apps/*/src/**/*.{ts,tsx,mts,cts}",
+      "scripts/*.mts",
+      ...(includeEslintRuleFixtures ? ["scripts/__eslint_rule_fixtures__/no-swallowed-error.mts", "scripts/__eslint_rule_fixtures__/preserve-caught-error.mts", "scripts/__eslint_rule_fixtures__/preserve-caught-error-accepted.mts"] : []),
+    ],
+    ignores: ["packages/*/src/**/*.{test,spec}.*", "apps/*/src/**/*.{test,spec}.*", "scripts/*.test.mts"],
+    plugins: { cairn: cairnPlugin },
+    rules: {
+      "cairn/no-swallowed-error": ["error", { allowances: swallowedErrorAllowances }],
+      "preserve-caught-error": "error",
+    },
+  },
   {
     files: setupCommandFiles,
     rules: {
@@ -197,7 +217,18 @@ export default typescriptEslint.config(
     },
   },
   {
-    files: ["apps/web/src/**/*.{ts,tsx,mts,cts}"],
+    files: ["packages/chat-view/src/**/*.stories.tsx"],
+    ignores: ["**/__boundary_fixtures__/**"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: ["packages/chat-view/tsconfig.stories.json"],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
+  {
+    files: browserSourceFiles,
     rules: {
       "no-restricted-globals": [
         "error",
@@ -254,6 +285,7 @@ export default typescriptEslint.config(
   {
     files: [
       "apps/web/test/**/*.test.mts",
+      "packages/chat-view/test/**/*.test.mts",
       ...(includeEslintRuleFixtures
         ? ["scripts/__eslint_rule_fixtures__/**/*.fixture.mts"]
         : []),

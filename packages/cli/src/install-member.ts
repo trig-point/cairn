@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
-import { configSchema, readMachineName, readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, MODEL_BALANCER_IDS, readMachineName, readReleaseBuild, type CairnConfig, type ModelBalancerId } from "@cairn/contract/config";
 import { ConfigPublicationError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { effectiveMemberConfigText, parseEffectiveMemberConfigText, renderMemberConfig } from "./member-config-render.ts";
 import { MEMBER_INSTALL_SERVICE_PREFIX, MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS, InstallInputError, resolveMemberInstallPaths } from "@cairn/contract/install-config";
@@ -28,10 +28,11 @@ import { installModelGateway, privateFolderProblem } from "./model-gateway-insta
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
 import type { InstallOutcome } from "./install-types.ts";
+import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
-import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, requireHerdrConsent, serviceRestartProgress, type LegacyService } from "./install-herdr-lanes.ts";
+import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
@@ -45,6 +46,7 @@ import { publicSetupFailureReason } from "./setup-types.ts";
 export type { MemberInstallRequest, MemberInstallContext } from "./member-install-types.ts";
 
 type PreparedMember = Readonly<{ plan: MemberConfigPlan; secret: string; ownership: readonly (Buffer | undefined)[] }>;
+type MemberInstallAttempt = ResolvedMemberContext & { resumeIssues: HerdrResumeIssue[] };
 /** A route the host's acknowledgment decided; absent on the first pass, which leaves the config's route as it is. */
 type GatewayPass = Extract<MemberGatewayDecision, { kind: "own-logins" | "gateway-machine" | "client" }>;
 
@@ -104,7 +106,8 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
 
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const copies: string[] = [];
-  const outcome = await installMember(request, supplied, copies, finish);
+  const resumeIssues: HerdrResumeIssue[] = [];
+  const outcome = withHerdrResume(await installMember(request, supplied, copies, resumeIssues, finish), resumeIssues);
   return outcome.status === "refused" && copies.length > 0 ? { ...outcome, reason: `${outcome.reason} (previous config saved: ${copies.join(", ")})` } : outcome;
 }
 
@@ -118,14 +121,14 @@ async function memberInputRefusal(request: MemberInstallRequest, supplied: Membe
   return undefined;
 }
 
-async function installMember(request: MemberInstallRequest, supplied: MemberInstallContext, copies: string[], finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
+async function installMember(request: MemberInstallRequest, supplied: MemberInstallContext, copies: string[], resumeIssues: HerdrResumeIssue[],
+  finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const preflight = await memberInputRefusal(request, supplied);
   if (preflight !== undefined) return preflight;
   let toolTimeout: DOMException | undefined;
   const resolved = resolveMemberContext(supplied, request.launchDaemon);
-  const context = resolved.platform === "linux"
-    ? { ...resolved, manager: captureMemberServiceTimeouts(resolved.manager, (error) => { toolTimeout ??= error; }) }
-    : resolved;
+  const context: MemberInstallAttempt = { ...resolved, resumeIssues, manager: resolved.platform === "linux"
+    ? captureMemberServiceTimeouts(resolved.manager, (error) => { toolTimeout ??= error; }) : resolved.manager };
   const { progress, phases, signal, print } = context;
   const progressContext = { progress, phases, signal, ...(print === undefined ? {} : { print }) };
   validateRequest(request, context);
@@ -162,10 +165,12 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
     const prepared = await withMemberInstallLock(context, planned.paths, apply);
     if (!("secret" in prepared)) return prepared;
     return await settleGuidedAdmission(prepared, context, request, herdr, copies, finish);
-  } catch (error) { return memberFailure(error, writesStarted, toolTimeout); }
+  } catch (error) {
+    return memberFailure(error, writesStarted, toolTimeout);
+  }
 }
 
-async function settleGuidedAdmission(prepared: PreparedMember, context: ResolvedMemberContext, request: MemberInstallRequest,
+async function settleGuidedAdmission(prepared: PreparedMember, context: MemberInstallAttempt, request: MemberInstallRequest,
   herdr: string, copies: string[], finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const { plan, secret } = prepared;
   let marker: RunLock | undefined;
@@ -183,13 +188,13 @@ async function settleGuidedAdmission(prepared: PreparedMember, context: Resolved
   } finally { marker?.release(); }
 }
 
-async function completeMemberAdmission(prepared: PreparedMember, context: ResolvedMemberContext, request: MemberInstallRequest, herdr: string, copies: string[]): Promise<InstallOutcome> {
+async function completeMemberAdmission(prepared: PreparedMember, context: MemberInstallAttempt, request: MemberInstallRequest, herdr: string, copies: string[]): Promise<InstallOutcome> {
   const admitted = await reportMemberAdmission(prepared, context, request);
   return admitted.kind === "outcome" ? admitted.outcome : applyFleetGateway(request, context, herdr, copies, prepared, admitted.result);
 }
 
 /** The follow-up applies only to the installation that requested admission. */
-async function applyFleetGateway(request: MemberInstallRequest, context: ResolvedMemberContext, herdr: string, copies: string[],
+async function applyFleetGateway(request: MemberInstallRequest, context: MemberInstallAttempt, herdr: string, copies: string[],
   prepared: PreparedMember, admitted: Extract<AdmissionResult, { kind: "admitted" }>): Promise<InstallOutcome> {
   const { plan } = prepared;
   const { nodeId, paths } = plan;
@@ -220,7 +225,7 @@ async function applyFleetGateway(request: MemberInstallRequest, context: Resolve
   const applied = followUp ? await installMemberUnderLock(request, context, herdr, copies, gateway, corpusNode, folders, settleFleetMode) : prepared;
   if (!("secret" in applied)) return afterFirstPass(applied, copies);
   context.print?.("admitted: the sidecar acknowledged this member; feed and spawn readiness are separate checks");
-  return applyMemberModelRegistry(followUp ? applied.plan : prepared.plan, context);
+  return applyMemberModelRegistry(applied.plan, context);
 }
 
 /** Once the run holds a verified copy, a follow-up refusal says the first pass applied its config and services, which stay; a run without one keeps its reason. */
@@ -307,9 +312,9 @@ function interruptedRerunHint(failure: unknown): string {
 
 /** Planning problems, then the pass's Herdr consent check, then a follow-up pass's fleet-mode settlement, all before any write. */
 async function passGate(manager: ServiceManager, problems: readonly string[], services: readonly ServicePlan[], legacy: readonly LegacyService[], consent: boolean,
-  settleFleetMode: (() => string | undefined) | undefined): Promise<InstallOutcome | undefined> {
+  settleFleetMode: (() => string | undefined) | undefined, hasRestoreHandler: boolean): Promise<InstallOutcome | undefined> {
   if (problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
-  const refusal = herdrConsentRefusal(services, legacy, consent);
+  const refusal = herdrConsentRefusal(services, legacy, consent) ?? missingHerdrRestoreHandler(services, consent, hasRestoreHandler);
   if (refusal !== undefined) return refusal;
   const problem = settleFleetMode?.() ?? await checkLaunchdServiceChanges(manager, services);
   return problem === undefined ? undefined : { status: "refused", reason: problem };
@@ -327,13 +332,13 @@ function memberFailure(failure: unknown, writesStarted: boolean, toolTimeout: DO
   if (failure instanceof ConfigPublicationError) return { status: "refused",
     reason: `member-install-${failure.outcome}: ${failure.message}; rerun the same member install${interruptedRerunHint(failure)} to recover` };
   const error = toolTimeout ?? failure;
+  const hint = interruptedRerunHint(failure);
   if (error instanceof PosixReplacementFailure) {
     // An interrupted Herdr replace stays pending, so the rerun this refusal invites needs the consent flag.
-    const hint = interruptedRerunHint(failure);
     return { status: "refused", reason: hint === "" ? error.message : `${error.message}; rerun the same member install${hint} to recover` };
   }
   if (error instanceof ConnectorStartupFailure) return { status: "refused",
-    reason: `member-services-unconfirmed: ${error.service} did not start (${error.inspection}); ${error.diagnostic}; services remain installed for the same member install rerun${interruptedRerunHint(failure)}` };
+    reason: `member-services-unconfirmed: ${error.service} did not start (${error.inspection}); ${error.diagnostic}; services remain installed for the same member install rerun${hint}` };
   if (error instanceof DOMException && error.name === "TimeoutError") return { status: "refused",
     reason: `${error.message} ${writesStarted ? "during installation" : "with nothing written"}` };
   // Endpoint errors include installer-owned reasons without the rejected input.
@@ -343,8 +348,8 @@ function memberFailure(failure: unknown, writesStarted: boolean, toolTimeout: DO
     const usageFailure = { status: "refused" as const, reason: error.message, usage: true };
     return usageFailure;
   }
-  if (error instanceof WindowsPrivatePublicationError) return { status: "refused", reason: `member-install-unconfirmed: ${error.message}; rerun the same member install${interruptedRerunHint(failure)} to recover` };
-  return { status: "refused", reason: `member-install-unconfirmed: details redacted; preserve existing credentials and rerun the same member install${interruptedRerunHint(failure)} to recover` };
+  if (error instanceof WindowsPrivatePublicationError) return { status: "refused", reason: `member-install-unconfirmed: ${error.message}; rerun the same member install${hint} to recover` };
+  return { status: "refused", reason: `member-install-unconfirmed: details redacted; preserve existing credentials and rerun the same member install${hint} to recover` };
 }
 
 export function resolveMemberContext(supplied: MemberInstallContext, launchDaemon?: boolean): ResolvedMemberContext;
@@ -452,7 +457,7 @@ function validateRequest(request: MemberInstallRequest, context: ResolvedMemberC
   if (!/^[A-Za-z0-9_.-]+\.$/u.test(context.servicePrefix)) throw new InstallInputError("invalid member service prefix");
 }
 
-async function installMemberUnderLock(request: MemberInstallRequest, context: ResolvedMemberContext, herdr: string, copies: string[], gateway: GatewayPass | undefined, corpusNode: string | undefined,
+async function installMemberUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, herdr: string, copies: string[], gateway: GatewayPass | undefined, corpusNode: string | undefined,
   folders: readonly (readonly [string, Ownership])[], settleFleetMode?: () => string | undefined): Promise<PreparedMember | InstallOutcome> {
   const problems: string[] = [];
   const planned = await installWait(context, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
@@ -473,13 +478,13 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Re
   const legacy = await installWait(context, "checking old services", context.clock ?? admissionClock, () => checkPreviousMemberServices(manager, plan.record, services, request.overwrite, problems, [memberSnapshotServiceName(context)]), () => problems.length === 0);
   // Every pass refuses here, before the prepare hook and before the receipt, config, record or fleet-mode file is written.
   const consent = request.restartHerdr === true;
-  const gated = await passGate(manager, problems, services, legacy, consent, settleFleetMode);
+  const restoreHerdr = memberHerdrRestore(plan, config, context);
+  const gated = await passGate(manager, problems, services, legacy, consent, settleFleetMode, restoreHerdr !== undefined);
   if (gated !== undefined) return gated;
   const oldNames = legacy.map((service) => service.name);
   // After service planning, so the port check owns the connector by the same rule.
   await checkMemberGatewayPorts(context, plan, config);
-  const restoreHerdr = memberHerdrRestore(plan, config, context);
-  const checkHerdrRestart = herdrRestartCheck(manager, consent, restoreHerdr.prepare);
+  const checkHerdrRestart = herdrRestartCheck(manager, consent, restoreHerdr?.prepare);
   const blocked = await checkPlannedHerdrRestart(context, services, checkHerdrRestart);
   if (blocked !== undefined) return { status: "refused", reason: blocked };
   const steady = steadyRerun(plan, effectiveText, services, oldNames, materials, priorAgentKinds);
@@ -522,19 +527,19 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Re
   await mkdir(plan.paths.logDirectory, { recursive: true, mode: 0o700 });
   let winners: readonly string[] = [];
   try {
-    winners = await applyMemberServices(context, plan, services, checkHerdrRestart, restoreHerdr.prepare, consent);
+    winners = await applyMemberServices(context, plan, services, checkHerdrRestart, consent);
     await setHerdrUserVariables(context, services);
     const ready = await installWait(context, "waiting for services to start", context.clock ?? admissionClock, () => context.readiness === undefined
       ? checkMemberReadiness(config, manager, context.clock ?? admissionClock, services.map((service) => service.spec), { ...(context.print === undefined ? {} : { print: context.print }) })
       : context.readiness(config, manager, context.clock ?? admissionClock), result => result === true);
     if (!ready) {
-      await restoreHerdr.interrupted("Member services did not start");
+      context.resumeIssues.push(...await restoreHerdr?.interrupted("Member services did not start") ?? []);
       return { status: "refused", reason: `member-services-unconfirmed: herdr and connector must actually run; services remain installed for the same member install rerun${herdrRerunHint(services, plan.record)}` };
     }
     await verifyPair();
-    await restoreHerdr.finish();
+    context.resumeIssues.push(...await restoreHerdr?.finish() ?? []);
   } catch (error) {
-    await restoreHerdr.interrupted();
+    context.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
     noteHerdrReplaceInterrupted(error, services, plan.record);
     throw error;
   } finally {
@@ -592,7 +597,7 @@ function retainedHerdrReady(plan: MemberConfigPlan, config: ReturnType<typeof co
 }
 
 async function applyMemberServices(context: ResolvedMemberContext, plan: MemberConfigPlan, services: readonly ServicePlan[],
-  checkHerdrRestart: ReturnType<typeof herdrRestartCheck>, prepareHerdr: ReturnType<typeof memberHerdrRestore>["prepare"], consent: boolean): Promise<readonly string[]> {
+  checkHerdrRestart: ReturnType<typeof herdrRestartCheck>, consent: boolean): Promise<readonly string[]> {
   const manager = context.manager;
   const site = receiptSite(context.environment, context.platform, "install-member");
   const clock = context.clock ?? admissionClock;
@@ -602,8 +607,7 @@ async function applyMemberServices(context: ResolvedMemberContext, plan: MemberC
     const herdr = isHerdrService(serviceName(service.spec.target));
     if (herdr) requireHerdrConsent(service, consent);
     if (plan.priorText !== undefined && herdr && (service.operation === "register" || service.operation === "start")) {
-      const refused = await prepareHerdr(false);
-      if (refused !== undefined) throw new ServiceReplacementBlocked(refused);
+      context.print?.("Herdr was stopped. Its restore setting applies.");
     }
     const { beforeStop, outer, inner } = serviceRestartProgress(context, service, checkHerdrRestart);
     const name = serviceName(service.spec.target).split(".").at(-1);
@@ -771,7 +775,7 @@ async function installMemberBalancers(context: ResolvedMemberContext, plan: Memb
     platform: context.platform,
     receipt: receiptSite(context.environment, context.platform, "model-gateway"),
     record: plan.record,
-    balancers: Object.keys(plan.config.connector!.modelGateway!).filter((kind): kind is "claude" | "codex" => kind === "claude" || kind === "codex"),
+    balancers: Object.keys(plan.config.connector!.modelGateway!).filter((kind): kind is ModelBalancerId => (MODEL_BALANCER_IDS as readonly string[]).includes(kind)),
     persist: () => writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,

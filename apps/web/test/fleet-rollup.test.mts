@@ -224,3 +224,29 @@ void test("an idle orchestrator counts a lane running a background shell as work
   // A background lane on a dropped feed is not known to be running.
   assert.equal(workingLanesStatus(orchestrator, [{ ...backgroundLane, feed: "dropped" }]), null);
 });
+
+void test("a lane only waiting on its run is not a lane working, so an orchestrator keeps its own waiting on run", () => {
+  const activeRun = { label: "web tests", elapsedSeconds: 60 };
+  const orchestrator = createRow("orch", "orch", { activeRun });
+  const lane = createRow("run-lane", "run-lane", { ...under("orch"), activeRun });
+
+  assert.equal(workingLanesStatus(orchestrator, [lane]), null);
+});
+
+void test("the director role keeps orchestrators and their lanes in separate levels", () => {
+  const director = createRow("director", "cairn-director", { role: "director" });
+  const orchestrator = createRow("orch", "v1-fleet-orch", { role: "orchestrator", ...under("cairn-director") });
+  const firstLane = createRow("first", "first-lane", { role: "lane", ...under("v1-fleet-orch") });
+  const secondLane = createRow("second", "second-lane", { role: "lane", ...under("v1-fleet-orch") });
+  const summarize = (head: AgentRow) => groupAgents([head, orchestrator, firstLane, secondLane], true).map((group) => ({
+    head: group.orchestrator?.name,
+    lanes: group.lanes.map((lane) => lane.name),
+    children: group.childGroups?.map((child) => [child.orchestrator?.name, child.lanes.map((lane) => lane.name)]),
+  }));
+  assert.deepEqual(summarize(director), [{
+    head: "cairn-director", lanes: [], children: [["v1-fleet-orch", ["first-lane", "second-lane"]]],
+  }]);
+  assert.deepEqual(summarize({ ...director, role: "lane" }), [{
+    head: "cairn-director", lanes: ["v1-fleet-orch", "first-lane", "second-lane"], children: undefined,
+  }]);
+});

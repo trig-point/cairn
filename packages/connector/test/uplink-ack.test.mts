@@ -54,6 +54,7 @@ function connectorOn(
     feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: (_event, lifecycle) => { lifecycle?.open?.(1); return () => undefined; } },
     reconnectInitialDelayMs: 60_000,
     reconnectMaxDelayMs: 60_000,
+    corpusRelay: {readinessWaitMs: CONNECTOR_TEST_HANG_CEILING_MS, replyTimeoutMs: CONNECTOR_TEST_HANG_CEILING_MS},
     onDiagnostic: (message, error) => { diagnostics.push(message); diagnosticError?.(error); },
     socketFactory: socketFactory ?? (() => socket),
     observationFactory: fakeObservations().factory,
@@ -75,7 +76,9 @@ const TRANSCRIPT_ACTIONS: readonly string[] = ["transcript.read", "transcript.it
 // Hello flags let older sidecars continue to parse the capability list.
 const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "agent.rename", "agent.parent.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
-  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint",
+  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
+  // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
+  "terminal.run", "terminal.run.read",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -95,6 +98,166 @@ const NOT_OFFERED_HERE: readonly string[] = [
   ...GATEWAY_KEY_ACTIONS,
   ...FILE_READ_ACTIONS,
 ];
+
+void test("a sidecar hello ack without knowledge capability leaves the knowledge request unsent", async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn({...socket, send: text => {
+    socket.send(text);
+    if (parseConnectorFrame(text).type === "connector.corpus.write") socket.remoteClose("unsupported frame", 1002);
+  }}, []);
+  try {
+    connector.start();
+    socket.open();
+    assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRecord: true});
+    socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      nodeId: CREDENTIAL.nodeId, fence: 0}));
+    const result = await connector.relayCorpusWrite({relay: 1, operationId: "knowledge:older-sidecar", canonicalNodeId: "canonical", payload: {
+      kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "attested",
+        level: "follows", evidence: "I can follow it.", context: {kind: "conversation-session", reference: "codex:session-id"}},
+    }});
+    assert.partialDeepStrictEqual(result, {sent: false, result: {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+    assert.deepEqual(socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write"), []);
+  } finally { await connector.stop(); }
+});
+
+void test("a knowledge read leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentReads = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.read");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRead: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, ...(acknowledged ? {knowledgeRead: true as const} : {})}));
+      const pending = connector.relayCorpusRead({relay: 1,
+        type: "connector.corpus.read", requestId: "read-knowledge",
+        canonicalNodeId: "canonical", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentReads().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the knowledge read was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual((await pending).result, {refusal: "knowledge-read-upgrade-required",
+          message: "Upgrade the sidecar to read knowledge. Nothing was sent."});
+        assert.deepEqual(sentReads(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
+void test("a topic naming leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentWrites = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeNameTopic: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, knowledgeRecord: true, ...(acknowledged ? {knowledgeNameTopic: true as const} : {})}));
+      const pending = connector.relayCorpusWrite({relay: 1, operationId: "knowledge:name", canonicalNodeId: "canonical", payload: {
+        kind: "knowledge-record", statement: {name: "Raft", operator_confirmed: true, new_topic_confirmed: true}}});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentWrites().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the naming was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual(await pending, {sent: false, result: {code: "knowledge-record-upgrade-required",
+          message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+        assert.deepEqual(sentWrites(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
+void test("a topic list leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentReads = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.read");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeTopicList: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, knowledgeRead: true, ...(acknowledged ? {knowledgeTopicList: true as const} : {})}));
+      const pending = connector.relayCorpusRead({relay: 1,
+        type: "connector.corpus.read", requestId: "read-topics", canonicalNodeId: "canonical", tool: "knowledge_read",
+        arguments: {topic: {name: "Consensus"}, list_topics: true}});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentReads().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the topic list was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual((await pending).result, {refusal: "knowledge-read-upgrade-required",
+          message: "Upgrade the sidecar to list topics. Nothing was sent."});
+        assert.deepEqual(sentReads(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
+void test("start-only checks the host capability before sending the caller request ID", async () => {
+  const socket = fakeSocket();
+  const request = { relay: 1, startOnly: true, requestId: "caller-canary", nodeId: CREDENTIAL.nodeId,
+    name: "cairn-lane-canary", kind: "claude", workingDirectory: "/work/.cairn-lane-canary", keepOpen: false } as const;
+  const frames: unknown[] = [];
+  const reply = { relay: 1, outcome: "start-only", ok: true, closed: true, stage: "complete", dispatch: "request=start", paneId: "pane", occurrenceId: "new" } as const;
+  const connector = connectorOn({ ...socket, send: (text: string) => {
+    socket.send(text);
+    const frame = parseConnectorFrame(text);
+    if (frame.type !== "connector.agent.spawn") return;
+    frames.push(frame);
+    socket.receive(serializeFrame({ type: "connector.agent.spawn.reply", requestId: frame.requestId, result: reply }));
+  } }, []);
+  const ack = { type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 };
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(JSON.stringify(ack));
+    assert.partialDeepStrictEqual(await connector.relaySpawn(request), { outcome: "start-only", code: "start-only-unsupported",
+      message: "Upgrade Cairn on the host", dispatch: "not dispatched", closed: true });
+    assert.deepEqual(frames, []);
+    socket.receive(JSON.stringify({ ...ack, startOnlyRelay: true }));
+    assert.deepEqual(await connector.relaySpawn(request), reply);
+    const { relay, ...fields } = request;
+    void relay;
+    assert.deepEqual(frames, [{ ...fields, type: "connector.agent.spawn" }]);
+  } finally { await connector.stop(); }
+});
+
+void test("a quiz answer leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentWrites = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeQuiz: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, knowledgeRecord: true, ...(acknowledged ? {knowledgeQuiz: true as const} : {})}));
+      const pending = connector.relayCorpusWrite({relay: 1, operationId: "knowledge:quiz", canonicalNodeId: "canonical", payload: {
+        kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "answered-question",
+          level: "new", evidence: {question: "What is a quorum?", answer: "I do not know.", reason: "No answer."},
+          context: {kind: "calibration-run", reference: "codex:session-id"}},
+      }});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentWrites().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the quiz answer was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual(await pending, {sent: false, result: {code: "knowledge-record-upgrade-required",
+          message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+        assert.deepEqual(sentWrites(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
 
 void test("Muse and Gemini report missing relay support only after hello acknowledgement", async () => {
   const socket = fakeSocket();
@@ -122,7 +285,7 @@ void test("Claude resume keeps an older host connected and sends only to a suppo
     const connector = connectorOn({ ...socket, send: (text: string) => {
       socket.send(text);
       const frame = parseConnectorFrame(text);
-      if (frame.type !== "connector.agent.spawn") return;
+      if (frame.type !== "connector.agent.spawn" || frame.startOnly === true) return;
       spawnFrames.push(frame);
       if (!supported && frame.kind === "claude" && frame.resumeSessionId !== undefined) {
         socket.closedWith = "invalid spawn frame";
@@ -159,7 +322,7 @@ void test("qualified resume keeps an older host connected and sends only to a su
     const connector = connectorOn({ ...socket, send: (text: string) => {
       socket.send(text);
       const frame = parseConnectorFrame(text);
-      if (frame.type !== "connector.agent.spawn") return;
+      if (frame.type !== "connector.agent.spawn" || frame.startOnly === true) return;
       frames.push(frame);
       if (!supported && frame.parentNode !== undefined) {
         socket.closedWith = "malformed connector frame";
@@ -251,6 +414,9 @@ void test("an installed executor advertises directory.list with a configured roo
     const hello = parseConnectorFrame(socket.sent[0] ?? "");
     assert.equal(hello.type, "connector.hello");
     if (hello.type === "connector.hello") {
+      assert.equal(hello.terminals, true);
+      assert.equal(hello.terminalClose, true);
+      assert.equal(hello.terminalRun, true);
       assert.deepEqual(
         hello.capabilities,
         UPLINK_ACTION_NAMES.filter((actionName) => !NOT_OFFERED_HERE.includes(actionName)),

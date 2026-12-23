@@ -101,7 +101,7 @@ const catalog = [
     owner: "agent-config",
     disposition: "Keep in the owning repository",
     entries: [
-      "codex/cairn-tooling/run.mts", "codex/cairn-tooling/lane-start.mts", "codex/cairn-tooling/lane-ticket.mts",
+      "codex/cairn-tooling/run.mts", "codex/cairn-tooling/lane-ticket.mts",
       "codex/cairn-tooling/lane-remote.mts", "codex/cairn-tooling/dispatch-roster.mts", "codex/cairn-tooling/cairn-report.mts",
       "Claude bridge, harness installers and vendor adapters",
       "Grok compatibility reference",

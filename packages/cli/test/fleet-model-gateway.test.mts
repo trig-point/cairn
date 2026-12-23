@@ -14,7 +14,8 @@ import type WebSocket from "ws";
 import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
 import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } from "../src/admission-probe.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
-import { teamClaudeCaPath } from "../src/model-gateway-install.ts";
+import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
+import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { runInstall, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
@@ -196,6 +197,88 @@ void test(`an own-logins host adding its own gateway refuses on ${conflict} befo
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "own-logins");
 }));
 
+const absentResources: DockerAnswer = (args) => args[0] === "info" ? { exitCode: 0, stdout: "29.0.0" }
+  : args[0] === "image" ? { exitCode: 1, stdout: "", stderr: "Error: No such image" }
+  : args[1] === "ls" ? { exitCode: 0, stdout: "" } : { exitCode: 1, stdout: "" };
+
+/** A host whose gateway runs one kind, as its record shows, without running the balancer install here. */
+async function codexGatewayHost(host: HostSandbox): Promise<InstallRequest> {
+  const own = { modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME } as const;
+  // The balancer install fails on these fakes after the config and record of a running gateway are written.
+  await runInstall(hostRequest({ ...own, modelGatewayKinds: ["codex"] }),
+    { ...host.context, docker: dockerSpy(absentResources).adapter, modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } });
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["codex"]);
+  const modelGateway = { resources: [{ kind: "volume", name: "codex-lb-data", created: true }], balancers: ["codex"], publicCaPath: teamClaudeCaPath(host.cairnState) };
+  await writeFile(host.recordPath, JSON.stringify({ ...await json<object>(host.recordPath), modelGateway }));
+  return hostRequest({ ...own, modelGatewayKinds: ["claude", "codex"], overwrite: true });
+}
+const serviceCalls = (host: HostSandbox) => host.taskOperations?.length ?? host.launchctlCalls.length;
+
+for (const [fault, docker, taken, refusal] of [
+  ["a taken port", absentResources, true, /^Port \d+, which container \S+ needs, is not free .* Nothing was written\.$/u],
+  ["a Docker that cannot list containers", (args: readonly string[]) => args[1] === "ls" ? { exitCode: 1, stdout: "" } : absentResources(args), false, /Docker could not .* Nothing was written\.$/u]] as const)
+void test(`adding a kind to a running gateway refuses on ${fault} before any write or restart`, async () => withHost(async (host) => {
+  const add = await codexGatewayHost(host);
+  const config = await readFile(host.configPath, "utf8");
+  const record = await readFile(host.recordPath, "utf8");
+  const calls = serviceCalls(host);
+  const context = (answer: DockerAnswer, held: boolean): InstallContext => ({ ...host.context, docker: dockerSpy(answer).adapter,
+    modelGatewayRuntime: { portProblem: () => Promise.resolve(held ? "held" : undefined) } });
+  const refused = await runInstall(add, context(docker, taken));
+  assert.match(refused.status === "refused" ? refused.reason : "", refusal);
+  assert.equal(await readFile(host.configPath, "utf8"), config);
+  assert.equal(await readFile(host.recordPath, "utf8"), record);
+  assert.equal(serviceCalls(host), calls, "the refused add touched a service");
+
+  const clean = await runInstall(add, context(absentResources, false));
+  assert.doesNotMatch(clean.status === "refused" ? clean.reason : "", /Nothing was written/u);
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["claude", "codex"]);
+}));
+
+void test("a gateway rerun that adds no kind is not refused by the check", async () => withHost(async (host) => {
+  await codexGatewayHost(host);
+  const config = await readFile(host.configPath, "utf8");
+  const same = hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME, modelGatewayKinds: ["codex"] });
+  const outcome = await runInstall(same, { ...host.context, docker: dockerSpy(absentResources).adapter,
+    modelGatewayRuntime: { portProblem: () => Promise.resolve("held") } });
+  assert.doesNotMatch(outcome.status === "refused" ? outcome.reason : "", /Nothing was written/u);
+  assert.equal(await readFile(host.configPath, "utf8"), config);
+}));
+
+void test("adding a kind refuses a stopped container whose port another program holds", async () => withHost(async (host) => {
+  const add = await codexGatewayHost(host);
+  const id = "c".repeat(64);
+  const saved = await json<{ modelGateway: { resources: object[] } }>(host.recordPath);
+  saved.modelGateway.resources.push({ kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [3456], containerId: id, created: true });
+  await writeFile(host.recordPath, JSON.stringify(saved));
+  const config = await readFile(host.configPath, "utf8");
+  const bindings = JSON.stringify({ "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] });
+  const stopped = [id, TEAMCLAUDE_IMAGE, "always", "bridge", "{}", JSON.stringify([{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }]),
+    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings].join("|");
+  const docker = dockerSpy((args) => {
+    if (args[0] === "image" && args.includes("{{json .RepoDigests}}")) return { exitCode: 1, stdout: "", stderr: "Error: No such image" };
+    if (args[0] === "image") return { exitCode: 0, stdout: '["docker-entrypoint.sh","teamclaude"]|["server","--headless"]' };
+    if (args[0] === "container" && args[1] === "ls") return { exitCode: 0, stdout: args.includes("name=^/teamclaude$") ? "teamclaude" : "" };
+    if (args[0] === "container" && args[1] === "inspect") return { exitCode: 0, stdout: stopped };
+    return absentResources(args);
+  });
+  const outcome = await runInstall(add, { ...host.context, docker: docker.adapter,
+    modelGatewayRuntime: { portProblem: (_kind, port) => Promise.resolve(port === 3456 ? "held" : undefined) } });
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /^Port 3456, which container teamclaude needs, is not free .* Nothing was written\.$/u);
+  assert.equal(await readFile(host.configPath, "utf8"), config);
+}));
+
+void test("adding Gemini refuses a sidecar port that is Gemini's, given or saved", async () => withHost(async (host) => {
+  await codexGatewayHost(host);
+  const paths = resolveHostInstallPaths(host.context.environment, "host-node");
+  const request = { ...hostRequest(), modelGatewayMachine: "host-node", modelGatewayKinds: ["codex", "gemini"] as const } as Parameters<typeof checkAddedGatewayResources>[0];
+  const context = { ...host.context, docker: dockerSpy().adapter } as Parameters<typeof checkAddedGatewayResources>[1];
+  assert.equal(await checkAddedGatewayResources({ ...request, sidecarPort: 8317 }, context, paths), "Model gateway settings are invalid.");
+  const saved = await json<CairnConfigInput>(host.configPath);
+  await writeFile(host.configPath, JSON.stringify({ ...saved, sidecar: { ...saved.sidecar, port: 8317 } }));
+  assert.equal(await checkAddedGatewayResources(request, context, paths), "Model gateway settings are invalid.");
+}));
+
 void test("an own-logins record beside gateway settings needs --overwrite unless they are exactly the asked gateway", () => {
   const request = { ...gatewayFlags, nodeId: "host-node", overwrite: false };
   const exact = { tunnel: { name: "cairn" }, connector: {} } as unknown as CairnConfigInput;
@@ -250,6 +333,10 @@ function connectorPrivacy(createdPrivately: readonly (readonly string[])[]): Win
       return true;
     },
     fileIsPrivate: () => Promise.resolve(true),
+    writePrivateFile: async (path, text) => {
+      await writeFile(path, text, { flag: "wx" });
+      return true;
+    },
   };
 }
 

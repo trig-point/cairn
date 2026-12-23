@@ -1,27 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { recordReceipt } from "@cairn/contract/install-receipt";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
 import { BALANCER_SIGN_OUT, discoverGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-plan.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-bootstrap.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeDocker } from "./support/uninstall-fixture.mts";
 
 async function gatewayHost(fixture: Fixture) {
@@ -124,5 +110,34 @@ void test("CAI-3180: Docker listing failures print once without local balancer e
   assert.equal(await discoverGateway(join(root, "state", "cairn"), docker, [], [], remaining, true), undefined);
   assert.deepEqual(remaining, ["Docker could not list balancer volumes and images."]);
 }));
+
+
+void test("uninstall removes a container the record never got an ID for before its volume, and leaves a foreign one", async () => {
+  for (const label of ["1", ""]) await sandbox(async (fixture) => {
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    record.modelGateway = { resources: [{ kind: "volume", name: "cliproxyapi-data", created: true }],
+      publicCaPath: join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem") };
+    await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+    const context = uninstallContext(fixture);
+    await recordReceipt(context.environment, context.platform, "model-gateway", { kind: "docker", object: "container", name: "cliproxyapi" }, "created");
+    const id = "d".repeat(64);
+    const state = { container: true, volume: true };
+    const removals: string[] = [];
+    const docker: ModelGatewayDockerAdapter = { hostPath: (path) => Promise.resolve(path), run: (args) => {
+      const reply = (exitCode: number, stdout = "") => Promise.resolve({ exitCode, stdout });
+      const command = `${args[0]} ${args[1]}`;
+      if (args[0] === "info") return reply(0, "27.0.0\n");
+      if (command === "container inspect") return state.container ? reply(0, `${id} ${label}\n`) : reply(1);
+      if (command === "container rm") { removals.push(args.at(-1)!); state.container = false; return reply(0); }
+      // A foreign container holds its own volume, not Cairn's.
+      if (command === "volume rm") { if (state.container && label !== "") return reply(1); state.volume = false; return reply(0); }
+      if (command === "volume ls") return reply(0, state.volume ? "cliproxyapi-data\n" : "");
+      return reply(0);
+    } };
+    assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+    // The receipt replay planned before the removal names the same ID again, which Docker accepts.
+    assert.deepEqual([[...new Set(removals)], state.container, state.volume], label === "1" ? [[id], false, false] : [[], true, false], fixture.output.join("\n"));
+  });
+});
 
 await finishTests();

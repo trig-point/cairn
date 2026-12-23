@@ -1,22 +1,22 @@
 ## ADDED Requirements
 
-### Requirement: Topic identity joins the existing corpus topics
-Canonical topic ids SHALL join the corpus topic slugs already used by the research and review
-surfaces. A topic in this store MUST be resolvable to a corpus topic where one exists, and MUST NOT
-invent a parallel identity for a subject the corpus already names.
+### Requirement: Topics join the existing corpus topics through their slug
+Every topic SHALL get a minted opaque id as its identity. Its corpus topic slug is a nullable, mutable,
+unique attribute, and it is the join to the corpus topic slugs already used by the research and review
+surfaces. A topic for a subject the corpus already names MUST carry that slug, so a consumer holding
+the slug can resolve it. A topic whose slug is null is not yet joined.
 
-Without this the store is an explanation-shaped side table: the other surfaces key on corpus topics,
-so a separate id space cannot be joined to them and would have to be migrated before they could read
-it.
+Without the join the store is an explanation-shaped side table: the other surfaces key on corpus
+topics, so a store they cannot reach by slug would have to be migrated before they could read it.
 
 #### Scenario: A subject the corpus already names
 - **WHEN** a topic is created for a subject that has a corpus topic slug
-- **THEN** it records that slug as its identity
+- **THEN** it is minted with an opaque id and carries that slug as its corpus slug attribute
 - **AND** a consumer holding the corpus slug can read this store's estimate for it
 
 #### Scenario: A subject the corpus does not name
 - **WHEN** a topic is created for a subject with no corpus slug
-- **THEN** it is created with its own id and marked as not yet joined
+- **THEN** it is minted with an opaque id and a null corpus slug, which is what not yet joined means
 - **AND** the unjoined state is queryable, so the gap is visible rather than silent
 
 ### Requirement: Familiarity is keyed to a term in a topic, never to a bare word
@@ -29,7 +29,7 @@ reproduces the incident this change exists to prevent, one grain below where the
 stopped.
 
 #### Scenario: Familiarity does not bleed across senses
-- **WHEN** a term is held at high familiarity in one topic and has no observations in another topic it
+- **WHEN** a term reads `known` familiarity in one topic and has no observations in another topic it
   also names
 - **THEN** reading it in the second topic's context returns `NO_DATA`
 - **AND** does not return the first topic's familiarity
@@ -97,8 +97,14 @@ It MUST NOT return a nearest match, MUST NOT choose among candidates by insertio
 implicit rule, and MUST NOT report an ambiguity as unknown.
 
 A two-way result silently violates this spec, because one surface form can name both a topic and a
-term, and two entities can collide on an alias. Reporting either case as unknown sends it to placement,
-which would mint a duplicate of something the store already holds.
+term, and two entities can collide on an alias. Reporting either case as unknown to a caller that
+stated no kind hides what the store holds, so placement could not tell the operator about it.
+
+A topic name MAY match a term. A caller that states a kind SHALL consider only candidates of that
+kind: one is a match, several are ambiguous, and none is unknown for that kind. For a caller that
+says "topic", a name only a term holds means that no topic has this name, and creating one mints no
+duplicate, because a topic and a term are different entities. A caller that says "term" looks only at
+terms, within its topic. A caller that states no kind still receives every candidate.
 
 #### Scenario: Two surface forms, one topic
 - **WHEN** two different surface forms of one subject are recorded
@@ -108,8 +114,13 @@ which would mint a duplicate of something the store already holds.
 - **WHEN** a name resolves to no known topic or term
 - **THEN** the resolver reports unknown, which is the trigger for placement
 
+#### Scenario: A caller states the kind
+- **WHEN** a surface form names one topic and also a term, and the caller asks for a topic
+- **THEN** the topic is the match and the term does not block it
+- **AND** a caller asking for a term receives the term and not the topic
+
 #### Scenario: One surface names both a topic and a term
-- **WHEN** a surface form resolves to both a topic and a term
+- **WHEN** a surface form resolves to both a topic and a term and the caller states no kind
 - **THEN** the resolver reports ambiguous with both candidates
 - **AND** does not report unknown and does not pick one
 
@@ -124,7 +135,7 @@ Canonical ids SHALL be opaque minted values, validated as branded types. A corpu
 The corpus namespace evolves independently of this store, so binding identity to it would make an
 upstream rename an identity change here. The set of corpus slugs MUST NOT be encoded as a closed type.
 
-A **non-null slug SHALL be unique among active topics**, enforced both when it is set and when the log
+A **non-null slug SHALL be unique among topics**, enforced both when it is set and when the log
 is folded, failing loudly on a second live claim. A slug names one flat corpus file, so two topics
 holding it makes "read this store's estimate for that slug" ambiguous, which is precisely the join
 this requirement exists to guarantee. The caller is placement (CAI-1166) assigning a slug that some
@@ -137,7 +148,7 @@ store to guess its way through: refusing to load is what makes the corruption vi
 human reading the log.
 
 #### Scenario: A second topic claims a slug that is already held
-- **WHEN** a non-null corpus slug is set on a topic while another active topic holds the same slug
+- **WHEN** a non-null corpus slug is set on a topic while another topic holds the same slug
 - **THEN** the write fails loudly
 - **AND** the same failure occurs when such a pair is encountered while folding the log
 
@@ -197,7 +208,8 @@ The log SHALL carry exactly these events and no others, each carrying the fields
 | event | carries | effect on the fold |
 |---|---|---|
 | `topic-created` | topic id, display name, surface forms, corpus slug or null | creates the topic; a duplicate id fails loudly |
-| `topic-joined` | topic id, corpus slug or null | sets or clears that topic's corpus slug, subject to the uniqueness rule above. The **only** event that mutates a topic |
+| `topic-joined` | topic id, corpus slug or null | sets or clears that topic's corpus slug, subject to the uniqueness rule above |
+| `topic-named` | topic id, one surface form as written | adds that form to the topic's names |
 | `term-created` | term id, written form, a non-empty topic id list | creates the term with that list frozen; a duplicate id fails loudly |
 | `term-in-topic-asserted` | term id, topic id | adds the pair to the membership union; rejected if the topic is absent from the term's frozen list, or if the pair is already tombstoned |
 | `term-in-topic-tombstoned` | term id, topic id | marks that pair inactive; terminal |
@@ -211,20 +223,51 @@ whole-record replacement. No fold step may remove an id.
 Stating the rule without the grammar is what let the previous revision undo itself. The spec said
 membership was append-only or tombstone-only, and the design still carried a topic list on the term
 that a later record could rewrite, so the rule held in prose and the mechanism defeated it. A closed
-event list is what makes the rule checkable: any write that is not one of these five is rejected, and
+event list is what makes the rule checkable: any write that is not one of these six is rejected, and
 there is no path by which a membership disappears.
 
-Adding a sixth event is a spec change, deliberately. The grammar is small because V1's callers are
+Only `topic-joined` and `topic-named` change a topic after it is created. A host older than
+`topic-named` cannot load a log that holds one, so the release that adds the event ships before
+anything writes it, and that release is the oldest a host can go back to afterwards.
+
+Adding a seventh event is a spec change, deliberately. The grammar is small because V1's callers are
 small, and the store interface below is what keeps growing it cheap.
 
 #### Scenario: An event outside the grammar
-- **WHEN** a record whose type is not one of the five is appended or encountered at load
+- **WHEN** a record whose type is not one of the six is appended or encountered at load
 - **THEN** it fails loudly rather than being skipped
 
 #### Scenario: A later event cannot remove a membership
 - **WHEN** the log is folded over every event for a term
 - **THEN** each asserted membership is present unless a tombstone applies to it
 - **AND** no event replaces the membership set wholesale
+
+### Requirement: A topic's name belongs to one topic when it is written
+A write that gives a topic a name SHALL be refused when another topic already answers to the same
+normalized form. This covers the display name and surface forms of `topic-created` and the form of
+`topic-named`, and the refusal carries the other topic's id and name. Terms never take part: a topic
+may share a name with a term.
+
+The rule applies when the append is planned, not when the log is folded. Two topics that already share
+a name still load, and that name reads as ambiguous. Refusing at load would make the whole log
+unreadable over a name.
+
+Naming a topic with a form it already holds, its display name included, SHALL append nothing and
+report that the name was already recorded, once the line that holds it is synced. A name MUST NOT be
+removed in V1, so the operator is told that before he confirms one.
+
+#### Scenario: Another topic holds the name
+- **WHEN** a new topic, or a new name for a topic, uses a form another topic answers to
+- **THEN** the write is refused with that topic's id and name
+- **AND** nothing is appended
+
+#### Scenario: The topic already has the name
+- **WHEN** a confirmed name is sent again after a lost reply
+- **THEN** the write reports that the name was already recorded and appends nothing
+
+#### Scenario: An older log holds a collision
+- **WHEN** the log already holds two topics with one name
+- **THEN** it loads, and that name reads as ambiguous
 
 ### Requirement: Storage sits behind a store interface
 Identity persistence SHALL sit behind a minimal store interface of load and append, so the on-disk
@@ -240,9 +283,8 @@ malformed or truncated record MUST fail loudly rather than being skipped.
 - **THEN** no identity type or resolver signature changes
 
 ### Requirement: V1 does not support concurrent identity writes, and says so
-Every write to this store is downstream of one human's attention: a topic is created only on the operator's
-answer during placement, and every live observation requires an observable event in which the operator
-answered, corrected, asked, or authored. Seeding and the importer run are dropped (CAI-1162 was
+Every write to this store is downstream of one human's attention: placement and the host knowledge recorder may create a topic only after the operator confirms the new
+topic. Every live observation requires a confirmed observable event. Seeding and the importer run are dropped (CAI-1162 was
 cancelled on Dec 20); topics grow from use.
 
 **One human gates when a write starts, not how long the process runs.** the operator can start a long write
@@ -251,8 +293,8 @@ that two processes never overlap. The operational claim is narrower and is the o
 requirement makes: V1 does not ship overlapping writers, and **exclusive workflow execution is a
 stated precondition** of every appending caller rather than a property the store enforces.
 
-V1 therefore SHALL NOT implement interprocess locking, and SHALL state this limitation in writing
-rather than implying safety it does not provide.
+The identity store SHALL require caller exclusion. The host recorder holds one corpus write lock
+across all three stores.
 
 This is a deliberately narrow contract. Multiple MCP server processes do exist, eight were counted
 live on 2026-08-23, but a process that could write is not a writer. Building a locking protocol for a

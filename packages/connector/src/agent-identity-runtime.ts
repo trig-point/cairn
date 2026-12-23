@@ -85,7 +85,7 @@ export function createAgentIdentities(options: Readonly<{
   /** Builds a dedicated serve client for each muse session create. */
   startMuseSessionServer: (cwd: string) => MuseSessionServer;
   /** Builds a dedicated ACP client for each gemini session create. */
-  startGeminiSessionServer?: (cwd: string, gatewayRoute?: GeminiGatewayLaunchRoute) => Promise<MuseSessionServer>;
+  startGeminiSessionServer?: (cwd: string, gatewayRoute: GeminiGatewayLaunchRoute | undefined) => Promise<MuseSessionServer>;
   timer: UplinkTimer;
   processReader?: AgentProcessReader;
   onDiagnostic: (message: string, error?: unknown) => void;

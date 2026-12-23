@@ -3,7 +3,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:pa
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { createToolRuntime } from "./core/tool-runtime.ts";
 import { connectCorpus } from "./seat-corpus.ts";
-import { FILE_READ_CAP, GREP_OUTPUT_CAP, readRegularFile, runRepoTool, safeResolve, within } from "./seat-repo-tools.ts";
+import { FILE_READ_CAP, GREP_OUTPUT_CAP, readPage, readRegularFile, runRepoTool, safeResolve, within } from "./seat-repo-tools.ts";
 import { reviewDigest, type PatchChunk } from "./seat-snapshot.ts";
 import { createSemanticSearch, isNodeScript, semanticSnapshotAvailable, type ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 
@@ -29,6 +29,11 @@ export const repositoryTools = [
   tool("list_dir", "List a repository-relative directory. Use . for the root.", ["path"]),
   tool("grep", "Find regex matches as file:line:text. Scope with a repository-relative path.", ["pattern"], ["path"]),
 ];
+const PAGED_READ: ToolSchema = { type: "function", function: {
+  name: "read_file", description: "Read a repository-relative file one page at a time, from start_line.",
+  parameters: { type: "object", properties: { path: { type: "string" }, start_line: { type: "integer", minimum: 1, default: 1 } },
+    required: ["path"], additionalProperties: false },
+} };
 const SEMANTIC = tool("semantic_search", "Find code by meaning. Scope with a repository-relative file or directory.", ["query"], ["path"]);
 const CHUNK = tool("read_patch_chunk", "Read a numbered patch chunk by the path in the prompt.", ["path"]);
 export const patchChunkTool = CHUNK.function.name;
@@ -176,12 +181,17 @@ export function discoverSeatTools(repo: string, config: ReviewSeatTools | undefi
   return { ...available, semanticConfigured, semantic, unavailableTools };
 }
 
-export type SeatToolDiscovery = ReturnType<typeof discoverSeatTools> & { readonly patchDelivery?: PatchDelivery };
+export type SeatToolDiscovery = ReturnType<typeof discoverSeatTools> & {
+  readonly patchDelivery?: PatchDelivery;
+  /** Set for local Codex and Claude review seats only. */
+  readonly pagedReads?: true;
+};
 
 /** The one tool list API seats and CLI seats both offer; every entry reads and none writes. */
 export function seatToolList(discovery: SeatToolDiscovery, evalMode: boolean): ToolSchema[] {
   return [
-    ...repositoryTools, ...(discovery.patchDelivery ? [CHUNK] : []), ...(discovery.semanticConfigured ? [SEMANTIC] : []),
+    ...repositoryTools.map(schema => discovery.pagedReads && schema.function.name === "read_file" ? PAGED_READ : schema),
+    ...(discovery.patchDelivery ? [CHUNK] : []), ...(discovery.semanticConfigured ? [SEMANTIC] : []),
     ...(discovery.corpus && !evalMode ? CORPUS : []),
   ];
 }
@@ -192,9 +202,10 @@ export function unofferedSeatTools(discovery: SeatToolDiscovery): string[] {
   return [SEMANTIC, ...CORPUS].map(({ function: tool }) => tool.name).filter(name => !offered.has(name));
 }
 
-export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, signal: AbortSignal, scratchRoot = cwd) {
+export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, signal: AbortSignal, scratchRoot = cwd,
+  inSeatSession = false) {
   const home = { HOME: discovery.env.HOME ?? cwd, USERPROFILE: discovery.env.USERPROFILE ?? cwd };
-  const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal);
+  const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal, inSeatSession);
   const readChunk = patchReader(discovery.patchDelivery);
   return {
     closeSemantic: semantic.close,
@@ -202,10 +213,11 @@ export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, 
     buildToolRuntime: (repo: string, evalMode: boolean) => createToolRuntime(repo, {
       createCairn() {
         if (!discovery.corpus) throw new Error("Corpus server unavailable");
-        return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal });
+        return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal, inSeatSession });
       },
       runRepoTool: (root, name, args) => {
         if (name === CHUNK.function.name) return readChunk(root, args.path);
+        if (name === "read_file" && discovery.pagedReads) return readPage(root, args, signal);
         return name === "semantic_search" ? semantic.run(root, args) : runRepoTool(root, name, args, signal);
       },
       grepOutputCap: GREP_OUTPUT_CAP,

@@ -15,6 +15,7 @@
     "ps", // The backup supervision tests read a killed run's process group back through ps.
     "pwsh", // The standalone router installer's tests run its Cairn host probe through PowerShell 7 when installed.
     "ssh-keygen", // Backup init refuses a passphrase-protected deploy key by asking ssh-keygen to read it.
+    "takeown", // The backup test sandbox makes the test user own its scratch key on an elevated Windows runner.
     "tart", // The Mac install rehearsal script drives the operator's installed Tart CLI.
     "taskkill" // The connector ends a hung codex process tree on Windows, where there are no process groups.
   ],
@@ -24,7 +25,8 @@
   "workspaces": {
     "packages/journeys": {
       "entry": ["test/**/*.test.mts", "support/install-windows-member.mts", "support/sidecar.mts", "support/stand-in.mts", "support/tree-fixture.mts",
-        "support/gateway-installed-host.mts", "support/gateway-platform.mts", "support/gateway-installed.mts", "support/install-windows.mts" // Installed journey adapters are entry points for the paired drivers.
+        "support/gateway-installed-host.mts", "support/gateway-platform.mts", "support/gateway-installed.mts", "support/install-windows.mts", // Installed journey adapters are entry points for the paired drivers.
+        "support/install-build.mts", "support/install-preflight.mts" // The private install workflows run these drivers from a public checkout.
       ],
       "project": ["support/**/*.mts", "test/**/*.mts"],
       "ignoreDependencies": [
@@ -47,6 +49,7 @@
         "ci/install-stage-result.mts",
         "ci/install-watcher.mts",
         "ci/installed-product.mts",
+        "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
         "scripts/assert-web-static-build.mts",
@@ -69,6 +72,7 @@
       "project": [
         ".githooks/**/*.mts",
         "ci/install-stage-artifacts.mts",
+        "ci/install-repository.mts",
         "ci/install-watch-evidence.mts",
         "scripts/**/*.mts",
         "site/page-deploy/*.mts"
@@ -83,6 +87,7 @@
       "entry": [
         "src/index.ts",
         "src/config.ts",
+        "src/config-values.ts", // Browser-safe values the web app imports by subpath.
         "src/config-schema.ts",
         "src/config-writer.ts",
         "src/install-config.ts",
@@ -92,6 +97,7 @@
         "src/review-panel.ts",
         "src/judge-history.ts",
         "src/review-tool-input.ts",
+        "src/architecture.ts", // The host and the web app import the model check by this subpath.
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",
         "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.
@@ -137,6 +143,7 @@
         "src/inbox/index.ts",
         "src/inbox-publisher.ts",
         "src/backup-inputs.ts",
+        "src/knowledge-read-count.ts",
         "src/inbox/corpus-replace.testing.ts",
         "src/corpus-write-lock-child.ts",
         "src/publication.ts",
@@ -210,7 +217,6 @@
     "packages/connector": {
       "entry": [
         "src/index.ts",
-        "src/launch-identity.ts", // agent-config lane tooling reads agent identities from the built module.
         "src/bin.ts",
         "src/env-probe.ts",
         "src/github-lane-entry.ts",
@@ -249,6 +255,16 @@
       "project": [
         "src/**/*.ts",
         "test/**/*.mts"
+      ]
+    },
+    "packages/chat-view": {
+      "entry": [
+        "src/**/*.stories.tsx",
+        "test/**/*.test.mts"
+      ],
+      "project": [
+        "src/**",
+        "test/**"
       ]
     },
     "apps/web": {

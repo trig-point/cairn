@@ -12,23 +12,25 @@ import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRela
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
+import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
+import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
-import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
+import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
+import { runLaneCanaryCommand } from "./lane-canary.ts";
 import { runLaneRecentCommand } from "./lane-recent.ts";
 import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
+import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
-  + "  --model and --effort are required unless --template sets them. --resume may omit both.\n"
+  + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
   + "  --parent names an orchestrator, director or their lane. Searches this machine, then --machine.\n"
   + "  --parent-machine limits --parent to one machine during --resume.\n"
@@ -42,8 +44,9 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
-  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}`;
-type LaneStartArguments = Omit<Extract<SpawnRelayRequest, { nodeId: string }>, "relay" | "firstPrompt" | "profile" | "nodeId">
+  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}\n`
+  + LANE_STOP_USAGE;
+type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
@@ -274,6 +277,12 @@ function needsLaunchPins(kind: string | undefined, model: string | undefined, ef
   return suffixStart <= 0 || !agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 
+function parsePromptSpawnRequest(text: string) {
+  const request = parseSpawnRelayRequest(text);
+  if (request.startOnly === true) throw new Error("lane-start-usage");
+  return request;
+}
+
 export function parseLaneStartArguments(args: readonly string[], environment: NodeJS.ProcessEnv = process.env): LaneStartArguments {
   const { values, positionals, tokens } = parseArgs({
     args: [...args], strict: true, allowPositionals: true, tokens: true,
@@ -301,7 +310,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
   }
-  const request = parseSpawnRelayRequest(JSON.stringify({
+  const request = parsePromptSpawnRequest(JSON.stringify({
     relay: 1, name: positionals[1], kind: normalizedKind ?? rawKind,
     ...(machine === undefined ? { placement: lanePlacement(undefined) } : { nodeId: machine }),
     workingDirectory: values.cwd ?? template?.folder, firstPrompt: "validate", ...ownLoginProfile(normalizedKind),
@@ -319,7 +328,8 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     ...(values.standalone === true ? { standalone: true } : {}), ...(values.ticket === undefined ? {} : { ticket: values.ticket }) };
 }
 
-async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv,
+  readAgents: () => Promise<readonly FleetAgent[]>): Promise<string | undefined> {
   const pane = environment.HERDR_PANE_ID;
   if (pane === undefined || pane.trim() === "") return undefined;
   const result = await execute("herdr", ["agent", "get", pane], {
@@ -331,11 +341,18 @@ async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv)
     || candidate.pane_id !== pane) throw new Error("parent-unconfirmed");
   const role = isAgentRole(candidate.role) ? candidate.role : roleForAgentName(candidate.name);
   if (isGroupLeader(role)) return candidate.name;
-  const roster = await readWritableDispatchRoster(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, environment), () => { throw new Error("parent-unconfirmed"); });
-  return parentOrchestrator(candidate.name, candidate.pane_id, config.daemon.nodeId, roster);
+  const agents = await readAgents();
+  if (isGroupLeader(agents.find(agent => agent.paneId === pane && agent.name === candidate.name)?.role)) return candidate.name;
+  const leads = (name: string) => {
+    const rows = agents.filter(agent => agent.name === name);
+    return isGroupLeader((rows.length === 1 ? rows[0]?.role : undefined) ?? roleForAgentName(name));
+  };
+  const roster = await readWritableDispatchRoster(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, environment));
+  return parentOrchestrator(candidate.name, candidate.pane_id, config.daemon.nodeId, roster, leads);
 }
 
-function parentOrchestrator(name: string, pane: string, nodeId: string, roster: WritableDispatchRoster): string | undefined {
+function parentOrchestrator(name: string, pane: string, nodeId: string, roster: WritableDispatchRoster,
+  leads: (name: string) => boolean): string | undefined {
   const entry = roster.agents[name];
   if (entry === undefined) return undefined;
   if ((entry.pane !== undefined && entry.pane !== pane) || (entry.parentNode !== undefined && entry.parentNode !== nodeId)) {
@@ -345,7 +362,7 @@ function parentOrchestrator(name: string, pane: string, nodeId: string, roster: 
   let parentName = entry.parentName;
   while (!visited.has(parentName)) {
     visited.add(parentName);
-    if (roleForAgentName(parentName) === "orchestrator") return parentName;
+    if (leads(parentName)) return parentName;
     const parent = roster.agents[parentName];
     if (parent === undefined || parent.parentNode !== undefined && parent.parentNode !== nodeId) throw new Error("parent-unconfirmed");
     parentName = parent.parentName;
@@ -392,11 +409,11 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
   const { name, parentName } = lane;
   if (!("agentId" in reply)) {
     endLine();
-    return { exitCode: printReply(reply, name, "", options.print, options.warn, true, true) };
+    return { exitCode: printReply(reply, name, "", options.print, options.warn, true) };
   }
   if (grouping === undefined) {
     endLine();
-    return { exitCode: printReply(reply, name, describeGrouping(undefined, false), options.print, options.warn, true, true) };
+    return { exitCode: printReply(reply, name, describeGrouping(undefined, false), options.print, options.warn, true) };
   }
   const reread = read === undefined ? undefined : await rereadManagedGrouping(read, options.signal);
   const receipt = reread?.kind === "receipt" ? reread.receipt
@@ -415,7 +432,7 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
   const groupingText = observedParent !== undefined && (observedParent.name !== parentName || observedParent.nodeId !== grouping.namedParentNode)
     ? ` under ${observedParent.name} on ${observedParent.nodeId} (leader of ${parentName})`
     : describeGrouping(observedParent, observedParent === undefined);
-  const exitCode = printReply(reply, name, groupingText, options.print, options.warn, true, true);
+  const exitCode = printReply(reply, name, groupingText, options.print, options.warn, true);
   if (reread?.kind === "failed") options.warn(reasonLine("grouping reread failed", reread.failure));
   if (observedParent === undefined) options.warn("cairn: grouping unconfirmed; do not retry");
   return { exitCode: observedParent === undefined ? 1 : exitCode };
@@ -427,14 +444,21 @@ function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }
   return 1;
 }
 
+// The sidecar sends the unrecorded value when neither the request nor a saved record named one.
+function printLaunched({ model, effort }: Readonly<{ model?: string | undefined; effort?: string | undefined }>, print: (line: string) => void): void {
+  const named = (value: string | undefined) => value === undefined || value === UNRECORDED_LAUNCH_VALUE ? "machine default" : value;
+  if (model !== undefined) print(`model ${named(model)}, effort ${named(effort)}`);
+}
+
 function printReply(reply: SpawnRelayReply, name: string, grouping: string, print: (line: string) => void, warn: (line: string) => void,
-  managed: boolean, guarded: boolean): number {
+  guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
   if (reply.outcome === "refused") return warnRefusedStart(reply, warn);
   if ("agentId" in reply) {
-    print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply, managed)}`);
+    print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
     print(`Cairn agent ID ${reply.agentId}`);
     print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
+    printLaunched(reply, print);
   } else {
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));
@@ -461,9 +485,11 @@ function printPlacementReply(reply: Extract<SpawnRelayReply, { outcome: "placeme
   return 1;
 }
 
-function describeBrief(reply: Extract<SpawnRelayReply, { agentId: string }>, managed: boolean): string {
+function describeBrief(reply: Extract<SpawnRelayReply, { agentId: string }>): string {
   if (reply.outcome === "started") return "";
-  return managed && reply.outcome === "delivery-unconfirmed" ? "; brief delivery unconfirmed" : "; brief not delivered";
+  if (reply.outcome === "started-not-delivered") return "; brief not delivered";
+  if (reply.reasonCode === "brief-in-composer") return `; brief typed, not submitted in pane ${reply.paneId}`;
+  return reply.reasonCode === "start-not-observed" ? "; brief sent, start not seen" : "; brief delivery unconfirmed";
 }
 
 /**
@@ -481,6 +507,7 @@ export function undoGitBashPathConversion(path: string, environment: NodeJS.Proc
 
 function failureDetail(error: unknown): string | undefined {
   if (error instanceof LaneBriefError) return error.kind;
+  if (error instanceof LaneCheckReason) return error.message;
   if (error instanceof ConfigResolutionError) return error.failure ?? "config-resolution-failed";
   if (!(error instanceof Error)) return "unexpected-error";
   if (error instanceof SyntaxError) return "invalid-json";
@@ -495,10 +522,24 @@ function failureDetail(error: unknown): string | undefined {
   return known.includes(error.message) ? error.message : "unexpected-error";
 }
 
+function storedRolesFailure(error: unknown): string | undefined {
+  if (error instanceof LaneParentFeedUnavailable) return error.message;
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  return cause === undefined ? failureDetail(error) : describeConnectCause(cause);
+}
+
 type LaneStartOptions = ProgressContext & Readonly<{
   clock?: AdmissionClock;
+  /** When this invocation began, in epoch milliseconds; a start settled since then is replayed, not repeated. */
+  invokedAt?: number;
   environment: NodeJS.ProcessEnv; print(line: string): void; warn(line: string): void;
 }>;
+
+/** Prints the lane checker's note on its own line, below any open progress line. */
+const checkNote = (options: LaneStartOptions, endLine: () => void) => (line: string): void => {
+  endLine();
+  options.warn(`cairn: lane check: ${line}`);
+};
 
 async function runGuardedLaneStart(
   command: LaneStartArguments, ticket: string, firstPrompt: string, invokedAt: number,
@@ -523,7 +564,7 @@ async function runGuardedLaneStart(
   void managed;
   void briefPath; void passedTicket;
   if (parentName === undefined && standalone !== true) throw new Error("parent-unconfirmed");
-  setStage("ticket-approval-refused");
+  setStage("lane check");
   const name = ticketedManagedLaneName(ticket, launch.name);
   const stateRoot = connector.paths.stateRoot;
   setStage("request-invalid");
@@ -547,7 +588,7 @@ async function runGuardedLaneStart(
       const reply = replayedLane(result);
       if (reply !== result) {
         endLine();
-        return printReply(reply, name, " (grouping unconfirmed)", options.print, options.warn, true, true);
+        return printReply(reply, name, " (grouping unconfirmed)", options.print, options.warn, true);
       }
       if (result.outcome === "placement" && result.status === "replay") {
         endLine();
@@ -561,8 +602,8 @@ async function runGuardedLaneStart(
   };
   try {
     if (journal.saved !== undefined) return await replay(journal.saved);
-    setStage("ticket-approval-refused");
-    await approveManagedLane(ticket, options.environment, options.signal);
+    setStage("lane check");
+    await checkLane(command, options.environment, options.signal, checkNote(options, endLine));
     const profile = profileRequired ? readProfile() : undefined;
     if (profile !== undefined && profile.status !== "verified") {
       options.warn(`cairn: ${profile.status === "absent" ? "profile-missing" : "profile-unverified"}`);
@@ -663,6 +704,14 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   }
 }
 
+/** set-parent and stop, which act through this machine's lane connection to the plane. */
+function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions): Promise<number> | undefined {
+  const connect = (signal: AbortSignal, report: (line: string) => void) => connectLanePlane(options.environment, signal, report);
+  if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect });
+  if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
+  return undefined;
+}
+
 export async function runLaneStartCommand(commandArgs: readonly string[], options: LaneStartOptions): Promise<number> {
   let loadedConfig: Promise<CairnConfig> | undefined;
   const readConfig = () => loadedConfig ??= loadConfig({ environment: options.environment, onWarning: options.warn });
@@ -675,11 +724,20 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
   const reopened = commandArgs[0] === "reopen" ? await resolveLaneReopen(commandArgs, historyOptions) : commandArgs;
   if (typeof reopened === "number") return reopened;
   const args = reopened;
-  if (args[0] === "recent") return await runLaneRecentCommand(args, historyOptions);
-  if (args[0] === "templates") return runLaneTemplatesCommand(args, options);
-  if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
+  switch (args[0]) {
+    case "canary": {
+      const started = process.hrtime.bigint();
+      const exitCode = await runLaneCanaryCommand(args.slice(1), historyOptions);
+      await emitCommandRun("lane-canary", started, exitCode, options.environment);
+      return exitCode;
+    }
+    case "recent": return await runLaneRecentCommand(args, historyOptions);
+    case "templates": return runLaneTemplatesCommand(args, options);
+  }
+  const planeCommand = runLanePlaneCommand(args, options);
+  if (planeCommand !== undefined) return planeCommand;
   const resume = args[0] === "resume";
-  const invokedAt = Math.floor(performance.timeOrigin);
+  const invokedAt = options.invokedAt ?? Math.floor(performance.timeOrigin);
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let stage = "options";
@@ -706,11 +764,23 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
       const connector = config.connector;
       if (connector === undefined) { options.warn("cairn: connector not configured"); return exitCode; }
       const guarded = ticket !== undefined;
-      stage = "parent-unconfirmed";
-      const parentName = guarded || standalone === true ? command.parentName : command.parentName ?? await callerParent(config, options.environment);
       stage = "spawn-relay-unavailable";
       const { credential, key } = await loadRelayIdentity();
       try {
+        stage = "parent-unconfirmed";
+        // Only the plane knows stored roles; without it the agent names still decide.
+        const readAgents = async () => {
+          try {
+            return await readLocalFleetAgents(connector.uplink, credential, options.signal);
+          } catch (error: unknown) {
+            endLine();
+            options.warn(reasonLine("stored roles unavailable", storedRolesFailure(error)));
+            return [];
+          }
+        };
+        const parentName = guarded || standalone === true ? command.parentName
+          : command.parentName ?? await callerParent(config, options.environment, readAgents);
+        stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         const send = (payload: SpawnRelayRequest, signal?: AbortSignal) =>
           requestSpawnRelay(socket, key, payload, signal === undefined ? undefined : () => signal);
@@ -719,10 +789,8 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
             attempt => sendAfterStaleFence(socket, key, options, attempt), options, endLine, value => { stage = value; });
           return exitCode;
         }
-        if (ticket !== undefined) {
-          stage = "ticket-approval-refused";
-          await approveManagedLane(ticket, options.environment, options.signal);
-        }
+        stage = "lane check";
+        await checkLane(command, options.environment, options.signal, checkNote(options, endLine));
         stage = "request-invalid";
         const targetNode = nodeId ?? credential.nodeId;
         const request = parseSpawnRelayRequest(JSON.stringify({ ...launch, relay: 1, firstPrompt, nodeId: targetNode,
@@ -739,7 +807,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
             : await grouping.confirm(reply, result !== reply).catch(() => undefined);
           endLine();
           const groupingUnconfirmed = grouping !== undefined && "agentId" in reply && observedParent === undefined;
-          exitCode = printReply(reply, request.name, describeGrouping(observedParent, groupingUnconfirmed), options.print, options.warn, false, false);
+          exitCode = printReply(reply, request.name, describeGrouping(observedParent, groupingUnconfirmed), options.print, options.warn, false);
           if (groupingUnconfirmed) {
             options.warn("cairn: grouping unconfirmed; do not retry");
             exitCode = 1;

@@ -114,10 +114,10 @@ describe("corpus change cache", () => {
 	});
 	it("sees an external edit on the first read after the interval", async () => {
 		const first = await readCached();
-		await writeFixture("cached.md", "# External\n");
+		await writeFixture("cached.md", "# External edit\n");
 		expect((await readCached()).bodies).toBe(first.bodies);
 		clock = CORPUS_CHECK_INTERVAL_MS + 1;
-		expect((await readCached()).bodies.get(`${root}/cached.md`)).toBe("# External\n");
+		expect((await readCached()).bodies.get(`${root}/cached.md`)).toBe("# External edit\n");
 	});
 	it("retries and retains a forced parse when a file changes during its build", async () => {
 		vi.mocked(readFile).mockImplementationOnce(async () => {
@@ -135,6 +135,16 @@ describe("corpus change cache", () => {
 		await writeFixture(topicPath, "---\ntitle: Changed\n---\n");
 		clock = CORPUS_CHECK_INTERVAL_MS + 1;
 		expect((await readCached()).topicManifests?.get(join(root, topicPath))?.content).toContain("title: Changed");
+	});
+
+	it("does not scan the reserved knowledge folder when rechecking the corpus", async () => {
+		await writeFixture("_Knowledge/record.md", "# Original log\n");
+		await readCached();
+		await writeFixture("_Knowledge/record.md", "# Changed log\n");
+		vi.mocked(readdir).mockClear();
+		clock = CORPUS_CHECK_INTERVAL_MS;
+		expect((await readCached()).docs.map((document) => document.path)).toEqual(["cached.md"]);
+		expect(vi.mocked(readdir).mock.calls.map(([path]) => path)).not.toContain(join(root, "_Knowledge"));
 	});
 });
 

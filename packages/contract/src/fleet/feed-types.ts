@@ -56,6 +56,8 @@ export type RawActiveRun = Readonly<{ label: string; started_at: string }>;
 export type RawAgentSnapshot = Readonly<{
   parent_link?: import("./parent-ref.ts").AgentParentLink | null;
   parent_links_unavailable?: boolean;
+  /** Set when the dispatch roster could not be read whole, so missing parent fields prove nothing. */
+  dispatch_roster_unavailable?: boolean;
   terminal_id: string;
   agent_status: DaemonAgentStatus;
   agent?: string;
@@ -87,6 +89,8 @@ export type RawAgentSnapshot = Readonly<{
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
   live_permission_mode?: LivePermissionMode;
+  // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
+  github_repo?: string;
   slash_commands?: readonly SlashCommand[];
   // Stamped on a Claude agent's complete list by a connector whose hello says it reads them.
   claude_session_status?: ClaudeSessionStatusReading;

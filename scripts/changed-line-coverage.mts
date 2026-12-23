@@ -9,6 +9,9 @@ import { packageJob, readPackages } from "./ci-package-selection.mts";
 import { rewriteLcov } from "./coverage-reports.mts";
 import { isMainModule } from "./main-module.mts";
 
+const { browserSourceRoots } = JSON.parse(readFileSync(new URL("./web-boundary-inventory.json", import.meta.url), "utf8")) as { browserSourceRoots: string[] };
+const browserPackageRoots = browserSourceRoots.filter((root) => root.startsWith("packages/"));
+
 type LineRange = { start: number; count: number };
 type Coverage = Map<string, Map<number, boolean>>;
 type LoadSource = (path: string) => string;
@@ -107,7 +110,7 @@ function hasRuntimeCode(path: string, source: string): boolean {
     if (!/\.[cm]?jsx?$/u.test(path)) code = stripTypeScriptTypes(source, { mode: "strip" });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") return true;
-    throw new Error(`${path}: cannot determine whether source has runtime code: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${path}: cannot determine whether source has runtime code: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, false);
   return file.statements.some((statement) => !isEmptyModuleMarker(statement));
@@ -153,7 +156,10 @@ export function measureChangedCoverage(changes: Map<string, LineRange[]>, covera
   let coverable = 0, covered = 0, webLines = 0;
   const uncovered: { path: string; ranges: LineRange[]; missing: boolean }[] = [];
   for (const [path, ranges] of changes) {
-    if (path.startsWith("apps/web/src/")) {
+    const inBrowserPackage = browserPackageRoots.some((root) => path.startsWith(`${root}/`));
+    if (inBrowserPackage && /\.stories\.tsx?$/u.test(path)) continue;
+    // Node cannot run a component file, so it counts with the web lines; a package .ts file is measured below.
+    if (path.startsWith("apps/web/src/") || (inBrowserPackage && path.endsWith(".tsx"))) {
       webLines += ranges.reduce((total, range) => total + range.count, 0);
       continue;
     }

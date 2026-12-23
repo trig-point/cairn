@@ -43,3 +43,10 @@ void test("the delivered, pending and started prompt frames parse, and each fiel
     }
   }
 });
+
+void test("a pending prompt frame keeps its composer flag", () => {
+  for (const promptInComposer of [true, false]) {
+    const frame = { ...pendingFrame, promptInComposer };
+    assert.deepEqual(parseServerMessage(frame), frame);
+  }
+});

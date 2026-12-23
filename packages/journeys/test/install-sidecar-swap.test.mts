@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
-import { SWAP_RECORD, afterRecord, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
+import { serviceLogCommand } from "@cairn/host-service";
+import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
+import { ALLOWED_DRIFT, SWAP_RECORD, afterRecord, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
 
 type Machine = { running: boolean; enabled: boolean; fixture: number[]; markerVisible: boolean; lanes: string[]; rejoinFailures?: number; stopFails?: boolean; startFails?: boolean; processes?: number };
 
@@ -157,15 +159,19 @@ void test("the restore proof reports a changed definition, a changed config and 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-void test("the config copy may differ from the installed config only in the browser port and the pinned roster path", () => {
-  const installed = { daemon: { nodeId: "replica" }, sidecar: { port: 8420, allowedOrigins: ["http://127.0.0.1"], authToken: "secret", fleet: { uplink: { port: 8422 } } } };
+void test("the config copy may differ from the installed config only in the browser port, the operator and the pinned roster path", () => {
+  const installed = { daemon: { nodeId: "replica" }, sidecar: { port: 8420, allowedOrigins: ["http://127.0.0.1"], authToken: "secret", fleet: { uplink: { port: 8422 } }, access: { audienceTag: "fixture-audience", operatorEmail: `setup-${FIXTURE_EMAIL}` } } };
   const copy = swapConfig(installed, 51000, "/srv/cairn-home/.config/cairn/dispatch-roster.json");
   assert.equal(copy.sidecar.port, 51000);
   assert.equal(copy.fleet?.dispatchRosterPath, "/srv/cairn-home/.config/cairn/dispatch-roster.json");
   assert.equal(copy.sidecar.fleet?.uplink?.port, 8422);
-  assert.deepEqual(configDrift(installed, copy, ["sidecar.port", "fleet.dispatchRosterPath"]), []);
+  assert.deepEqual(copy.sidecar.access, { audienceTag: "fixture-audience", operatorEmail: FIXTURE_EMAIL });
+  assert.equal(installed.sidecar.access.operatorEmail, `setup-${FIXTURE_EMAIL}`);
+  assert.deepEqual(configDrift(installed, copy, []), ["sidecar.port", "sidecar.access.operatorEmail", "fleet.dispatchRosterPath"]);
+  assert.deepEqual(configDrift(installed, copy, ALLOWED_DRIFT), []);
+  assert.equal("access" in swapConfig({ ...installed, sidecar: { port: 8420, allowedOrigins: [] } }, 51000, "/srv/roster.json").sidecar, false);
   const moved = { ...copy, sidecar: { ...copy.sidecar, fleet: { uplink: { port: 9000 } } }, tunnel: { name: "other" } };
-  assert.deepEqual(configDrift(installed, moved, ["sidecar.port", "fleet.dispatchRosterPath"]), ["sidecar.fleet.uplink.port", "tunnel.name"]);
+  assert.deepEqual(configDrift(installed, moved, ALLOWED_DRIFT), ["sidecar.fleet.uplink.port", "tunnel.name"]);
 });
 
 void test("the Windows launcher yields its program, folder and variables over the runner's environment without NODE_OPTIONS in any case", () => {
@@ -178,9 +184,23 @@ void test("the Windows launcher yields its program, folder and variables over th
   assert.throws(() => windowsLauncherDefinition(launcher.replace(/^\$program = .*$/mu, ""), {}), /no readable program/u);
 });
 
+const launchdPlist = (words: readonly unknown[]) => ({ ProgramArguments: words, WorkingDirectory: "/srv/cairn-home", EnvironmentVariables: { HOME: "/srv/cairn-home" } });
+const NODE = "/opt/cairn/node/bin/node", ENTRY = "/opt/cairn/release/packages/sidecar/dist/bin.js";
+const WRITER_NODE = "/opt/cairn/writer/bin/node";
+const logged = (entry: string) => serviceLogCommand(WRITER_NODE, "/srv/cairn-home/logs/sidecar.log", [NODE, entry]);
+
+void test("a launchd definition is read as the sidecar's program and entry, with or without the log writer", () => {
+  for (const [name, words] of [["plain", [NODE, ENTRY]], ["logged", logged(ENTRY)]] as const) {
+    const { program, arguments: entries } = launchdDefinition(launchdPlist(words));
+    assert.deepEqual({ program, entries }, { program: NODE, entries: [ENTRY] }, name);
+  }
+});
+
 void test("a launchd definition that runs another entry is refused", () => {
-  const plist = { ProgramArguments: ["/opt/cairn/node/bin/node", "/opt/cairn/release/other.js"], WorkingDirectory: "/srv/cairn-home", EnvironmentVariables: { HOME: "/srv/cairn-home" } };
-  assert.throws(() => launchdDefinition(plist), /no readable program/u);
+  const other = "/opt/cairn/release/other.js", command = logged(ENTRY);
+  for (const [name, words] of [["plain", [NODE, other]], ["logged", logged(other)], ["altered log writer", command.with(3, `${command[3]} `)], ["a word that is not a string", [7, ...command.slice(1)]]] as const) {
+    assert.throws(() => launchdDefinition(launchdPlist(words)), /no readable program/u, name);
+  }
 });
 
 void test("copy output split across chunks is checked whole, and reload, revoke and join lines are reported", () => {

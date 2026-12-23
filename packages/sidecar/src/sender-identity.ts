@@ -3,20 +3,24 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  extractPromptSenderLine, extractPromptSenderLines, fleetParentRefFromWire, fleetParentRefKey,
-  isAgentRole, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
+  fleetParentRefFromWire, fleetParentRefKey,
+  isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
-  type FleetResolvableAgent, type PromptSender, type PromptSenderRef, type PromptSenderVia,
-  type TranscriptPageMessage,
+  type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
+  type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 
 export type AgentRoleRef = AgentParentLink["ref"];
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type TranscriptPageItem = TranscriptPageMessage["items"][number];
+export type TranscriptPageDirection = TranscriptReadMessage["direction"];
+type YouItem = Extract<TranscriptPageItem, { kind: "you" }>;
+type VerifiedHeader = Readonly<{ header: PromptSenderHeader; senderJson: string }>;
 export type SenderIdentityStoreOptions = Readonly<{
   path: string; readDesignatedDirector?: (() => DirectorDesignation | null) | undefined;
   nowMs?: (() => number) | undefined; mintDeliveryId?: (() => string) | undefined;
@@ -41,7 +45,7 @@ function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGro
   };
 }
 
-function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage[], nodeId: string, ref: PromptSenderRef) {
+export function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage[], nodeId: string, ref: PromptSenderRef) {
   const entries = roster.filter(entry => entry.nodeId === nodeId);
   if (ref.kind === "pane") {
     const matches = entries.filter(entry => entry.message.paneId === ref.value);
@@ -68,6 +72,35 @@ function openDatabase(path: string): DatabaseSync {
     db.close();
     throw error;
   }
+}
+
+/** One item per verified send when their senders differ, else one item without its verified lines. */
+function attributedPieces(item: YouItem, verified: readonly VerifiedHeader[]): YouItem[] {
+  const split = new Set(verified.map(entry => entry.senderJson)).size > 1;
+  const pieces = (split ? verified : verified.slice(0, 1)).map<YouItem>(({ header, senderJson }, index) => {
+    const nextStart = split ? verified[index + 1]?.header.start : undefined;
+    let body = item.text.slice(header.end, nextStart);
+    if (nextStart !== undefined) body = body.replace(/\r?\n$/u, "");
+    else if (!split) {
+      // Removed from the end so earlier offsets stay true.
+      for (const later of verified.slice(1).toReversed()) {
+        const lineStart = later.header.start + later.header.imagePrefix.length - header.end;
+        body = body.slice(0, lineStart) + body.slice(later.header.end - header.end);
+      }
+    }
+    const { imagePrefix } = header;
+    const text = body.length > 0 || (!split && imagePrefix.endsWith("\n")) ? `${imagePrefix}${body}` : imagePrefix.trimEnd();
+    const itemId = index === 0 ? item.itemId : `${item.itemId}#${header.deliveryId}`;
+    return { ...item, itemId, text, clip: { clipped: false }, sender: JSON.parse(senderJson) as PromptSender };
+  });
+  const last = pieces.at(-1);
+  const { clipped, shownBytes, totalBytes } = item.clip;
+  if (last === undefined) return pieces;
+  const shown = Buffer.byteLength(last.text, "utf8");
+  last.clip = clipped && shownBytes !== undefined && totalBytes !== undefined
+    ? { clipped, shownBytes: shown, totalBytes: Math.max(1, shown + totalBytes - shownBytes) }
+    : item.clip;
+  return pieces;
 }
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
@@ -226,35 +259,31 @@ export class SenderIdentityStore {
     }
   }
 
-  public annotateTranscriptItems(nodeId: string, sessionId: string, items: readonly TranscriptPageItem[]): TranscriptPageItem[] {
+  public annotateTranscriptItems(
+    nodeId: string, sessionId: string, items: readonly TranscriptPageItem[], direction: TranscriptPageDirection,
+  ): TranscriptPageItem[] {
     if (this.#closed) return [...items];
     try {
-      const lookup = this.#store().prepare("SELECT sender_json, recorded_at FROM prompt_deliveries WHERE delivery_id = ? AND node_id = ? AND session_id = ?");
-      const annotated = items.map((item) => {
-        if (item.kind !== "you") return item;
-        const leading = extractPromptSenderLine(item.text);
-        if (leading === undefined) return item;
-        const leadingRow = lookup.get(leading.deliveryId, nodeId, sessionId);
-        const senderJson = leadingRow?.sender_json;
-        if (typeof senderJson !== "string") return item;
-        const merged = extractPromptSenderLines(item.text);
-        let previousAt = Number(leadingRow?.recorded_at);
-        // Later lines are stripped only as same-sender sends recorded in text order; any other may be a typed or pasted stamp, so it stays as text.
-        const laterVerified = merged !== undefined && merged.deliveryIds.slice(1).every((deliveryId) => {
-          const row = lookup.get(deliveryId, nodeId, sessionId);
-          const recordedAt = Number(row?.recorded_at);
-          if (row?.sender_json !== senderJson || !(recordedAt >= previousAt)) return false;
-          previousAt = recordedAt;
-          return true;
-        });
-        const extracted = laterVerified ? merged : leading;
-        const sender = JSON.parse(senderJson) as PromptSender;
-        let clip = item.clip;
-        if (item.clip.clipped && item.clip.shownBytes !== undefined && item.clip.totalBytes !== undefined) {
-          const shownBytes = Buffer.byteLength(extracted.strippedText, "utf8");
-          clip = { clipped: true, shownBytes, totalBytes: Math.max(Math.max(1, shownBytes), item.clip.totalBytes - extracted.strippedBytes) };
+      // rowid is insertion order, which clocks cannot reorder; strictly later also refuses a repeated ID.
+      const lookup = this.#store().prepare("SELECT sender_json, rowid AS inserted FROM prompt_deliveries WHERE delivery_id = ? AND node_id = ? AND session_id = ?");
+      const annotated = items.flatMap<TranscriptPageItem>((item) => {
+        if (item.kind !== "you") return [item];
+        const parsed = parsePromptSenderHeaders(item.text);
+        if (parsed === undefined) return [item];
+        const verified: VerifiedHeader[] = [];
+        let lastInserted = 0;
+        for (const header of [parsed.leading, ...parsed.later]) {
+          // A line cut by the clip may have more text after it, so it needs its visible line break.
+          const cut = item.clip.clipped && header.end === item.text.length && !item.text.endsWith("\n");
+          const row = cut ? undefined : lookup.get(header.deliveryId, nodeId, sessionId);
+          if (typeof row?.sender_json === "string" && Number(row.inserted) > lastInserted) {
+            verified.push({ header, senderJson: row.sender_json });
+            lastInserted = Number(row.inserted);
+          }
+          if (verified.length === 0) return [item];
         }
-        return { ...item, text: extracted.strippedText, clip, sender };
+        const pieces = attributedPieces(item, verified);
+        return direction === "before" ? pieces.reverse() : pieces;
       });
       this.#loggedFailure = false;
       return annotated;
@@ -263,6 +292,23 @@ export class SenderIdentityStore {
       return [...items];
     }
   }
+}
+
+/** Reads a bound agent's role under its Cairn ref first, and its session ref only when that holds none. */
+export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
+  return (nodeId: string, kind: string, sessionId: string, identity: IdentityRead): StoredRoleRead => {
+    const cairnAgentId = boundCairnAgentId(identity);
+    try {
+      const cairnRef = cairnAgentId === undefined ? undefined : store.roleForRef({ kind: "cairn", node: nodeId, value: cairnAgentId }) ?? null;
+      if (cairnRef != null) return { cairnRef };
+      return { ...(cairnRef === undefined ? {} : { cairnRef }),
+        sessionRef: store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) }) ?? null };
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : "store error";
+      diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);
+      return "unreadable";
+    }
+  };
 }
 
 /** Handles operator-only `agent.roles.request` reads and writes (cairn-single-user). */

@@ -1,5 +1,7 @@
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
+import { TERMINAL_ID_PATTERN } from "./terminal-id.ts";
+import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { readReviewSeatFrame, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, type ReviewSeatReply, type ReviewSeatRequest } from "./review-seat-relay.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
@@ -8,6 +10,7 @@ import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
 import { machineNameSchema } from "./join.ts";
+import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
 import { parseSignInPairReply, parseSignInPairRequest, type SignInPairReply, type SignInPairRequest } from "./sign-in-pair.ts";
 import { parseGatewayHealth, type GatewayHealth } from "./gateway-health.ts";
@@ -72,6 +75,10 @@ import {
 } from "../pane-geometry.ts";
 import { MAX_PROCESS_OBSERVATION_PIDS } from "../process-observation.ts";
 import { isCorpusOperationId } from "../corpus-operation-id.ts";
+import {
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema,
+  knowledgeWriteSchema, type KnowledgeNameReceipt, type KnowledgeRecordReceipt, type KnowledgeRecordRefusal, type KnowledgeWrite,
+} from "../knowledge-record.ts";
 import { CORPUS_READ_TOOL_NAMES, typedCorpusDocumentSchema, type CorpusReadToolName, type TypedCorpusDocument } from "../corpus-mcp-tools.ts";
 import { isPaneReadCoverage, type PaneReadCoverage } from "../pane-read-coverage.ts";
 import type { EncodedPromptAttachment } from "../prompt-attachments.ts";
@@ -151,12 +158,6 @@ import type {
 // an older connector's parser rejects the frame, so none is sent below 33 (CAI-3915).
 // Version 34 adds host-unreachable read refusals; older members receive restarting with the host named.
 // Older fleet parsers reject unknown frame types, so profile delivery needs version 35.
-export const PROFILE_SPAWN_PROTOCOL_VERSION = 36;
-export const PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION = 37;
-export const CODEX_RESUME_PROTOCOL_VERSION = 38;
-export const START_SETTLEMENT_PROTOCOL_VERSION = 44;
-// Older strict parsers reject a ready settlement, so it is sent only at 47.
-export const START_READY_PROTOCOL_VERSION = 47;
 // Version 55 sends a managed lane's ticket on agent.start and reads it back on the fleet report.
 // Version 56 adds the claude-home-folder start refusal; older legs get launch-precondition-failed.
 // Version 57 adds the codex-version-mismatch start refusal; both ends speak only their own version, so it has no older form.
@@ -165,7 +166,10 @@ export const START_READY_PROTOCOL_VERSION = 47;
 export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 60 adds the review seat relay.
 const REVIEW_SEAT_PROTOCOL_VERSION = 60;
-export const CONNECTOR_PROTOCOL_VERSION = REVIEW_SEAT_PROTOCOL_VERSION;
+// Version 61 lets agent.start name the repository its folder must hold.
+const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
+export const CONNECTOR_PROTOCOL_VERSION = EXPECTED_REPOSITORY_PROTOCOL_VERSION;
+export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
 export function supportsReviewSeatProtocol(version: number): boolean { return version >= REVIEW_SEAT_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
@@ -259,6 +263,11 @@ export const UPLINK_ACTION_NAMES = [
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
+  "terminal.open",
+  "terminal.list",
+  "terminal.close",
+  "terminal.run",
+  "terminal.run.read",
 ] as const;
 
 export type UplinkActionName = (typeof UPLINK_ACTION_NAMES)[number];
@@ -281,7 +290,8 @@ const AGENT_FORGET_OUTCOMES = [
 
 export type AgentForgetOutcome = (typeof AGENT_FORGET_OUTCOMES)[number];
 
-const CORPUS_WRITE_KINDS = ["write", "update", "handoff-create", "topic-proposal"] as const;
+const CORPUS_DOCUMENT_WRITE_KINDS = ["write", "update", "handoff-create", "topic-proposal"] as const;
+const CORPUS_WRITE_KINDS = [...CORPUS_DOCUMENT_WRITE_KINDS, "knowledge-record"] as const;
 
 export type CorpusWriteKind = (typeof CORPUS_WRITE_KINDS)[number];
 
@@ -342,6 +352,9 @@ const CORPUS_INBOX_REFUSED_OUTCOMES = ["guard-refused", "inbox-refused"] as cons
 
 const CORPUS_WRITE_OUTCOMES = [
   "written",
+  "knowledge-recorded",
+  "knowledge-topic-named",
+  "knowledge-refused",
   "guard-refused",
   "publisher-rejected",
   "unreadable",
@@ -435,6 +448,8 @@ export const UPLINK_REFUSAL_CODES = [
   "session-live",
   // A resume of a conversation this machine does not hold for that folder.
   "session-not-found",
+  // A Codex resume into a new pane with no model given or saved, refused before Codex launches.
+  "resume-model-unknown",
   // A guarded prompt refused before typing: a menu or question is on the Claude screen,
   "prompt-menu-open",
   // no ready Claude composer could be recognised on it,
@@ -460,6 +475,14 @@ export const MCP_LIST_REFUSAL_CAUSES = {
 export const GIT_IDENTITY_UNSET_CAUSE = 'Git identity unset. Run git config --global user.name "Your Name" and git config --global user.email "Your Email".';
 export const GIT_LONG_PATHS_OFF_CAUSE = "Git long paths off. Run git config --global core.longpaths true.";
 export const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
+
+export const EXPECTED_REPOSITORY_REFUSALS = {
+  otherRepository: "This folder holds another repository.",
+  notCheckout: "This folder is not a Git checkout.",
+  noAddress: "This checkout has no GitHub address.",
+  noLaneSetup: "GitHub lanes are not set up on this machine.",
+  unreadable: "Git could not read this folder.",
+} as const;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
@@ -503,6 +526,10 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Model gateway unreachable.",
   "Gateway route missing.",
   "Gateway route does not match fleet mode.",
+  "Conversation runs on the gateway.",
+  "Gateway conversation was not recorded.",
+  "Conversation records cannot be read.",
+  ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
 export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
@@ -568,6 +595,8 @@ export type AgentStartActionPayload = Readonly<{
   paneId: string;
   profileHandoff?: Readonly<{ marker: string; receipt: string }>;
   expectedRoute?: ManagedRoute;
+  /** `owner/name` the working directory's checkout must hold. */
+  expectedRepository?: string;
   attempt?: Readonly<{ id: string; terminalId: string }>;
   name: string;
   kind: string;
@@ -591,6 +620,10 @@ export type AgentStartActionPayload = Readonly<{
   resumeSessionId?: string;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;
+  /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
+  agentRole?: AgentRole | null;
+  /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
+  parentAgentId?: string | null;
 }>;
 
 /**
@@ -612,7 +645,7 @@ export type PaneReadActionPayload = Readonly<{
   paneId: string;
   source: PaneReadSource;
   lines: number;
-}>;
+}> & ExpectedTerminal;
 
 /**
  * The agent a resize was sized for, in herdr's terms: its terminal id and its usable session, or
@@ -627,8 +660,7 @@ export type PaneResizeActionPayload = Readonly<{
   paneId: string;
   columns: number;
   rows: number;
-  occupant: PaneOccupant;
-}>;
+}> & (Readonly<{ occupant: PaneOccupant; expectedTerminalId?: never }> | Readonly<{ expectedTerminalId: string; occupant?: never }>);
 
 /**
  * Sets herdr's agent name for the agent in this pane; the feed carries the new name back. The
@@ -692,6 +724,11 @@ export type CorpusWriteActionPayload = (
       description?: string;
       seedDocs?: readonly string[];
       source: string;
+    }>
+  | Readonly<{
+      kind: "knowledge-record";
+      statement: KnowledgeWrite;
+      source: string;
     }>) & Readonly<{
       operationId?: string;
       /** The authenticated member node a relayed write came from; source is only its display stamp. */
@@ -701,7 +738,7 @@ export type CorpusWriteActionPayload = (
 
 export type CorpusWrittenFacts = Readonly<{
   operationId?: string | undefined;
-  kind: CorpusWriteKind;
+  kind: (typeof CORPUS_DOCUMENT_WRITE_KINDS)[number];
   stagedRelativePath: string;
   promotesTo: string;
   bytesWritten: number;
@@ -712,7 +749,13 @@ export type CorpusWrittenFacts = Readonly<{
 }>;
 
 /** A publisher refusal is the write's answer, not a transport failure, so it rides an ok reply. */
+type KnowledgeWriteResult =
+  | Readonly<{ outcome: "knowledge-recorded"; receipt: KnowledgeRecordReceipt }>
+  | Readonly<{ outcome: "knowledge-topic-named"; receipt: KnowledgeNameReceipt }>
+  | Readonly<{ outcome: "knowledge-refused"; refusal: KnowledgeRecordRefusal }>;
+
 export type CorpusWriteActionResult = (
+  | KnowledgeWriteResult
   | Readonly<{ outcome: "written"; written: CorpusWrittenFacts }>
   | Readonly<{ outcome: "guard-refused"; refusal: CorpusWriteRefusalReason }>
   | Readonly<{ outcome: "publisher-rejected"; code: string; message: string }>
@@ -740,6 +783,7 @@ const CORPUS_RELAY_ERROR_CODES = [
   "not-implemented",
   "corpus-write-refused",
   "delivery-unconfirmed",
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   "operation-conflict",
   "operation-capacity-exhausted",
   "internal",
@@ -775,14 +819,8 @@ export type CorpusRelayLocalRequest = Readonly<{
   payload: CorpusRelayPayload;
 }>;
 
-type CorpusRelayLocalResult =
-  | Readonly<{ outcome: "written"; written: CorpusWrittenFacts }>
-  | Readonly<{
-      outcome: "error";
-      code: CorpusRelayLocalErrorCode;
-      message: string;
-      corpusWriteRefusal?: CorpusWriteRefusalReason;
-    }>;
+type CorpusRelayLocalResult = CorpusRelayResult
+  | Readonly<{ outcome: "error"; code: "version-mismatch"; message: string; corpusWriteRefusal?: never }>;
 
 /** `sent` is true once the request reached the host; a reply from the host says what happened to it. */
 export type CorpusRelayLocalReply = Readonly<{
@@ -793,6 +831,7 @@ export type CorpusRelayLocalReply = Readonly<{
 }>;
 
 export type CorpusRelayResult =
+  | KnowledgeWriteResult
   | Readonly<{ outcome: "written"; written: CorpusWrittenFacts }>
   | Readonly<{
       outcome: "error";
@@ -830,6 +869,8 @@ const CORPUS_READ_REFUSAL_REASONS = [
   "read-limit-reached",
   "path-under-inbox",
   "typed-read-unavailable",
+  // Sent only for knowledge_read, so an older peer never receives it.
+  KNOWLEDGE_READ_UPGRADE_REQUIRED,
 ] as const;
 
 type CorpusReadRefusalReason = (typeof CORPUS_READ_REFUSAL_REASONS)[number];
@@ -1001,7 +1042,7 @@ export type CorpusDiscardActionResult =
 export type TextInputActionPayload = Readonly<{
   paneId: string;
   text: string;
-}>;
+}> & ExpectedTerminal;
 
 /**
  * An operator prompt. With attachments, the connector writes each image under its state root,
@@ -1022,7 +1063,35 @@ export type PromptInputActionPayload = Readonly<{
 export type KeysInputActionPayload = Readonly<{
   paneId: string;
   keys: readonly string[];
+}> & ExpectedTerminal;
+
+/** When set, the pane is used only while Herdr still reports this terminal in it. */
+type ExpectedTerminal = Readonly<{ expectedTerminalId?: string }>;
+
+export type TerminalOpenActionPayload = Readonly<{ id: string; workingDirectory: string }>;
+export type TerminalOpenActionResult = Readonly<{ workspaceId: string; paneId: string; terminalId: string }>;
+export type TerminalPaneRef = Readonly<{ paneId: string; terminalId: string }>;
+export type TerminalListActionPayload = Readonly<{ panes: readonly TerminalPaneRef[] }>;
+/** `id` names the terminal's workspace mark; the workspace itself is always read from the pane. */
+export type TerminalCloseActionPayload = Readonly<{ id: string; paneId: string; expectedTerminalId: string }>;
+export type TerminalCloseActionResult = Readonly<{ alreadyGone: boolean }>;
+export type TerminalRunReadActionPayload = Readonly<{ paneId: string; expectedTerminalId: string; nonce: string }>;
+export type TerminalRunActionPayload = TerminalRunReadActionPayload & Readonly<{ folder: string; command: string }>;
+/** `sent: false` names a shell that has no line; nothing was typed. */
+export type TerminalRunActionResult = Readonly<{ sent: true }> | Readonly<{ sent: false; shell: string }>;
+export type TerminalRunReadActionResult = Readonly<{ ended: false }> | Readonly<{ ended: true; exitCode: number; output: string }>;
+/** The longest command: the longest line measured to arrive whole. */
+export const TERMINAL_RUN_COMMAND_CHARACTERS = 4_000;
+export const TERMINAL_RUN_OUTPUT_BYTES = 4_096;
+export type TerminalListActionResult = Readonly<{
+  terminals: readonly (TerminalOpenActionResult & Readonly<{ id: string }>)[];
+  /** One entry per asked pane: "replaced" means another terminal now holds the pane ID. */
+  /** `movedTo` sits beside the state, so a sidecar that does not read it treats the pane as it did before. */
+  panes: readonly Readonly<{ paneId: string; state: (typeof TERMINAL_PANE_STATES)[number];
+    movedTo?: Readonly<{ paneId: string; workspaceId: string }> }>[];
 }>;
+const TERMINAL_PANE_STATES = ["live", "replaced", "gone"] as const;
+export { TERMINAL_ID_PATTERN };
 
 export type DirectoryListActionPayload = Readonly<{
   relativePath: string;
@@ -1054,6 +1123,8 @@ type PaneProcessesActionPayload = Readonly<{
   agentKind: ProcessCaptureAgentKind;
   /** The capture is unobserved rather than cut short when the pane's tree is larger than this. */
   maxProcesses: number;
+  /** Set only by a permission switch, which asks which login began this Antigravity conversation. */
+  conversationId?: string;
 }>;
 
 type ProcessStatusActionPayload = Readonly<{
@@ -1171,7 +1242,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "pane.keys"; payload: KeysInputActionPayload }>
   | Readonly<{
     action: "pane.close";
-    payload: PaneTargetActionPayload & Readonly<{
+    payload: PaneTargetActionPayload & ExpectedTerminal & Readonly<{
       requireEmpty?: boolean;
       processCapture?: Omit<PaneProcessesActionPayload, "paneId">;
     }>;
@@ -1182,6 +1253,11 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.key.issue"; payload: GatewayKeyIssueActionPayload }>
   | Readonly<{ action: "gateway.key.store"; payload: GatewayKeyStoreActionPayload }>
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
+  | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
+  | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
+  | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
+  | Readonly<{ action: "terminal.run"; payload: TerminalRunActionPayload }>
+  | Readonly<{ action: "terminal.run.read"; payload: TerminalRunReadActionPayload }>
   | Readonly<{ action: "corpus.write"; payload: CorpusWriteActionPayload }>
   | Readonly<{ action: "review-round.write"; payload: ReviewRoundWrite }>
   | Readonly<{ action: "review-round.checkpoint"; payload: ReviewRoundCheckpointRequest | Readonly<{ invalid: true }> }>
@@ -1227,6 +1303,11 @@ export type AgentStartActionResult = Readonly<{
   groupingStatus?: "grouped" | "standalone" | "ungrouped";
   groupingReason?: string;
   trustSeeded?: TrustSeedOutcome;
+  /** What a resume really launched with, the saved values included; absent when nothing was known. */
+  model?: string;
+  effort?: AgentEffortLevel;
+  /** The lane's repository as lowercase `owner/repo`; absent from a connector that does not report it. */
+  repository?: string;
   /** Present exactly when the payload carried a Cairn agent ID. */
   identity?: AgentIdentityRecordOutcome;
   /** Present exactly when identity is unrecorded. */
@@ -1390,6 +1471,9 @@ export const CAPTURE_UNOBSERVED_REASONS = [
 
 type CaptureUnobservedReason = (typeof CAPTURE_UNOBSERVED_REASONS)[number];
 
+const GEMINI_CONVERSATION_ROUTES = ["gateway", "own-login", "unreadable"] as const;
+export type GeminiConversationRoute = (typeof GEMINI_CONVERSATION_ROUTES)[number];
+
 export type PaneProcessesActionResult =
   | Readonly<{
       status: "observed";
@@ -1397,6 +1481,7 @@ export type PaneProcessesActionResult =
       shellPid: number;
       agent: CapturedAgent;
       processes: readonly CapturedPaneProcess[];
+      geminiConversation?: GeminiConversationRoute;
     }>
   | Readonly<{
       status: "unobserved";
@@ -1469,6 +1554,11 @@ type UplinkSuccessfulActionReply =
       outcome: "ok";
       result: GatewayKeysReconcileActionResult;
     }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.run"; outcome: "ok"; result: TerminalRunActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.run.read"; outcome: "ok"; result: TerminalRunReadActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "workspace.create";
       outcome: "ok";
@@ -1621,6 +1711,11 @@ export type UplinkGeometry = Readonly<{
 }>;
 
 export type ConnectorHelloFrame = Readonly<{
+  knowledgeRecord?: true;
+  knowledgeRead?: true;
+  knowledgeTopicList?: true;
+  knowledgeNameTopic?: true;
+  knowledgeQuiz?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -1662,6 +1757,12 @@ export type ConnectorHelloFrame = Readonly<{
    * would refuse the unknown action name and drop the whole hello.
    */
   agentRename?: true;
+  /** Present when terminal actions and expected terminal IDs are honored; kept out of capabilities like agentRename. */
+  terminals?: true;
+  /** Present when terminal.close is served; a connector can have `terminals` without it. */
+  terminalClose?: true;
+  /** Present when terminal.run and terminal.run.read are served. */
+  terminalRun?: true;
   boundPrompt?: true;
   corpusPublishApprovalAccess?: true;
   /** Older sidecars reject new names in the capabilities array. */
@@ -1695,6 +1796,11 @@ const HELLO_BYPASS_VALUES = ["allowed", "not-allowed"] as const;
 export type HelloBypass = (typeof HELLO_BYPASS_VALUES)[number];
 
 export type ConnectorHelloAckFrame = Readonly<{
+  knowledgeRecord?: true;
+  knowledgeRead?: true;
+  knowledgeTopicList?: true;
+  knowledgeNameTopic?: true;
+  knowledgeQuiz?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
   museRelay?: true;
@@ -1702,6 +1808,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   claudeResumeRelay?: true;
   resumeParentMachine?: true;
   laneAttemptsRead?: true;
+  startOnlyRelay?: true;
   type: "connector.hello.ack";
   geminiKind?: true;
   directorRole?: true;
@@ -1861,7 +1968,7 @@ type ObserveOpenFrame = Readonly<{
   sessionId: string;
   paneId: string;
   geometry?: UplinkGeometry;
-}>;
+}> & ExpectedTerminal;
 
 type ObserveRefreshFrame = Readonly<{
   type: "connector.observe.refresh";
@@ -2280,6 +2387,109 @@ function optionalAgentRenameOf(record: Record<string, unknown>): true | undefine
   return value;
 }
 
+function terminalFlagsOf(record: Record<string, unknown>): { terminals?: true; terminalClose?: true; terminalRun?: true } {
+  const flags: { terminals?: true; terminalClose?: true; terminalRun?: true } = {};
+  for (const field of ["terminals", "terminalClose", "terminalRun"] as const) {
+    const value = record[field];
+    if (value === undefined) continue;
+    if (value !== true) throw new UplinkWireError(`Uplink frame field ${field} must be true when present`);
+    flags[field] = true;
+  }
+  return flags;
+}
+
+function parseTerminalClosePayload(value: unknown): TerminalCloseActionPayload {
+  const payload = asRecord(value, "Uplink terminal.close payload");
+  return { id: terminalIdOf(payload), paneId: requiredString(payload, "paneId"), expectedTerminalId: requiredString(payload, "expectedTerminalId") };
+}
+
+function parseTerminalRunReadPayload(value: unknown): TerminalRunReadActionPayload {
+  const payload = asRecord(value, "Uplink terminal.run payload");
+  const nonce = requiredString(payload, "nonce");
+  if (!/^[A-Za-z0-9]{8,64}$/u.test(nonce)) throw new UplinkWireError("Uplink terminal.run nonce must be 8 to 64 letters or digits");
+  return { paneId: requiredString(payload, "paneId"), expectedTerminalId: requiredString(payload, "expectedTerminalId"), nonce };
+}
+
+/** A control character typed into a shell acts as a key press, so none is ever typed. */
+function typedTextOf(record: Record<string, unknown>, field: string): string {
+  const text = requiredString(record, field);
+  if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) throw new UplinkWireError(`Uplink terminal.run ${field} must be one line without control characters`);
+  return text;
+}
+
+function parseTerminalRunPayload(value: unknown): TerminalRunActionPayload {
+  const payload = asRecord(value, "Uplink terminal.run payload");
+  const command = typedTextOf(payload, "command");
+  if (command.length > TERMINAL_RUN_COMMAND_CHARACTERS) throw new UplinkWireError("Uplink terminal.run command is too long");
+  return { ...parseTerminalRunReadPayload(payload), folder: typedTextOf(payload, "folder"), command };
+}
+
+function parseTerminalRunResult(value: unknown): TerminalRunActionResult {
+  const result = asRecord(value, "Uplink terminal.run result");
+  return requiredBoolean(result, "sent") ? { sent: true } : { sent: false, shell: requiredString(result, "shell") };
+}
+
+function parseTerminalRunReadResult(value: unknown): TerminalRunReadActionResult {
+  const result = asRecord(value, "Uplink terminal.run.read result");
+  if (!requiredBoolean(result, "ended")) return { ended: false };
+  const { exitCode, output } = result;
+  if (typeof exitCode !== "number" || exitCode !== (exitCode | 0)) throw new UplinkWireError("Uplink terminal.run.read exitCode must be a 32-bit integer");
+  if (typeof output !== "string" || new TextEncoder().encode(output).length > TERMINAL_RUN_OUTPUT_BYTES) {
+    throw new UplinkWireError("Uplink terminal.run.read output must be a bounded string");
+  }
+  return { ended: true, exitCode, output };
+}
+
+function expectedTerminalOf(record: Record<string, unknown>): ExpectedTerminal {
+  return record.expectedTerminalId === undefined ? {} : { expectedTerminalId: requiredString(record, "expectedTerminalId") };
+}
+
+function terminalIdOf(record: Record<string, unknown>): string {
+  const id = requiredString(record, "id");
+  if (!TERMINAL_ID_PATTERN.test(id)) throw new UplinkWireError("Uplink terminal id must be letters, digits or hyphens");
+  return id;
+}
+
+function terminalRefOf(value: unknown): TerminalOpenActionResult {
+  const record = asRecord(value, "Uplink terminal");
+  return { workspaceId: requiredString(record, "workspaceId"), paneId: requiredString(record, "paneId"), terminalId: requiredString(record, "terminalId") };
+}
+
+function listOf(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) throw new UplinkWireError("Uplink terminal list must be an array");
+  return value;
+}
+
+function parseTerminalOpenPayload(value: unknown): TerminalOpenActionPayload {
+  const payload = asRecord(value, "Uplink terminal.open payload");
+  return { id: terminalIdOf(payload), workingDirectory: requiredString(payload, "workingDirectory") };
+}
+
+function parseTerminalListPayload(value: unknown): TerminalListActionPayload {
+  const payload = asRecord(value, "Uplink terminal.list payload");
+  return { panes: listOf(payload.panes).map((entry) => {
+    const pane = asRecord(entry, "Uplink terminal.list pane");
+    return { paneId: requiredString(pane, "paneId"), terminalId: requiredString(pane, "terminalId") };
+  }) };
+}
+
+function movedPaneOf(value: unknown): { paneId: string; workspaceId: string } {
+  const moved = asRecord(value, "Uplink terminal.list moved pane");
+  return { paneId: requiredString(moved, "paneId"), workspaceId: requiredString(moved, "workspaceId") };
+}
+
+function parseTerminalListResult(value: unknown): TerminalListActionResult {
+  const result = asRecord(value, "Uplink terminal.list result");
+  return {
+    terminals: listOf(result.terminals).map((entry) => ({ id: terminalIdOf(asRecord(entry, "Uplink terminal")), ...terminalRefOf(entry) })),
+    panes: listOf(result.panes).map((entry) => {
+      const pane = asRecord(entry, "Uplink terminal.list pane");
+      return { paneId: requiredString(pane, "paneId"), state: oneOf(pane, "state", TERMINAL_PANE_STATES, "Uplink terminal.list pane"),
+        ...(pane.movedTo === undefined ? {} : { movedTo: movedPaneOf(pane.movedTo) }) };
+    }),
+  };
+}
+
 function optionalBypassOf(record: Record<string, unknown>): HelloBypass | undefined {
   const value = record.bypass;
   if (value === undefined) {
@@ -2578,6 +2788,12 @@ function parseWorkspaceProfile(value: unknown): NonNullable<WorkspaceCreateActio
   return { harness, ...parseSpawnProfile(profile) };
 }
 
+function requiredRepositoryKey(payload: Record<string, unknown>): string {
+  const key = normalizeRepositoryKey(requiredString(payload, "expectedRepository"));
+  if (key === undefined) throw new UplinkWireError("Expected repository must name a GitHub repository");
+  return key;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
@@ -2590,6 +2806,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
       id: requiredStartAttemptId(attempt, "id"), terminalId: requiredString(attempt, "terminalId"),
     } }),
     ...(expectedRoute === undefined ? {} : { expectedRoute }),
+    ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
     name: requiredString(payload, "name"),
     kind: requiredString(payload, "kind"),
@@ -2609,7 +2826,25 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function nullableAgentRole(record: Readonly<Record<string, unknown>>): AgentRole | null {
+  const value = record.agentRole;
+  if (value === null) return null;
+  if (!isAgentRole(value)) throw new UplinkWireError("Uplink agent.start payload field agentRole is not a known role");
+  return value;
+}
+
+function nullableParentAgentId(record: Readonly<Record<string, unknown>>): string | null {
+  if (record.parentAgentId === null) return null;
+  const value = requiredString(record, "parentAgentId");
+  if (!CAIRN_AGENT_ID_PATTERN.test(value)) {
+    throw new UplinkWireError("Uplink agent.start payload field parentAgentId is not a lowercase UUID v4");
+  }
+  return value;
 }
 
 function requiredResumeSessionId(record: Readonly<Record<string, unknown>>): string {
@@ -2662,6 +2897,7 @@ function parsePaneReadPayload(value: unknown): PaneReadActionPayload {
   }
   return {
     paneId: requiredString(payload, "paneId"),
+    ...expectedTerminalOf(payload),
     source,
     lines: requiredPositiveIntegerAtMost(
       payload,
@@ -2674,12 +2910,15 @@ function parsePaneReadPayload(value: unknown): PaneReadActionPayload {
 
 function parsePaneResizePayload(value: unknown): PaneResizeActionPayload {
   const payload = asRecord(value, "Uplink pane.resize payload");
-  return {
+  const size = {
     paneId: requiredString(payload, "paneId"),
     columns: requiredPaneResizeDimension(payload, "columns", "Uplink pane.resize payload"),
     rows: requiredPaneResizeDimension(payload, "rows", "Uplink pane.resize payload"),
-    occupant: parsePaneOccupant(payload.occupant),
   };
+  // A pane with an expected terminal is checked by that alone, so it names no agent.
+  return payload.expectedTerminalId === undefined
+    ? { ...size, occupant: parsePaneOccupant(payload.occupant) }
+    : { ...size, expectedTerminalId: requiredString(payload, "expectedTerminalId") };
 }
 
 function parsePaneOccupant(value: unknown): PaneOccupant {
@@ -2714,6 +2953,7 @@ function parseTextInputPayload(value: unknown): TextInputActionPayload {
   return {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
+    ...expectedTerminalOf(payload),
   };
 }
 
@@ -2760,6 +3000,7 @@ function parseKeysInputPayload(value: unknown): KeysInputActionPayload {
   return {
     paneId: requiredString(payload, "paneId"),
     keys: requiredStringArray(payload, "keys"),
+    ...expectedTerminalOf(payload),
   };
 }
 
@@ -2814,6 +3055,7 @@ function parsePaneProcessesPayload(value: unknown): PaneProcessesActionPayload {
     paneId: requiredString(payload, "paneId"),
     agentKind: oneOf(payload, "agentKind", PROCESS_CAPTURE_AGENT_KINDS, context),
     maxProcesses: requiredPositiveIntegerAtMost(payload, "maxProcesses", MAX_PROCESS_OBSERVATION_PIDS, context),
+    ...(payload.conversationId === undefined ? {} : { conversationId: requiredString(payload, "conversationId") }),
   };
 }
 
@@ -2910,7 +3152,9 @@ function parsePaneProcessesResult(value: unknown): PaneProcessesActionResult {
   if (!processes.some((member) => member.pid === shellPid)) {
     throw new UplinkWireError(`${context} processes must include the shell`);
   }
-  return { status, sampledAt, shellPid, agent: parseCapturedAgent(result.agent), processes };
+  const conversation = result.geminiConversation === undefined ? {}
+    : { geminiConversation: oneOf(result, "geminiConversation", GEMINI_CONVERSATION_ROUTES, context) };
+  return { status, sampledAt, shellPid, agent: parseCapturedAgent(result.agent), processes, ...conversation };
 }
 
 function parseReReadRow(value: unknown): ReReadProcessRow {
@@ -3156,7 +3400,7 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       const context = "Uplink pane.close processCapture";
       const payload = asRecord(record.payload, "Uplink pane.close payload");
       const requireEmpty = optionalBoolean(payload, "requireEmpty");
-      const target = { ...parsePaneTargetPayload(payload), ...(requireEmpty === undefined ? {} : { requireEmpty }) };
+      const target = { ...parsePaneTargetPayload(payload), ...expectedTerminalOf(payload), ...(requireEmpty === undefined ? {} : { requireEmpty }) };
       if (payload.processCapture === undefined) return { ...base, action, payload: target };
       const capture = asRecord(payload.processCapture, context);
       return { ...base, action, payload: { ...target, processCapture: {
@@ -3198,6 +3442,16 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseCorpusPromotePayload(record.payload) };
     case "corpus.discard":
       return { ...base, action, payload: parseCorpusDiscardPayload(record.payload) };
+    case "terminal.open":
+      return { ...base, action, payload: parseTerminalOpenPayload(record.payload) };
+    case "terminal.list":
+      return { ...base, action, payload: parseTerminalListPayload(record.payload) };
+    case "terminal.close":
+      return { ...base, action, payload: parseTerminalClosePayload(record.payload) };
+    case "terminal.run":
+      return { ...base, action, payload: parseTerminalRunPayload(record.payload) };
+    case "terminal.run.read":
+      return { ...base, action, payload: parseTerminalRunReadPayload(record.payload) };
     case "pane.input":
       return { ...base, action, payload: parseTextInputPayload(record.payload) };
     case "agent.prompt":
@@ -3375,12 +3629,18 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...geminiKindField(record),
     ...directorRoleField(record),
     ...(record.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
+    ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
+    ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
+    ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
     ...(record.geminiRelay === true ? { geminiRelay: true as const } : {}),
     ...(record.claudeResumeRelay === true ? { claudeResumeRelay: true as const } : {}),
     ...(record.resumeParentMachine === true ? { resumeParentMachine: true as const } : {}),
     ...(record.laneAttemptsRead === true ? { laneAttemptsRead: true as const } : {}),
+    ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
     protocolVersion,
@@ -3536,6 +3796,20 @@ function parseVerifiedClaudeResume(result: Readonly<Record<string, unknown>>): P
   return { verifiedClaudeResume: true };
 }
 
+function parseStartRepository(result: Readonly<Record<string, unknown>>): Pick<AgentStartActionResult, "repository"> {
+  const repository = result.repository;
+  if (repository === undefined) return {};
+  if (typeof repository !== "string" || normalizeRepositoryKey(repository) !== repository) {
+    throw new UplinkWireError("Uplink agent.start result field repository must be a lowercase owner/repo");
+  }
+  return { repository };
+}
+
+function parseStartLaunch(result: Readonly<Record<string, unknown>>): Pick<AgentStartActionResult, "model" | "effort"> {
+  return { ...(result.model === undefined ? {} : { model: requiredString(result, "model") }),
+    ...(result.effort === undefined ? {} : { effort: requiredAgentEffort(result, "effort") }) };
+}
+
 function parseAgentStartResult(value: unknown): AgentStartActionResult {
   const result = asRecord(value, "Uplink agent.start result");
   const sessionId = result.sessionId;
@@ -3580,6 +3854,8 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(groupingStatus === undefined ? {} : { groupingStatus }),
     ...(groupingReason === undefined ? {} : { groupingReason }),
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
+    ...parseStartRepository(result),
+    ...parseStartLaunch(result),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),
@@ -3805,6 +4081,11 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
   const source = requiredString(payload, "source");
   const operationFields = parseOperationFields(payload);
   switch (kind) {
+    case "knowledge-record": {
+      const statement = knowledgeWriteSchema.safeParse(payload.statement);
+      if (!statement.success) throw new UplinkWireError("Invalid knowledge statement");
+      return { kind, source, ...operationFields, statement: statement.data };
+    }
     case "write":
       return {
         kind,
@@ -3870,6 +4151,7 @@ const CORPUS_RELAY_PAYLOAD_FIELDS: Readonly<Record<CorpusWriteKind, readonly str
   update: ["kind", "relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus"],
   "handoff-create": ["kind", "relativePath", "content", "scope", "summary", "status"],
   "topic-proposal": ["kind", "slug", "title", "description", "seedDocs"],
+  "knowledge-record": ["kind", "statement"],
 };
 const CORPUS_RELAY_FRAME_FIELDS = ["type", "requestId", "operationId", "canonicalNodeId", "payload", "directWriteReceipts"];
 const CORPUS_RELAY_REPLY_FIELDS = ["type", "requestId", "operationId", "result"];
@@ -3913,9 +4195,29 @@ function parseCorpusRelayFrame(record: Record<string, unknown>): ConnectorCorpus
   };
 }
 
+function parseKnowledgeWriteResult(outcome: KnowledgeWriteResult["outcome"], result: Record<string, unknown>): KnowledgeWriteResult {
+  if (outcome === "knowledge-recorded") {
+    const receipt = knowledgeRecordReceiptSchema.safeParse(result.receipt);
+    if (!receipt.success) throw new UplinkWireError("Invalid knowledge record receipt");
+    return { outcome, receipt: receipt.data };
+  }
+  if (outcome === "knowledge-topic-named") {
+    const receipt = knowledgeNameReceiptSchema.safeParse(result.receipt);
+    if (!receipt.success) throw new UplinkWireError("Invalid topic name receipt");
+    return { outcome, receipt: receipt.data };
+  }
+  const refusal = knowledgeRecordRefusalSchema.safeParse(result.refusal);
+  if (!refusal.success) throw new UplinkWireError("Invalid knowledge record refusal");
+  return { outcome, refusal: refusal.data };
+}
+
 function parseCorpusRelayResult(value: unknown): CorpusRelayResult {
   const result = asRecord(value, "Uplink corpus relay result");
-  const outcome = requiredMember(result, "outcome", ["written", "error"], "Uplink corpus relay result");
+  const outcome = requiredMember(result, "outcome", ["written", "error", "knowledge-recorded", "knowledge-topic-named", "knowledge-refused"], "Uplink corpus relay result");
+  if (outcome === "knowledge-recorded" || outcome === "knowledge-topic-named" || outcome === "knowledge-refused") {
+    refuseUnknownFields(result, ["outcome", outcome === "knowledge-refused" ? "refusal" : "receipt"], "Uplink corpus relay result");
+    return parseKnowledgeWriteResult(outcome, result);
+  }
   if (outcome === "written") {
     refuseUnknownFields(result, ["outcome", "written"], "Uplink corpus relay result");
     return { outcome, written: parseCorpusWrittenFacts(result.written) };
@@ -4088,7 +4390,7 @@ function kindResult(
 
 function parseCorpusWrittenFacts(value: unknown): CorpusWrittenFacts {
   const written = asRecord(value, "Uplink corpus.write written facts");
-  const kind = requiredMember(written, "kind", CORPUS_WRITE_KINDS, "Uplink corpus.write result");
+  const kind = requiredMember(written, "kind", CORPUS_DOCUMENT_WRITE_KINDS, "Uplink corpus.write result");
   const writeResult = kindResult(written, "writeResult", "write", kind);
   const updateResult = kindResult(written, "updateResult", "update", kind);
   const handoffResult = kindResult(written, "handoffResult", "handoff-create", kind);
@@ -4123,6 +4425,10 @@ function parseCorpusWriteResult(value: unknown): CorpusWriteActionResult {
   const outcome = requiredMember(result, "outcome", CORPUS_WRITE_OUTCOMES, "Uplink corpus.write result");
   const operationFields = parseOperationFields(result);
   switch (outcome) {
+    case "knowledge-recorded":
+    case "knowledge-topic-named":
+    case "knowledge-refused":
+      return { ...parseKnowledgeWriteResult(outcome, result), ...operationFields };
     case "written":
       return { outcome, ...operationFields, written: parseCorpusWrittenFacts(result.written) };
     case "guard-refused":
@@ -4463,6 +4769,17 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
     }
     case "agent.start.attempt":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseStartAttemptResult(record.result), ...replyTiming };
+    case "terminal.open":
+      return { type: "connector.action.reply", requestId, action, outcome, result: terminalRefOf(record.result), ...replyTiming };
+    case "terminal.list":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalListResult(record.result), ...replyTiming };
+    case "terminal.close":
+      return { type: "connector.action.reply", requestId, action, outcome,
+        result: { alreadyGone: requiredBoolean(asRecord(record.result, "Uplink terminal.close result"), "alreadyGone") }, ...replyTiming };
+    case "terminal.run":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalRunResult(record.result), ...replyTiming };
+    case "terminal.run.read":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalRunReadResult(record.result), ...replyTiming };
     case "workspace.create":
       return {
         type: "connector.action.reply",
@@ -4801,12 +5118,17 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
     ...(record.reviewRoundWrite === true ? { reviewRoundWrite: true as const } : {}),
     ...(record.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
+    ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
+    ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
+    ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }
@@ -4876,6 +5198,7 @@ function parseHelloFrame(
   const capabilities = optionalCapabilitiesOf(record);
   const grouping = optionalGroupingOf(record);
   const agentRename = optionalAgentRenameOf(record);
+  const terminalFlags = terminalFlagsOf(record);
   const bypass = optionalBypassOf(record);
   const resume = optionalResumeOf(record);
   const gatewayKey = optionalGatewayKeyReportOf(record);
@@ -4896,6 +5219,7 @@ function parseHelloFrame(
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
+    ...terminalFlags,
     ...corpusHelloFlags(record),
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
@@ -5289,6 +5613,7 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
       observationId: requiredString(record, "observationId"),
       sessionId: requiredString(record, "sessionId"),
       paneId: requiredString(record, "paneId"),
+      ...expectedTerminalOf(record),
     } as const;
     return record.geometry === undefined
       ? frame
@@ -5327,3 +5652,4 @@ function requiredBase64(record: Record<string, unknown>, key: string): string {
   }
   return value;
 }
+import { normalizeRepositoryKey } from "../repository-key.ts";

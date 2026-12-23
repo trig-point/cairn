@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
-import { summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
+import { expectedPackagesFromSelection, recordEmptyShard, summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
 
 const reporter = resolve("scripts/test-file-progress.mts");
 const reporterArguments = [
@@ -70,7 +70,7 @@ void test("a run killed while a file hangs leaves that file named in the report"
   writeFileSync(join(directory, "hangs.test.mts"), "import test from 'node:test';\nsetInterval(() => {}, 60_000);\ntest('hangs', () => new Promise(() => {}));\n");
   const child = spawn(process.execPath, [
     "--test", "--test-concurrency=1", ...reporterArguments, "finishes.test.mts", "hangs.test.mts",
-  ], { cwd: directory, env: childEnvironment(directory), detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  ], { cwd: directory, env: childEnvironment(directory), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   context.after(() => {
     if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
       if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
@@ -128,6 +128,23 @@ void test("a completed record with every file passed still reads as passed with 
 
 
 
+void test("a shard that held none of a package's files passes the report, unlike a run that started nothing", () => {
+  const directory = mkdtempSync(join(tmpdir(), "test-file-progress-empty-shard-"));
+  try {
+    assert.equal(recordEmptyShard(directory, "@cairn/fixture", "2/6"), undefined);
+    assert.deepEqual(readOnlyProgress(directory), { package: "@cairn/fixture", complete: true, started: 0, unfinishedOrFailed: [], emptyShard: "2/6" });
+    assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), { exitCode: 0, text: "Every started package test file passed (1 test runs).\n" });
+    const records = join(directory, TEST_FILE_PROGRESS_DIRECTORY);
+    const [record] = readdirSync(records);
+    writeFileSync(join(records, record!), JSON.stringify({ package: "@cairn/fixture", complete: true, started: 0, unfinishedOrFailed: [] }));
+    assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), {
+      exitCode: 1, text: `Test file progress is incomplete:\n@cairn/fixture ran the progress reporter but started no test files (${record!})\n`,
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 void test("a selected package fails the report even when no record directory exists", () => {
   const directory = mkdtempSync(join(tmpdir(), "test-file-progress-none-expected-"));
   try {
@@ -166,4 +183,14 @@ void test("an ordinary package report cannot cover missing or unfinished nightly
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+void test("--only limits expected packages to the named ones and refuses an unknown name", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-only-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  const command = "node --test-reporter=../../scripts/test-file-progress.mts";
+  writeFileSync(selection, JSON.stringify({ tasks: ["@cairn/cli", "@cairn/sidecar"].map(name => ({ task: "test", package: name, command })) }));
+  assert.deepEqual(expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/cli"])), ["@cairn/cli"]);
+  assert.throws(() => expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/absent"])), /--only names no test task/u);
 });

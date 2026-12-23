@@ -22,10 +22,12 @@ type SiteRole =
   | "automatic first-prompt Enter, sessionless only"
   | "operator input under the session lease"
   | "operator input under the occurrence lease"
+  | "operator input into a plain terminal, under the operator's grant and no lease"
   | "sidecar to connector forwarder"
   | "connector to daemon write"
   | "pinned Claude launch into the attempt's verified empty shell"
   | "environment probe into the throwaway workspace it created, never an agent's pane"
+  | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
   | "operator's permission switch under the session lease, typed only at an empty input box"
   | "operator's permission switch under the session lease, one Escape per question";
 
@@ -62,6 +64,10 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #deliverPrompt :: this.#port.submitPrompt :: ":
     "operator input under the session lease",
+  // Test contract corrected because: CAI-6508 adds the operator's typing into a plain terminal, a writer
+  // that calls the machine authority itself.
+  "packages/sidecar/src/terminal-input.ts :: dispatch :: authority.dispatch :: pane.input":
+    "operator input into a plain terminal, under the operator's grant and no lease",
   "packages/sidecar/src/input/remote-port.ts :: sendText :: this.#dispatch :: pane.input":
     "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: sendKeys :: this.#dispatch :: pane.keys":
@@ -103,6 +109,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
     "environment probe into the throwaway workspace it created, never an agent's pane",
+  "packages/connector/src/environment-probe.ts :: observeWindows :: this.call :: pane.send_input": "environment probe into the throwaway workspace it created, never an agent's pane",
   "packages/connector/src/actions/executor.ts :: verifyCodexPane :: this.requestDaemon :: pane.send_input":
     "nonce check into the new managed workspace's verified shell before the agent starts",
   "packages/connector/src/actions/executor.ts :: startPinnedClaude :: this.writeManagedStart :: pane.send_input":
@@ -115,6 +122,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "interrupt of a Codex version read still running at its deadline",
   "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
     "GitHub command setup in the verified launch shell",
+  // Test contract corrected because: CAI-6525 adds the one approved command typed into a plain terminal.
+  "packages/connector/src/actions/executor.ts :: sendTerminalRunLine :: this.requestDaemon :: pane.send_input":
+    "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",
   "packages/connector/src/actions/executor.ts :: submitMarkedLaunch :: this.writeManagedStart :: pane.send_input":
     "marked launch into the reserved and checked empty shell",
 };
@@ -167,7 +177,8 @@ function census(files: readonly string[]): Map<string, number> {
         }
         const action = literals.find((literal) => UPLINK_WRITE_ACTIONS.has(literal));
         const daemonMethod = literals.find((literal) => DAEMON_WRITE_METHODS.has(literal));
-        if ((method === "#dispatch" || method === "#write") && action !== undefined) {
+        const authorityWrite = method === "dispatch" && /(?:^|\.)#?(?:machineA|a)uthority$/u.test(receiver);
+        if ((method === "#dispatch" || method === "#write" || authorityWrite) && action !== undefined) {
           count(siteKey(file, node, action));
         } else if (daemonMethod !== undefined) {
           // A daemon write method named in any other call counts, whatever the receiver is called.

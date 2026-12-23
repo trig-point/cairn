@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { inspectNativeFile, startWindowsScriptProcess, withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
+import { inspectNativeFile, startWindowsScriptProcess, withIsolatedPowerShell, withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "../src/windows-private-publication.ts";
 import { publishHostMaterials } from "../src/host-install-materials.ts";
 import { privatePublicationReply } from "./support/windows-descriptor.mts";
@@ -373,7 +373,7 @@ void test("inside a shared session, private writes start no PowerShell of their 
 
 void test("with no shared session open, private writes still land with their exact bytes", { skip: needsPowerShell }, async () => {
   const root = await mkdtemp(join(tmpdir(), "cairn-private-alone-"));
-  try { assert.deepEqual(await writeTwoPrivateFiles(root), ["one \u00e9\n", "two \u00e9\n"]); }
+  try { assert.deepEqual(await withIsolatedPowerShell(() => writeTwoPrivateFiles(root)), ["one \u00e9\n", "two \u00e9\n"]); }
   finally { await rm(root, { recursive: true, force: true }); }
 });
 

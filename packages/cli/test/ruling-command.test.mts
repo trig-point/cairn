@@ -6,14 +6,14 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
-import { OPERATOR_RULING_VERSION_MIN, type OperatorRulingRequestMessage, type OperatorRulingResultMessage } from "@cairn/contract";
+import { type OperatorRulingRequestMessage, type OperatorRulingResultMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { RULING_EXIT, runRulingCommand, type RulingIo } from "../src/ruling-command.ts";
-import { openPlaneConnection } from "../src/setup-plane-client.ts";
+import { openPlaneConnection } from "@cairn/host-service/plane-client";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
-import { launchCairnBin } from "./support/installation-home-guard.mts";
+import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 
 type Result = OperatorRulingResultMessage["result"];
@@ -49,7 +49,7 @@ async function memberEnvironment(context: TestContext, url: string, secret: stri
 }
 
 /** A fake plane host; a reply of undefined leaves the ruling request unanswered, and "close" drops the socket. */
-async function rulingHost(context: TestContext, reply: Reply, options: Pick<FakePlaneOptions, "ackedVersion" | "silentHello" | "onRequest"> = {}) {
+async function rulingHost(context: TestContext, reply: Reply, options: Pick<FakePlaneOptions, "silentHello" | "onRequest"> = {}) {
   const secret = randomBytes(32).toString("base64url");
   const requests: OperatorRulingRequestMessage[] = [];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", ...options, rulingReplies: message => {
@@ -109,7 +109,6 @@ void test("ruling refusals print a stable code and exit with its status", { time
     if (operation.action === "clear") return "close";
     return operation.action === "scope" ? { kind: "error", code: "not-host" } : { kind: "error", code: "conflict", detail: "An active ruling already uses this id" };
   });
-  const oldHost = await rulingHost(context, () => undefined, { ackedVersion: OPERATOR_RULING_VERSION_MIN - 1 });
   const unconfigured = { HOME: environment.HOME, XDG_CONFIG_HOME: join(environment.HOME!, "missing"), XDG_STATE_HOME: environment.XDG_STATE_HOME };
   const closed = await startFakePlane({ statuses: [], path: "/lane" });
   await closed.close();
@@ -132,7 +131,6 @@ void test("ruling refusals print a stable code and exit with its status", { time
     { name: "the host refusing the change", args: ["add", "--json"], stdin: JSON.stringify({ entry }), env: environment, exitCode: 5, code: "refused", reason: "conflict", attempts: 1 },
     { name: "the host changing the list between pages", args: ["list", "--json"], env: environment, exitCode: 5, code: "refused", reason: "conflict", attempts: 1, pages: "changed" },
     { name: "the host refusing a later list page", args: ["list", "--json"], env: environment, exitCode: 5, code: "refused", reason: "conflict", attempts: 1, pages: "refused" },
-    { name: "a host older than the ruling protocol", args: ["list", "--json"], env: oldHost.environment, exitCode: 5, code: "refused", reason: "host-too-old", attempts: 1 },
     { name: "a host that is not listening", args: ["list", "--json"], env: unreachable, exitCode: 4, code: "host-unreachable", reason: "connect-failed", attempts: "default open" },
   ];
   for (const row of rows) {
@@ -224,7 +222,7 @@ void test("the cairn entry exits with the refusal JSON when the stdin writer nev
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const entryPoint = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
-  const { child, exited } = launchCairnBin(process.execPath, [entryPoint, "ruling", "add", "--json", "--timeout-ms", "200"], environment);
+  const { child, exited } = launchCairnBin(process.execPath, [...REFUSE_CLI_MAIN, entryPoint, "ruling", "add", "--json", "--timeout-ms", "200"], environment);
   context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });

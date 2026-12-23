@@ -35,6 +35,7 @@ import type {
   AgentRenameMessage,
   AgentParentSetMessage,
   AgentRestartMessage,
+  GlossaryDefineMessage,
 } from "@cairn/contract";
 import {
   leaseRejectedSchema,
@@ -44,6 +45,7 @@ import {
 } from "@cairn/contract";
 import { DEFAULT_LEASE_RESUME_WINDOW_MILLISECONDS } from "@cairn/contract/config";
 import { isLiveAutomation, isLiveOperator } from "../access/index.ts";
+import type { TerminalProtection } from "../terminal-record.ts";
 import type { LaneReservations } from "../spawn/reservations.ts";
 import type { QuestionAnswerHandler } from "../answer/index.ts";
 import {
@@ -88,6 +90,7 @@ import type { DirectoryListingPort } from "../directory/index.ts";
 import {
   type PaneRecentReader,
 } from "../pane-recent/index.ts";
+import type { createTerminalView } from "../terminal-view.ts";
 import type { SessionListReader } from "../session-list/index.ts";
 import {
   type SessionTranscriptReader,
@@ -108,6 +111,7 @@ import type {
   CorpusPublicationMessage,
 } from "@cairn/contract";
 import type { SessionKillHandler } from "../kill/index.ts";
+import type { GlossaryDefiner } from "../glossary/index.ts";
 import type { SpawnHandler, SpawnRequester } from "../spawn/index.ts";
 import { type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
 import type {
@@ -141,9 +145,9 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   spawnHandler?: SpawnHandler;
   readSpawnProfile?: ReadSpawnProfile;
   killHandler?: SessionKillHandler;
-  startRelease?: Pick<LaneReservations, "previewStartRelease" | "releaseStart"> | undefined;
+  startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
-  checkStartPane?: (nodeId: string, paneId: string) => Promise<"live" | "missing" | "unknown">;
+  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number) => Promise<"live" | "missing" | "unknown">;
   answerHandler?: QuestionAnswerHandler;
   directoryListingPort?: DirectoryListingPort;
   directoryResolverPort?: DirectoryResolverPort;
@@ -153,8 +157,10 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   // The config names no corpus: every corpus request answers no-corpus instead of reading a tree (CAI-2060).
   noCorpusConfigured?: boolean;
   paneRecentReader?: Pick<PaneRecentReader, "read">;
+  terminalView?: Pick<ReturnType<typeof createTerminalView>, "attach" | "detach" | "resize" | "disconnect">;
   sessionListReader?: Pick<SessionListReader, "list">;
   transcriptReader?: TranscriptReaderPort;
+  glossary?: GlossaryDefiner;
 }>;
 
 type SetupRoute = Readonly<{
@@ -254,8 +260,10 @@ export class FeedLeaseRouterController {
   private readonly corpusPublication: CorpusPublicationSource | undefined;
   private readonly noCorpusConfigured: boolean;
   private readonly paneRecentReader: Pick<PaneRecentReader, "read"> | undefined;
+  private readonly terminalView: FeedLeaseRouterControllerOptions["terminalView"];
   private readonly sessionListReader: Pick<SessionListReader, "list"> | undefined;
   private readonly transcriptReader: TranscriptReaderPort | undefined;
+  private readonly glossary: GlossaryDefiner | undefined;
   private readonly corpusTraversalOwners = new Map<RouterHandlerContext, CorpusTraversalOwner>();
   private readonly corpusReadControllers = new Map<RouterHandlerContext, Map<string, AbortController>>();
   private readonly cancelledCorpusReads = new Map<RouterHandlerContext, Set<string>>();
@@ -304,8 +312,10 @@ export class FeedLeaseRouterController {
     this.corpusPublication = options.corpusPublication;
     this.noCorpusConfigured = options.noCorpusConfigured === true;
     this.paneRecentReader = options.paneRecentReader;
+    this.terminalView = options.terminalView;
     this.sessionListReader = options.sessionListReader;
     this.transcriptReader = options.transcriptReader;
+    this.glossary = options.glossary;
     this.ownerIdentities = new OwnerIdentityRegistry({
       resumeWindowMs: options.leaseResumeWindowMs ?? DEFAULT_LEASE_RESUME_WINDOW_MILLISECONDS,
       onResumeWindowClosed: (ownerId) => {
@@ -352,17 +362,26 @@ export class FeedLeaseRouterController {
       "profile.propose": { kind: "unsupported" },
       "usage.get": { kind: "unsupported" },
       "fleet.rail-groups.request": { kind: "unsupported" },
+      "terminal.open": { kind: "unsupported" },
+      "terminal.close": { kind: "unsupported" },
+      "terminal.keys": { kind: "unsupported" },
+      "terminal.list.subscribe": { kind: "unsupported" },
+      "terminal.recent.read": { kind: "unsupported" },
       "agent.roles.request": { kind: "unsupported" },
       "operator.ask.request": { kind: "unsupported" },
+      "operator.ask.run": { kind: "unsupported" },
+      "operator.ask.output": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
       "fleet.health.get": { kind: "unsupported" },
       "tracked-work.page.get": { kind: "unsupported" },
       "tracked-work.summary.get": { kind: "unsupported" },
-      "glossary.define": { kind: "unsupported" },
+      "glossary.define": this.glossaryDisposition(),
       "tracked-work.slice.get": { kind: "unsupported" },
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
+      "tracked-work.orchestrator.set": { kind: "unsupported" },
+      "tracked-work.director.request": { kind: "unsupported" },
       "fleet.join.answer": { kind: "unsupported" },
       "fleet.machine.name.set": { kind: "unsupported" },
       "agent.feed.subscribe": {
@@ -375,11 +394,13 @@ export class FeedLeaseRouterController {
       },
       "pane.attach": {
         kind: "handler",
-        handle: (message, context) => this.beginPaneAttach(message, context),
+        handle: (message, context) => "operatorTerminalId" in message
+          ? this.terminalView?.attach(message, context) : this.beginPaneAttach(message, context),
       },
       "pane.detach": {
         kind: "handler",
-        handle: (message, context) => this.detachPane(message, context),
+        handle: (message, context) => "operatorTerminalId" in message
+          ? this.terminalView?.detach(message, context) : this.detachPane(message, context),
       },
       "pane.recent.read": this.paneRecentDisposition(),
       "agent.sessions.list": this.sessionListDisposition(),
@@ -389,7 +410,8 @@ export class FeedLeaseRouterController {
         ? { kind: "unsupported" }
         : {
             kind: "handler",
-            handle: (message, context) => this.resizePane(message, context),
+            handle: (message, context) => "operatorTerminalId" in message
+              ? this.terminalView?.resize(message, context) : this.resizePane(message, context),
           },
       "lease.claim": {
         kind: "handler",
@@ -605,6 +627,7 @@ export class FeedLeaseRouterController {
       void this.corpusReaderPort?.releaseTraversalOwner?.(traversalOwner).catch(this.diagnostics);
     }
     this.releasePaneAttachments(context);
+    this.terminalView?.disconnect(context);
     this.removeFeedSubscriptions(context);
     this.killHandler?.connectionClosed(context);
     this.connectionAborts.get(context)?.abort();
@@ -712,10 +735,15 @@ export class FeedLeaseRouterController {
     // a screen that meets an agent before its lease renders it unowned and offers a claim control
     // to the tab that already holds it.
     this.replayHeldLeases(context);
+    const view = this.#terminals?.feedView(context, (frame) => context.send(frame));
     const subscription = this.feedConsumer.subscribe(({ message, nodeId }) => {
-      context.send({ ...message, nodeId });
+      if (view === undefined) context.send({ ...message, nodeId });
+      else view.deliver(nodeId, message);
     });
-    subscriptions.set(message.requestId, subscription);
+    subscriptions.set(message.requestId, () => {
+      view?.close();
+      subscription();
+    });
   }
 
   /**
@@ -726,6 +754,7 @@ export class FeedLeaseRouterController {
   private replayHeldLeases(context: RouterHandlerContext): void {
     for (const heldLease of this.leases.heldLeases()) {
       try {
+        if (this.hidesLeaseFrom(context, this.#terminals?.hidesLease(heldLease.key) === true)) continue;
         context.send({
           ...leaseResultForWire(
             heldLease.wireMessage,
@@ -751,7 +780,7 @@ export class FeedLeaseRouterController {
     }
   }
 
-  private beginPaneAttach(message: PaneAttachMessage, context: RouterHandlerContext): void {
+  private beginPaneAttach(message: Extract<PaneAttachMessage, { nodeId: string }>, context: RouterHandlerContext): void {
     if (!this.isLiveConnection(context)) {
       return;
     }
@@ -833,7 +862,7 @@ export class FeedLeaseRouterController {
     this.releasePaneAttachment(predecessor);
   }
 
-  private detachPane(message: PaneDetachMessage, context: RouterHandlerContext): void {
+  private detachPane(message: Extract<PaneDetachMessage, { nodeId: string }>, context: RouterHandlerContext): void {
     if (!this.isLiveConnection(context)) {
       return;
     }
@@ -1038,7 +1067,7 @@ export class FeedLeaseRouterController {
   }
 
   private resizePane(
-    message: PaneResizeMessage,
+    message: Extract<PaneResizeMessage, { nodeId: string }>,
     context: RouterHandlerContext,
   ): void {
     const current = () => this.hasMutationCredential(context);
@@ -1125,6 +1154,20 @@ export class FeedLeaseRouterController {
       context.send({ ...leaseResultForWire(result, occurrenceIdFromLeaseKey(key)), nodeId: key.nodeId });
     }
     return { epoch: result.epoch };
+  }
+
+  #terminals: TerminalProtection | undefined;
+
+  public useTerminalProtection(terminals: TerminalProtection): void {
+    this.#terminals = terminals;
+  }
+
+  private hidesLeaseFrom(context: RouterHandlerContext, hidden: boolean): boolean {
+    return hidden && !isLiveOperator(context);
+  }
+
+  public holdsLiveOperator(ownerId: string): boolean {
+    return [...(this.contexts.get(ownerId) ?? [])].some(isLiveOperator);
   }
 
   /** True when a browser connection owns this lease owner id, so the holder is an operator's web view. */
@@ -1415,6 +1458,21 @@ export class FeedLeaseRouterController {
     }
     void this.transcriptReader.read(message, context).then((response) => {
       if (this.requireCurrent(message.requestId, context, current())) context.send(response);
+    }).catch(this.diagnostics);
+  }
+
+  private glossaryDisposition(): RouterDispositionTable["glossary.define"] {
+    return this.glossary === undefined
+      ? { kind: "unsupported" }
+      : { kind: "handler", handle: (message, context) => this.defineGlossaryTerm(message, context) };
+  }
+
+  // Not awaited, like the transcript read: a model call takes seconds and must not block this connection's input.
+  private defineGlossaryTerm(message: GlossaryDefineMessage, context: RouterHandlerContext): void {
+    const glossary = this.glossary;
+    if (glossary === undefined || !this.requireCurrent(message.requestId, context, isLiveOperator(context))) return;
+    void glossary.define(message).then((reply) => {
+      if (this.requireCurrent(message.requestId, context, isLiveOperator(context))) context.send(reply);
     }).catch(this.diagnostics);
   }
 
@@ -1828,15 +1886,20 @@ export class FeedLeaseRouterController {
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
-    const checkPane = requiresPaneProof || message.checkPane === true;
     const operator = context.operatorAccess?.email ?? `local:${context.ownerId}`;
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
-    const pane = checkPane && before?.paneId !== undefined
-      ? await this.checkStartPane?.(nodeId, before.paneId) ?? "unknown"
+    const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);
+    if (confirmed && launch?.management === 1 && requiresPaneProof) {
+      context.send({ type: "error", requestId, code: "unauthorized", message: "Operator confirmation required" });
+      return;
+    }
+    const pane = before?.paneId !== undefined
+      ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof, launch?.generation) ?? "unknown"
       : "unknown";
     if (!this.requireCurrent(requestId, context, current())) return;
     const reservation = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
-    if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)) {
+    if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)
+      || JSON.stringify(launch) !== JSON.stringify(this.startRelease?.launchForRelease?.(nodeId, startAttemptId))) {
       context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
       return;
     }
@@ -1852,12 +1915,12 @@ export class FeedLeaseRouterController {
     const latestExpiry = now + START_RELEASE_CONFIRMATION_MS;
     const expiresAt = confirmed ? Number(confirmationToken?.split(".", 1)[0]) : latestExpiry;
     const signature = createHmac("sha256", this.startReleaseKey)
-      .update(JSON.stringify([operator, nodeId, startAttemptId, reservation, expiresAt, ...(checkPane ? [true] : [])])).digest("hex");
+      .update(JSON.stringify([operator, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
     const token = `${expiresAt}.${signature}`;
     if (!confirmed) {
       context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",
         reservation, confirmationToken: token, ...(requiresPaneProof ? { paneVerified: true } : {}),
-        message: startReleasePreviewMessage(checkPane, pane) });
+        message: pane === "missing" ? "Release this start?" : "Could not verify the pane" });
       return;
     }
     const supplied = Buffer.from(confirmationToken ?? "");
@@ -1867,11 +1930,15 @@ export class FeedLeaseRouterController {
       context.send({ type: "error", requestId, code: "unauthorized", message: "Preview the reservation again" });
       return;
     }
-    if (this.startRelease?.releaseStart(nodeId, startAttemptId, operator) !== true) {
+    if (this.startRelease?.releaseStart(nodeId, startAttemptId, operator, {
+      paneId: reservation.paneId, pane, generation: launch?.generation, operatorConfirmed: isLiveOperator(context),
+    }) !== true) {
       context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
       return;
     }
-    context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "operator-release" });
+    const held = this.startRelease?.launchForRelease?.(nodeId, startAttemptId)?.held === 1;
+    context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "operator-release",
+      ...(held ? { message: "Launch slot is still held" } : {}) });
   }
 
   private sendKillReport(context: RouterHandlerContext, message: AgentKillReportMessage): void {
@@ -1936,7 +2003,7 @@ export class FeedLeaseRouterController {
     );
     const frame = { ...leaseResultForWire(result, occurrenceIdFromLeaseKey(key)), nodeId: message.nodeId };
     if (frame.type === "lease.released") {
-      this.sendLeaseFrame(this.contexts.get(context.ownerId) ?? [], { ...frame, ...legacyLeaseNotification(frame.requestId) }, context);
+      this.sendLeaseFrame(this.contexts.get(context.ownerId) ?? [], { ...frame, ...legacyLeaseNotification(frame.requestId) }, this.#terminals?.hidesLease(key) === true, context);
     }
     context.send(frame);
   }
@@ -1946,8 +2013,9 @@ export class FeedLeaseRouterController {
       // One frame to everyone, owner included: it names both keys and the owner, so each client
       // reads the whole move from it instead of stitching a release and a grant together.
       const transferFrame = { ...event.wireMessage, nodeId: event.toKey.nodeId };
+      const hidden = [event.fromKey, event.toKey].some(key => this.#terminals?.hidesLease(key) === true);
       for (const [, ownerContexts] of this.contexts) {
-        this.sendLeaseFrame(ownerContexts, transferFrame);
+        this.sendLeaseFrame(ownerContexts, transferFrame, hidden);
       }
       return;
     }
@@ -1957,22 +2025,24 @@ export class FeedLeaseRouterController {
       ...legacyLeaseNotification(event.wireMessage.requestId),
       nodeId: event.key.nodeId,
     };
+    const hidden = this.#terminals?.hidesLease(event.key) === true;
     const tellTheOwnerToo = claimant !== undefined || (event.kind === "released" && event.reason === "expired");
     for (const [ownerId, ownerContexts] of this.contexts) {
       if (ownerId === event.ownerId && !tellTheOwnerToo) {
         continue;
       }
-      this.sendLeaseFrame(ownerContexts, leaseFrame, claimant);
+      this.sendLeaseFrame(ownerContexts, leaseFrame, hidden, claimant);
     }
   }
 
   private sendLeaseFrame(
     ownerContexts: Iterable<RouterHandlerContext>,
     message: ServerMessage,
+    hidden: boolean,
     except?: RouterHandlerContext,
   ): void {
     for (const context of ownerContexts) {
-      if (context === except) continue;
+      if (context === except || this.hidesLeaseFrom(context, hidden)) continue;
       try {
         context.send(message);
       } catch (error: unknown) {
@@ -2028,11 +2098,6 @@ function sendPaneError(
 }
 
 const START_RELEASE_CONFIRMATION_MS = 60_000;
-
-function startReleasePreviewMessage(checkPane: boolean, pane: "missing" | "unknown"): string {
-  if (!checkPane) return "A live start can exceed capacity";
-  return pane === "missing" ? "Release this start?" : "Could not verify the pane";
-}
 
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";

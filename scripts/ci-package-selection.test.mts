@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { packageJob, readPackages, selectNightlyTouched, selectPackages, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -30,7 +30,7 @@ void test("each package belongs to exactly one build-test job", () => {
   const docs = selectionOutputs(["docs/setup.md"], selectPackages(["docs/setup.md"], packages));
   assert.equal(docs.cli_reason, "docs-only");
   assert.equal(docs.sidecar_reason, "docs-only");
-  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "knowledge-model", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
+  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "chat-view", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "knowledge-model", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
   const real = readPackages(process.cwd()).map((entry) => entry.name).sort();
   assert.deepEqual(Object.values(owners).flat().map((name) => `@cairn/${name}`).sort(), real);
   for (const [job, names] of Object.entries(owners)) {
@@ -47,11 +47,13 @@ void test("each package belongs to exactly one build-test job", () => {
   }
 });
 void test("Windows CI selects changes to its workflow or router and skips unrelated scripts", () => {
-  const selected = [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/ci-timing-report.mts"].map(path => {
+  const selected = [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/ci-timing-report.mts"].map(path => {
     const paths = [path];
     return selectionOutputs(paths, selectPackages(paths, packages)).windows;
   });
-  assert.deepEqual(selected, ["true", "true", "false"]);
+  assert.deepEqual(selected, ["true", "true", "true", "false"]);
+  // The Windows job picks packages with turbo --affected, which sees a root script only through this list.
+  assert.ok((JSON.parse(readFileSync("turbo.json", "utf8")) as { globalDependencies: string[] }).globalDependencies.includes("scripts/run-package-tests.mts"));
 });
 
 for (const path of [
@@ -59,6 +61,9 @@ for (const path of [
   "packages/connector/test/uplink-socket.test.mts",
   "packages/herdr-client/src/index.ts",
   "packages/herdr-client/test/daemon-socket-client.test.mts",
+  "packages/cli/src/release-link.ts",
+  "packages/mcp/src/read-root.ts",
+  "packages/movement/test/movement.test.mts",
 ]) {
   void test(`${path} alone selects Windows CI`, () => {
     const paths = [path];
@@ -74,18 +79,19 @@ void test("a knowledge model source or test change alone selects Windows CI", ()
   assert.deepEqual(selected, ["true", "true"]);
 });
 
-void test("a diff that touches only a CLI file with a Windows branch skips Windows CI", () => {
-  const paths = ["packages/cli/src/release-link.ts"];
-  assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
-});
-
 void test("an unrelated web diff skips Windows CI", () => {
   const paths = ["apps/web/src/features/fleet/dashboard/FleetDashboard.tsx"];
   assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
 });
 
+void test("a journeys-only change does not start macOS CI, while a macOS-named file in another package does", () => {
+  const macos = ["packages/journeys/test/macos-adopt.test.mts", "packages/journeys/pages/install.plist", "packages/journeys/src/launchd.ts", "packages/cli/src/launchd.ts"]
+    .map(path => selectPlatforms([path]).macos);
+  assert.deepEqual(macos, [false, false, false, true]);
+});
+
 void test("a touched nightly-only test turns the Windows job on and names the file for it", () => {
-  const paths = ["packages/cli/src/install-host.ts"];
+  const paths = ["packages/notify/src/index.ts"];
   const touched = selectionOutputs(paths, selectPackages(paths, packages), ["packages/connector/test/client.test.mts"]);
   assert.equal(touched.windows, "true");
   assert.equal(touched.nightly_touched, `["packages/connector/test/client.test.mts"]`);
@@ -108,8 +114,14 @@ void test("Fast CI skips the nightly scan by name, and a push, an empty diff and
   assert.equal(await selectNightlyTouched("pull_request", null, entries, read, { CAIRN_NIGHTLY_SCAN: "skip" }, noScanner), "skipped");
   assert.deepEqual(selectPackages(null, packages).mode, "full");
   assert.deepEqual(await selectNightlyTouched("pull_request", ["packages/cli/src/setup.ts"], entries, read, {}, setupScanner),["packages/cli/test/setup.test.mts"]);
-  const paths = ["packages/cli/src/install-host.ts"];
+  const paths = ["packages/notify/src/index.ts"];
   const skipped = selectionOutputs(paths, selectPackages(paths, packages), "skipped");
   assert.equal(skipped.nightly_touched, "skipped");
   assert.equal(skipped.windows, "false");
+});
+void test("a change in the Chat View package alone starts the web tests", () => {
+  const paths = ["packages/chat-view/src/CodeBlockCopy.tsx"];
+  const selection = selectPackages(paths, readPackages(process.cwd()));
+  assert.ok(selection.packages.includes("@cairn/web"));
+  assert.equal(selectionOutputs(paths, selection).web_tests, "true");
 });

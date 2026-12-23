@@ -81,6 +81,8 @@ export type Source = Readonly<{
   /** Each issue's comments, oldest first. */
   comments?: Readonly<Record<string, readonly Fields[]>>;
   teamStates?: Readonly<Record<string, readonly string[]>>;
+  /** The key's own workspace: its address name and team keys, `nestedPage` to a page. */
+  workspace?: Readonly<{ urlKey: string; teams: readonly string[] }>;
   nestedPage?: number;
   /** The tracked initiative as Linear lists it: its name and the slug IDs of its projects, or "missing" for Linear's not-found. */
   initiative?: Readonly<{ name: string; projects: readonly string[] }> | "missing";
@@ -101,6 +103,9 @@ export function fakeLinear(source: Source) {
     const { name, query, variables } = call;
     const mirrored = source.mirror === undefined ? undefined : answerMirror(source.mirror, call, nested);
     if (mirrored !== undefined) return mirrored;
+    if (name === "WorkspaceTeams" && source.workspace !== undefined) {
+      return { data: { organization: { urlKey: source.workspace.urlKey }, teams: page(source.workspace.teams.map((key) => ({ key })), variables.after, nested) } };
+    }
     if (name === "ProjectIssues") {
       const visible = source.issues.filter((node) => query.includes("includeArchived: true") || !source.archived?.has(String(node.id)))
         .map((node) => node.updatedAt === undefined ? { ...node, updatedAt: version(node, source.details?.[String(node.id)]) } : node);

@@ -253,6 +253,14 @@ void test("the stopped Windows Herdr launcher cannot respawn after graceful shut
 
 void test("Windows upgrades Herdr with a PowerShell pane in its job", herdrScenarioOptions,
   () => checkHerdrReplacement("powershell-pane", gracefulStopEvents));
+void test("a packaged upgrade goes on past a suspended node.exe member with no readable path", herdrScenarioOptions,
+  () => checkHerdrReplacement("packaged-suspended", ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"], undefined, true));
+
+void test("a packaged upgrade goes on past a nameless member that has left the job when listed again", herdrScenarioOptions,
+  () => checkHerdrReplacement("packaged-exited", ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"], undefined, true));
+
+void test("a packaged task refuses a restarted Herdr that appears only when the job is listed again", herdrScenarioOptions,
+  () => checkHerdrReplacement("packaged-respawn-late", ["verify-pipe", "disable", "send-stop", "wait-server", "respawn:14", "enable"], /Herdr restarted before task stop.*14/u, true));
 
 async function checkHerdrReplacement(mode: string, expectedEvents: string[], reason?: RegExp, restartHerdr = false) {
   return withSharedPowerShell(async () => {
@@ -308,6 +316,7 @@ $global:serverAlive = $true
 $global:replacementAlive = $false
 $global:jobProtected = $false
 $global:stopSent = $false
+$global:listings = 0
 $global:enabled = !$global:fixtureMode.Contains('disabled')
 class FixtureProcess {
   [string]$Path
@@ -349,8 +358,13 @@ class CairnTaskJobProcesses {
   static [void] PreserveOnClose([string]$name) { $global:jobProtected = $true; [IO.File]::AppendAllText('events', "protect-job\`n") }
   static [long[]] List([IntPtr]$job) {
     if ($global:fixtureMode -eq 'powershell-pane') { return @(11, 12, 13) }
+    if ($global:replacementAlive -and $global:fixtureMode.EndsWith('late') -and ++$global:listings -eq 1) { return @(11) }
     if ($global:replacementAlive) { return @(11, 14) }
-    if (!$global:serverAlive) { return @(11) }
+    if (!$global:serverAlive -and $global:fixtureMode -eq 'packaged-exited') {
+      $global:listings++
+      if ($global:listings -eq 1) { return @(11, 15) }
+    }
+    if (!$global:serverAlive) { return @(@(11) + @(if ($global:fixtureMode -eq 'packaged-suspended') { 15 })) }
     return @(11, 12)
   }
   static [IO.MemoryStream] OpenHerdrPipe([string]$path, [uint32]$id) {
@@ -380,6 +394,7 @@ function Get-Process {
     [FixtureProcess]::new(14, $path, 'herdr')
   }
   if ($Id -contains 13) { [FixtureProcess]::new(13, 'powershell.exe', 'powershell') }
+  if ($global:fixtureMode -eq 'packaged-suspended' -and $Id -contains 15) { [FixtureProcess]::new(15, $null, 'node') }
 }
 function Get-CimInstance {
   param($ClassName, $Filter)
@@ -672,13 +687,10 @@ ${script}
   Set-Location -LiteralPath ${quote(process.cwd())}
   [Environment]::CurrentDirectory = ${quote(process.cwd())}
 }`;
-  const shared = runInSharedPowerShell("task-test", body);
-  if (shared !== undefined) {
-    const result = await shared;
-    if ("failure" in result) throw new Error(result.failure.message);
-    return result;
-  }
-  return runToolProcess("pwsh", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(body, "utf16le").toString("base64")]);
+  if (process.platform !== "win32") return runToolProcess("pwsh", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(body, "utf16le").toString("base64")]);
+  const result = await runInSharedPowerShell("task-test", body);
+  if (result === undefined || "failure" in result) throw new Error(result?.failure.message ?? "no shared PowerShell session");
+  return result;
 }
 
 void test("managed Herdr takes precedence only after User Path exposure", { skip: !hasPowerShell }, () => withSharedPowerShell(async () => {

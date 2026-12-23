@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 
 import type { DirectorInboxRequestMessage } from "@cairn/contract";
-import type { PlaneEndpoint } from "../../src/setup-plane-client.ts";
+import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const REMOTE_NODE = "linux-member";
 export { REMOTE_NODE };
@@ -54,10 +54,10 @@ export type FakePlaneOptions = Readonly<{
   /** Replies to each tracked-work read; the hello.ack offers `capabilities`. */
   trackedWorkReplies?: (message: ClientMessage) => readonly ServerMessage[];
   capabilities?: readonly string[];
-  /** The protocol version hello.ack settles on; defaults to the newest. */
-  ackedVersion?: number;
   /** Accepts the socket but never acks the hello, like a hung host. */
   silentHello?: boolean;
+  /** Answers the connection request with HTTP 401 while it returns true. */
+  unauthorized?: () => boolean;
 }>;
 
 export type FakePlane = Readonly<{
@@ -76,7 +76,7 @@ function laneState(state: AgentStateMessage["state"], sessionId: string | null):
 
 /** A plane on a real local socket that answers each request the way the deployed sidecar does. */
 export async function startFakePlane(options: FakePlaneOptions): Promise<FakePlane> {
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: options.path, handleProtocols: () => options.protocols?.[0] ?? "cairn-auth-v1" });
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: options.path, verifyClient: () => options.unauthorized?.() !== true, handleProtocols: () => options.protocols?.[0] ?? "cairn-auth-v1" });
   await new Promise<void>(resolveListening => server.once("listening", resolveListening));
   const received: ClientMessage[] = [];
   const peers: { socket: FakeSocket; reply: (message: ServerMessage) => void; ownerId: string }[] = [];
@@ -152,7 +152,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       return;
     case "hello":
       if (options.silentHello === true) return;
-      reply({ type: "hello.ack", requestId, protocolVersion: options.ackedVersion ?? PROTOCOL_VERSION_MAX,
+      reply({ type: "hello.ack", requestId, protocolVersion: PROTOCOL_VERSION_MAX,
         protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
         capabilities: [...(options.capabilities ?? [])], ownerId, nodeId: options.localNodeId ?? "mac-node" });
       return;

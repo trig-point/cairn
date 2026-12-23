@@ -3,9 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { OPERATOR_ANSWERS_PATH, type OperatorAnswer } from "@cairn/contract";
 import { Button } from "../../shared/ui/button.tsx";
-import { AgentMarkdown } from "../../features/chat/AgentMarkdown.tsx";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskSession } from "../operator-asks.tsx";
 import { AskPage } from "./OperatorAsksPage.tsx";
+import { OperatorText } from "./OperatorText.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
 
 const detailPath = `${OPERATOR_ANSWERS_PATH}/$answerId` as const;
@@ -70,7 +70,7 @@ export function OperatorAnswerDetailPage(): React.JSX.Element {
     {connection === 0 ? <p role="status">Operator answers unavailable</p> : detail.isError ? <p role="alert">{detail.error.message}</p>
       : answer === undefined ? <p role="status">Loading answer</p> : <>
         <AnswerMetadata answer={answer} />
-        <AgentMarkdown text={answer.body} />
+        <OperatorText text={answer.body} githubRepo={answer.githubRepo} />
       </>}
   </AskPage>;
 }

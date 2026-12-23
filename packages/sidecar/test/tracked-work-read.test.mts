@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import type { ServerMessage as Reply } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPage,
   decodeTrackedWorkSlice,
@@ -23,14 +23,15 @@ import {
   type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { realSizePullRequestTitle, realSizeWebV1 } from "@cairn/contract/tracked-work-page/testing";
+import type { DirectorCheck } from "../src/named-director.ts";
 import type { TicketAsk } from "../src/operator-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
-import { deriveTrackedWork } from "../src/tracked-work-state.ts";
+import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
+import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
+import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
 const operator = { operatorAuthenticated: true };
@@ -38,6 +39,7 @@ const automation = { inputOrigin: "automation", automationExpiresAt: Date.now() 
 /** A lane socket as compose admits it: a current credential check and a live revocation signal, and no automation expiry. */
 const laneConnection = (current: () => boolean = () => true, revoked: AbortSignal = new AbortController().signal) =>
   ({ laneNodeId: "member-a", inputOrigin: "automation", laneCredentialCurrent: current, revoked });
+type DirectorOperation = TrackedWorkDirectorRequestMessage["operation"];
 type SteppedClock = { at: number; cost: number; reads: number };
 const registration = (overrides: Record<string, unknown> = {}) =>
   JSON.stringify({ projectRef: { connectionId: "linear", externalId: "project-1" }, words: "Ship the tracker", tier: "now", doneCheck: { kind: "merged-prs" }, ...overrides });
@@ -45,7 +47,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -68,8 +70,8 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const evaluatedAt = Date.parse("2026-12-06T10:00:00.000Z");
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
-  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }) });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove";
+  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }) });
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -78,6 +80,8 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
     const message = type === "tracked-work.register"
       ? { type, requestId, version: "1", registration: body } as const
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
+      : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
+      : type === "tracked-work.director.request" ? { type, requestId, paneId: "pane-1", operation: JSON.parse(body) as object } as const
       : { type, requestId, version: "1", request: body } as const;
     void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
     assert.equal(sent.length, 1);
@@ -87,6 +91,11 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
     path, store, refreshed, refreshedInitiatives, cancelled, diagnostics, close: () => { open = false; },
     register: (body: string, connection?: object) => call("tracked-work.register", body, connection),
     remove: (itemId: string, connection?: object) => call("tracked-work.remove", itemId, connection),
+    name: (itemId: string, name: string | null, connection?: object) => call("tracked-work.orchestrator.set", JSON.stringify({ itemId, name }), connection),
+    direct: (operation: DirectorOperation) => {
+      const reply = call("tracked-work.director.request", JSON.stringify(operation), laneConnection());
+      return reply.type === "tracked-work.director.result" ? reply.result : assert.fail(reply.type);
+    },
     read: (connection?: object) => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: null }), connection),
     call,
   };
@@ -122,6 +131,17 @@ void test("CAI-5625: a repeat registration with a keel source sets it, by either
   assert.deepEqual(register(registration({ projectRef: { externalId: "project-1" }, keelSource: other })), { ...first, created: false });
   assert.deepEqual(store.listItems().map((item) => item.keelSource), [other]);
   assert.deepEqual(refreshed, [first.itemId], "a repeat starts no read");
+});
+
+void test("tracking a keel source reports its repository, and a refused or sourceless registration reports none", (t) => {
+  const tracked: string[] = [];
+  const { register } = harness(t, { onKeelSource: (repository) => tracked.push(repository) });
+  register(registration());
+  register(registration({ keelSource: { repository: "trig-point/cairn", changeId: "../secrets" } }));
+  assert.deepEqual(tracked, []);
+  register(registration({ keelSource: source }));
+  register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" }, keelSource: source }));
+  assert.deepEqual(tracked, [source.repository, source.repository]);
 });
 
 void test("CAI-5625: a repeat registration without a keel source changes nothing, and null clears it", (t) => {
@@ -729,7 +749,7 @@ const selectedDetail = (reply: Reply) => {
   return { page: decoded.value, detail: decoded.value.selection.detail };
 };
 
-void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits the summary cap, and a row over 1,000 characters keeps its full text", (t) => {
+void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits the summary cap, also with waits on a third of its tasks, and a row over 1,000 characters keeps its full text", (t) => {
   const source = { repository: "trig-point/cairn", changeId: "cross-machine-control-plane" };
   let reading: () => FreeLanes = () => ({ kind: "unknown" });
   let reads = 0;
@@ -760,16 +780,20 @@ void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits 
   const partsOf = (tasks: readonly { task: string; part?: string }[] | undefined) => (tasks ?? []).flatMap(({ task, part }) => (part === undefined ? [] : [`${task}:${part}`]));
   const reopened = store.beginRefresh({ connectionId: "linear", externalId: "project-1" }, { role: "keel", ...source }, at(3000));
   assert.ok(reopened.kind === "begun");
-  const unchecked = { ...snapshot, tasks: snapshot.tasks.map((task) => ({ ...task, checked: false })) };
+  const unchecked = { ...snapshot, tasks: snapshot.tasks.map((task, index) => ({ ...task, checked: false,
+    ...(index % 3 === 0 ? { waitsFor: `three nights in a row with a green install check on both test machines (${index})` } : {}) })) };
   assert.equal(store.commitRefresh(reopened.ticket, { outcome: "read", readAt: at(4000), sourceChangedAt: null, snapshot: unchecked }).kind, "accepted");
   reading = () => ({ kind: "known", count: 1 });
   reads = 0;
   const splitReply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }), operator, MAX_REQUEST_ID);
   const split = summaryOf(splitReply);
-  const splitParts = partsOf(split.selection.kind === "project" ? split.selection.detail.keel?.tasks : assert.fail(split.selection.kind));
+  assert.ok(split.selection.kind === "project");
+  const splitParts = partsOf(split.selection.detail.keel?.tasks);
   assert.ok(innerOf(splitReply) <= TRACKED_WORK_SUMMARY_MAX_BYTES && bytes(JSON.stringify(splitReply)) <= TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, `${innerOf(splitReply)} inner bytes`);
   assert.ok(splitParts.some((entry) => /:[A-Z]{2,}$/u.test(entry)), "count 1 gives multi-letter parts");
-  assert.deepEqual(partsOf(selectedDetail(projectPage(call, registered.itemId)).detail.keel?.tasks), splitParts, "the page and the summary agree");
+  const full = selectedDetail(projectPage(call, registered.itemId)).detail.keel?.tasks;
+  assert.deepEqual(partsOf(full), splitParts, "the page and the summary agree");
+  assert.deepEqual([split.selection.detail.keel?.tasks, full].map((tasks) => tasks?.filter(({ waitsFor }) => waitsFor !== undefined).length), [102, 102]);
   assert.equal(reads, 2, "one reading per reply");
   reading = () => { throw new Error("ledger closed"); };
   const failed = selectedDetail(projectPage(call, registered.itemId));
@@ -793,7 +817,7 @@ void test("CAI-5691: a read lost to a busy store is not counted over a stored fa
   fail(projectRef, { role: "keel", ...source }, KEEL_NOT_FOUND);
   const page = () => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }));
   const before = page();
-  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 1]);
+  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 0]);
   const holder = new DatabaseSync(path);
   holder.exec("BEGIN IMMEDIATE");
   const earlierCompletion = { sourceChangedAt: at(5), sequence: 1, startedAt: at(0) };
@@ -1062,4 +1086,199 @@ void test("CAI-5462: with every real-size member at the class history caps, the 
   assert.ok(slice.kind === "completed" && slice.rows.length > 0 && slice.rows.length < 50 && slice.rows.every((row) => row.classChanges?.earlier === 1));
   assert.ok(innerOf(sliceReply) <= TRACKED_WORK_SLICE_MAX_BYTES && bytes(JSON.stringify(sliceReply)) <= TRACKED_WORK_SLICE_FRAME_MAX_BYTES);
   context.diagnostic(`summary ${innerOf(summaryReply)} inner bytes; first completed slice ${slice.rows.length} rows, ${innerOf(sliceReply)} inner bytes`);
+});
+
+const emptyFleet = (): FleetReading => ({ roster: [], stamping: new Set(), notReporting: new Map() });
+
+const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ connectionId, externalId });
+const readAt = "2026-12-22T10:00:00.000Z";
+
+/** A real store holding one tracked project; each row says what it stores there. */
+function tracked(context: test.TestContext, stored: Readonly<{ keel?: string; savedKeel?: string; link?: string; projectAbsent?: boolean; reopened?: boolean; completedAgain?: boolean }>, connections = ["linear"]) {
+  const directory = mkdtempSync(join(tmpdir(), "tracked-work-allows-"));
+  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return assert.fail();
+  const store = opened.store;
+  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const savedKeel = stored.savedKeel === undefined ? {} : { keelSource: { repository: stored.savedKeel, changeId: "change" } };
+  assert.equal(store.register({ projectRef: ref("project-1"), words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" }, ...savedKeel }).kind, "registered");
+  const write = <Role extends EvidenceRole>(subject: ExternalRef, scope: RefreshScope & { role: Role }, snapshot: SourceSnapshot<Role> | null) => {
+    const begun = store.beginRefresh(subject, scope, readAt);
+    assert.equal(begun.kind, "begun");
+    if (begun.kind !== "begun") return;
+    const result = snapshot === null ? { outcome: "absent" as const, readAt, sourceChangedAt: null } : { outcome: "read" as const, snapshot, readAt, sourceChangedAt: readAt };
+    assert.equal(store.commitRefresh(begun.ticket, result).kind, "accepted");
+  };
+  const keelSource = stored.keel === undefined ? {} : { keelSource: { repository: stored.keel, changeId: "change" } };
+  write(ref("project-1"), { role: "project" }, { name: "Board", url: `${LINEAR_WEB_ORIGIN}/cairn/project/board`, ...keelSource });
+  const completedAt = (completed: string | null) => write(ref("project-1"), { role: "membership" }, { members: [{
+    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: `${LINEAR_WEB_ORIGIN}/cairn/issue/CAI-1`,
+    teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: stored.reopened === true ? "started" : "completed",
+    priorityRank: 1, transitions: [], blockedBy: [], sourceChangedAt: readAt, completedAt: completed,
+  }] });
+  completedAt(stored.reopened === true ? null : readAt);
+  // The store stamps each completion, and a link row counts only under the current one.
+  const member = newestConfirmed(store.listObservations("membership", ref("project-1")))?.snapshot?.members[0];
+  const completion = member?.presence === "present" ? member.completion : null;
+  if (stored.link !== undefined && completion !== null) write(ref("ISSUE-1"), { role: "links", completion }, { links: [{ prRef: ref(stored.link, "github") }] });
+  if (stored.completedAgain === true) completedAt("2026-12-22T11:00:00.000Z");
+  if (stored.projectAbsent === true) write(ref("project-1"), { role: "project" }, null);
+  const access = { store: () => store, connections: connections.map((connectionId) => ({ connectionId })) } as unknown as TrackedWorkAccess;
+  return () => access;
+}
+
+void test("a Keel source or a completed ticket's pull request link allows its repository, on a connected workspace and a present project only", (context) => {
+  const allowed = (stored: Parameters<typeof tracked>[1], connections?: string[]) =>
+    allowsRepository("trig-point/cairn", { fleet: () => emptyFleet(), tracked: tracked(context, stored, connections) });
+  assert.deepEqual({
+    keelOnly: allowed({ keel: "Trig-Point/Cairn" }),
+    linkOnly: allowed({ link: "Trig-Point/Cairn#7" }),
+    another: allowed({ keel: "trig-point/other", link: "trig-point/other#7" }),
+    reopened: allowed({ link: "trig-point/cairn#7", reopened: true }),
+    savedKeelAbsentProject: allowed({ savedKeel: "trig-point/cairn", projectAbsent: true }),
+    savedKeel: allowed({ savedKeel: "trig-point/cairn" }),
+    absentProject: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7", projectAbsent: true }),
+    removedConnection: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7" }, []),
+  }, { keelOnly: true, linkOnly: true, another: false, reopened: false, savedKeelAbsentProject: false, savedKeel: true, absentProject: false, removedConnection: false });
+});
+
+void test("a pull request link left from an earlier completion of a ticket does not allow its repository", (context) => {
+  const allowed = (completedAgain: boolean) => allowsRepository("trig-point/cairn", { fleet: emptyFleet, tracked: tracked(context, { link: "trig-point/cairn#7", completedAgain }) });
+  assert.deepEqual([allowed(false), allowed(true)], [true, false]);
+});
+
+void test("CAI-5428: a stored name leads the page and the summary over the lanes' orchestrator, whose lanes keep it, and clearing the name brings the lanes' back", (t) => {
+  let fleet: () => FleetReading = () => ({ roster: [agent({ id: "boss", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() });
+  const { register, name, call, store } = harness(t, { ...SEEDED, fleet: () => fleet() });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const { itemId } = registered;
+  seed(store, [{ id: "CAI-1", title: "One", open: true, minute: 1 }]);
+  const shown = () => (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
+    const reply = call(type, JSON.stringify({ directors: { scope: "all" }, project: itemId }));
+    const decoded = reply.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(reply.page) : reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummary(reply.summary) : assert.fail(code(reply));
+    if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no project selected");
+    const [entry] = decoded.value.rail;
+    return [entry?.orchestrator?.name ?? null, entry?.namedOrchestrator ?? null, decoded.value.selection.detail.assignments.map(({ orchestrator }) => orchestrator?.name)];
+  });
+  const both = (...row: unknown[]) => [row, row];
+  assert.deepEqual(shown(), both("boss", null, ["boss"]));
+  assert.deepEqual(name(itemId, "providers-orch"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId });
+  assert.deepEqual(shown(), both(null, { name: "providers-orch", state: "not-running" }, ["boss"]));
+  assert.equal(name(itemId, null).type, "tracked-work.orchestrator.saved");
+  assert.deepEqual(shown(), both("boss", null, ["boss"]));
+  name(itemId, "boss");
+  fleet = () => { throw new Error("feed closed"); };
+  assert.deepEqual(shown(), both(null, { name: "boss", state: "unknown" }, []), "a failed fleet read does not say the agent stopped");
+});
+
+void test("CAI-5428: only a live operator names an orchestrator, and an unknown item or an initiative answers not found", (t) => {
+  const { register, name, store } = harness(t);
+  const registered = register(registration());
+  const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
+  assert.ok(registered.type === "tracked-work.registered" && initiative.kind === "registered");
+  const { itemId } = registered;
+  const signedIn = (expiresAt: number) => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
+  const refused = {
+    lane: laneConnection(), "setup host": { ...operator, setupHostCurrent: () => true }, automation,
+    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": { ...operator, accessRequired: true },
+  };
+  for (const [who, connection] of Object.entries(refused)) assert.equal(code(name(itemId, "lane-1", connection)), "unauthorized", who);
+  assert.equal(store.item(itemId)?.orchestratorName, undefined);
+  assert.equal(name(itemId, "providers-orch", signedIn(Number.MAX_SAFE_INTEGER)).type, "tracked-work.orchestrator.saved");
+  assert.equal(store.item(itemId)?.orchestratorName, "providers-orch");
+  assert.deepEqual([name("gone", "x"), name(initiative.initiativeId, "x")].map(code), ["not-found itemId", "not-found itemId"]);
+});
+
+const namedDirector = { ref: { kind: "session", node: "member-a", value: "director" }, name: "example-director" } as const;
+const directorActor = { kind: "director", ...namedDirector } as const;
+const projectUrl = (workspace: string, slug = "8a3f2c1b9d0e") => `${LINEAR_WEB_ORIGIN}/${workspace}/project/board-${slug}`;
+
+void test("the director's add takes only a full project address of a connected workspace, and each refusal has its code and stores nothing", (context) => {
+  const { direct, store, refreshed, path, close } = harness(context, { busyTimeoutMs: 0, connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]), checkDirector: () => namedDirector });
+  const refused = (operation: DirectorOperation) => { const result = direct(operation); return result.kind === "error" ? result.code : result.kind; };
+  const add = (url: string) => refused({ action: "add", url });
+  for (const url of ["8a3f2c1b9d0e", "board-8a3f2c1b9d0e", `${LINEAR_WEB_ORIGIN}/acme/initiative/launch-8a3f2c1b9d0e`, projectUrl("acme").replace("linear", "example"), ""]) assert.equal(add(url), "invalid-project-address", url);
+  assert.equal(add(projectUrl("elsewhere")), "workspace-not-connected");
+  assert.equal(refused({ action: "set-orchestrator", itemId: "gone", name: "build-orch" }), "project-not-found");
+  const writer = new DatabaseSync(path);
+  writer.exec("BEGIN IMMEDIATE");
+  assert.equal(add(projectUrl("home")), "busy");
+  writer.exec("ROLLBACK");
+  writer.close();
+  assert.deepEqual([store.listItems(), refreshed], [[], []]);
+  const added = direct({ action: "add", url: `${projectUrl("ACME")}/issues?layout=board` });
+  assert.ok(added.kind === "added" && added.linear === "not-read-yet");
+  assert.deepEqual(refreshed, [added.itemId]);
+  assert.partialDeepStrictEqual(store.listItems(), [{ projectRef: { connectionId: "work", externalId: "8a3f2c1b9d0e" }, words: "8a3f2c1b9d0e", tier: "now", doneCheck: { kind: "merged-prs" }, addedBy: directorActor }]);
+  for (const name of ["", " ", "two\nlines", "n".repeat(201)]) assert.equal(refused({ action: "set-orchestrator", itemId: added.itemId, name }), "invalid-name", JSON.stringify(name));
+  assert.equal(store.item(added.itemId)?.orchestratorSetBy, undefined);
+  close();
+  assert.equal(add(projectUrl("home")), "unavailable");
+});
+
+void test("the director's repeated add writes nothing, so the project keeps its initiative, its plan and who added it", (context) => {
+  for (const workspaces of [new Map([["linear", "home"]]), new Map<string, string>()]) {
+    const { direct, register, store, refreshed } = harness(context, { workspaces, checkDirector: () => namedDirector });
+    const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
+    assert.equal(initiative.kind, "registered");
+    assert.equal(store.syncInitiative(initiative.initiativeId, { name: "Launch", projectIds: ["8a3f2c1b9d0e"] }).kind, "synced");
+    const itemId = store.listItems()[0]!.itemId;
+    assert.equal(store.updateInputs(itemId, 1, { keelSource: source }).kind, "updated");
+    const before = store.item(itemId);
+    assert.partialDeepStrictEqual(before, { addedBy: { kind: "initiative" }, initiative: { name: "Launch" }, keelSource: source });
+    for (const url of [projectUrl("home"), `${LINEAR_WEB_ORIGIN}/HOME/project/Renamed-8A3F2C1B9D0E/overview`]) assert.deepEqual(direct({ action: "add", url }), { kind: "already-tracked", itemId });
+    assert.deepEqual([store.item(itemId), refreshed], [before, []]);
+    register(registration({ projectRef: { externalId: "0123456789ab" }, workspace: "home" }));
+    const own = store.listItems().find((item) => item.itemId !== itemId)!;
+    assert.deepEqual(direct({ action: "add", url: projectUrl("home", "0123456789ab") }), { kind: "already-tracked", itemId: own.itemId });
+    assert.deepEqual(store.item(own.itemId)?.addedBy, { kind: "operator" });
+  }
+});
+
+void test("the page's detail and the summary say who added a project and who last set or cleared its orchestrator, without the director's ref", (context) => {
+  let fleet: FleetReading = { roster: [agent({ id: "boss", role: "orchestrator" })], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() };
+  const { direct, register, name, call, store } = harness(context, { fleet: () => fleet, checkDirector: () => namedDirector });
+  const unrecorded = store.register(JSON.parse(registration()));
+  assert.equal(unrecorded.kind, "registered");
+  const records = (itemId: string) => (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
+    const reply = call(type, JSON.stringify({ directors: { scope: "all" }, project: itemId }));
+    const decoded = reply.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(reply.page) : reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummary(reply.summary) : assert.fail(code(reply));
+    if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no project selected");
+    const { addedBy, orchestratorSetBy } = decoded.value.selection.detail;
+    return [addedBy, orchestratorSetBy];
+  });
+  const both = (...record: unknown[]) => [record, record];
+  const byDirector = { kind: "director", name: "example-director" };
+  assert.deepEqual(records(unrecorded.itemId), both(undefined, undefined));
+  const registered = register(registration({ projectRef: { externalId: "0123456789ab" } }));
+  assert.ok(registered.type === "tracked-work.registered");
+  const { itemId } = registered;
+  assert.deepEqual(records(itemId), both({ kind: "operator" }, undefined));
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId, name: "boss" }), { kind: "orchestrator-set", itemId, state: "running" });
+  assert.deepEqual(records(itemId), both({ kind: "operator" }, byDirector));
+  fleet = { ...fleet, roster: [] };
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId, name: "boss" }), { kind: "orchestrator-set", itemId, state: "not-running" });
+  name(itemId, "boss");
+  assert.deepEqual(records(itemId), both({ kind: "operator" }, { kind: "operator" }));
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId, name: null }), { kind: "orchestrator-cleared", itemId });
+  assert.deepEqual(records(itemId), both({ kind: "operator" }, byDirector));
+});
+
+void test("refused director writes are logged by operation, code and machine, up to a limit in each window, and a failed write is always logged", (context) => {
+  const clock = { at: 0, cost: 0, reads: 0 };
+  let check = (): DirectorCheck => ({ refused: "not-the-director" });
+  const { direct, diagnostics } = harness(context, { clock, checkDirector: () => check() });
+  const line = "Tracked work director add refused: not-the-director, machine member-a";
+  for (let index = 0; index < REFUSAL_LOG_LIMIT + 5; index += 1) direct({ action: "add", url: "secret-argument" });
+  assert.deepEqual(diagnostics, [...Array.from({ length: REFUSAL_LOG_LIMIT }, () => line), "More refused director writes are left out of the log for up to a minute"]);
+  const refusing = check;
+  check = () => { throw new Error("disk I/O error"); };
+  for (let index = 0; index < 2; index += 1) assert.deepEqual(direct({ action: "add", url: "secret-argument" }), { kind: "error", code: "unavailable" });
+  assert.deepEqual(diagnostics.splice(REFUSAL_LOG_LIMIT + 1), Array.from({ length: 2 }, () => "Tracked work director add failed: disk I/O error"));
+  check = refusing;
+  clock.at = REFUSAL_LOG_WINDOW_MS;
+  direct({ action: "add", url: "secret-argument" });
+  assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
 });

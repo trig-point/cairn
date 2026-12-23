@@ -10,13 +10,15 @@ On Windows, `~` means the home folder of the user who installed Cairn. Read corp
 
 | Back up | Where |
 | --- | --- |
-| The whole corpus folder, on the host | `corpus.authoringRoot` in the machine config. A fresh install saves it at `${XDG_STATE_HOME:-~/.local/state}/cairn/authoring`. |
+| The whole corpus folder on the host, including `_inbox/` and `_knowledge/` | `corpus.authoringRoot` in the machine config. A fresh install saves it at `${XDG_STATE_HOME:-~/.local/state}/cairn/authoring`. |
 | Machine config, which includes your saved setup answers | The `cairn` folder in `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if you set it. |
 | Corpus config, on the host | The `aidb-corpus` folder in `.config` under `~`, even if you set `XDG_CONFIG_HOME`. |
 | Machine credentials and other Cairn state | The `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set. |
 | Corpus write-lock database | `~/.local/state/cairn/corpus-write-lock.db`, even if you set `XDG_STATE_HOME`. |
 | Cloudflare tunnel credentials | The file named by `tunnel.credentialsFile` in the machine config. |
 | herdr sessions and history you want to keep | `~/.config/herdr/`, or `XDG_CONFIG_HOME/herdr` if set. |
+
+The list of repositories your agents have worked in is the `.architecture.json` file beside the fleet state file, so the Cairn state row above covers it unless you set `sidecar.fleet.statePath`.
 
 Also keep any files you changed outside these folders. Gateway sign-ins can be done again too, but to keep them, save the Docker volumes `teamclaude-data` and `codex-lb-data`. If you attached a SQLite enrichment database, back up the file named by `corpus.databasePath` in the machine config.
 

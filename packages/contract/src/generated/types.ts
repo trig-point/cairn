@@ -58,6 +58,91 @@ export type FleetHealthSnapshotMessage = {
   }> | undefined;
 };
 
+export type TerminalOpenMessage = {
+  type: "terminal.open";
+  requestId: string;
+  id: string;
+  nodeId: string;
+  workingDirectory: string;
+  label?: string | undefined;
+};
+
+export type TerminalKeysMessage = {
+  type: "terminal.keys";
+  requestId: string;
+  id: string;
+  data: string;
+};
+
+export type TerminalKeysAcceptedMessage = {
+  type: "terminal.keys.accepted";
+  requestId: string;
+  id: string;
+};
+
+export type TerminalCloseMessage = {
+  type: "terminal.close";
+  requestId: string;
+  id: string;
+};
+
+export type TerminalListSubscribeMessage = {
+  type: "terminal.list.subscribe";
+  requestId: string;
+};
+
+export type TerminalOpenedMessage = {
+  type: "terminal.opened";
+  requestId: string;
+  terminal: {
+    id: string;
+    nodeId: string;
+    folder: string;
+    label: string;
+    openedAt: number;
+    state: "pending" | "open";
+    paneId?: string | undefined;
+    terminalId?: string | undefined;
+  };
+};
+
+export type TerminalClosedMessage = {
+  type: "terminal.closed";
+  requestId: string;
+  id: string;
+  alreadyGone: boolean;
+};
+
+export type TerminalListMessage = {
+  type: "terminal.list";
+  requestId: string;
+  terminals: Array<{
+    id: string;
+    nodeId: string;
+    folder: string;
+    label: string;
+    openedAt: number;
+    state: "pending" | "open";
+    paneId?: string | undefined;
+    terminalId?: string | undefined;
+  }>;
+};
+
+export type TerminalRecentReadMessage = {
+  type: "terminal.recent.read";
+  requestId: string;
+  id: string;
+};
+
+export type TerminalRecentMessage = {
+  type: "terminal.recent";
+  requestId: string;
+  id: string;
+  text: string;
+  truncated: boolean;
+  coverage?: "complete" | "limit-reached" | "screen-only" | "unconfirmed" | undefined;
+};
+
 export type FleetRailGroupsRequestMessage = {
   type: "fleet.rail-groups.request";
   requestId: string;
@@ -425,6 +510,11 @@ export type OperatorAskRequestMessage = {
       checkpoint?: number | undefined;
     } | undefined;
     reviewAnswers?: Array<string> | undefined;
+    command?: {
+      nodeId: string;
+      folder: string;
+      text: string;
+    } | undefined;
   } | {
     action: "update";
     id: string;
@@ -465,6 +555,7 @@ export type OperatorAskRequestMessage = {
     title: string;
     question: string;
     body: string;
+    pane?: string | undefined;
   } | {
     action: "get-answer";
     id: string;
@@ -475,6 +566,21 @@ export type OperatorAskRequestMessage = {
     action: "list-answers";
     offset: number;
   });
+};
+
+export type OperatorAskRunMessage = {
+  type: "operator.ask.run";
+  requestId: string;
+  askId: string;
+  runId: string;
+  updatedAt: string;
+  endedRunId?: string | undefined;
+};
+
+export type OperatorAskOutputMessage = {
+  type: "operator.ask.output";
+  requestId: string;
+  askId: string;
 };
 
 export type OperatorAskResultMessage = {
@@ -515,6 +621,19 @@ export type OperatorAskResultMessage = {
         checkpoint: number;
       } | undefined;
       reviewAnswers?: Array<string> | undefined;
+      command?: {
+        nodeId: string;
+        folder: string;
+        text: string;
+      } | undefined;
+      githubRepo?: string | undefined;
+      run?: {
+        id: string;
+        state: "opening" | "sending" | "running" | "exited" | "ended" | "not-started";
+        exitCode?: number | undefined;
+        note?: string | undefined;
+        terminalId?: string | undefined;
+      } | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
       deliveryPane?: string | undefined;
@@ -557,6 +676,7 @@ export type OperatorAskResultMessage = {
       question: string;
       readAt: string | null;
       body: string;
+      githubRepo?: string | undefined;
     };
   } | {
     kind: "director";
@@ -581,6 +701,22 @@ export type OperatorAskResultMessage = {
       paneId: string;
       occurrenceId: string;
     }>;
+  } | {
+    kind: "run";
+    askId: string;
+    run: {
+      id: string;
+      state: "opening" | "sending" | "running" | "exited" | "ended" | "not-started";
+      exitCode?: number | undefined;
+      note?: string | undefined;
+      terminalId?: string | undefined;
+    };
+  } | {
+    kind: "output";
+    askId: string;
+    runId: string;
+    exitCode?: number | undefined;
+    output: string;
   });
 };
 
@@ -662,6 +798,57 @@ export type TrackedWorkRemovedMessage = {
   removed: boolean;
 };
 
+export type TrackedWorkOrchestratorSetMessage = {
+  type: "tracked-work.orchestrator.set";
+  requestId: string;
+  version: "1";
+  itemId: string;
+  name: string | null;
+};
+
+export type TrackedWorkOrchestratorSavedMessage = {
+  type: "tracked-work.orchestrator.saved";
+  requestId: string;
+  itemId: string;
+};
+
+export type TrackedWorkDirectorRequestMessage = {
+  type: "tracked-work.director.request";
+  requestId: string;
+  paneId: string;
+  operation: ({
+    action: "add";
+    url: string;
+  } | {
+    action: "set-orchestrator";
+    itemId: string;
+    name: string | null;
+  });
+};
+
+export type TrackedWorkDirectorResultMessage = {
+  type: "tracked-work.director.result";
+  requestId: string;
+  result: ({
+    kind: "added";
+    itemId: string;
+    linear: "not-read-yet";
+  } | {
+    kind: "already-tracked";
+    itemId: string;
+  } | {
+    kind: "orchestrator-set";
+    itemId: string;
+    state: "running" | "ambiguous" | "unknown" | "not-running";
+  } | {
+    kind: "orchestrator-cleared";
+    itemId: string;
+  } | {
+    kind: "error";
+    code: "pane-not-found" | "not-the-director" | "no-director-named" | "not-signed-in-as-lane" | "invalid-project-address" | "workspace-not-connected" | "invalid-name" | "project-not-found" | "busy" | "unavailable";
+  });
+};
+
 export type GlossaryDefineMessage = {
   type: "glossary.define";
   requestId: string;
@@ -683,6 +870,8 @@ export type FleetJoinAnswerMessage = {
   requestId: string;
   joinRequestId: string;
   decision: "approve" | "deny";
+  role?: "member" | "director" | "orchestrator" | undefined;
+  crew?: string | undefined;
 };
 
 export type FleetJoinResultMessage = {
@@ -690,7 +879,7 @@ export type FleetJoinResultMessage = {
   requestId?: string | undefined;
   joinRequestId: string;
   status: "approved" | "denied" | "admitted" | "incomplete" | "failed";
-  reason?: "Request already answered" | "Request expired" | "Host unavailable" | "Waiting for host" | "Admission failed" | "Admission timed out" | "Admission unconfirmed" | "Host setup unconfirmed" | "Invalid admission request" | undefined;
+  reason?: "Request already answered" | "Request expired" | "Host unavailable" | "Waiting for host" | "Admission failed" | "Admission timed out" | "Admission unconfirmed" | "Host setup unconfirmed" | "Only members can join" | "Members cannot have a crew" | "Invalid admission request" | undefined;
   refusal?: "Unsafe protected path" | "Protected ancestor unreadable" | "Unsafe protected ancestor" | "Protected directory unreadable" | "Unsafe protected directory" | "Protected file unreadable" | "Unsafe protected file" | "Protected file changed" | "Protected read failed" | "Invalid protected JSON" | "Invalid host config" | "Host config missing" | "Install record changed" | "Host service unavailable" | "Host registry unavailable" | "Host registry rejected admission" | "Host install or admission busy" | "Host repair required" | "Member credential conflict" | "Member credential missing" | "Node already in use" | undefined;
 };
 
@@ -731,47 +920,63 @@ export type AgentFeedUnsubscribeMessage = {
 export type PaneAttachMessage = {
   type: "pane.attach";
   requestId: string;
-  nodeId: string;
-  paneId: string;
   geometry?: {
     width: number;
     height: number;
   } | undefined;
+  nodeId: string;
+  paneId: string;
   sessionId: string;
 } | {
   type: "pane.attach";
   requestId: string;
-  nodeId: string;
-  paneId: string;
   geometry?: {
     width: number;
     height: number;
   } | undefined;
+  nodeId: string;
+  paneId: string;
   occurrenceId: string;
+} | {
+  type: "pane.attach";
+  requestId: string;
+  geometry?: {
+    width: number;
+    height: number;
+  } | undefined;
+  operatorTerminalId: string;
 };
 
 export type PaneResizeMessage = {
   type: "pane.resize";
   requestId: string;
-  nodeId: string;
-  paneId: string;
-  epoch: number;
   geometry: {
     width: number;
     height: number;
   };
+  nodeId: string;
+  paneId: string;
+  epoch: number;
   sessionId: string;
 } | {
   type: "pane.resize";
   requestId: string;
-  nodeId: string;
-  paneId: string;
-  epoch: number;
   geometry: {
     width: number;
     height: number;
   };
+  nodeId: string;
+  paneId: string;
+  epoch: number;
   occurrenceId: string;
+} | {
+  type: "pane.resize";
+  requestId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  operatorTerminalId: string;
 };
 
 export type PaneDetachMessage = {
@@ -786,6 +991,10 @@ export type PaneDetachMessage = {
   nodeId: string;
   paneId: string;
   occurrenceId: string;
+} | {
+  type: "pane.detach";
+  requestId: string;
+  operatorTerminalId: string;
 };
 
 export type PaneRecentReadMessage = {
@@ -1241,7 +1450,7 @@ export type ErrorMessage = {
   type: "error";
   requestId?: string | undefined;
   operationId?: string | undefined;
-  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
   fieldPath?: string | undefined;
   configKey?: string | undefined;
@@ -1311,6 +1520,7 @@ export type AgentFeedStatusMessage = {
   machineName?: string | undefined;
   nodeId?: string | undefined;
   status: "feed-available" | "feed-unavailable";
+  rosterComplete?: boolean | undefined;
   reason?: string | undefined;
   unavailable?: "never-connected" | "offline" | "revoked" | "version-mismatch" | undefined;
   versionMismatch?: {
@@ -1324,6 +1534,7 @@ export type AgentFeedStatusMessage = {
     };
   } | undefined;
   actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.sessions.list" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile"> | undefined;
+  terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
@@ -1555,6 +1766,51 @@ export type AgentFeedStatusMessage = {
           total: number;
         } | undefined;
       }) | undefined;
+      agy?: ({
+        status: "read";
+        value: {
+          version: string;
+        };
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      } | {
+        status: "unknown";
+        reason: string;
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      }) | undefined;
       codexConfig: ({
         status: "read";
         value: {
@@ -1642,6 +1898,7 @@ export type AgentStateMessage = {
   restoredName?: string | undefined;
   sessionId: string | null;
   cwd?: string | undefined;
+  githubRepo?: string | undefined;
   paneId: string;
   parentAgentId: string | null;
   parentRef?: {
@@ -1715,23 +1972,27 @@ export type AgentGoneMessage = {
 export type PaneAttachedMessage = {
   type: "pane.attached";
   requestId: string;
+  sequence: number;
   paneId: string;
   epoch: number;
-  sequence: number;
   sessionId: string;
 } | {
   type: "pane.attached";
   requestId: string;
+  sequence: number;
   paneId: string;
   epoch: number;
-  sequence: number;
   occurrenceId: string;
+} | {
+  type: "pane.attached";
+  requestId: string;
+  sequence: number;
+  operatorTerminalId: string;
 };
 
 export type PaneSnapshotMessage = {
   type: "pane.snapshot";
   requestId: string;
-  paneId: string;
   epoch: number;
   sequence: number;
   truncated: boolean;
@@ -1743,11 +2004,26 @@ export type PaneSnapshotMessage = {
   };
   epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
   data: string;
+  paneId: string;
+} | {
+  type: "pane.snapshot";
+  requestId: string;
+  epoch: number;
+  sequence: number;
+  truncated: boolean;
+  truncationMarker?: string | undefined;
+  full: true;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
+  data: string;
+  operatorTerminalId: string;
 };
 
 export type PaneOutputMessage = {
   type: "pane.output";
-  paneId: string;
   epoch: number;
   sequence: number;
   full: boolean;
@@ -1757,22 +2033,40 @@ export type PaneOutputMessage = {
   };
   epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
   data: string;
+  paneId: string;
+} | {
+  type: "pane.output";
+  epoch: number;
+  sequence: number;
+  full: boolean;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
+  data: string;
+  operatorTerminalId: string;
 };
 
 export type PaneResyncRequiredMessage = {
   type: "pane.resync-required";
-  paneId: string;
   epoch: number;
   sequence: number;
   epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
   reason: "slow-consumer" | "history-overflow" | "stream-closed" | "frame-too-large";
+  paneId: string;
+} | {
+  type: "pane.resync-required";
+  epoch: number;
+  sequence: number;
+  epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
+  reason: "slow-consumer" | "history-overflow" | "stream-closed" | "frame-too-large";
+  operatorTerminalId: string;
 };
 
 export type PaneResizedMessage = {
   type: "pane.resized";
   requestId: string;
-  nodeId: string;
-  paneId: string;
   geometry: {
     width: number;
     height: number;
@@ -1783,6 +2077,22 @@ export type PaneResizedMessage = {
     height: number;
   } | undefined;
   confirmed?: "rows" | undefined;
+  nodeId: string;
+  paneId: string;
+} | {
+  type: "pane.resized";
+  requestId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  outcome?: "applied" | "reverted" | undefined;
+  requested?: {
+    width: number;
+    height: number;
+  } | undefined;
+  confirmed?: "rows" | undefined;
+  operatorTerminalId: string;
 };
 
 export type PaneDetachedMessage = {
@@ -1795,6 +2105,10 @@ export type PaneDetachedMessage = {
   requestId: string;
   paneId: string;
   occurrenceId: string;
+} | {
+  type: "pane.detached";
+  requestId: string;
+  operatorTerminalId: string;
 };
 
 export type PaneRecentMessage = {
@@ -2033,6 +2347,7 @@ export type PromptPendingMessage = {
   epoch: number;
   waitedMs: number;
   deliveryNote?: string | undefined;
+  promptInComposer?: boolean | undefined;
   sessionId: string;
 } | {
   type: "prompt.pending";
@@ -2041,6 +2356,7 @@ export type PromptPendingMessage = {
   epoch: number;
   waitedMs: number;
   deliveryNote?: string | undefined;
+  promptInComposer?: boolean | undefined;
   occurrenceId: string;
 };
 
@@ -2126,6 +2442,7 @@ export type AgentSpawnStuckListedMessage = {
     paneId?: string | undefined;
     createdAt?: string | undefined;
     liveAt?: string | undefined;
+    held?: boolean | undefined;
   }>;
 };
 
@@ -2434,8 +2751,8 @@ export type AgentRestartResultMessage = {
   droppedFlags?: Array<string> | undefined;
 };
 
-export type ClientMessage = FleetHealthGetMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorInboxRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
-export type ServerMessage = FleetHealthSnapshotMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorInboxResultMessage | OperatorRulingResultMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
+export type ClientMessage = FleetHealthGetMessage | TerminalOpenMessage | TerminalKeysMessage | TerminalCloseMessage | TerminalListSubscribeMessage | TerminalRecentReadMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorInboxRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | OperatorAskRunMessage | OperatorAskOutputMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | TrackedWorkDirectorRequestMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
+export type ServerMessage = FleetHealthSnapshotMessage | TerminalKeysAcceptedMessage | TerminalOpenedMessage | TerminalClosedMessage | TerminalListMessage | TerminalRecentMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorInboxResultMessage | OperatorRulingResultMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | TrackedWorkOrchestratorSavedMessage | TrackedWorkDirectorResultMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

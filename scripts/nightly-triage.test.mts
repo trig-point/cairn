@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { isEntryPoint, fingerprint, failedFiles, rerunFiles, triage, markdown, readTextFailures, readPlaywrightFailures, report, type Failure, type TriageInput, type Job } from "./nightly-triage.mts";
+import { collect, isEntryPoint, fingerprint, failedFiles, rerunFiles, triage, markdown, readTextFailures, readPlaywrightFailures, report, type Failure, type TriageInput, type Job } from "./nightly-triage.mts";
+import { testEnvironment } from "./run-package-tests.mts";
 
 const captured = readFileSync(new URL("./fixtures/nightly-triage/windows.txt", import.meta.url), "utf8");
 const windows: Omit<Job, "log" | "failures"> = JSON.parse(readFileSync(new URL("./fixtures/nightly-triage/windows.json", import.meta.url), "utf8")) as Omit<Job, "log" | "failures">;
@@ -25,6 +26,8 @@ void test("a real failure includes captured assertion, rerun and relevant commit
   assert.deepEqual(result.proposals[0]?.touching, [failure.rerun!.commit]);
   assert.equal(fingerprint(file, "at 2026-11-04T15:00:00Z http://localhost:1234 /tmp/abc/x"),
     fingerprint(file, "at 2026-11-05T16:00:00Z http://localhost:5678 /tmp/def/y"));
+  assert.equal(fingerprint(file, "open D:\\a\\_temp\\cairn-abc\\x"), fingerprint(file, "open D:\\a\\_temp\\cairn-def\\y"));
+  assert.equal(fingerprint(file, "open 'D:\\\\a\\\\_temp\\\\cairn-abc'"), fingerprint(file, "open 'D:\\\\a\\\\_temp\\\\cairn-def'"));
 });
 void test("a second flake on another commit within seven nightlies proposes once", () => {
   const source = input(); source.jobs[0]!.failures[0]!.rerun!.outcome = "passed";
@@ -68,6 +71,8 @@ void test("supported files rerun only once using their original package director
   const calls: unknown[] = [];
   const result = await rerunFiles("windows", captured + captured, (...args) => { calls.push(args); return Promise.resolve({ code: 0, log: "passed" }); });
   assert.equal(calls.length, 1);
+  // The rerun must see the same temp folders as the run that failed.
+  assert.deepEqual((calls[0] as unknown[])[2], testEnvironment());
   assert.match(markers[0]!, /rerun pending/u);
   assert.match(markers[1]!, /"outcome":"passed"/u);
   assert.equal(result.failures[0]?.file, file);
@@ -181,6 +186,39 @@ void test("Nightly reports when no test jobs ran", async context => {
     assert.match(output, detail);
     assert.doesNotMatch(output, /Nothing to file|job log unavailable/u);
   }
+});
+
+void test("a failed Windows leg is triaged from its file evidence and the windows job adds nothing to it", async context => {
+  const source = input(); const passed = structuredClone(failure);
+  context.mock.property(process, "env", { ...process.env, GITHUB_TOKEN: "fixture" });
+  const run = { id: 42, path: ".github/workflows/nightly.yml", run_attempt: 1, head_sha: source.commit, head_branch: "main", created_at: "2026-11-04T00:00:00Z" };
+  const jobs = [{ ...windows, id: 9, name: "windows (cli 3/6)" }, { id: 10, name: "windows", runner_name: "fixture-linux", conclusion: "failure", steps: [{ name: "Require every Windows leg", conclusion: "failure" }] }];
+  const originalFetch = globalThis.fetch; context.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = url => {
+    const { pathname } = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
+    if (pathname.endsWith("/runs/42")) return Promise.resolve(Response.json(run));
+    if (pathname.endsWith("/9/logs")) return Promise.resolve(new Response(captured + "NIGHTLY_TRIAGE_RESULT " + JSON.stringify({ failures: [passed] })));
+    if (pathname.endsWith("/10/logs")) return Promise.resolve(new Response("Process completed with exit code 1."));
+    if (pathname.endsWith("/jobs")) return Promise.resolve(Response.json({ jobs }));
+    return Promise.resolve(Response.json({ workflow_runs: [] }));
+  };
+  const collected = await collect("trig-point/cairn", "42");
+  collected.commits = source.commits;
+  const result = triage(collected);
+  assert.deepEqual(result.proposals.map(proposal => proposal.failures.map(entry => entry.file)), [[file]]);
+  assert.deepEqual(result.unclassified, []);
+  assert.doesNotMatch(markdown(collected, result), /Require every Windows leg/u);
+});
+void test("a windows job failure that no leg explains is still reported", () => {
+  const source = input();
+  source.jobs = [{ ...windows, name: "windows (cli 3/6)", conclusion: "success", log: "", failures: [] },
+    { name: "windows", runner_name: "fixture-linux", conclusion: "failure", steps: [{ name: "Require every Windows leg", conclusion: "failure" }], log: "", failures: [] }];
+  assert.deepEqual(triage(source).unclassified, ["windows: Require every Windows leg: no classifiable evidence"]);
+});
+void test("a Windows leg reruns its failed file", async context => {
+  context.mock.method(process.stdout, "write", () => true);
+  const result = await rerunFiles("windows-legs", captured, () => Promise.resolve({ code: 0, log: "" }));
+  assert.equal(result.failures[0]?.rerun?.outcome, "passed");
 });
 
 void test("Vitest and Playwright name tests and preserve the first collection error", () => {

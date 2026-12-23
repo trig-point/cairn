@@ -2,14 +2,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { archiveName, checksumLine, publicKeys } from "./archive-names.mts";
+import { REPOSITORY, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
+import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, refuseReleaseReplacement } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
-import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
+import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
 
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>;
+type DownloadFetch = (url: URL, options: RequestInit) => Promise<Response>;
 type LauncherOptions = Readonly<{ checkout: string; node: string; git: string }>;
 /** `downloads` is the public download base URL; without it the archive comes from the private GitHub release. */
 export type BootstrapOptions = Readonly<{ ref?: string; setupArguments: string[]; launcherOnly?: LauncherOptions; cliOnly?: true; downloads?: string }>;
@@ -18,11 +20,10 @@ type CheckoutRuntime = ReceiptRuntime & Readonly<{
   source: string; home: string; tools: string; node: string; platform: string; gh?: string; git?: string; environment?: ReceiptEnvironment;
   setupRole?: "host" | "member";
   run: Run; say: (text: string) => void; log?: (line: string) => void; now?: () => number; signal?: AbortSignal;
-  print?: (text: string) => void;
+  print?: (text: string) => void; fetch?: DownloadFetch;
 }>;
 type BuildRecord = Readonly<{ owner: "cairn-bootstrap"; mode?: "bootstrap" | "launcher-only"; checkout: string; head: string; lock: string; modules: string; binary: string; artifacts: string }>;
 const OWNER = "cairn-bootstrap";
-const REPOSITORY = "trig-point/cairn";
 const RECEIPT_WRITER = "bootstrap";
 const RELEASE_BUILD_RECORD = ".bootstrap-build.json";
 const CLI_BINARY = join("packages", "cli", "dist", "bin.js");
@@ -145,6 +146,12 @@ function digest(path: string): string { return createHash("sha256").update(readF
 function quoteShell(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
 function quotePowerShell(value: string): string { return `'${value.replaceAll("'", "''")}'`; }
 
+// The bare name would run whichever powershell.exe comes first on PATH; without a system directory the step is unverified.
+function powerShell(): string {
+  try { return systemPowerShell(); }
+  catch (error) { throw new Error("Cannot verify powershell.exe.", { cause: error }); }
+}
+
 async function command(runtime: CheckoutRuntime, executable: string, argumentsList: string[], cwd?: string, timeout = 30_000): Promise<string> {
   const result = await runtime.run(executable, argumentsList, false, timeout, cwd);
   if (result.code !== 0) throw new Error(`Cannot verify ${executable}.`);
@@ -256,13 +263,30 @@ async function downloadPrivateRelease(runtime: CheckoutRuntime, head: string, na
 }
 
 /** Fetches the checksum, then the archive, from the publisher's public URLs; neither is trusted until verifyChecksum runs. */
+const MAX_DOWNLOAD_REDIRECTS = 5;
+const DOWNLOAD_REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+
+export async function fetchDownload(url: string, signal: AbortSignal, read: DownloadFetch = fetch): Promise<Response> {
+  let current = new URL(url);
+  for (let hops = 0; ; hops += 1) {
+    const response = await read(current, { redirect: "manual", signal });
+    const location = response.headers.get("location");
+    if (!DOWNLOAD_REDIRECT_STATUSES.includes(response.status) || location === null) return response;
+    await response.body?.cancel();
+    const next = new URL(location, current);
+    if (next.protocol !== "https:") throw new Error(`Download redirect requires HTTPS: ${next.href}`);
+    if (hops >= MAX_DOWNLOAD_REDIRECTS) throw new Error(`Download exceeded ${MAX_DOWNLOAD_REDIRECTS} redirects: ${next.href}`);
+    current = next;
+  }
+}
+
 async function downloadPublic(runtime: CheckoutRuntime, base: string, head: string, stage: string): Promise<void> {
   const keys = publicKeys(head);
   for (const key of [keys.checksum, keys.archive]) {
     const url = `${base}/${key}`;
     const signal = AbortSignal.any([AbortSignal.timeout(600_000), ...runtime.signal === undefined ? [] : [runtime.signal]]);
     const failed = (error: unknown): Error => new Error(`Cannot download ${url}: ${networkReason(error)}`, { cause: error });
-    const response = await fetch(url, { redirect: "error", signal }).catch((error: unknown) => { throw failed(error); });
+    const response = await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); });
     if (!response.ok || response.body === null) {
       // An unread error body holds its socket open, which keeps the bootstrap alive after it reports the error.
       await response.body?.cancel();
@@ -517,7 +541,7 @@ async function windowsPath(runtime: CheckoutRuntime, bin: string): Promise<void>
   await recordBootstrapWrite(runtime, { kind: "path-segment", segment: bin }, "shared");
   const entry = quotePowerShell(bin);
   await checkoutStage(runtime, "PATH registry update", "Updating user PATH.", async () => {
-    await command(runtime, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $entry=${entry};
+    await command(runtime, powerShell(), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $entry=${entry};
 $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment');
 try {
   $raw=[string]$key.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);
@@ -531,10 +555,10 @@ try {
 } finally { $key.Dispose() }`], undefined, 120_000);
   });
   await checkoutStage(runtime, "PATH environment broadcast", "Notifying Windows of PATH changes.", async () => {
-    await command(runtime, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${TOOL_ENVIRONMENT_BROADCAST_SOURCE}`]);
+    await command(runtime, powerShell(), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${TOOL_ENVIRONMENT_BROADCAST_SOURCE}`]);
   });
   await checkoutStage(runtime, "PATH command proof", "Checking installed commands.", async () => {
-    const proof = await command(runtime, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $env:Path=[Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')); (Get-Command cairn.cmd -CommandType Application -ErrorAction Stop).Source; (Get-Command cairn-connector.cmd -CommandType Application -ErrorAction Stop).Source"]);
+    const proof = await command(runtime, powerShell(), ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $env:Path=[Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')); (Get-Command cairn.cmd -CommandType Application -ErrorAction Stop).Source; (Get-Command cairn-connector.cmd -CommandType Application -ErrorAction Stop).Source"]);
     if (proof.replaceAll("\r\n", "\n").toLowerCase() !== ["cairn.cmd", "cairn-connector.cmd"].map((name) => join(bin, name)).join("\n").toLowerCase()) throw new Error("The user PATH resolves another cairn command.");
   });
 }
@@ -581,7 +605,7 @@ async function runStagedSetup(runtime: CheckoutRuntime, record: BuildRecord, set
   const deferred = help.output.split(/\r?\n/u).includes(BOOTSTRAP_LAUNCHER_CAPABILITY);
   const setup = async () => {
     const { code } = await runtime.run(runtime.node, [...args, ...setupArguments], true, 3_600_000, checkout, environment);
-    if (code !== 0 && !hadLauncher) await printPartialInstallHint(runtime, entry);
+    if (code !== 0 && code !== HERDR_MANUAL_RESUME_EXIT_CODE && !hadLauncher) await printPartialInstallHint(runtime, entry);
     return code;
   };
   return { code: await (deferred ? setup() : runLegacySetup(runtime, record.head, setupArguments, setup)), deferred };
@@ -619,10 +643,11 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
   // Release deploys use the bootstrap launcher without rebuilding or repeating setup.
   const record = await verifyBuild(runtime, checkout, head, launcherOnly === undefined ? "bootstrap" : "launcher-only");
   let deferred = false;
+  let exitCode = 0;
   if (launcherOnly === undefined && !options.cliOnly) {
     const result = await runStagedSetup(runtime, record, options.setupArguments);
-    if (result.code !== 0) return result.code;
-    deferred = result.deferred;
+    if (result.code !== 0 && result.code !== HERDR_MANUAL_RESUME_EXIT_CODE) return result.code;
+    ({ code: exitCode, deferred } = result);
   }
   const finalize = deferred && runtime.platform === "win32"
     ? () => checkoutStage(runtime, "launcher release", "Recording the launcher release.", async () => {
@@ -633,5 +658,5 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
     }) : undefined;
   await installLauncher(runtime, record, options.cliOnly, finalize);
   await markBootstrapReceipt(runtime, "end");
-  return 0;
+  return exitCode;
 }

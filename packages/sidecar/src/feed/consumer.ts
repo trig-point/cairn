@@ -10,6 +10,7 @@ import {
   parseServerMessage,
   agentFeedStatusSchema,
   sameLaunchSeat,
+  stableAgentRef,
   SUPPORTED_AGENT_KINDS,
   supportedAgentKindFor,
   type AgentFeedStatusMessage as ContractAgentFeedStatusMessage,
@@ -104,6 +105,7 @@ export type FeedConsumerOptions = Readonly<{
   question?: QuestionStateOptions;
   /** Absent leaves every agent reporting an unrecorded launch, which is the honest reading. */
   launchRecords?: LaunchRecordStore;
+  roleForRef?: SnapshotMappingContext["roleForRef"];
   /** When absent, turn detection stays in memory, so a lane that finishes while the sidecar restarts is never noticed. */
   turnCheckpoint?: TurnCheckpointStore;
 }>;
@@ -139,8 +141,6 @@ type InternalAgentRecord = {
   generation: number | undefined;
   state: InternalAgentState;
   message: AgentStateMessage | undefined;
-  // Beside a background frame only: the same record mapped without the session file, for pages below 32.
-  olderMessage: AgentStateMessage | undefined;
   // False after a status change: its stamp belonged to the previous list, so refreshes map without it until the next list.
   mappedWithSessionStatus: boolean;
   paneId: string;
@@ -270,7 +270,7 @@ type QuestionReadTag = Readonly<{
 export type MachineVersionMismatch = NonNullable<ContractAgentFeedStatusMessage["versionMismatch"]>;
 
 /** One lease target a completed roster lists: a session, or a launch that has none yet. */
-export type RosterTarget = Readonly<{ occurrenceId: string; sessionId: string | undefined }>;
+export type RosterTarget = Readonly<{ terminalId: string; occurrenceId: string; sessionId: string | undefined }>;
 
 export type RosterCompleteListener = (nodeId: string) => void;
 
@@ -298,6 +298,8 @@ type MachineState = {
   // The lease targets the last completed roster listed when the feed was lost, kept until the next
   // completed roster so a session that departed before the loss cannot be claimed again meanwhile.
   lastCompletedRoster: readonly RosterTarget[] | undefined;
+  // Occurrence ids from before the last feed loss, each with the id its terminal and session got after it.
+  reconnectedOccurrences: ReadonlyMap<string, string>;
   everOpened: boolean;
   unavailableReason: string;
   unavailable: NonNullable<ContractAgentFeedStatusMessage["unavailable"]>;
@@ -385,6 +387,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       inventoryActivity: new Map(),
       retainedInventory: undefined,
       lastCompletedRoster: undefined,
+      reconnectedOccurrences: new Map(),
       everOpened: false,
       unavailableReason: "feed has not opened",
       unavailable: "never-connected",
@@ -605,7 +608,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           this.deliverToListener(listenerId, attributedState(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
-            record.olderMessage === undefined ? undefined : refreshAgentStateSidecarNow(record.olderMessage, this.now()),
           ));
         }
       }
@@ -775,7 +777,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           roster.push(attributedState(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
-            record.olderMessage === undefined ? undefined : refreshAgentStateSidecarNow(record.olderMessage, this.now()),
           ));
         }
       }
@@ -999,6 +1000,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     return undefined;
+  }
+
+  /** The occurrence that carried on from one the last feed loss ended, in the same terminal with the same session. */
+  public occurrenceAfterReconnect(nodeId: string, occurrenceId: string): string | undefined {
+    return this.machines.get(nodeId)?.reconnectedOccurrences.get(occurrenceId);
   }
 
   /**
@@ -1331,12 +1337,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const launchRecords = this.options.launchRecords;
     return {
       nodeId: machine.source.nodeId,
+      roleForRef: (ref, terminalId) => {
+        const role = this.options.roleForRef?.(ref, terminalId);
+        if (role === undefined || ref.kind !== "session") return role;
+        const snapshots = incoming?.values() ?? Array.from(machine.agents.values(), ({ snapshot }) => snapshot);
+        for (const snapshot of snapshots) {
+          if (snapshot.terminal_id === terminalId) continue;
+          const sessionRef = stableAgentRef({ nodeId: ref.node, agentKind: agentKindForSnapshot(snapshot), sessionId: usableSessionId(snapshot) });
+          if (sessionRef?.value === ref.value) return undefined;
+        }
+        return role;
+      },
       readsClaudeSessionStatus: this.options.readsClaudeSessionStatusFor?.(machine.source.nodeId) === true,
       ...(launchRecords === undefined
         ? {}
         : {
-            launchRecordFor: (paneId: string, agentName: string) =>
-              launchRecords.lookup(machine.source.nodeId, paneId, agentName),
+            launchRecordFor: launchRecords.lookup.bind(launchRecords, machine.source.nodeId),
           }),
       nameForTerminalId: (terminalId) => {
         const incomingSnapshot = incoming?.get(terminalId);
@@ -1404,8 +1420,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         machine.replacement = undefined;
       }
     }
+    const rosterArrived = !machine.rosterComplete;
     machine.rosterComplete = true;
+    machine.reconnectedOccurrences = carriedOccurrences(machine);
     machine.lastCompletedRoster = undefined;
+    // After the rows, so a reader that sees true already holds them.
+    if (rosterArrived) this.publish(this.statusMessage(machine));
     for (const listener of [...this.rosterCompleteListeners.values()]) {
       listener(machine.source.nodeId);
     }
@@ -1606,19 +1626,18 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const hasWorked = (sameOccupant && previousRecord.hasWorked)
       || snapshot.agent_status === WORKED_STATUS;
     const readOutcome = this.updateQuestionState(machine, agentId, snapshot, occurrenceId, previousRecord);
-    const { message, olderMessage } = mapAgentStateFrames(
+    const message = mapAgentStateFrame(
       snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
       startsLaunch ? undefined : previousRecord?.message, receivedAt,
     );
     const publishesState = message !== undefined
-      && (!sameAgentState(previousRecord?.message, message) || !sameOlderMessage(previousRecord?.olderMessage, olderMessage));
+      && !sameAgentState(previousRecord?.message, message);
     machine.agents.set(agentId, {
       snapshot,
       occurrenceId,
       generation: machine.generation,
       state,
       message,
-      olderMessage,
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
       paneId: snapshot.pane_id,
       // Never carried forward from the previous record, so the retained session and the
@@ -1634,7 +1653,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         : unchangedSeat(previousRecord, startsLaunch),
     });
     if (publishesState && message !== undefined) {
-      this.publish(attributedState(machine.source.nodeId, message, olderMessage));
+      this.publish(attributedState(machine.source.nodeId, message));
     }
     if (
       snapshot.native_columns !== undefined
@@ -2062,22 +2081,21 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const mappingContext = record.mappedWithSessionStatus
       ? this.mappingContextFor(machine)
       : withoutSessionStatus(this.mappingContextFor(machine));
-    const { message, olderMessage } = mapAgentStateFrames(
+    const message = mapAgentStateFrame(
       record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
       record.replaces, mappingContext, record.message, refreshedAt,
     );
     if (message === undefined
-      || (sameAgentState(record.message, message) && sameOlderMessage(record.olderMessage, olderMessage))) {
+      || sameAgentState(record.message, message)) {
       return;
     }
     machine.agents.set(state.agentId, {
       ...record,
       message,
-      olderMessage,
       announced: true,
       publishedSeat: frameSeat(machine, message),
     });
-    this.publish(attributedState(machine.source.nodeId, message, olderMessage));
+    this.publish(attributedState(machine.source.nodeId, message));
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2210,11 +2228,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch"> {
+  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals"> {
     const actionCapabilities = this.options.actionCapabilitiesFor?.(nodeId);
     const corpusApprovalEpoch = this.options.corpusApprovalEpochFor?.(nodeId);
     return {
       ...(corpusApprovalEpoch === undefined ? {} : { corpusApprovalEpoch }),
+      // The list is read-only, so a fence change never withdraws it as it does terminal.open.
+      ...(actionCapabilities?.includes("terminal.list") === true ? { terminals: true } : {}),
       ...(actionCapabilities === undefined ? {} : {
         actionCapabilities: actionCapabilities.filter(
           (action): action is NonNullable<ContractAgentFeedStatusMessage["actionCapabilities"]>[number] =>
@@ -2241,6 +2261,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ? {
           type: "agent.feed.status",
           status: "feed-available",
+          rosterComplete: machine.rosterComplete,
           ...this.offerFields(machine.source.nodeId),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
@@ -2351,9 +2372,21 @@ function readyRows(snapshots: readonly RawAgentSnapshot[]) {
 }
 
 function listedTargets(machine: MachineState): readonly RosterTarget[] {
-  return Array.from(machine.agents.values(), (record) => ({
+  return Array.from(machine.agents, ([terminalId, record]) => ({
+    terminalId,
     occurrenceId: record.occurrenceId,
     sessionId: record.sessionId,
+  }));
+}
+
+/** Only the first roster after a loss has a saved one to compare, so a routine list keeps the ids it carried. */
+function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> {
+  if (machine.lastCompletedRoster === undefined) return machine.reconnectedOccurrences;
+  const byTerminal = new Map(listedTargets(machine).map((target) => [target.terminalId, target]));
+  return new Map(machine.lastCompletedRoster.flatMap(({ terminalId, occurrenceId, sessionId }) => {
+    const current = byTerminal.get(terminalId);
+    return current === undefined || sessionId === undefined || current.sessionId !== sessionId
+      ? [] : [[occurrenceId, current.occurrenceId]] as const;
   }));
 }
 
@@ -2378,7 +2411,7 @@ function inventoryRows(
 }
 
 const FEED_METADATA_FIELDS = [
-  "slash_commands", "parent_link", "parent_links_unavailable",
+  "slash_commands", "parent_link", "parent_links_unavailable", "dispatch_roster_unavailable",
   "parent_agent_id", "parent_label", "parent_name", "parent_node",
 ] as const;
 
@@ -2407,12 +2440,11 @@ function resetInventory(
 function attributedState(
   nodeId: string,
   message: AgentStateMessage,
-  olderMessage: AgentStateMessage | undefined,
 ): AttributedAgentStateMessage {
-  return olderMessage === undefined ? { nodeId, message } : { nodeId, message, olderMessage };
+  return { nodeId, message };
 }
 
-function mapAgentStateFrames(
+function mapAgentStateFrame(
   snapshot: RawAgentSnapshot,
   occurrenceId: string,
   readOutcome: ScreenReadOutcome,
@@ -2421,23 +2453,15 @@ function mapAgentStateFrames(
   mappingContext: SnapshotMappingContext,
   previousMessage: AgentStateMessage | undefined,
   observedAt: string,
-): Pick<InternalAgentRecord, "message" | "olderMessage"> {
-  const mapWith = (context: SnapshotMappingContext, changedAt?: string) => withReplacedLaunch(withWorkedMark(
-    mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, changedAt, observedAt, context), hasWorked,
+): AgentStateMessage | undefined {
+  const candidate = withReplacedLaunch(withWorkedMark(
+    mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, undefined, observedAt, mappingContext), hasWorked,
   ), replaces);
-  const candidate = mapWith(mappingContext);
-  if (candidate === undefined) return { message: undefined, olderMessage: undefined };
+  if (candidate === undefined) return undefined;
   const changedAt = previousMessage?.state === candidate.state
     ? previousMessage.changedAt ?? observedAt
     : observedAt;
-  return {
-    message: { ...candidate, changedAt },
-    olderMessage: candidate.background === true ? mapWith(withoutSessionStatus(mappingContext), changedAt) : undefined,
-  };
-}
-
-function sameOlderMessage(previous: AgentStateMessage | undefined, current: AgentStateMessage | undefined): boolean {
-  return previous === undefined || current === undefined ? previous === current : sameAgentState(previous, current);
+  return { ...candidate, changedAt };
 }
 
 export function sameAgentState(
@@ -2450,6 +2474,7 @@ export function sameAgentState(
     && previousMessage.restoredName === currentMessage.restoredName
     && previousMessage.sessionId === currentMessage.sessionId
     && previousMessage.cwd === currentMessage.cwd
+    && previousMessage.githubRepo === currentMessage.githubRepo
     && previousMessage.paneId === currentMessage.paneId
     && previousMessage.parentAgentId === currentMessage.parentAgentId
     && previousMessage.parentLinksUnavailable === currentMessage.parentLinksUnavailable

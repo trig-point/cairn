@@ -1,12 +1,13 @@
 import {
   fleetParentRefFromWire,
   resolveFleetParentRef,
+  waitingOnRun,
   walkFleetGroupingParent,
   type AgentStateMessage,
   type FleetGroupableAgent,
 } from "@cairn/contract";
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import { railEntrySchema, type NotReportingMachine, type NotReportingReason, type RowState } from "@cairn/contract/tracked-work-page";
+import { railEntrySchema, type NamedOrchestrator, type NotReportingMachine, type NotReportingReason, type RowState } from "@cairn/contract/tracked-work-page";
 import type { FeedConsumer } from "./feed/consumer.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import { confirmedMembers, type AssignmentClaim } from "./tracked-work-attention.ts";
@@ -32,6 +33,26 @@ export const stampCheck = ({ hostNodeId, hostHasUplink, hostHasConnector, protoc
 };
 
 type AgentRef = NonNullable<AssignmentClaim["orchestrator"]>;
+
+/** A connected machine with no current roster may hold any agent, so nothing is concluded from a name it could hide. */
+export const ROSTER_NOT_CURRENT: ReadonlySet<NotReportingReason> = new Set(["roster-not-sent", "roster-stale"]);
+
+export type OrchestratorReading =
+  | Readonly<{ state: "running"; ref: AgentRef; agent: AttributedAgentStateMessage }>
+  | Readonly<{ state: Exclude<NamedOrchestrator["state"], "running"> }>;
+
+/**
+ * Who the operator's stored name is right now: the one agent of that name on any machine, whatever its role, by its
+ * Herdr name or, after a restart cleared that, its restored name. An undefined fleet was not read and proves nothing.
+ */
+export function findOrchestrator(name: string, fleet: FleetReading | undefined): OrchestratorReading {
+  if (fleet === undefined) return { state: "unknown" };
+  const [agent, ...others] = fleet.roster.filter(({ message }) => (message.agentName ?? message.restoredName) === name);
+  if (others.length > 0) return { state: "ambiguous" };
+  if (agent === undefined) return { state: [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason)) ? "unknown" : "not-running" };
+  const ref = { node: agent.nodeId, agentId: agent.message.agentId, name };
+  return usable(ref) ? { state: "running", ref, agent } : { state: "unknown" };
+}
 
 function unavailableReason(unavailable: Exclude<ReturnType<FeedConsumer["unavailableValue"]>, "revoked" | undefined>): NotReportingReason {
   switch (unavailable) {
@@ -96,7 +117,7 @@ export function ticketIndex(items: readonly Readonly<{ evidence: ItemEvidence }>
  */
 export function claimsFromRoster(roster: readonly AttributedAgentStateMessage[], stamping: ReadonlySet<string>, issueOf: TicketIndex): AssignmentClaim[] {
   const agents = roster.map(({ nodeId, message }): Candidate => ({
-    nodeId, agentId: message.agentId, name: message.agentName ?? "", label: message.name, agentKind: message.agentKind, sessionId: message.sessionId,
+    nodeId, agentId: message.agentId, name: message.agentName ?? "", label: message.restoredName ?? message.name, agentKind: message.agentKind, sessionId: message.sessionId,
     cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus,
     ...(message.role === undefined ? {} : { role: message.role }),
     ...(message.parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(message.parentRef) }),
@@ -107,7 +128,7 @@ export function claimsFromRoster(roster: readonly AttributedAgentStateMessage[],
     const issue = issueOf(ticket.key);
     const lane = agentRef(nodeId, message);
     if (issue === undefined || !usable(lane)) return [];
-    return [{ lane, orchestrator: orchestratorOf(agents, agents[index]!), connectionId: issue.connectionId, ticketKey: ticket.key, live: true, startedAt: null, rowState: rowStateOf(message.state) }];
+    return [{ lane, orchestrator: orchestratorOf(agents, agents[index]!), connectionId: issue.connectionId, ticketKey: ticket.key, live: true, startedAt: null, rowState: rowStateOf(message) }];
   });
 }
 
@@ -131,7 +152,8 @@ function orchestratorOf(agents: readonly Candidate[], lane: Candidate): AgentRef
 }
 
 /** A lane asking a question needs the operator, even when it asks its orchestrator; blocked and starting stay unknown. */
-function rowStateOf(state: AgentStateMessage["state"]): RowState {
+function rowStateOf({ state, activeRun }: AgentStateMessage): RowState {
+  if (waitingOnRun(state === "waiting", activeRun) !== undefined) return "waiting-on-run";
   switch (state) {
     case "question": return "needs-you";
     case "running": return "working";

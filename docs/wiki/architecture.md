@@ -213,7 +213,7 @@ sequenceDiagram
   MC-->>M: result
 ```
 
-The member MCP forwards the twelve read tools listed in `CORPUS_READ_TOOL_NAMES`
+The member MCP forwards the thirteen read tools listed in `CORPUS_READ_TOOL_NAMES`
 (`packages/contract/src/corpus-mcp-tools.ts`) through `createForwardRead`
 (`packages/mcp/src/forward/forward-read.ts`). The sidecar's `CorpusReadRouter` routes them to the
 host connector (`packages/sidecar/src/corpus-read/index.ts`). The connector keeps one MCP read
@@ -279,6 +279,8 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
 - `feed`: turns herdr's pane states into `agent.state`. See [agent-states.md](agent-states.md).
 - `fleet-health.ts`: the Fleet Health page's service readings.
 - `forget`, `kill`, `rename`, `restart`, `spawn`: agent lifecycle.
+- `architecture-repositories.ts`: the repositories the fleet has worked in (`/api/architecture/repositories`).
+- `architecture-maps.ts`, `architecture-map-route.ts`: the stored map of each of those repositories (`/api/architecture/map`).
 - `lane-templates.ts`, `recent-lanes.ts`: saved lane templates (`/api/lanes/templates`) and recently closed lanes (`/api/lanes/recent`).
 - `gateway-keys`, `fleet-model-gateway.ts`, `fleet-defaults.ts`: model gateway keys and fleet
   model defaults.

@@ -23,6 +23,7 @@ import { mergeCliReading, readCopyVersion, readServiceCopies, type CopyVersionRe
 import type { ConfiguredRoute } from "./launch-routes.ts";
 import { resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { resolveCodexHome } from "./transcript/codex/app-server.ts";
+import { readWindowsCopy, type WindowsHarnessPort, type WindowsHarnessReading } from "./windows-pane-harness.ts";
 
 /** Git-backed and file-backed fields: cheap, so a restored checkout clears its badge within a minute. */
 export const HARNESS_FILE_REFRESH_MS = 60_000;
@@ -57,6 +58,7 @@ export type HarnessProbeOptions = Readonly<{
   readVersion: (kind: SupportedAgentKind, signal: AbortSignal) => Promise<HarnessReading<HarnessVersion>>;
   /** The connector's own environment on macOS and Linux, whose PATH copies are listed as alternates. */
   serviceEnvironment?: NodeJS.ProcessEnv;
+  windowsHarnessPort?: WindowsHarnessPort | undefined;
   readCopyVersion?: CopyVersionReader;
   /** Asks the environment probe for a fresh pane reading. */
   requestPaneProbe?: () => void;
@@ -130,6 +132,10 @@ export function startHarnessReport(
 }
 
 const GATEWAY_HOST = "127.0.0.1";
+type PaneReportReading =
+  | { kind: "posix"; reading: PaneHarness }
+  | { kind: "windows"; reading: WindowsHarnessReading };
+type PaneReport = PaneReportReading & { observedAt: number; versionsFresh: boolean };
 
 /**
  * Reads, on two cadences, the versions and revisions a machine's agents run on. The cached sample
@@ -141,12 +147,12 @@ export class HarnessProbe {
   private readonly readText: (path: string, byteLimit: number) => string;
   private readonly platform: NodeJS.Platform;
   private cairn: HarnessReading<HarnessRelease> | undefined;
-  private versions: Pick<HarnessReport, "claudeCode" | "codex" | "muse"> | undefined;
+  private versions: Pick<HarnessReport, "claudeCode" | "codex" | "muse" | "agy"> | undefined;
   private files: Pick<HarnessReport, "claudeConfig" | "codexConfig" | "routing"> | undefined;
   private filesInFlight: Promise<void> | undefined;
   private versionsInFlight: Promise<void> | undefined;
   private versionsFollowUp = false;
-  private pane: { reading: PaneHarness; observedAt: number; versionsFresh: boolean } | undefined;
+  private pane: PaneReport | undefined;
   private timers: unknown[] = [];
   private stopping = new AbortController();
 
@@ -184,7 +190,15 @@ export class HarnessProbe {
 
   /** Publishes a completed pane probe at once; one that lands during a read queues one follow-up. */
   public acceptPaneReading(reading: PaneHarness): void {
-    this.pane = { reading, observedAt: (this.options.now ?? Date.now)(), versionsFresh: true };
+    this.acceptPane({ kind: "posix", reading });
+  }
+
+  public acceptWindowsPaneReading(reading: WindowsHarnessReading): void {
+    this.acceptPane({ kind: "windows", reading });
+  }
+
+  private acceptPane(result: PaneReportReading): void {
+    this.pane = { ...result, observedAt: (this.options.now ?? Date.now)(), versionsFresh: true };
     if (this.versionsInFlight === undefined) void this.refreshVersions();
     else this.versionsFollowUp = true;
   }
@@ -225,16 +239,26 @@ export class HarnessProbe {
     if (pane !== undefined) pane.versionsFresh = false;
     const readCopy = this.options.readCopyVersion ?? readCopyVersion;
     const read = async (cli: HarnessCli): Promise<HarnessCliReading> => {
-      if (pane === undefined) return await this.options.readVersion(cli, signal);
+      if (pane === undefined) return await this.options.readVersion(cli === "agy" ? "gemini" : cli, signal);
       const copies = pane.reading.clis[cli];
-      const rerun = copies.primary.kind === "file" && !fresh
-        ? await readCopy(copies.primary.path, { ...process.env, PATH: pane.reading.path }, signal) : undefined;
-      if (rerun?.status === "unknown" && rerun.reason === "not-installed") this.options.requestPaneProbe?.();
+      const primaryPath = copies.primary.kind === "file" && !fresh ? copies.primary.path : undefined;
+      let rerun: HarnessReading<HarnessVersion> | undefined;
+      if (primaryPath !== undefined) {
+        const port = this.options.windowsHarnessPort;
+        rerun = pane.kind === "windows"
+          ? port === undefined ? undefined : await readWindowsCopy(port, primaryPath, pane.reading.context, signal)
+          : await readCopy(primaryPath, { ...process.env, PATH: pane.reading.path }, signal);
+        if (rerun?.status === "unknown" && rerun.reason === "not-installed") this.options.requestPaneProbe?.();
+      }
+      if (pane.kind === "windows") {
+        const service = pane.reading.service?.[cli] ?? [];
+        return mergeCliReading(cli, copies, rerun, service, service[0]);
+      }
       const environment = this.options.serviceEnvironment;
       return mergeCliReading(cli, copies, rerun, environment === undefined ? [] : await readServiceCopies(cli, environment, signal, readCopy));
     };
-    const [claudeCode, codex, muse] = await Promise.all([read("claude"), read("codex"), read("muse")]);
-    if (!signal.aborted) this.versions = { claudeCode, codex, muse };
+    const [claudeCode, codex, muse, agy] = await Promise.all([read("claude"), read("codex"), read("muse"), read("agy")]);
+    if (!signal.aborted) this.versions = { claudeCode, codex, muse, agy };
   }
 
   private async readFiles(): Promise<void> {

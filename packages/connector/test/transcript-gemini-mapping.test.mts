@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { appendFile, lstat, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { TranscriptItem } from "@cairn/contract/fleet";
 import { CAIRN_CODEX_SESSION_LINE } from "../src/codex-thread.ts";
 import { GeminiFileReaderError, readGeminiSessionAfter } from "../src/transcript/gemini/file-reader.ts";
 import { GeminiTranscriptReader } from "../src/transcript/gemini/mapping.ts";
@@ -41,31 +42,167 @@ void test("maps user prompts, assistant text, and checkpoints while counting ski
     const reader = new GeminiTranscriptReader({ geminiHome, inlineClipBytes: CLIP, onDiagnostic: (m) => diagnostics.push(m) });
     const signal = new AbortController().signal;
 
-    const first = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 2, envelopeBytes: 128, signal });
-    assert.deepEqual(first.entries.map((entry) => entry.item.kind), ["divider", "agent"]);
+    const first = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 3, envelopeBytes: 128, signal });
+    assert.deepEqual(first.entries.map((entry) => entry.item.kind), ["divider", "tool", "agent"]);
     assert.equal(first.reachedEnd, false);
 
     const older = await reader.read({ sessionId: SESSION_ID, direction: "before", cursor: first.cursor, limit: 5, envelopeBytes: 128, signal });
     assert.equal(older.reachedEnd, true);
-    assert.equal(older.entries.length, 1);
-    assert.equal(older.entries[0]?.item.kind, "you");
-    assert.equal(older.entries[0]?.item.text, "Fix chat view\n\nAttached image: C:\\shot.png");
+    assert.deepEqual(older.entries.map((entry) => entry.item.kind), ["tool", "you"]);
+    const prompt = older.entries[1]?.item;
+    assert.equal(prompt?.kind === "you" ? prompt.text : undefined, "Fix chat view\n\nAttached image: C:\\shot.png");
 
     const drops = reader.droppedKinds(SESSION_ID);
     assert.equal(drops?.get("cairn-session-line"), 1);
-    assert.equal(drops?.get("planner-tool-only"), 1);
-    assert.equal(drops?.get("planner-tool-calls"), 1);
-    assert.equal(drops?.get("record:GENERIC"), 1);
     assert.equal(drops?.get("record:SYSTEM_MESSAGE"), 1);
     assert.equal(drops?.get("record:FUTURE_AGY_EVENT"), 1);
     assert.equal(drops?.get("malformed-json"), 1);
     assert.equal(diagnostics.length, 1);
 
     const anchor = await reader.read({ sessionId: SESSION_ID, direction: "after", limit: 10, envelopeBytes: 128, signal });
-    assert.equal(anchor.entries.length, 3);
+    assert.equal(anchor.entries.length, 5);
     await appendFile(filePath, JSON.stringify({ step_index: 8, type: "PLANNER_RESPONSE", created_at: "2026-12-09T14:00:08Z", content: "Done." }) + "\n", "utf8");
     const tail = await reader.read({ sessionId: SESSION_ID, direction: "after", cursor: anchor.cursor, limit: 10, envelopeBytes: 128, signal });
     assert.deepEqual(tail.entries.map((entry) => entry.item.kind === "agent" ? entry.item.text : ""), ["Done."]);
+  });
+});
+
+type Call = Readonly<{ name: string; args?: Record<string, unknown> }>;
+
+function response(step: number, calls: readonly unknown[], content?: string): Record<string, unknown> {
+  return { step_index: step, type: "PLANNER_RESPONSE", source: "MODEL", created_at: "2026-12-09T14:00:00Z", tool_calls: calls, ...(content === undefined ? {} : { content }) };
+}
+
+function result(step: number, content: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { step_index: step, type: "GENERIC", source: "MODEL", status: "DONE", created_at: "2026-12-09T14:00:01Z", content: `Created At: 2026-12-09T14:00:00Z\nCompleted At: 2026-12-09T14:00:01Z\n${content}`, ...extra };
+}
+
+function command(line: string): Call {
+  return { name: "run_command", args: { CommandLine: line } };
+}
+
+function readerFor(geminiHome: string, inlineClipBytes = CLIP): GeminiTranscriptReader {
+  return new GeminiTranscriptReader({ geminiHome, inlineClipBytes, onDiagnostic: () => {} });
+}
+
+// The reader's items oldest first, as a chat opened now shows them.
+async function itemsOf(reader: GeminiTranscriptReader): Promise<TranscriptItem[]> {
+  const page = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 50, envelopeBytes: 128, signal: new AbortController().signal });
+  return page.entries.map((entry) => entry.item).reverse();
+}
+
+function toolRows(items: readonly TranscriptItem[]): unknown[] {
+  return items.flatMap((item) => item.kind === "tool" ? [[item.toolName, item.inputSummary, item.text]] : []);
+}
+
+void test("shows each agy tool call as a row after its response text, with the result found by step number", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, [
+      response(4, [
+        command("pnpm test"),
+        { name: "read_file", args: { Path: "/work/example/a.ts", StartLine: 1 } },
+        { name: "call_mcp_tool", args: { ServerName: "docs", ToolName: "lookup" } },
+        { name: "update_steps", args: { steps: [] } },
+      ], "Checking."),
+      result(5, "2 passed"),
+      result(6, "Started in the background", { status: "RUNNING" }),
+      result(7, "", { status: "ERROR", error: "no such tool" }),
+      result(8, "Canceled by the user", { status: "CANCELED" }),
+    ]);
+    const items = await itemsOf(readerFor(geminiHome));
+    assert.deepEqual(items.map((item) => item.kind), ["agent", "tool", "tool", "tool", "tool"]);
+    assert.deepEqual(toolRows(items), [
+      ["run_command", "pnpm test", "2 passed"],
+      ["read_file", "/work/example/a.ts", "Started in the background"],
+      ["call_mcp_tool", "lookup", "no such tool"],
+      ["update_steps", '{"steps":[]}', "Canceled by the user"],
+    ]);
+  });
+});
+
+void test("leaves an agy call open when no result stands at its step and never moves a result to another call", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, [
+      response(0, ["not a call", command("first"), command("second")]),
+      result(1, "for the unreadable call"),
+      { step_index: 2, type: "SYSTEM_MESSAGE", source: "SYSTEM", content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user." },
+      result(3, "second output"),
+      { step_index: 4, type: "ERROR_MESSAGE", error: "example API error" },
+      result(9, "claimed by no call"),
+    ]);
+    const reader = readerFor(geminiHome);
+    assert.deepEqual(toolRows(await itemsOf(reader)), [["run_command", "first", null], ["run_command", "second", "second output"]]);
+    const drops = reader.droppedKinds(SESSION_ID);
+    assert.equal(drops?.get("tool-call:malformed"), 1);
+    assert.equal(drops?.get("orphan-tool-result"), 2);
+    assert.equal(drops?.get("record:SYSTEM_MESSAGE"), 1);
+  });
+});
+
+void test("shows an agy API error as an agent row and never as the result of a call", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, [
+      response(0, [command("first")]),
+      { step_index: 1, type: "ERROR_MESSAGE", error: "example API error" },
+      { step_index: 2, type: "ERROR_MESSAGE" },
+    ]);
+    const reader = readerFor(geminiHome, 8);
+    const items = await itemsOf(reader);
+    assert.deepEqual(items.map((item) => item.kind === "tool" || item.kind === "agent" ? [item.kind, item.text] : [item.kind]), [["tool", null], ["agent", "example "]]);
+    assert.deepEqual(items[1]?.kind === "agent" ? items[1].clip : undefined, { clipped: true, shownBytes: 8, totalBytes: 17 });
+    assert.equal(reader.droppedKinds(SESSION_ID)?.get("record:ERROR_MESSAGE"), 1);
+  });
+});
+
+void test("an agy result that arrives later updates its row in an open chat and keeps its item id", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    const filePath = await writeTranscript(geminiHome, [response(0, [command("pnpm build")])]);
+    const reader = readerFor(geminiHome);
+    const signal = new AbortController().signal;
+    const open = await reader.read({ sessionId: SESSION_ID, direction: "after", limit: 10, envelopeBytes: 128, signal });
+    const before = open.entries[0]?.item;
+    assert.equal(before?.kind === "tool" ? before.text : undefined, null);
+
+    await appendFile(filePath, JSON.stringify(result(1, "built")) + "\n", "utf8");
+    const tail = await reader.read({ sessionId: SESSION_ID, direction: "after", cursor: open.cursor, limit: 10, envelopeBytes: 128, signal });
+    const after = tail.entries[0]?.item;
+    assert.equal(after?.kind === "tool" ? after.text : undefined, "built");
+    assert.equal(after?.itemId, before?.itemId);
+    assert.ok(after !== undefined && before !== undefined && after.revision > before.revision);
+    assert.deepEqual((await itemsOf(readerFor(geminiHome))).map((item) => item.itemId), [before.itemId]);
+  });
+});
+
+void test("readItem returns the full result of a clipped agy tool call and refuses one without a result", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    // The last line is longer than the follow anchor, so rewriting the result does not rebuild the index.
+    const filePath = await writeTranscript(geminiHome, [
+      response(0, [command("cat log"), command("sleep 60")]),
+      result(1, "0123456789abcdef"),
+      { step_index: 3, type: "CHECKPOINT", summary: "x".repeat(8192) },
+    ]);
+    const reader = readerFor(geminiHome, 8);
+    const signal = new AbortController().signal;
+    const [done, pending] = await itemsOf(reader);
+    assert.ok(done?.kind === "tool" && pending !== undefined);
+    assert.equal(done.text, "01234567");
+    assert.deepEqual(done.clip, { clipped: true, shownBytes: 8, totalBytes: 16 });
+
+    const rest = await reader.readItem({ sessionId: SESSION_ID, itemId: done.itemId, offset: 8, maxBytes: 1024, signal });
+    assert.equal(Buffer.from(rest.bytes).toString("utf8"), "89abcdef");
+    assert.equal(rest.totalBytes, 16);
+    await assert.rejects(
+      () => reader.readItem({ sessionId: SESSION_ID, itemId: pending.itemId, offset: 0, maxBytes: 1024, signal }),
+      { code: "output-unavailable", message: "the item is not a tool call with a recorded result" },
+    );
+
+    // Same length, so only the record check can see it.
+    const rewritten = (await readFile(filePath, "utf8")).replace("89abcdef", "89ABCDEF");
+    await writeFile(filePath, rewritten, "utf8");
+    await assert.rejects(
+      () => reader.readItem({ sessionId: SESSION_ID, itemId: done.itemId, offset: 8, maxBytes: 1024, signal }),
+      { code: "output-unavailable" },
+    );
   });
 });
 
