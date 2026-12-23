@@ -399,8 +399,21 @@ Downgrade the members before the host. A newer connector may not connect to an o
 
 On a member, run the older release's installer. It moves the services, the `cairn` command, and the Claude Code and Codex registrations back.
 
-1. Find the older release's full commit SHA. Your previous release is still on the machine as a folder named `cairn-<SHA>`. Look in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows.
-2. If you kept that release's installer bundle, run `sh install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1` from it. Otherwise, run the same command from your current bundle and add `--downloads <https-base-url> --ref <SHA>`. The base URL is in the bundle's `scripts/bootstrap-downloads-url.txt`.
+1. Find the older release's SHA: on an updated machine, pick the `cairn-<SHA>` folder whose SHA `cairn --version` does not show. Look in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows.
+2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
+
+   macOS:
+
+   ```bash
+   sh install.sh --downloads "$(cat scripts/bootstrap-downloads-url.txt)" --ref <SHA>
+   ```
+
+   Windows:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads (Get-Content scripts\bootstrap-downloads-url.txt) --ref <SHA>
+   ```
+
 3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, rerun with `--restart-herdr` once your agents can stop.
 4. If it stops with `Cannot validate installed config.`, copy the backup the update saved over `config.json`, then rerun. The update printed its path as `Saved previous config: <path>`.
 5. Open a new terminal and run `cairn --version`. It shows the older release's SHA. If it still shows the newer one, setup did not finish.
