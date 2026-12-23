@@ -36,7 +36,7 @@ async function connectorUplinkAddress(nodeId: string, address: string, transport
 }
 export type MemberConfiguration = (nodeId: string, config: Record<string, unknown>) => Record<string, unknown>;
 export type GatewaySetupContext = Readonly<{ root: string; hostEnvironment: NodeJS.ProcessEnv; hostConfig: Record<string, unknown>; members: readonly string[] }>;
-type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPlacement?: boolean; access?: boolean; idleMembers?: boolean; revokedCredential?: boolean; passphrase?: string; leaseTtlMilliseconds?: number; webBuildDirectory?: string; connectorUplink?: ConnectorUplink; echoPrompts?: boolean; standInWaitsForPrompt?: boolean;
+type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPlacement?: boolean; access?: boolean; idleMembers?: boolean; revokedCredential?: boolean; passphrase?: string; leaseTtlMilliseconds?: number; promptWaitMilliseconds?: number; webBuildDirectory?: string; connectorUplink?: ConnectorUplink; echoPrompts?: boolean; standInWaitsForPrompt?: boolean;
   gatewaySetup?: (context: GatewaySetupContext) => Promise<MemberConfiguration>; gatewayKind?: GatewayKind }>;
 
 function browserAdmission(options: JourneyStartOptions) {
@@ -254,7 +254,8 @@ export class JourneyHarness {
     }
     const { admission, useAccess } = browserAdmission(options);
     const fleet = { machines, statePath, ...admission, uplink: { bindHost: "127.0.0.1", port: 0 } };
-    const sidecarConfig = { ...base, corpus: { ...base.corpus, ...corpus }, connector: undefined, lease: { ttlMilliseconds: options.leaseTtlMilliseconds ?? base.lease.ttlMilliseconds }, sidecar: { ...base.sidecar, authToken: options.passphrase ?? null, webBuildDirectory: options.webBuildDirectory, ...(useAccess ? { access: { teamDomain: ["journey", "cloudflareaccess", "com"].join("."), audienceTag: "abcd".repeat(16), operatorEmail: JOURNEY_OPERATOR_EMAIL } } : {}), port: 0, allowedOrigins: ["http://127.0.0.1"], fleet } };
+    const sidecarConfig = { ...base, corpus: { ...base.corpus, ...corpus }, connector: undefined, lease: { ttlMilliseconds: options.leaseTtlMilliseconds ?? base.lease.ttlMilliseconds },
+      input: { ...base.input, deliveryTimeoutMilliseconds: options.promptWaitMilliseconds ?? base.input.deliveryTimeoutMilliseconds }, sidecar: { ...base.sidecar, authToken: options.passphrase ?? null, webBuildDirectory: options.webBuildDirectory, ...(useAccess ? { access: { teamDomain: ["journey", "cloudflareaccess", "com"].join("."), audienceTag: "abcd".repeat(16), operatorEmail: JOURNEY_OPERATOR_EMAIL } } : {}), port: 0, allowedOrigins: ["http://127.0.0.1"], fleet } };
     const setup = await prepareJourneyStart(options, { root: this.root, hostEnvironment: sidecarEnvironment, hostConfig: sidecarConfig, members: MEMBERS });
     await installStandIn(this.root, options.gatewayKind ?? "claude", this.signal);
     await this.config(sidecarEnvironment, sidecarConfig);
