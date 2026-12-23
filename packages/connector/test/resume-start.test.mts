@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
@@ -923,7 +923,7 @@ function recordStart(attempts: StartAttempts | undefined, conversation: string |
   attempts.consumeCreate(id, 0);
   attempts.bind(id, 0, { workspaceId: "work", paneId, terminalId: `term-${paneId}` });
   assert.equal(attempts.consumeStart(id, 0, paneId, `term-${paneId}`, {
-    result: { sessionId: conversation ?? null }, launch: gateway ? { childEnv: { set: {}, unset: [] } } : {},
+    result: { sessionId: conversation ?? null }, daemonIdentity: "daemon-a", launch: gateway ? { childEnv: { set: {}, unset: [] } } : {},
   } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), true);
 }
 
@@ -958,8 +958,10 @@ void test("a gateway conversation is not moved to an asked-for native route", as
 
 void test("a Gemini resume is refused when the start records cannot be read", async context => {
   const harness = await world(context, { startAttempts: true });
-  await mkdir(dirname(harness.attempts!["path"]), { recursive: true });
-  await writeFile(harness.attempts!["path"], "not a database");
+  recordStart(harness.attempts, THREAD, true, "w9:p9");
+  const database = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(harness.attempts!["path"]);
+  database.exec("UPDATE start_receipts SET result = 'not a receipt'");
+  database.close();
   assert.deepEqual(await refusedResume(harness), refused("Conversation records cannot be read."));
 });
 

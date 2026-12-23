@@ -680,9 +680,12 @@ void test("Gemini switches permissions only for a conversation the member report
         const { conversation: own, ...process } = target.port.process;
         return Promise.resolve({ ...process, permissionMode: "default" as const, conversation: asked.length < read ? own : conversation });
       };
-      assert.equal(errorOf(await target.switchMode()).message, message, `${String(conversation)} at read ${String(read)}`);
+      let settled = false;
+      const pending = target.switchMode().finally(() => { settled = true; });
+      await until(() => settled || hasWrite(target.port, "type"), "a refusal or a pane write");
+      assert.deepEqual(target.port.writes(), [], `${String(conversation)} at read ${String(read)}`);
+      assert.equal(errorOf(await pending).message, message);
       assert.deepEqual(asked, Array.from({ length: read }, () => SESSION_ID));
-      assert.deepEqual(target.port.writes(), []);
     }
   }
   const own = geminiWorld();
