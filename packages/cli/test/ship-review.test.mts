@@ -87,8 +87,10 @@ async function movingCheckout(context: TestContext, move: "base-during-seats" | 
     "commit", "--allow-empty", "-qm", message]);
   gitIn(repo, ["init", "-q"]);
   commit("base");
+  const pinned = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", pinned]);
+  commit("reviewed");
   const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
-  gitIn(repo, ["update-ref", "refs/remotes/origin/main", head]);
   const later = gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "commit-tree", "-p", head, "-m", "later", `${head}^{tree}`]).trim();
   const moveBase = () => { gitIn(repo, ["update-ref", "refs/remotes/origin/main", later]); };
@@ -115,7 +117,7 @@ async function movingCheckout(context: TestContext, move: "base-during-seats" | 
   } };
   const args = ["run", "--expected-head", head, "--request-id", "moving-run", "--repo", repo, "--prompt-file", prompt,
     "--include", "musewonder-1.0"];
-  return { args, execution, head, later, reviews: join(artifactRoot, "moving-run"),
+  return { args, execution, pinned, head, later, reviews: join(artifactRoot, "moving-run"),
     base: () => gitIn(repo, ["rev-parse", "refs/remotes/origin/main"]).trim() };
 }
 
@@ -124,7 +126,10 @@ async function assertPinnedBase(context: TestContext, move: "base-during-seats" 
   const { code, result } = await run(fixture.args, fixture.execution);
   assert.equal(fixture.base(), fixture.later);
   assert.equal(code, 0, JSON.stringify(result));
-  assert.equal((result.manifest as { baseCommit?: string }).baseCommit, fixture.head);
+  const { baseCommit } = result.manifest as { baseCommit?: string };
+  assert.equal(baseCommit, fixture.pinned);
+  assert.notEqual(baseCommit, fixture.head);
+  assert.notEqual(baseCommit, fixture.later);
 }
 
 void test("ship keeps the pinned base when the base ref moves during the seats", posix, async context => {
