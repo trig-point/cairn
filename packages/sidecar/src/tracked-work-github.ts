@@ -515,7 +515,7 @@ function takeChunk(queues: ReadonlyMap<string, Target[]>, size: number): Readonl
   return { owner, chunk };
 }
 
-/** A read queued behind another connection's settles as soon as its own item is aborted; the queued run then sends nothing. */
+/** A read queued behind another settles as soon as its own signal aborts; the queued run then sends nothing. */
 function settledOnAbort<Result>(run: Promise<Result>, signal: AbortSignal, aborted: () => Result): Promise<Result> {
   if (signal.aborted) return Promise.resolve(aborted());
   return new Promise((resolve, reject) => {
