@@ -6,7 +6,7 @@ import type { FeedConsumer } from "../feed/consumer.ts";
 import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
 import type { StartupAsk, StartupAskPost } from "../operator-asks.ts";
 import { STARTUP_SCREEN_LINES, startupClassifiers, type LostBrief } from "../spawn-relay.ts";
-import { laneParent } from "./lane-finished-notices.ts";
+import { LaneFinishedNotices } from "./lane-finished-notices.ts";
 import type { ReportPrompts } from "./report-prompts.ts";
 
 const RETRY_MS = 30_000;
@@ -425,7 +425,7 @@ export class StartupAsks {
   }
 
   private remind(nodeId: string, message: State): void {
-    const parent = laneParent(this.options.feed, message);
+    const parent = LaneFinishedNotices.parentOf(this.options.feed, message);
     if (parent.kind !== "found") return;
     this.options.reports.submitNotice(parent.target,
       `Automated notice: lane ${message.agentName ?? message.name} on ${nodeId} is ready and still needs its brief.`);

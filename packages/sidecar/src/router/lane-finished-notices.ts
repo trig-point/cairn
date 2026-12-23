@@ -75,18 +75,6 @@ type LaneState = {
 };
 type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget };
 
-export function laneParent(feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor">, lane: ListedLane | undefined): Parent {
-  if (lane?.role !== "lane" || lane.parentRef === undefined) return { kind: "none" };
-  const reference = fleetParentRefFromWire(lane.parentRef);
-  const roster = feed.getRoster({ completedOnly: true }).map(({ nodeId, message }) => ({ ...message, nodeId }));
-  const parent = resolveFleetParentRef(roster, reference);
-  // A parent missing from a list that does not prove absence may still be running.
-  if (parent === undefined) return feed.absenceProvenFor(reference.node) ? { kind: "none" } : { kind: "wait" };
-  return isGroupLeader(parent.role) && parent.sessionId != null
-    ? { kind: "found", target: { nodeId: parent.nodeId, sessionId: parent.sessionId, occurrenceId: parent.occurrenceId } }
-    : { kind: "none" };
-}
-
 /**
  * Tells an orchestrator when its lane finishes a turn that sent it no report. Turns come from the
  * feed's authoritative lists; reports count from the moment they are queued. A sidecar restart
@@ -181,7 +169,7 @@ export class LaneFinishedNotices {
     if (status !== "blocked" || lane.sessionId == null) return;
     const block = state.blocked ??= { since: at, told: undefined, sentAt: at, refused: false };
     if (at - block.since < PROMPT_WAIT_MS) return;
-    const parent = laneParent(this.options.feed, lane);
+    const parent = LaneFinishedNotices.parentOf(this.options.feed, lane);
     if (parent.kind !== "found") return;
     const told = targetKey(parent.target);
     if (block.told === told && !(block.refused && at - block.sentAt >= PROMPT_RETRY_MS)) return;
@@ -206,7 +194,7 @@ export class LaneFinishedNotices {
     const finish = state.finish;
     if (this.closed || this.lanes.get(state.key) !== state || finish === undefined || finish.done) return;
     if (state.messaged > finish.number) return;
-    const parent = laneParent(this.options.feed, state.lane);
+    const parent = LaneFinishedNotices.parentOf(this.options.feed, state.lane);
     if (parent.kind === "wait") {
       finish.cancelParentWait ??= this.timer(() => this.end(finish), PARENT_WAIT_MS);
       return;
@@ -320,6 +308,18 @@ export class LaneFinishedNotices {
 
   private nameOf({ lane }: LaneState): string {
     return lane?.agentName ?? lane?.name ?? "unknown";
+  }
+
+  public static parentOf(feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor">, lane: ListedLane | undefined): Parent {
+    if (lane?.role !== "lane" || lane.parentRef === undefined) return { kind: "none" };
+    const reference = fleetParentRefFromWire(lane.parentRef);
+    const roster = feed.getRoster({ completedOnly: true }).map(({ nodeId, message }) => ({ ...message, nodeId }));
+    const parent = resolveFleetParentRef(roster, reference);
+    // A parent missing from a list that does not prove absence may still be running.
+    if (parent === undefined) return feed.absenceProvenFor(reference.node) ? { kind: "none" } : { kind: "wait" };
+    return isGroupLeader(parent.role) && parent.sessionId != null
+      ? { kind: "found", target: { nodeId: parent.nodeId, sessionId: parent.sessionId, occurrenceId: parent.occurrenceId } }
+      : { kind: "none" };
   }
 
   private laneFor(nodeId: string, lane: Readonly<{ sessionId: string | null | undefined; occurrenceId: string }>): LaneState {
