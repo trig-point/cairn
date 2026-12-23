@@ -764,12 +764,15 @@ async function tunnel(fixture: Fixture): Promise<HostInstallRequest> {
 void test("tunnel routing is persisted, identical reruns change no byte or job, and hostname changes require overwrite", async () => {
   await sandbox(async (fixture) => {
     await installed(fixture);
+    // The identical rerun below covers the folder too: it changes no byte, and the receipt names it once.
+    assert.ok((await stat(join(fixture.context.environment.HOME!, ".cairn", "setup-check"))).isDirectory());
     await installed(fixture, await tunnel(fixture));
     const before = await treeBytes(fixture.root);
     fixture.launchctl.calls.length = 0;
     const taskCount = fixture.scheduler?.operations.length;
     await installed(fixture, rerun);
     assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.deepEqual(await probeFolderRecords(fixture.context.environment, fixture.context.platform), ["created"]);
     assert.equal(fixture.launchctl.calls.filter((call) => ["bootstrap", "bootout"].includes(call[1]!)).length, 0);
     if (fixture.scheduler !== undefined) assert.equal(fixture.scheduler.operations.length, taskCount);
     const changed = { ...rerun, uplinkHostname: `changed.${DOMAIN}` };
@@ -1191,11 +1194,3 @@ async function probeFolderRecords(environment: ConfigEnvironment, platform: Node
   const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
   return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
 }
-void test("CAI-6740 a host install makes the setup check folder and records it once", async () => sandbox(async (fixture) => {
-  const { environment, platform } = fixture.context;
-  for (const input of [request, rerun]) {
-    await installed(fixture, input);
-    assert.ok((await stat(join(environment.HOME!, ".cairn", "setup-check"))).isDirectory());
-    assert.deepEqual(await probeFolderRecords(environment, platform), ["created"]);
-  }
-}));
