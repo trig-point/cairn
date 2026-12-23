@@ -35,7 +35,7 @@ type Checkout = { readonly repo: string; readonly headSha: string; readonly tree
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
-  readonly gitCommand?: string };
+  readonly gitCommand?: string; readonly unverifiedDrain?: () => void };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
 const maxStoredOutput = 1024 * 1024;
@@ -486,18 +486,17 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
   const windows = process.platform === "win32";
   const refuse = (error: unknown) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }));
   const gate: SeatProcessGate = action => {
-    // The gate also rejects when the seat's own request fails, which is no refusal.
+    // The gate also rejects when the seat's own request fails, which ends or retries only that seat.
     let admitted = false;
     return admission.launch(runId, signal, record => {
       admitted = true;
       return action(pid => {
         try { record(pid); }
-        catch (error) { if (windows) refuse(error); throw error; }
+        catch (error) { refuse(error); throw error; }
         if (pid !== undefined) started();
       });
     }, "seat", seat).catch(error => {
-      if (admitted) abort.abort(roundStop("Seat process failed", { seat, error }));
-      else refuse(error);
+      if (!admitted) refuse(error);
       throw error;
     });
   };
@@ -585,6 +584,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
+      const stopUnverified = () => { unverifiedDrain(); abort.abort(roundStop("Seat exit unverified", { seat: seat.id })); };
       const preparation = seatGates(seat, calibration || windows, logins.listens, seatPreparation, admitPreparation);
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
@@ -600,12 +600,11 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
           : gatewayModels && !gatewayModels.has(seat.model)
             ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
-            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
+            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, unverifiedDrain: stopUnverified, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text, seatLogin);
         if (result.unverifiedDrain) {
           unverified = true;
-          unverifiedDrain();
-          abort.abort(roundStop("Seat exit unverified", { seat: seat.id }));
+          stopUnverified();
           result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
         }
       } catch {
