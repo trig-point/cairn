@@ -1,5 +1,5 @@
 import { askSelectionYesNo, askSetupSelection, type SetupSelection } from "./setup-selection.ts";
-import { parseSetupAnswers, setupHostname, type SetupAgent, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
+import { parseSetupAnswers, setupHostname, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { decodeSetupJoin, encodeSetupJoin } from "./setup-join.ts";
 import { hostname as osHostname } from "node:os";
 import { isOperatorEmail } from "@cairn/contract/config";
@@ -79,7 +79,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
       ...savedClientPorts(saved, nodeId, destination.modelGatewayMachine),
       ...(scheduledReviewRepository === undefined ? {} : { scheduledReviewRepository }) });
   }
-  const gatewayKinds: SetupAgent[] = modelGatewayMachine === null ? [] : selection.gatewayKinds ?? saved?.gatewayKinds ?? ["claude", "codex"];
+  const gatewayKinds: SetupAnswers["gatewayKinds"] = modelGatewayMachine === null ? [] : selection.gatewayKinds ?? saved?.gatewayKinds ?? ["claude", "codex"];
   const zones = await cloudflare?.zones(signal);
   if (zones !== undefined) {
     print("Cairn's addresses go under your domain.");

@@ -1181,7 +1181,7 @@ export async function terminalLoginPrompt(question: string, signal?: AbortSignal
 
 type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
-  balancer: "claude" | "codex"; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
+  balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
 };
 
@@ -1196,7 +1196,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, [inputs.balancer]);
     if (plan === undefined) return unavailable;
     if (inputs.record.modelGateway?.publicCaPath !== plan.publicCaPath) return { state: "conflicting", reason: "Gateway certificate path differs." };
-    const container = inputs.balancer === "claude" ? plan.teamClaude : plan.codexLb;
+    const container = { claude: plan.teamClaude, codex: plan.codexLb, gemini: plan.cliproxy }[inputs.balancer];
     const observed = await inspectContainer(adapter, container);
     if ("reason" in observed) return unavailable;
     if (!observed.exists) return { state: "absent" };
@@ -1210,6 +1210,8 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     if (hasOnlyLegacyRestartPolicy(container, observed.settings, defaults, inactiveOwned)) return { state: "absent" };
     if (containerDifferences(container, observed.settings, defaults, inactiveOwned).length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
     if (!observed.running || observed.settings.restarting) return { state: "absent" };
+    // Gemini has no sign-in that setup runs; its keys are added with `model-gateway login gemini`.
+    if (inputs.balancer === "gemini") return { state: "done-and-ours" };
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
   finally { inputs.signal.throwIfAborted(); }

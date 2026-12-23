@@ -4,11 +4,12 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, rmdir, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import type { SetupAgent } from "./setup-agent-types.ts";
 
 export type SetupSelection = Readonly<{
   role: "host" | "member"; nodeId: string; agents: SetupAgent[];
-  modelGatewayMachine: string | null; gatewayKinds?: SetupAgent[]; join?: string;
+  modelGatewayMachine: string | null; gatewayKinds?: ModelBalancerId[]; join?: string;
 }>;
 type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
 
@@ -115,8 +116,8 @@ export function readSetupSelection(raw: unknown): SetupSelection {
     || (value.modelGatewayMachine !== null && typeof value.modelGatewayMachine !== "string")
     || (value.join !== undefined && typeof value.join !== "string")) throw new Error("Invalid setup selection.");
   if (value.gatewayKinds !== undefined && !Array.isArray(value.gatewayKinds)) throw new Error("Invalid gateway selection.");
-  const gatewayKinds: SetupSelection["agents"] = value.gatewayKinds ?? (value.modelGatewayMachine === null ? [] : ["claude", "codex"]);
-  if (gatewayKinds.some(agent => agent !== "claude" && agent !== "codex")
+  const gatewayKinds: ModelBalancerId[] = value.gatewayKinds ?? (value.modelGatewayMachine === null ? [] : ["claude", "codex"]);
+  if (gatewayKinds.some(kind => !MODEL_BALANCER_IDS.includes(kind))
     || new Set(gatewayKinds).size !== gatewayKinds.length
     || (value.role === "host" && (gatewayKinds.length === 0) !== (value.modelGatewayMachine === null))) throw new Error("Invalid gateway selection.");
   return { role: value.role, nodeId: value.nodeId, agents: [...value.agents], modelGatewayMachine: value.modelGatewayMachine,
@@ -163,11 +164,13 @@ async function askGatewaySelection(prompt: Prompt, ask: (question: string, fallb
   nodeId: string, saved?: SetupSelection): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
   const savedGateway = saved?.modelGatewayMachine;
   const fallback = savedGateway == null || savedGateway === saved?.nodeId ? nodeId : savedGateway;
-  const gatewayKinds: SetupAgent[] = [];
+  const gatewayKinds: ModelBalancerId[] = [];
   for (const agent of ["claude", "codex"] as const) {
     const enabled = saved?.gatewayKinds?.includes(agent) ?? savedGateway !== null;
     if (await askSelectionYesNo(prompt, `Gateway for ${agent === "claude" ? "Claude Code" : "Codex"}?`, enabled, signal)) gatewayKinds.push(agent);
   }
+  // Setup never asks about Gemini, so a saved choice passes through.
+  if (saved?.gatewayKinds?.includes("gemini")) gatewayKinds.push("gemini");
   const modelGatewayMachine = gatewayKinds.length === 0 ? null : await ask("Gateway machine's node ID?", fallback);
   return { gatewayKinds, modelGatewayMachine };
 }

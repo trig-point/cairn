@@ -13,6 +13,8 @@ import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatew
 import type WebSocket from "ws";
 import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
 import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } from "../src/admission-probe.ts";
+import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
+import { setupHostRequest } from "../src/setup-host.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
 import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
 import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install.ts";
@@ -110,18 +112,18 @@ void test("host and member gateway plans preserve configured Gemini in a mixed l
     { kind: "client", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa: normalizedCaBundle(CA), balancers: ["codex", "gemini", "claude"] });
 });
 
-void test("a host rerun refuses a saved Gemini-only gateway without writing", async () => withHost(async (host) => {
-  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
-  const config = await json<CairnConfigInput>(host.configPath);
-  config.modelRelay!.balancers = ["gemini"];
-  const saved = JSON.stringify(config);
-  await writeFile(host.configPath, saved);
-  const record = await readFile(host.recordPath, "utf8");
-  const outcome = await runInstall(hostRequest(), host.context);
-  assert.equal(outcome.status, "refused");
-  assert.match(outcome.status === "refused" ? outcome.reason : "", /gemini-gateway-parser-rollout-pending:.*Migration M(?:\.(?!\.)|$)/u);
-  assert.equal(await readFile(host.configPath, "utf8"), saved);
-  assert.equal(await readFile(host.recordPath, "utf8"), record);
+void test("a host rerun with setup's saved answers keeps claude, codex and gemini", async () => withHost(async (host) => {
+  const kinds = ["claude", "codex", "gemini"] as const;
+  assert.equal((await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: kinds }), host.context)).status, "written");
+  const installed = await readFile(host.configPath, "utf8");
+  const saved = parseSetupAnswers({ version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds: kinds,
+    destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${TEST_DOMAIN}/connector`, reviewResearchHost: "chosen-node", modelGatewayMachine: "gateway-node" },
+    cloudflare: { domain: TEST_DOMAIN, browserHostname: `cairn.${TEST_DOMAIN}`, uplinkHostname: `uplink.${TEST_DOMAIN}`, relayHostname: RELAY_HOSTNAME, allowedEmail: `op@${TEST_DOMAIN}` } });
+  const request = setupHostRequest(saved, undefined);
+  const outcome = await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: request.modelGatewayKinds! }), host.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, kinds);
+  assert.equal(await readFile(host.configPath, "utf8"), installed);
 }));
 
 void test("a gateway host records the fleet choice, writes the relay, and routes its own agents through the gateway", async () => withHost(async (host) => {
@@ -545,10 +547,9 @@ void test("the host relay and gateway plan carry explicitly selected Gemini", ()
   assert.deepEqual(config.connector?.modelGateway?.gemini, { port: 8317 });
 });
 
-void test("a remote gateway machine refuses to install Gemini before Migration M", () => {
+void test("a remote gateway machine installs Gemini when the fleet names it", () => {
   const decision = decideMemberGateway({ ...gatewayChoice(), balancers: ["gemini", "codex"] }, true, "gateway-node");
-  assert.equal(decision.kind, "refuse");
-  assert.match(decision.kind === "refuse" ? decision.reason : "", /gemini-gateway-parser-rollout-pending:.*Migration M/u);
+  assert.deepEqual(decision, { kind: "gateway-machine", relayUrl: RELAY_URL, balancers: ["gemini", "codex"] });
 });
 
 void test("a refused rerun keeps a gateway route the fleet already applied", async () => withMember(async (member) => {

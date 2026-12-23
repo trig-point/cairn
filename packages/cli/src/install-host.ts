@@ -54,7 +54,7 @@ import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./window
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
-import { chooseGatewayKinds, GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
+import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
 import { installModelGateway } from "./model-gateway-install.ts";
@@ -197,7 +197,7 @@ async function selectHostGatewayKinds(request: HostInstallRequest, context: Host
       catch { return { status: "refused", reason: `invalid config ${paths.configPath}` }; }
     }
     const kinds = await chooseGatewayKinds(savedConfig?.modelRelay?.balancers ?? record.agentKinds, request.modelGatewayKinds);
-    return kinds.includes("gemini") ? { status: "refused", reason: GEMINI_GATEWAY_ROLLOUT_REFUSAL } : { request: { ...request, modelGatewayKinds: kinds } };
+    return { request: { ...request, modelGatewayKinds: kinds } };
   } catch (error) {
     return { status: "refused", reason: error instanceof Error ? error.message : "Gateway agent kinds were not selected." };
   }

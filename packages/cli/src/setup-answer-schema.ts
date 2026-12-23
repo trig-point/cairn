@@ -2,7 +2,7 @@ import { validMemberId, canonicalMemberUplink } from "./member-install-config.ts
 import { parseGithubRepository } from "./backup/git.ts";
 import { isAbsolute } from "node:path";
 import { isOperatorEmail } from "@cairn/contract/config";
-import { machineNameSchema, MODEL_BALANCER_IDS } from "@cairn/contract/fleet";
+import { machineNameSchema, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/fleet";
 import { scheduledReviewRepositorySchema } from "@cairn/contract/config";
 
 import type { GatewayClientPorts } from "./fleet-model-gateway.ts";
@@ -23,7 +23,7 @@ export interface SetupAnswers {
   nodeId: string;
   machineName?: string;
   agents: SetupAgent[];
-  gatewayKinds: SetupAgent[];
+  gatewayKinds: ModelBalancerId[];
   gatewayClientPorts?: GatewayClientPorts;
   destination: SetupDestination;
   corpus?: { authoringRoot: string; databasePath: string };
@@ -56,6 +56,9 @@ export function setupHostname(value: unknown): value is string {
 function agents(value: unknown, empty: boolean): value is SetupAgent[] {
   return Array.isArray(value) && (empty || value.length > 0) && value.every((kind) => kind === "claude" || kind === "codex") && new Set(value).size === value.length;
 }
+function gatewayKinds(value: unknown, empty: boolean): value is ModelBalancerId[] {
+  return Array.isArray(value) && (empty || value.length > 0) && value.every((kind) => MODEL_BALANCER_IDS.some((allowed) => kind === allowed)) && new Set(value).size === value.length;
+}
 export function parseSetupDestination(raw: unknown): SetupDestination {
   const value = setupObject(raw, ["hostNodeId", "uplinkUrl", "browserOrigin", "reviewResearchHost", "reviewDataHost", "corpusRepository", "modelGatewayMachine", "publicationMarker"]);
   requireSetup(value.browserOrigin === undefined || setupBrowserOrigin(value.browserOrigin), "Invalid browser address.");
@@ -84,7 +87,7 @@ function validateHost(value: Record<string, unknown>, destination: SetupDestinat
   requireSetup(isOperatorEmail(cloud.allowedEmail), "Invalid allowed email.");
   requireSetup(destination.hostNodeId === value.nodeId && destination.uplinkUrl === `wss://${cloud.uplinkHostname}/connector`, "Host destination does not match.");
   requireSetup(destination.browserOrigin === undefined || destination.browserOrigin === `https://${cloud.browserHostname}`, "Host destination does not match.");
-  requireSetup(agents(value.gatewayKinds, destination.modelGatewayMachine === null), "Choose gateway agent kinds.");
+  requireSetup(gatewayKinds(value.gatewayKinds, destination.modelGatewayMachine === null), "Choose gateway agent kinds.");
   if (destination.modelGatewayMachine === null) requireSetup((value.gatewayKinds as unknown[]).length === 0, "Gateway kinds require a gateway.");
 }
 export function retainGatewayClientPorts(answers: SetupAnswers, previous: SetupAnswers | undefined): SetupAnswers {
@@ -115,7 +118,7 @@ export function parseSetupAnswers(raw: unknown, print?: (line: string) => void):
   const destination = parseSetupDestination(selectedDestination);
   if (value.role === "host") validateHost(value, destination);
   else {
-    requireSetup(value.cloudflare === undefined && agents(value.gatewayKinds, true) && value.gatewayKinds.length === 0, "Member cannot set host options.");
+    requireSetup(value.cloudflare === undefined && gatewayKinds(value.gatewayKinds, true) && value.gatewayKinds.length === 0, "Member cannot set host options.");
     requireSetup(value.nodeId !== destination.hostNodeId, "Member node matches the host.");
   }
   const repository = value.scheduledReviewRepository === undefined ? undefined : scheduledReviewRepositorySchema.safeParse(value.scheduledReviewRepository);

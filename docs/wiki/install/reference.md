@@ -98,7 +98,7 @@ and the gateway member repeats `--model-gateway`.
 | `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
 | `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
 | `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
-| `--model-gateway-kinds <kinds>` | host | `claude`, `codex` or `claude,codex`, and only with `--model-gateway-machine`. `gemini` is refused for now. Without it, an install in an interactive terminal asks. Any other run uses the saved kinds, or on a first install the kinds installed on the host. |
+| `--model-gateway-kinds <kinds>` | host | A comma-separated list of `claude`, `codex` and `gemini`, only with `--model-gateway-machine`. Without it, an install in an interactive terminal asks. Any other run uses the saved kinds, or on a first install the kinds installed on the host. See [Gemini on the gateway](#gemini-on-the-gateway). |
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
@@ -227,6 +227,18 @@ up the new kind on their own, so rerun each member's install after that.
 Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leaves that kind's
 balancer container as it is and names each one it left. A running container keeps running, and keeps
 its account volume.
+
+### Gemini on the gateway
+
+The gateway's Gemini is for small apps and the review judge. Antigravity lanes keep their
+machine's own login. No default includes it, and setup doesn't ask about it.
+
+To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
+have, as described above. Then add a Google API key on the gateway machine with
+`cairn model-gateway login gemini`. Upgrades keep it.
+
+To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
+without `gemini`.
 
 Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
 machine. If the removal stops partway, run the same install again to finish it. If it names

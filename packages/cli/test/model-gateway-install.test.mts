@@ -2608,6 +2608,38 @@ async function geminiGateway(directory: string, balancers: readonly ("claude" | 
   return { adapter, docker, output, recordPath, saved, run, geminiEntries, others };
 }
 
+void test("setup's check reads the Gemini container itself", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, saved } = await geminiGateway(directory);
+  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal });
+  assert.deepEqual(await inspect(), { state: "done-and-ours" });
+  docker.containers.get("cliproxyapi")!.running = false;
+  assert.deepEqual(await inspect(), { state: "absent" });
+}));
+
+void test("a gateway machine's member install adds Gemini when admitted with it and removes it when left out", async () => {
+  const fixture = await memberFixture();
+  try {
+    const { adapter, docker } = fakeGemini(fixture.context.platform === "win32" ? "win32" : "darwin");
+    const admit = (balancers: readonly ("claude" | "gemini")[]) => {
+      fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: {
+        mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers } };
+    };
+    const install = async () => {
+      const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker: adapter });
+      assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+      const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: { modelGateway: Record<string, unknown> } };
+      return config.connector.modelGateway;
+    };
+    admit(["claude", "gemini"]);
+    assert.deepEqual((await install()).gemini, { port: 8317 });
+    assert.equal(docker.containers.has("cliproxyapi"), true);
+    admit(["claude"]);
+    assert.equal((await install()).gemini, undefined);
+    assert.equal(docker.containers.has("cliproxyapi"), false);
+    assert.equal(docker.volumes.has("cliproxyapi-data"), false);
+  } finally { await fixture.close(); }
+});
+
 const GEMINI_WARNING = "Removing Gemini deletes its Google keys and every machine's access to Gemini.";
 const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";
 
