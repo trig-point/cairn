@@ -4,11 +4,12 @@
  */
 import {randomUUID} from "node:crypto";
 
-import {CORPUS_READER_MCP_CLIENT_NAME, MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
-import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+
+import type {ToolRegistrar} from "./tool-registrar.ts";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
@@ -17,8 +18,8 @@ type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 
-/** Every session sees these tools. The host decides who may use them. */
-const TOOL_ROLE = "director";
+/** Every session except a lane sees these tools. The host decides who may use them. */
+const ROLES = ["director"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
@@ -129,33 +130,27 @@ async function readUsage(options: DirectorToolOptions) {
 	} finally { link.connection.close("terminate"); }
 }
 
-export function registerDirectorTools(server: McpServer, options: DirectorToolOptions): void {
-	// The child that publishes serves the connector, not an agent.
-	if (options.environment.CAIRN_PUBLISHER_LIFETIME_FD !== undefined) return;
+export function registerDirectorTools(registrar: ToolRegistrar, options: DirectorToolOptions): void {
 	const [add, setOrchestrator] = trackedWorkDirectorRequestSchema.shape.operation.options;
-	const tools = [
-		server.registerTool("tracked_work_add_project", {
-			title: "Add a project to the Tracked work board",
-			description: `[${TOOL_ROLE}] Adds a Linear project to the Tracked work board. ${FOR_WHOM} ` +
-				"url is the project's full Linear address. The answer gives the item ID. Adding a tracked project again changes nothing.",
-			inputSchema: add.omit({action: true}),
-		}, ({url}) => askHost({action: "add", url}, options)),
-		server.registerTool("tracked_work_set_orchestrator", {
-			title: "Set a tracked project's orchestrator",
-			description: `[${TOOL_ROLE}] Stores which orchestrator leads a project on the Tracked work board. ${FOR_WHOM} ` +
-				"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
-			inputSchema: setOrchestrator.omit({action: true}),
-		}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, options)),
-		server.registerTool("account_usage_read", {
-			title: "Read every account's usage",
-			description: `[${TOOL_ROLE}] Returns the host's account usage snapshot as JSON, the same as cairn usage --json: ` +
-				"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read.",
-			annotations: {readOnlyHint: true},
-		}, () => readUsage(options)),
-	];
-	server.server.oninitialized = () => {
-		if (server.server.getClientVersion()?.name !== CORPUS_READER_MCP_CLIENT_NAME) return;
-		// Set directly, because disable() would also send the reader a notification.
-		for (const tool of tools) tool.enabled = false;
-	};
+	registrar.registerTool("tracked_work_add_project", {
+		roles: ROLES,
+		title: "Add a project to the Tracked work board",
+		description: `Adds a Linear project to the Tracked work board. ${FOR_WHOM} ` +
+			"url is the project's full Linear address. The answer gives the item ID. Adding a tracked project again changes nothing.",
+		inputSchema: add.omit({action: true}),
+	}, ({url}) => askHost({action: "add", url}, options));
+	registrar.registerTool("tracked_work_set_orchestrator", {
+		roles: ROLES,
+		title: "Set a tracked project's orchestrator",
+		description: `Stores which orchestrator leads a project on the Tracked work board. ${FOR_WHOM} ` +
+			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
+		inputSchema: setOrchestrator.omit({action: true}),
+	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, options));
+	registrar.registerTool("account_usage_read", {
+		roles: ROLES,
+		title: "Read every account's usage",
+		description: "Returns the host's account usage snapshot as JSON, the same as cairn usage --json: " +
+			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read.",
+		annotations: {readOnlyHint: true},
+	}, () => readUsage(options));
 }

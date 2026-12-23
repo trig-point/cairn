@@ -1,0 +1,57 @@
+/*
+ * Every Cairn tool that is not a corpus tool is registered here, with the roles it is for. This only
+ * decides what a session lists; the host still checks each call.
+ */
+import {CORPUS_READER_MCP_CLIENT_NAME, type AgentRole} from "@cairn/contract";
+import type {McpServer, RegisteredTool, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp.js";
+import type {AnySchema} from "@modelcontextprotocol/sdk/server/zod-compat.js";
+import type {ToolAnnotations} from "@modelcontextprotocol/sdk/types.js";
+
+interface ToolConfig<InputArgs> {
+	/** Who the tool is for. A lane lists only the tools that name it; every other session lists all of them. */
+	readonly roles: readonly [AgentRole, ...AgentRole[]];
+	readonly title: string;
+	/** Without the roles: the registrar puts them in front. */
+	readonly description: string;
+	readonly inputSchema?: InputArgs;
+	readonly annotations?: ToolAnnotations;
+}
+
+export interface ToolRegistrar {
+	registerTool<InputArgs extends AnySchema | undefined = undefined>(name: string, config: ToolConfig<InputArgs>, callback: ToolCallback<InputArgs>): void;
+	/** The role, the registered names and the names the role hides, for the start line in the log. */
+	describe(): string;
+}
+
+/** Create it before any tool is registered, so that describe() also names the corpus tools. */
+export function createToolRegistrar(server: McpServer, environment: NodeJS.ProcessEnv): ToolRegistrar {
+	const role = environment.CAIRN_AGENT_KIND;
+	// The child that publishes serves the connector, not an agent.
+	const publishes = environment.CAIRN_PUBLISHER_LIFETIME_FD !== undefined;
+	const registered: string[] = [];
+	const hidden: string[] = [];
+	const cairnTools: RegisteredTool[] = [];
+
+	const register: McpServer["registerTool"] = server.registerTool.bind(server);
+	server.registerTool = (name, config, callback) => {
+		registered.push(name);
+		return register(name, config, callback);
+	};
+	server.server.oninitialized = () => {
+		if (server.server.getClientVersion()?.name !== CORPUS_READER_MCP_CLIENT_NAME) return;
+		// Set directly, because disable() would also send the reader a notification.
+		for (const tool of cairnTools) tool.enabled = false;
+	};
+
+	return {
+		registerTool(name, {roles, description, ...config}, callback) {
+			if (publishes) return;
+			if (role === "lane" && !roles.includes(role)) {
+				hidden.push(name);
+				return;
+			}
+			cairnTools.push(server.registerTool(name, {...config, description: `[${roles.join(", ")}] ${description}`}, callback));
+		},
+		describe: () => `Role: ${role === undefined ? "none" : JSON.stringify(role)}. Tools: ${registered.join(", ")}. Hidden: ${hidden.join(", ") || "none"}.`,
+	};
+}
