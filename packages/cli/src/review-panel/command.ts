@@ -622,7 +622,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     await confirmPinnedCheckout(options, context, sidecarDir);
     const stopReason = roundStopReason(signal);
     const envelope = buildPanelEnvelope(results, {
-      ...(stopReason !== undefined && { stopReason }),
+      stopReason,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });

@@ -78,7 +78,7 @@ interface EnvelopeInput {
   readonly finalDisposition?: FinalDisposition;
   readonly sidecarRunDir?: string | null;
   readonly sidecarErrors?: readonly SeatSettlementError[];
-  readonly stopReason?: string;
+  readonly stopReason?: string | undefined;
 }
 
 export interface PanelEnvelope extends Partial<FinalDisposition> {

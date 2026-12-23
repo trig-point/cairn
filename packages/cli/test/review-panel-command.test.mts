@@ -1118,7 +1118,7 @@ function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => 
 type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
-type Disturbance = { heldModel?: () => void; seatLaunch?: (launch: Launch, ...parameters: Parameters<Launch>) => ReturnType<Launch> };
+type Disturbance = { heldModel?: () => void; seatLaunch?: (launch: Launch) => Launch };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1166,7 +1166,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
     const admission = await ReviewAdmission.open(directory, fixtureHost());
     const launch = admission.launch.bind(admission);
     admission.launch = (id, signal, action, role, seat) => {
-      if (role === "seat" && disturbance.seatLaunch) return disturbance.seatLaunch(launch, id, signal, action, role, seat);
+      if (role === "seat" && disturbance.seatLaunch) return disturbance.seatLaunch(launch)(id, signal, action, role, seat);
       if (role !== "preparation" || seat !== undefined) return launch(id, signal, action, role, seat);
       listLaunches += 1;
       return launch(id, signal, record => aroundListLaunch(() => action(record)), role, seat);
@@ -1248,11 +1248,8 @@ void test("a refused seat launch is named on its seat and as the stop of the oth
   const data = ["glm-5.3", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,glm-5.3,kimi-k3.1-pro", undefined, {
     heldModel: asked.resolve,
-    seatLaunch: async (launch, ...parameters) => {
-      if (parameters[4] !== "glm-gw") return launch(...parameters);
-      await asked.promise;
-      throw new Error("Review ownership unknown");
-    },
+    seatLaunch: launch => (...parameters) => parameters[4] !== "glm-gw" ? launch(...parameters)
+      : asked.promise.then(() => { throw new Error("Review ownership unknown"); }),
   });
   const stop = "Launch refused for seat glm-gw: Review ownership unknown";
   assertStopped(round, stop, { "qwen3.8-gw": `Round stopped: ${stop}`, "glm-gw": stop,
@@ -1270,7 +1267,7 @@ void test("a seat process that fails unverified is named as the stop and keeps i
   }, "/chat/completions");
   const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
     heldModel: asked.resolve,
-    seatLaunch: (launch, id, signal, action, role, seat) => launch(id, signal, record => {
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal, record => {
       context.mock.timers.enable({ apis: ["setTimeout"] });
       return action(record);
     }, role, seat),
@@ -1280,7 +1277,7 @@ void test("a seat process that fails unverified is named as the stop and keeps i
 
 void test("a stop reason repeats Cairn's own error text and no other", () => {
   const reason = (message: string) => roundStopReason(AbortSignal.abort(roundStop("Launch refused", { error: new Error(message) })));
-  assert.deepEqual([reason("Review launch lock unavailable"), reason("ENOENT: /home/fixture/authorization.header")],
+  assert.deepEqual([reason("Review launch lock unavailable"), reason("ENOENT: /srv/fixture/authorization.header")],
     ["Launch refused: Review launch lock unavailable", "Launch refused"]);
 });
 
