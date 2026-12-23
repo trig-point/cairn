@@ -52,6 +52,8 @@ export type ReplayBase = Readonly<{
   protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; kept: readonly KeptPath[]; planned: readonly string[]; roots: readonly string[];
   deletedKeyIds: readonly number[]; corpusRemote: string | undefined; host: boolean;
   retainedDeployKeyIds?: readonly number[] | undefined;
+  /** Containers the install record says Cairn did not create; the receipt or a copied label may say otherwise. */
+  adoptedContainers?: readonly string[];
   /** The known_hosts line today's uninstall removes from its own record, which the replay leaves to it. */
   knownHostsLine: Readonly<{ path: string; line: string }> | undefined;
   /** Services the install record lists, which today's uninstall removes; `bootstrapRoot` holds the Path entries it removes. */
@@ -124,7 +126,7 @@ const isWindowsHolder = (entry: ReceiptEntry, platform: NodeJS.Platform) =>
 export async function planReplay(loaded: LoadedReceipt, base: ReplayBase, context: ReplayContext): Promise<ReplayPlan> {
   const entries = loaded.receipt?.entries ?? [];
   const notes: Notes = { named: [], failures: [] };
-  const docker = await planDocker(entries, context, notes);
+  const docker = await planDocker(entries, base, context, notes);
   const lines = await planLines(entries, base, context, notes);
   const segments = await planSegments(entries, base, context, notes);
   const environment = await planUserEnvironment(entries, context, notes);
@@ -136,12 +138,13 @@ export async function planReplay(loaded: LoadedReceipt, base: ReplayBase, contex
     agentClis: created<Entry<"agent-cli">>(entries, ["agent-cli"]), remotes: entries.filter((entry): entry is Entry<"remote"> => entry.kind === "remote"), ...notes };
 }
 
-async function planDocker(entries: readonly ReceiptEntry[], context: ReplayContext, { named, failures }: Notes): Promise<ReplayPlan["docker"]> {
+async function planDocker(entries: readonly ReceiptEntry[], base: ReplayBase, context: ReplayContext, { named, failures }: Notes): Promise<ReplayPlan["docker"]> {
   const docker: (Entry<"docker"> & Readonly<{ target: string }>)[] = [];
   const reported = new Set(context.reportedDockerLeftovers);
   for (const entry of created<Entry<"docker">>(entries, ["docker"])) {
     const leftover = leftoverDockerLine(entry.object, entry.name);
     if (reported.has(leftover)) continue;
+    if (entry.object === "container" && base.adoptedContainers?.includes(entry.name)) { named.push(`Left Docker container ${entry.name}: Cairn did not create it.`); continue; }
     if (entry.object === "image" && entry.id === undefined) { named.push(`Kept image ${entry.name}: the install receipt has no ID for it; remove it with: docker image rm ${entry.name}`); continue; }
     const { found, target } = await dockerOwnership(context.docker, entry);
     if (found === "cairn") docker.push({ ...entry, target });

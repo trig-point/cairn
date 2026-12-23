@@ -7,7 +7,7 @@ import { chmod, lstat, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { isAcceptedGatewayImage, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -48,7 +48,8 @@ type ContainerPlan = Readonly<{
   entrypoint?: string;
   readOnlyVolume?: boolean;
 }>;
-type PinnedImageDefaults = Readonly<{ command: readonly string[] | null; entrypoint: readonly string[] | null }>;
+const BALANCER_OF: Readonly<Record<ContainerPlan["kind"], ModelBalancerId>> = { teamclaude: "claude", "codex-lb": "codex", cliproxyapi: "gemini" };
+type ImageSettings = Readonly<{ command: readonly string[] | null; entrypoint: readonly string[] | null; repoDigests: readonly string[] }>;
 type ModelGatewayPlan = Readonly<{
   balancers: readonly ModelBalancerId[];
   teamClaude: ContainerPlan;
@@ -59,6 +60,8 @@ type ModelGatewayPlan = Readonly<{
 }>;
 type ModelGatewayResourceInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
+  /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
+  codexGatewayImage: string | undefined;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
   sidecarPort?: number;
@@ -109,15 +112,15 @@ type ModelGatewayInstallPreflight = Readonly<{
   initializeCaInContainerId?: string;
 }>;
 type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
-type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "record" | "healthPolling" | "clock" | "progress" | "signal">;
+type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "record" | "healthPolling" | "clock" | "progress" | "signal">;
 
 export type ModelGatewayHealthPolling = Readonly<{
   now: () => number;
   wait: (milliseconds: number) => Promise<void>;
 }>;
 
-const CONTAINER_INSPECT_FORMAT = "{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}";
-const PINNED_IMAGE_INSPECT_FORMAT = "{{json .Config.Entrypoint}}|{{json .Config.Cmd}}";
+const CONTAINER_INSPECT_FORMAT = "{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}|{{.Image}}";
+const IMAGE_INSPECT_FORMAT = "{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{json .RepoDigests}}";
 const TEAMCLAUDE_HEALTH_INSPECT_FORMAT = "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}";
 const TEAMCLAUDE_CA_IN_CONTAINER = "/data/teamclaude-ca.pem";
 const TEAMCLAUDE_ACCOUNT_STATE_IN_CONTAINER = "/data/teamclaude.json";
@@ -333,6 +336,8 @@ export async function dockerAvailable(adapter: ModelGatewayDockerAdapter): Promi
 
 export async function installModelGateway(inputs: Readonly<{
   adapter: ModelGatewayDockerAdapter;
+  /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
+  codexGatewayImage: string | undefined;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
   sidecarPort?: number;
@@ -403,6 +408,12 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
     if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => kind !== "gemini" && !balancers.includes(kind)
       && (resource.image === MODEL_GATEWAY_IMAGES[kind].reference || resource.image === MODEL_GATEWAY_IMAGES[kind].repoDigest))) inputs.print(`Left Docker container ${resource.name} unchanged.`);
+  }
+  for (const container of selectedContainers(plan)) {
+    if (!preflight.plan.balancers.includes(BALANCER_OF[container.kind])) inputs.print(`Left Docker container ${container.name} unchanged.`);
+  }
+  if (balancers.includes("codex") && !preflight.plan.balancers.includes("codex") && codexSignInOwed(inputs.record, plan)) {
+    inputs.print(`codex-lb sign-in is not confirmed. Finish it with: ${loginRetryCommand(inputs)}`);
   }
   const persist = inputs.persist;
   inputs = { ...inputs, balancers, persist: async () => {
@@ -579,28 +590,37 @@ function createdDockerObject(argumentsList: readonly string[]): ReceiptItem | un
   return undefined;
 }
 
-/** With `check`, the run writes nothing: it pulls no image and starts no probe container, so absent images pass. */
-async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, check = false): Promise<ModelGatewayInstallPreflightResult> {
-  const geminiProblem = await checkCliproxyOwnership(inputs, plan);
+/**
+ * With `check`, the run writes nothing: it pulls no image and starts no probe container, so absent images pass.
+ * The returned plan holds only the kinds this run works on, so no later step reaches one that is left alone.
+ */
+async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, selected: ModelGatewayPlan, check = false): Promise<ModelGatewayInstallPreflightResult> {
+  const geminiProblem = await checkCliproxyOwnership(inputs, selected);
   if (geminiProblem !== undefined) return { reason: geminiProblem };
-  if (!plan.balancers.includes("claude")) {
-    const existingContainers = await inspectPlannedContainers(inputs, plan, check);
-    if ("reason" in existingContainers) return existingContainers;
-    for (const container of selectedContainers(plan)) {
-      const digestProblem = await verifyPinnedImageDigest(inputs.adapter, container.image, check);
+  const recordedCaPath = inputs.record.modelGateway?.publicCaPath;
+  if (selected.balancers.includes("claude") && recordedCaPath !== undefined && recordedCaPath !== selected.publicCaPath) {
+    return { reason: "Model gateway install record names a different TeamClaude CA path." };
+  }
+  const inspected = await inspectPlannedContainers(inputs, selected);
+  if ("reason" in inspected) return inspected;
+  const { plan, existingContainers } = inspected;
+  const claude = plan.balancers.includes("claude");
+  const caPathProblem = claude ? await checkCaPath(plan.publicCaPath, recordedCaPath === plan.publicCaPath) : undefined;
+  if (caPathProblem !== undefined) return { reason: caPathProblem };
+  // An existing codex-lb was checked by the image it runs, so this run needs no pin for it.
+  const pins = new Set(selectedContainers(plan, true)
+    .filter((container) => container.kind !== "codex-lb" || existingContainers.get(container.name)?.exists !== true).map((container) => container.image));
+  if (!check) for (const image of pins) {
+    const available = await inspectImageSettings(inputs.adapter, image, true);
+    if ("reason" in available) return available;
+  }
+  if (!claude) {
+    for (const image of pins) {
+      const digestProblem = await verifyPinnedImageDigest(inputs.adapter, image, check);
       if (digestProblem !== undefined) return { reason: digestProblem };
     }
     return { plan, existingContainers, accountState: undefined };
   }
-  const recordedCaPath = inputs.record.modelGateway?.publicCaPath;
-  if (recordedCaPath !== undefined && recordedCaPath !== plan.publicCaPath) {
-    return { reason: "Model gateway install record names a different TeamClaude CA path." };
-  }
-  const caPathProblem = await checkCaPath(plan.publicCaPath, recordedCaPath === plan.publicCaPath);
-  if (caPathProblem !== undefined) return { reason: caPathProblem };
-
-  const existingContainers = await inspectPlannedContainers(inputs, plan, check);
-  if ("reason" in existingContainers) return { reason: existingContainers.reason };
   const loginOwnershipProblem = unownedLoginHelperProblem(inputs.record, plan.teamClaudeLogin,
     existingContainers.get(plan.teamClaudeLogin.name));
   if (loginOwnershipProblem !== undefined) return { reason: loginOwnershipProblem };
@@ -973,10 +993,9 @@ async function inspectTeamClaudeVolumeProbe(inputs: GatewayPreflightInputs, prob
   const inspection = await inspectContainerById(inputs.adapter, probePlan, probeId);
   if ("reason" in inspection) return inspection;
   if (!inspection.exists || !inspection.running) return { reason: "The temporary TeamClaude CA check is not running." };
-  const defaults = await inspectPinnedImageDefaults(inputs.adapter, probePlan.image);
-  if ("reason" in defaults) return defaults;
-  const differences = containerDifferences(probePlan, inspection.settings, defaults);
-  if (differences.length > 0) return { reason: `Temporary TeamClaude CA check differs: ${differences.join("; ")}.` };
+  const compared = await compareContainer(inputs, probePlan, inspection.settings, { created: true });
+  if ("reason" in compared) return compared;
+  if (compared.differences.length > 0) return { reason: `Temporary TeamClaude CA check differs: ${compared.differences.join("; ")}.` };
   return readTeamClaudeStateFromProbe(inputs.adapter, probeId);
 }
 
@@ -1210,7 +1229,7 @@ export async function terminalLoginPrompt(question: string, signal?: AbortSignal
 }
 
 type GatewayInspectionInputs = {
-  adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
+  adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
   print?: (line: string) => void;
@@ -1227,19 +1246,19 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, [inputs.balancer]);
     if (plan === undefined) return unavailable;
     if (inputs.record.modelGateway?.publicCaPath !== plan.publicCaPath) return { state: "conflicting", reason: "Gateway certificate path differs." };
-    const container = { claude: plan.teamClaude, codex: plan.codexLb, gemini: plan.cliproxy }[inputs.balancer];
+    const container = selectedContainers(plan)[0]!;
     const observed = await inspectContainer(adapter, container);
     if ("reason" in observed) return unavailable;
     if (!observed.exists) return { state: "absent" };
-    const saved = inputs.record.modelGateway?.resources.find((resource) => resource.kind === "container" && resource.name === container.name);
-    if (saved?.kind !== "container" || saved.containerId !== observed.settings.id) return { state: "conflicting", reason: "Gateway container ownership differs." };
+    if (findResource(inputs.record, "container", container.name) === undefined) return { state: "conflicting", reason: "Gateway container ownership differs." };
     const identity = recordedContainerIdentityProblem(inputs.record, container.name, observed.settings.id);
     if (identity !== undefined) return { state: "conflicting", reason: identity };
-    const defaults = await inspectPinnedImageDefaults(adapter, container.image, false);
-    if ("reason" in defaults) return unavailable;
-    const inactiveOwned = (!observed.running || observed.settings.restarting) && containerWasCreatedByCairn(inputs.record, container.name, observed.settings.id);
-    if (hasOnlyLegacyRestartPolicy(container, observed.settings, defaults, inactiveOwned)) return { state: "absent" };
-    if (containerDifferences(container, observed.settings, defaults, inactiveOwned).length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
+    const created = containerWasCreatedByCairn(inputs.record, container.name, observed.settings.id);
+    const compared = await compareContainer({ ...inputs, adapter }, container, observed.settings,
+      { created, inactiveOwned: created && (!observed.running || observed.settings.restarting) });
+    if ("reason" in compared) return unavailable;
+    if (compared.onlyLegacyRestart) return { state: "absent" };
+    if (compared.differences.length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
     if (!observed.running || observed.settings.restarting) return { state: "absent" };
     if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
@@ -1317,9 +1336,8 @@ async function takenPortProblem(portProblem: ModelGatewayRuntime["portProblem"],
   for (const container of selectedContainers(plan)) {
     const existing = existingContainers.get(container.name);
     if (existing?.exists && (existing.running || existing.restarting)) continue;
-    const kind = MODEL_BALANCER_IDS.find((id) => container.image === MODEL_GATEWAY_IMAGES[id].reference || container.image === MODEL_GATEWAY_IMAGES[id].repoDigest)!;
     for (const { hostPort } of container.ports) {
-      const problem = await portProblem?.(kind, hostPort);
+      const problem = await portProblem?.(BALANCER_OF[container.kind], hostPort);
       if (problem !== undefined) return `Port ${hostPort}, which container ${container.name} needs, is not free (${problem})`;
     }
   }
@@ -1333,15 +1351,15 @@ async function cliproxyDebugSafe(): Promise<boolean> {
 
 // A lost create reply leaves a container with no recorded ID. Anything short of Cairn's label and an exact match
 // stays unrecorded, so the checks that follow treat it as before.
-async function adoptUnrecordedContainers(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "signal">, plan: ModelGatewayPlan): Promise<void> {
+async function adoptUnrecordedContainers(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "record" | "signal">, plan: ModelGatewayPlan): Promise<void> {
   if (plan.balancers.includes("gemini") && !await cliproxyDebugSafe()) return;
   for (const container of selectedContainers(plan, true)) {
     const recorded = findResource(inputs.record, "container", container.name);
     if (recorded?.kind === "container" && recorded.containerId !== undefined) continue;
     const live = await inspectContainer(inputs.adapter, container);
     if ("reason" in live || !live.exists || !await containerCarriesLabel(inputs.adapter, live.settings.id)) continue;
-    const defaults = await inspectPinnedImageDefaults(inputs.adapter, container.image);
-    if ("reason" in defaults || containerDifferences(container, live.settings, defaults, !live.running || live.settings.restarting).length > 0) continue;
+    const compared = await compareContainer(inputs, container, live.settings, { created: true, inactiveOwned: !live.running || live.settings.restarting });
+    if ("reason" in compared || compared.differences.length > 0) continue;
     const resource = containerRecord(container, true, live.settings.id);
     if (container.kind === "cliproxyapi") {
       const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
@@ -1357,41 +1375,65 @@ async function containerCarriesLabel(adapter: ModelGatewayDockerAdapter, id: str
   return !("reason" in result) && result.stdout.trim() === `${id} ${value}`;
 }
 
-async function inspectPlannedContainers(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record">, plan: ModelGatewayPlan, check: boolean): Promise<Map<string, ExistingContainer> | Readonly<{ reason: string }>> {
+type InspectedPlan = Readonly<{ plan: ModelGatewayPlan; existingContainers: ReadonlyMap<string, ExistingContainer> }>;
+type ContainerInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "record">;
+
+async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGatewayPlan): Promise<InspectedPlan | Readonly<{ reason: string }>> {
   const existingContainers = new Map<string, ExistingContainer>();
-  const defaultsByImage = new Map<string, PinnedImageDefaults>();
-  const imageDefaults = async (image: string): Promise<PinnedImageDefaults | Readonly<{ reason: string }>> => {
-    const inspected = defaultsByImage.get(image) ?? await inspectPinnedImageDefaults(inputs.adapter, image, !check);
-    if (!("reason" in inspected)) defaultsByImage.set(image, inspected);
-    return inspected;
-  };
-  for (const container of selectedContainers(plan, true)) {
-    const inspected = await inspectPlannedContainer(inputs, container, check, () => imageDefaults(container.image));
+  for (const container of selectedContainers(plan)) {
+    const inspected = await inspectPlannedContainer(inputs, container);
     if ("reason" in inspected) return inspected;
     existingContainers.set(container.name, inspected);
+    const recorded = findResource(inputs.record, "container", container.name);
+    if (inspected.exists && recorded?.kind === "container" && recorded.containerId !== inspected.id) {
+      upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath);
+    }
   }
-  return existingContainers;
+  let balancers = balancersToProvision(inputs.record, plan, existingContainers);
+  if (balancers.includes("claude")) {
+    const helper = await inspectPlannedContainer(inputs, plan.teamClaudeLogin);
+    if ("reason" in helper) return helper;
+    existingContainers.set(plan.teamClaudeLogin.name, helper);
+    // A first install that stopped at Claude's sign-in never reached Codex's.
+    if (helper.exists && codexSignInOwed(inputs.record, plan)) balancers = plan.balancers.filter((kind) => kind === "codex" || balancers.includes(kind));
+  }
+  return { plan: { ...plan, balancers }, existingContainers };
 }
 
-async function inspectPlannedContainer(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record">, container: ContainerPlan,
-  check: boolean, imageDefaults: () => Promise<PinnedImageDefaults | Readonly<{ reason: string }>>): Promise<ExistingContainer | Readonly<{ reason: string }>> {
-  const pulled = check ? undefined : await imageDefaults();
-  if (pulled !== undefined && "reason" in pulled) return pulled;
+/**
+ * A run that adds a kind leaves alone every kind that is recorded and running. Docker decides, not the saved list of
+ * kinds: that list is written early, so it already names a kind whose add failed.
+ */
+function balancersToProvision(record: InstallRecord, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>): readonly ModelBalancerId[] {
+  const servers = selectedContainers(plan).map((container) => ({ kind: BALANCER_OF[container.kind], live: existingContainers.get(container.name),
+    recorded: findResource(record, "container", container.name) !== undefined }));
+  if (servers.every(({ live, recorded }) => recorded && live?.exists)) return plan.balancers;
+  const leftAlone = servers.filter(({ live, recorded }) => recorded && live?.exists && live.running && !live.restarting).map(({ kind }) => kind);
+  return plan.balancers.filter((kind) => !leftAlone.includes(kind));
+}
+
+function codexSignInOwed(record: InstallRecord, plan: ModelGatewayPlan): boolean {
+  return findResource(record, "container", plan.codexLb.name)?.created === true && record.modelGateway?.codexOnboarding === undefined;
+}
+
+async function inspectPlannedContainer(inputs: ContainerInputs, container: ContainerPlan): Promise<ExistingContainer | Readonly<{ reason: string }>> {
   const inspection = await inspectContainer(inputs.adapter, container);
-  if ("reason" in inspection || !inspection.exists) return inspection;
-  const identityProblem = recordedContainerIdentityProblem(inputs.record, container.name, inspection.settings.id);
+  if ("reason" in inspection) return inspection;
+  if (!inspection.exists) {
+    // The pin may be older than the build that last wrote this volume.
+    return container.kind === "codex-lb" && inputs.codexGatewayImage !== undefined
+      ? { reason: `connector.codexGatewayImage is set, but there is no container ${container.name}. Start yours, then rerun.` } : inspection;
+  }
+  const { settings, running } = inspection;
+  const identityProblem = recordedContainerIdentityProblem(inputs.record, container.name, settings.id);
   if (identityProblem !== undefined) return { reason: identityProblem };
-  if (pulled === undefined && inspection.settings.image !== container.image) {
-    return { reason: `Existing Docker container ${container.name} differs: image is ${inspection.settings.image || "missing"}, expected ${container.image}.` };
+  const created = containerWasCreatedByCairn(inputs.record, container.name, settings.id);
+  const compared = await compareContainer(inputs, container, settings, { created, inactiveOwned: created && (!running || settings.restarting) });
+  if ("reason" in compared) return compared;
+  if (compared.differences.length > 0 && !compared.onlyLegacyRestart) {
+    return { reason: `Existing Docker container ${container.name} differs: ${compared.differences.join("; ")}.` };
   }
-  const defaults = pulled ?? await imageDefaults();
-  if ("reason" in defaults) return defaults;
-  const inactiveOwned = (!inspection.running || inspection.settings.restarting) && containerWasCreatedByCairn(inputs.record, container.name, inspection.settings.id);
-  const differences = containerDifferences(container, inspection.settings, defaults, inactiveOwned);
-  if (differences.length > 0 && !hasOnlyLegacyRestartPolicy(container, inspection.settings, defaults, inactiveOwned)) {
-    return { reason: `Existing Docker container ${container.name} differs: ${differences.join("; ")}.` };
-  }
-  return { exists: true, id: inspection.settings.id, running: inspection.running, restarting: inspection.settings.restarting };
+  return { exists: true, id: settings.id, running, restarting: settings.restarting };
 }
 
 // The folder also holds this machine's client key, which the connector stores only in a private folder; a rerun repairs one left open.
@@ -1475,10 +1517,9 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
   const verified = await inspectContainerById(inputs.adapter, container, creation.id);
   if ("reason" in verified) return verified;
   if (!verified.exists) return { reason: `Docker container ${container.name} is missing after install.` };
-  const defaults = await inspectPinnedImageDefaults(inputs.adapter, container.image);
-  if ("reason" in defaults) return defaults;
-  const differences = containerDifferences(container, verified.settings, defaults);
-  if (differences.length > 0) return { reason: `Docker container ${container.name} differs after install: ${differences.join("; ")}.` };
+  const compared = await compareContainer(inputs, container, verified.settings, { created: creation.created });
+  if ("reason" in compared) return compared;
+  if (compared.differences.length > 0) return { reason: `Docker container ${container.name} differs after install: ${compared.differences.join("; ")}.` };
   if (!verified.running) return { reason: `Docker container ${container.name} is not running.` };
   if (creation.restartPolicyChanged) {
     endLine();
@@ -1821,6 +1862,7 @@ async function inspectContainerById(adapter: ModelGatewayDockerAdapter, plan: Co
 type ContainerSettings = Readonly<{
   id: string;
   image: string;
+  imageId: string;
   restart: string;
   networkMode: string;
   effectivePorts: Readonly<Record<string, readonly Readonly<{ HostIp?: string; HostPort?: string }>[] | null>> | null;
@@ -1835,10 +1877,11 @@ type ContainerSettings = Readonly<{
 type ContainerMount = Readonly<{ type: string; name?: string; destination: string; readOnly: boolean }>;
 
 function parseContainerSettings(output: string): ContainerSettings | undefined {
-  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, ...extra] = output.trim().split("|");
+  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, imageId, ...extra] = output.trim().split("|");
   if (id === undefined || !validContainerId(id) || image === undefined || restart === undefined || networkMode === undefined
     || rawEffectivePorts === undefined || rawMounts === undefined
-    || rawRunning === undefined || rawRestarting === undefined || rawCommand === undefined || rawEntrypoint === undefined || rawPortBindings === undefined || extra.length > 0) return undefined;
+    || rawRunning === undefined || rawRestarting === undefined || rawCommand === undefined || rawEntrypoint === undefined || rawPortBindings === undefined
+    || imageId === undefined || extra.length > 0) return undefined;
   const effectivePorts = parseEffectivePorts(rawEffectivePorts);
   const portBindings = parseEffectivePorts(rawPortBindings);
   const mounts = parseContainerMounts(rawMounts);
@@ -1846,7 +1889,7 @@ function parseContainerSettings(output: string): ContainerSettings | undefined {
   const entrypoint = parseNullableStringArray(rawEntrypoint);
   if (effectivePorts === undefined || portBindings === undefined || mounts === undefined || command === undefined || entrypoint === undefined
     || (rawRunning !== "true" && rawRunning !== "false") || (rawRestarting !== "true" && rawRestarting !== "false")) return undefined;
-  return { id, image, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", command, entrypoint };
+  return { id, image, imageId, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", command, entrypoint };
 }
 
 function parseContainerMounts(rawMounts: string): readonly ContainerMount[] | undefined {
@@ -1918,30 +1961,26 @@ function parseNullableStringArray(value: string): readonly string[] | null | und
   }
 }
 
-async function inspectPinnedImageDefaults(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<PinnedImageDefaults | Readonly<{ reason: string }>> {
+async function inspectImageSettings(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<ImageSettings | Readonly<{ reason: string }>> {
+  const inspect = () => adapter.run(["image", "inspect", "--format", IMAGE_INSPECT_FORMAT, image], "capture");
   let result: DockerCommandResult;
   try {
-    result = await adapter.run(["image", "inspect", "--format", PINNED_IMAGE_INSPECT_FORMAT, image], "capture");
+    result = await inspect();
     // Only a missing image permits a pull; other inspection failures must still refuse.
     if (pullIfAbsent && result.exitCode !== 0 && /\bNo such image\b/iu.test(result.stderr ?? "")) {
       const pullProblem = await pullPinnedImage(adapter, image);
       if (pullProblem !== undefined) return { reason: pullProblem };
-      result = await adapter.run(["image", "inspect", "--format", PINNED_IMAGE_INSPECT_FORMAT, image], "capture");
+      result = await inspect();
     }
   } catch {
-    return { reason: `Docker defaults for pinned image ${image} could not be read.` };
+    return { reason: `Docker settings for image ${image} could not be read.` };
   }
-  if (result.exitCode !== 0) return { reason: `Docker defaults for pinned image ${image} could not be read.` };
-  const [rawEntrypoint, rawCommand, ...extra] = result.stdout.trim().split("|");
-  if (rawEntrypoint === undefined || rawCommand === undefined || extra.length > 0) {
-    return { reason: `Docker defaults for pinned image ${image} could not be verified.` };
+  if (result.exitCode !== 0) return { reason: `Docker settings for image ${image} could not be read.` };
+  const [entrypoint, command, repoDigests, ...extra] = result.stdout.trim().split("|").map(parseNullableStringArray);
+  if (entrypoint === undefined || command === undefined || repoDigests === undefined || extra.length > 0) {
+    return { reason: `Docker settings for image ${image} could not be verified.` };
   }
-  const entrypoint = parseNullableStringArray(rawEntrypoint);
-  const command = parseNullableStringArray(rawCommand);
-  if (entrypoint === undefined || command === undefined) {
-    return { reason: `Docker defaults for pinned image ${image} could not be verified.` };
-  }
-  return { entrypoint, command };
+  return { entrypoint, command, repoDigests: repoDigests ?? [] };
 }
 
 async function pullPinnedImage(adapter: ModelGatewayDockerAdapter, image: string): Promise<string | undefined> {
@@ -1970,24 +2009,39 @@ async function verifyPinnedImageDigest(adapter: ModelGatewayDockerAdapter, image
   }
 }
 
-function hasOnlyLegacyRestartPolicy(plan: ContainerPlan, settings: ContainerSettings, defaults: PinnedImageDefaults, inactiveOwned: boolean): boolean {
-  return plan.restartPolicy === "always" && settings.restart === "unless-stopped"
-    && containerDifferences(plan, { ...settings, restart: plan.restartPolicy }, defaults, inactiveOwned).length === 0;
+type ContainerOrigin = Readonly<{ created: boolean; inactiveOwned?: boolean }>;
+
+/** Compares a live container with its plan. The image it runs is read by ID, so a missing or moved local tag does not matter. */
+async function compareContainer({ adapter, codexGatewayImage }: Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage">, plan: ContainerPlan, settings: ContainerSettings,
+  origin: ContainerOrigin): Promise<Readonly<{ differences: readonly string[]; onlyLegacyRestart: boolean }> | Readonly<{ reason: string }>> {
+  const balancer = BALANCER_OF[plan.kind];
+  const named = balancer === "codex" ? codexGatewayImage : undefined;
+  const accepts = (repoDigests: readonly string[]) => isAcceptedGatewayImage(balancer, { reference: settings.image, imageId: settings.imageId, repoDigests }, named);
+  // An image no digest could make acceptable needs no further read.
+  if (!accepts([MODEL_GATEWAY_IMAGES[balancer].repoDigest])) {
+    const expected = named === undefined ? plan.image : `${plan.image} or the one connector.codexGatewayImage names`;
+    return { differences: [`image is ${settings.image || "missing"}, expected ${expected}`], onlyLegacyRestart: false };
+  }
+  const image = await inspectImageSettings(adapter, settings.imageId);
+  if ("reason" in image) return image;
+  if (!accepts(image.repoDigests)) return { differences: [`image ${settings.image} does not have its pinned digest`], onlyLegacyRestart: false };
+  const differences = containerDifferences(plan, settings, image, origin);
+  return { differences, onlyLegacyRestart: plan.restartPolicy === "always" && settings.restart === "unless-stopped"
+    && containerDifferences(plan, { ...settings, restart: plan.restartPolicy }, image, origin).length === 0 };
 }
 
-function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, defaults: PinnedImageDefaults, inactiveOwned = false): string[] {
+function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, defaults: ImageSettings, { created, inactiveOwned = false }: ContainerOrigin): string[] {
   const differences: string[] = [];
-  if (settings.image !== plan.image) differences.push(`image is ${settings.image || "missing"}, expected ${plan.image}`);
   if (settings.restart !== plan.restartPolicy) differences.push(`restart policy is ${settings.restart || "missing"}, expected ${plan.restartPolicy}`);
   if (settings.networkMode !== "bridge") differences.push(`network mode is ${settings.networkMode || "missing"}, expected bridge`);
   const actualBindings = settings.effectivePorts ?? {};
   const expectedKeys = new Set(plan.ports.map((port) => `${port.containerPort}/tcp`));
   for (const port of plan.ports) {
     const key = `${port.containerPort}/tcp`;
-    differences.push(...effectivePortDifferences(port, settings.portBindings?.[key]).map((difference) => `configured ${difference}`));
+    differences.push(...effectivePortDifferences(port, settings.portBindings?.[key], created).map((difference) => `configured ${difference}`));
     const bindings = actualBindings[key];
     // An owned exited server has no runtime bindings; its saved publish settings still must match.
-    if (!inactiveOwned || bindings !== undefined && bindings !== null && bindings.length > 0) differences.push(...effectivePortDifferences(port, bindings));
+    if (!inactiveOwned || bindings !== undefined && bindings !== null && bindings.length > 0) differences.push(...effectivePortDifferences(port, bindings, created));
   }
   differences.push(...unexpectedPublishedPorts("configured", settings.portBindings ?? {}, expectedKeys));
   differences.push(...unexpectedPublishedPorts("effective", actualBindings, expectedKeys));
@@ -2021,16 +2075,18 @@ function describeContainerMount(mount: ContainerMount): string {
   return `${mount.type}${mount.name === undefined ? "" : ` ${mount.name}`} at ${mount.destination}${mount.readOnly ? " read-only" : ""}`;
 }
 
-function effectivePortDifferences(port: PortMapping, bindings: readonly Readonly<{ HostIp?: string; HostPort?: string }>[] | null | undefined): string[] {
+function effectivePortDifferences(port: PortMapping, bindings: readonly Readonly<{ HostIp?: string; HostPort?: string }>[] | null | undefined, created: boolean): string[] {
   if (bindings === undefined || bindings === null || bindings.length === 0) {
     return [`effective port ${port.containerPort} has no published bindings, expected loopback`];
   }
   const differences: string[] = [];
+  // An owner may publish their own container on further loopback ports beside the planned one.
+  const extraPortsAllowed = !created && bindings.some((binding) => binding.HostPort === String(port.hostPort));
   for (const binding of bindings) {
     if (binding.HostIp !== "127.0.0.1" && binding.HostIp !== "::1") {
       differences.push(`effective port ${port.hostPort} binds to ${binding.HostIp || "all interfaces"}, expected 127.0.0.1 or ::1`);
     }
-    if (binding.HostPort !== String(port.hostPort)) {
+    if (binding.HostPort !== String(port.hostPort) && !extraPortsAllowed) {
       differences.push(`effective container port ${port.containerPort} maps to ${binding.HostPort || "no host port"}, expected ${port.hostPort}`);
     }
   }
@@ -2074,9 +2130,14 @@ function containerRecord(plan: ContainerPlan, created: boolean, id: string): Mod
 
 function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string): void {
   const resources = record.modelGateway?.resources ?? [];
+  const replaced = resources.find((entry) => resourceKey(entry) === resourceKey(resource));
   const updated = resources.some((entry) => resourceKey(entry) === resourceKey(resource))
     ? resources.map((entry) => resourceKey(entry) === resourceKey(resource) ? resource : entry) : [...resources, resource];
-  const onboarding = record.modelGateway?.codexOnboarding;
+  const confirmed = record.modelGateway?.codexOnboarding;
+  // The sign-in lives in the volume, so it outlasts an owner's new container.
+  const moved = replaced?.kind === "container" && !replaced.created && replaced.containerId === confirmed?.containerId
+    && resource.kind === "container" && !resource.created ? resource.containerId : undefined;
+  const onboarding = confirmed === undefined || moved === undefined ? confirmed : { ...confirmed, containerId: moved };
   const previous = { ...record.modelGateway };
   delete previous.codexOnboarding;
   record.modelGateway = { ...previous, resources: updated, publicCaPath,
@@ -2098,7 +2159,10 @@ function findResource(record: InstallRecord, kind: ModelGatewayResourceRecord["k
 function recordedContainerIdentityProblem(record: InstallRecord, name: string, liveId: string): string | undefined {
   const resource = findResource(record, "container", name);
   if (resource === undefined || resource.kind !== "container") return undefined;
-  if (resource.containerId !== undefined && resource.containerId !== liveId) return containerIdentityChanged(name);
+  // An owner may replace their own container; the checks that follow still decide whether Cairn accepts it.
+  if (resource.created && resource.containerId !== undefined && resource.containerId !== liveId) {
+    return `${containerIdentityChanged(name)} Put the original back, or remove this one and rerun the install.`;
+  }
   if (resource.created && resource.containerId === undefined) {
     return `Cairn ownership for container ${name} cannot be verified; no changes were made.`;
   }

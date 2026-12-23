@@ -40,13 +40,14 @@ export async function removeContainer(adapter: ModelGatewayDockerAdapter, resour
     problems.push(`Docker container ${resource.name} could not be inspected`);
     return false;
   }
-  const [id, image] = inspected.stdout.trim().split(" ");
+  const [id = "", image] = inspected.stdout.trim().split(" ");
   const gemini = resource.image === MODEL_GATEWAY_IMAGES.gemini.repoDigest;
   if (resource.containerId === undefined ? gemini || image !== resource.image : id !== resource.containerId) {
     print(`Left Docker container ${resource.name}: not the container the install created.`);
     return false;
   }
-  const removed = await adapter.run(["container", "rm", "--force", gemini && id !== undefined ? id : resource.name]);
+  // By the ID just checked: another container may take the name before the removal.
+  const removed = await adapter.run(["container", "rm", "--force", id]);
   if (removed.exitCode !== 0) { problems.push(`Docker container ${resource.name} removal failed`); return false; }
   print(`Removed Docker container ${resource.name}.`);
   return true;

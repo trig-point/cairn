@@ -6,6 +6,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
+import { configuredCodexGatewayImage, GatewayImageUnreadable } from "./gateway-docker-endpoint.ts";
 import { installModelGateway } from "./model-gateway-install.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -88,6 +89,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     const writeOperations = context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
     const problem = await installModelGateway({
       progress, adapter: context.adapter, stateDirectory: paths.cairnState,
+      codexGatewayImage: configuredCodexGatewayImage(context.environment),
       ...(context.signal === undefined ? {} : { signal: context.signal }),
       rerunCommand: "cairn model-gateway login", platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"),
       persist: () => writeInstallRecord(paths.recordPath, record, writeOperations),
@@ -126,6 +128,7 @@ function parseGatewayCommand(args: readonly string[]) {
 async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
   if (propagate && error instanceof ConfigPublicationError) throw error;
   if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
+  if (error instanceof GatewayImageUnreadable) { print(error.message); print(retryLine); return 1; }
   // A refused record keeps the prior one, so a retry is safe; an unconfirmed one must be checked first.
   if (error instanceof ConfigPublicationError) { print(error.message); if (error.outcome === "unconfirmed") return 1; }
   else print(await loginFailure(variant, error));

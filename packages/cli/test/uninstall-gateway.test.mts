@@ -8,7 +8,7 @@ import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.t
 import { BALANCER_SIGN_OUT, discoverGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeDocker } from "./support/uninstall-fixture.mts";
+import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
 
 async function gatewayHost(fixture: Fixture) {
   const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
@@ -139,5 +139,29 @@ void test("uninstall removes a container the record never got an ID for before i
     assert.deepEqual([[...new Set(removals)], state.container, state.volume], label === "1" ? [[id], false, false] : [[], true, false], fixture.output.join("\n"));
   });
 });
+
+void test("uninstall removes a recorded container by its ID and leaves one Cairn did not create, whatever the receipt and label say", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.filter((entry) => entry.name !== "teamclaude-login")
+    .map((entry) => entry.kind !== "container" ? entry : entry.name === "codex-lb" ? { ...entry, created: false } : { ...entry, containerId: fakeContainerId(entry.name) }) };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const context = uninstallContext(fixture);
+  for (const name of ["teamclaude", "codex-lb"]) await recordReceipt(context.environment, context.platform, "model-gateway", { kind: "docker", object: "container", name }, "created");
+  const fake = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  const removals: string[] = [];
+  const docker: ModelGatewayDockerAdapter = { ...fake, run: (args, mode) => {
+    const name = args.at(-1)!;
+    if (args[1] === "inspect" && args.join(" ").includes(".Config.Labels")) {
+      return Promise.resolve(gateway.containers.has(name) ? { exitCode: 0, stdout: `${fakeContainerId(name)} 1\n` } : { exitCode: 1, stdout: "", stderr: "Error: No such container" });
+    }
+    if (args[0] === "container" && args[1] === "rm") removals.push(name);
+    return fake.run(args, mode);
+  } };
+  await uninstall(fixture, { docker });
+  assert.deepEqual([...new Set(removals)], [fakeContainerId("teamclaude")], fixture.output.join("\n"));
+  assert.equal(gateway.containers.has("codex-lb"), true);
+  assert.ok(fixture.output.includes("Left Docker container codex-lb: Cairn did not create it."), fixture.output.join("\n"));
+}));
 
 await finishTests();
