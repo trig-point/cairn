@@ -92,8 +92,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/lane-start.test.mts": {
-    "count": 69,
-    "reason": "real lane starts: the herdr caller cases run on Windows too, plus the stored-role parent test"
+    "count": 70,
+    "reason": "real lane starts: the herdr caller cases run on Windows too, plus the stored-role parent test, plus the case 'a parent link that was not stored prints the not-grouped line with the reason and exits 1'"
   },
   "packages/cli/test/lane-starts.test.mts": {
     "count": 6,

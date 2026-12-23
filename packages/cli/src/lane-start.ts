@@ -422,8 +422,7 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
     && receipt.occurrenceId === reply.occurrenceId && (receipt.cairnAgentId ?? receipt.agentId) === reply.agentId);
   if (matched && receipt?.groupingStatus === "ungrouped") {
     endLine();
-    options.print(`started, not grouped: ${name} on ${reply.nodeId} in ${reply.paneId}`);
-    options.warn(`cairn: ${receipt.groupingReason ?? "parent link unconfirmed"}; do not retry`);
+    printNotGrouped(name, reply, receipt.groupingReason, "", options.print, options.warn);
     return { exitCode: 1, ungrouped: true };
   }
   const observedParent = matched
@@ -438,6 +437,12 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
   return { exitCode: observedParent === undefined ? 1 : exitCode };
 }
 
+function printNotGrouped(name: string, lane: Readonly<{ nodeId: string; paneId: string }>, reason: string | undefined, brief: string,
+  print: (line: string) => void, warn: (line: string) => void): void {
+  print(`started, not grouped: ${name} on ${lane.nodeId} in ${lane.paneId}${brief}`);
+  warn(`cairn: ${reason ?? "parent link unconfirmed"}; do not retry`);
+}
+
 function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }>, warn: (line: string) => void): number {
   warn(reasonLine(reply.code, reply.message));
   if (reply.code === "mcp-list-unavailable") warn("Nothing started. Safe to retry.");
@@ -448,8 +453,10 @@ function printReply(reply: SpawnRelayReply, name: string, grouping: string, prin
   guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
   if (reply.outcome === "refused") return warnRefusedStart(reply, warn);
+  const ungrouped = "agentId" in reply && reply.groupingStatus === "ungrouped";
   if ("agentId" in reply) {
-    print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
+    if (ungrouped) printNotGrouped(name, reply, reply.groupingReason, describeBrief(reply), print, warn);
+    else print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
     print(`Cairn agent ID ${reply.agentId}`);
     print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
   } else {
@@ -459,7 +466,7 @@ function printReply(reply: SpawnRelayReply, name: string, grouping: string, prin
   if (reply.outcome === "started") {
     print("brief submitted");
     if (grouping === " standalone") print("No parent orchestrator");
-    return 0;
+    return ungrouped ? 1 : 0;
   }
   if ("reasonCode" in reply && reply.reasonCode !== undefined && PERSON_GATES.has(reply.reasonCode)) {
     warn(`${reply.reasonCode}: answer it in pane ${reply.paneId}, then send the brief with this final line:`);

@@ -133,6 +133,16 @@ void test("the command dispatches one authenticated request and reports confirme
       firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false });
     await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
+    await context.test("a parent link that was not stored prints the not-grouped line with the reason and exits 1", async () => {
+      const groupedReply = hooks.reply;
+      output.length = 0;
+      hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
+      assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], options), 1);
+      assert.deepEqual([output[0], warnings], ["started, not grouped: worker on member in w1:p1", ["cairn: roster write failed; do not retry"]]);
+      hooks.reply = groupedReply;
+      output.length = warnings.length = 0;
+      requests.pop();
+    });
     assert.equal(await runLaneStartCommand(args, options), 0);
     assert.equal(output.at(-1), "No parent orchestrator");
     for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
