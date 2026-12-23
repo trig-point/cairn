@@ -397,11 +397,15 @@ There is no local telemetry spool.
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
-Before changing a member's config, install saves a private copy beside it as
-`config.json.<UTC time>.<id>.member-backup` and prints `Saved previous config: <path>`.
-The copy has the same owner-only access and secrets as the config. To roll back, stop the
-services, restore the copy over `config.json` and start the matching release. Delete copies
-when you no longer need them. Uninstall removes them, so copy one elsewhere first if needed.
+On a member, run the older release's installer. It moves the services, the `cairn` command, and the Claude Code and Codex registrations back.
+
+1. Find the older release's full commit SHA. Your previous release is still on the machine as a folder named `cairn-<SHA>`. Look in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows.
+2. If you kept that release's installer bundle, run `sh install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1` from it. Otherwise, run the same command from your current bundle and add `--downloads <https-base-url> --ref <SHA>`. The base URL is in the bundle's `scripts/bootstrap-downloads-url.txt`.
+3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, rerun with `--restart-herdr` once your agents can stop.
+4. If it stops with `Cannot validate installed config.`, copy the backup the update saved over `config.json`, then rerun. The update printed its path as `Saved previous config: <path>`.
+5. Open a new terminal and run `cairn --version`. It shows the older release's SHA. If it still shows the newer one, setup did not finish.
+
+Config backups hold the same secrets as the config. Uninstall removes them.
 
 When you roll the host back, stop the sidecar and delete every `<statePath>.turn-completions.sqlite*` file, where `<statePath>` is `sidecar.fleet.statePath`, before you start the older release. By default that is `fleet-revocation.json.turn-completions.sqlite*` in the `cairn` state folder. Otherwise a later upgrade can repeat one finished notice per lane.
 
