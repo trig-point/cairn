@@ -3,7 +3,7 @@ import { join, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { configSchema } from "@cairn/contract/config";
+import { configSchema, DEFAULT_MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
 import { createCairnLaunchdManager } from "./install-launchd.ts";
@@ -87,6 +87,14 @@ export async function checkSetupHost(request: HostInstallRequest, context: HostI
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host install.") }; }
 }
 
+// A kind outside the plan leaves this false: setup removes nothing by itself. A record from before kinds were kept runs the default ones.
+function gatewayLacksKind(request: HostInstallRequest, record: InstallRecord): boolean {
+  if (request.modelGatewayMachine !== request.nodeId) return false;
+  const planned: readonly ModelBalancerId[] = request.modelGatewayKinds ?? [];
+  const recorded = record.modelGateway === undefined ? [] : record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
+  return planned.some((kind) => !recorded.includes(kind)) && recorded.every((kind) => planned.includes(kind));
+}
+
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
@@ -113,7 +121,8 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const checked = await checkHostServices(manager, services, record, signal);
     if (checked.state !== "done-and-ours") return checked;
     if (!isDeepStrictEqual(JSON.parse(configText), JSON.parse(plan.configText)) || currentTunnel !== plan.tunnelText
-      || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))) return { state: "absent" };
+      || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))
+      || gatewayLacksKind(request, record)) return { state: "absent" };
     const ready = await (context.host?.readiness ?? checkHostReadiness)({ config: parsed.data, agentKinds: record.agentKinds ?? [], manager,
       // The relay name exists only after connect creates its DNS record.
       services: services.map((service) => service.spec), logDirectory: paths.logDirectory, print: () => undefined, relayMustResolve: request.tunnelId !== undefined });

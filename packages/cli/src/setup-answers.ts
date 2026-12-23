@@ -45,16 +45,27 @@ export async function readSavedSetupAnswers(environment: ConfigEnvironment, plat
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 }
+export type InstalledGateway = Readonly<{ machine: string; relayHostname: string }>;
+/** Asks where the installed gateway is, for answers that chose none. */
+export type AskInstalledGateway = (answers: SetupAnswers, installed: InstalledGateway) => Promise<SetupAnswers>;
 /**
  * Setup never asks about Gemini, so the installed host config decides it; an answers file may also add it.
  * An unreadable config changes nothing here, and the answers step reports it.
  */
-export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean): Promise<SetupAnswers> {
-  if (answers.role !== "host" || answers.destination.modelGatewayMachine === null) return answers;
+export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean, ask: AskInstalledGateway): Promise<SetupAnswers> {
+  if (answers.role !== "host") return answers;
   const config = await readFile(resolveConfigFilePath(environment), "utf8").then((text) => configSchema.parse(JSON.parse(text)))
     .catch((error: unknown) => ({ unreadable: error }));
   if ("unreadable" in config || config.modelRelay === undefined) return answers;
   const installed = config.modelRelay.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
+  if (answers.destination.modelGatewayMachine === null) {
+    const relayHostname = config.tunnel.relayHostname;
+    if (!installed.includes("gemini") || relayHostname === undefined) return answers;
+    const gateway = { machine: config.modelRelay.gatewayNodeId, relayHostname };
+    if (!fromFile) return ask(answers, gateway);
+    return parseSetupAnswers({ ...answers, gatewayKinds: ["gemini"], destination: { ...answers.destination, modelGatewayMachine: gateway.machine },
+      cloudflare: { ...answers.cloudflare, relayHostname } });
+  }
   const named = answers.gatewayKinds.includes("gemini");
   const wanted = installed.includes("gemini") || fromFile && named;
   if (wanted === named) return answers;
