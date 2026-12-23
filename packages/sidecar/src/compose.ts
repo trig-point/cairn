@@ -28,6 +28,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { StartupAsks } from "./router/startup-asks.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
@@ -1154,9 +1155,11 @@ async function composeStartedSidecar(
   // across a restart, so the startup reconciliation can compute the removal of a machine that was
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
+  let startupAsks: StartupAsks | undefined;
   const fleetReloadEffects: FleetReloadEffects = {
     reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
+      startupAsks?.removeMachine(nodeId);
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
         // daemon's feed is never registered here and keeps its turns.
@@ -1637,6 +1640,18 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
+  if (configuredUplink !== undefined) {
+    startupAsks = new StartupAsks({
+      feed: consumer, asks, timer: options.fenceReadinessTimer,
+      readScreen: (nodeId, paneId, lines) => answerPort.readPane(nodeId, paneId, lines),
+      owner: currentAskOwner,
+      crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+      directorNode: () => asks.readDirectorDesignation()?.ref.node,
+      inFleet: nodeId => nodeId === config.daemon.nodeId
+        || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
+      onError: error => diagnostics(error.message),
+    });
+  }
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
     configuredUplink !== undefined, diagnostics);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
@@ -1884,6 +1899,7 @@ async function composeStartedSidecar(
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
         laneFinishedNotices.close();
+        startupAsks?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
         router.closeConnections();

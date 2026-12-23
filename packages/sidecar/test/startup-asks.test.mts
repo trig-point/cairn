@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { operatorAskRequestSchema, parseServerMessage, PROTOCOL_VERSION_MAX, type AskOperation, type ServerMessage } from "@cairn/contract";
+
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import type { RawAgentSnapshot } from "../src/feed/types.ts";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
+import { StartupAsks } from "../src/router/startup-asks.ts";
+import type { RouterHandlerContext } from "../src/router/router.ts";
+import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { SteppedClock } from "./spawn-stages-harness.mts";
+
+const orchestrator = rawAgent("orch", { role: "orchestrator" });
+const stuck = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => rawAgent("lane", {
+  agent_session: undefined, agent_status: "blocked", role: "lane", parent_node: "parent", parent_name: "agent-orch",
+  cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", ...overrides,
+});
+const SECRET = "sk-test-not-a-real-key";
+const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
+
+async function world(context: TestContext, { screen = TRUST_SCREEN as string | Error } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "startup-asks-"));
+  const lanes = new ScriptedFeedSource("lanes");
+  const parents = new ScriptedFeedSource("parent");
+  const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000 });
+  lanes.open(1);
+  parents.open(1);
+  parents.emit(agentList([orchestrator]));
+  const clock = new SteppedClock();
+  const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
+  const errors: string[] = [];
+  let reads = 0;
+  const start = (): StartupAsks => new StartupAsks({
+    feed, asks, timer: clock.timer, onError: error => errors.push(error.message),
+    readScreen: () => { reads += 1; return screen instanceof Error ? Promise.reject(screen) : Promise.resolve(screen); },
+    owner: nodeId => `owner-${nodeId}`, crew: () => "build", directorNode: () => undefined, inFleet: () => true,
+  });
+  let watcher = start();
+  context.after(() => { watcher.close(); asks.close(); feed.close(); return rm(directory, { recursive: true, force: true }); });
+  async function request(operation: AskOperation, caller: object) {
+    const sent: ServerMessage[] = [];
+    await asks.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, ...caller, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    return parseServerMessage(JSON.parse(JSON.stringify(sent[0])));
+  }
+  const detail = async (id: string) => {
+    const reply = await request({ action: "get", id }, { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } });
+    assert.ok(reply.type === "operator.ask.result" && reply.result.kind === "detail", JSON.stringify(reply));
+    return reply.result.ask;
+  };
+  return {
+    lanes, feed, clock, asks, errors, request, detail, reads: () => reads,
+    list: (agent: RawAgentSnapshot | undefined) => lanes.emit(agentList(agent === undefined ? [] : [agent])),
+    restartSidecar: () => { watcher.close(); watcher = start(); },
+    removeMachine: (nodeId: string) => watcher.removeMachine(nodeId),
+    /** Runs the clock, then lets the screen read settle. */
+    async pass(milliseconds: number) {
+      clock.advance(milliseconds);
+      await new Promise(resolve => { setImmediate(resolve); });
+    },
+    open: () => asks.openStartupAsks(),
+  };
+}
+
+void test("an agent still stuck after 120 seconds raises one ask that names the screen and quotes nothing", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(119_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  live.list(stuck());
+  await live.pass(600_000);
+  const [ask, ...others] = live.open();
+  assert.equal(others.length, 0);
+  const shown = await live.detail(ask!.id);
+  assert.equal(shown.title, "agent-lane on lanes needs you");
+  assert.equal(shown.body, "agent-lane on lanes is asking to trust its folder. Answer it in its terminal.");
+  assert.equal(shown.machine, "lanes");
+  assert.equal(shown.crew, "build");
+  assert.equal(shown.startup?.agentId, "terminal-lane");
+  assert.ok(!JSON.stringify(shown).includes(SECRET));
+});
+
+void test("an agent that is ready in time, or that Cairn did not start, raises no ask", async context => {
+  for (const [name, agent] of [
+    ["a session", rawAgent("lane", { cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", agent_status: "idle" })],
+    ["ready without a session", stuck({ agent_status: "idle", interactive_ready: true })],
+    ["no Cairn agent ID", stuck({ cairn_agent_id: undefined })],
+  ] as const) {
+    const live = await world(context);
+    live.list(stuck({ cairn_agent_id: agent.cairn_agent_id }));
+    live.list(agent);
+    await live.pass(600_000);
+    assert.equal(live.open().length, 0, name);
+  }
+});
+
+void test("the ask words a shell prompt, an unknown screen and a failed read", async context => {
+  for (const [screen, words] of [
+    ["mike@host:~$ ", "at a shell prompt, so the agent is not running"],
+    ["Something new", "not ready after 2 minutes"],
+    [new Error("pane-read-unavailable"), "not ready after 2 minutes, and its screen could not be read"],
+  ] as const) {
+    const live = await world(context, { screen });
+    live.list(stuck());
+    await live.pass(120_000);
+    assert.equal((await live.detail(live.open()[0]!.id)).body, `agent-lane on lanes is ${words}. Answer it in its terminal.`);
+  }
+});
+
+void test("the ask is withdrawn once the agent is ready or proven gone, and a feed gap withdraws nothing", async context => {
+  for (const [name, end] of [
+    ["session", (live: Awaited<ReturnType<typeof world>>) => live.list(rawAgent("lane", { agent_status: "idle" }))],
+    ["empty prompt", (live: Awaited<ReturnType<typeof world>>) => live.list(stuck({ agent_status: "idle", interactive_ready: true }))],
+    ["left the list", (live: Awaited<ReturnType<typeof world>>) => live.list(undefined)],
+    ["machine left", (live: Awaited<ReturnType<typeof world>>) => live.removeMachine("lanes")],
+  ] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    await live.pass(120_000);
+    const id = live.open()[0]!.id;
+    live.lanes.close("feed lost");
+    assert.equal(live.open().length, 1, `${name}: a gap`);
+    live.lanes.open(2);
+    end(live);
+    assert.equal(live.open().length, 0, name);
+    assert.equal((await live.detail(id)).status, "withdrawn", name);
+  }
+});
+
+void test("a new start in the same pane replaces the ask, and a sidecar restart adds none", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!;
+  live.restartSidecar();
+  await live.pass(600_000);
+  assert.deepEqual(live.open().map(ask => ask.id), [first.id]);
+  live.list(stuck({ terminal_id: "terminal-lane", cairn_agent_id: "7c1d2a90-5b44-4c2e-8f21-3e9d6a1b2c33" }));
+  await live.pass(120_000);
+  const [next, ...others] = live.open();
+  assert.equal(others.length, 0);
+  assert.notEqual(next!.occurrenceId, first.occurrenceId);
+});
+
+void test("no client can answer, change, withdraw or take over a start-up ask", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const id = live.open()[0]!.id;
+  const { updatedAt } = await live.detail(id);
+  const operator = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
+  const lane = { laneNodeId: "lanes", laneAskOwner: "another", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  for (const [operation, caller] of [
+    [{ action: "answer", id, answer: "yes", updatedAt }, operator],
+    [{ action: "retry", id }, operator],
+    [{ action: "update", id, body: "changed" }, lane],
+    [{ action: "withdraw", id }, lane],
+  ] as const) {
+    const reply = await live.request(operation as AskOperation, caller);
+    assert.ok(reply.type === "error" && reply.message === "Answer in the agent's terminal", `${operation.action}: ${JSON.stringify(reply)}`);
+  }
+  await live.request({ action: "get", id }, lane);
+  assert.equal((await live.detail(id)).status, "open");
+});

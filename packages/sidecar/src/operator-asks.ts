@@ -1,5 +1,5 @@
 import { isLiveOperator } from "./access/index.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, posix } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
@@ -32,6 +32,9 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
   target: targetSchema.optional(), directorDelivery: directorSchema.optional() });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
+export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
+export type StartupAskPost = Readonly<{ machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
+  startup: NonNullable<OperatorAsk["startup"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
 const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machine, postHash: storedAskSchema.shape.postHash });
@@ -285,6 +288,9 @@ type AskDisposition = AskHandler & {
   openOutputs: () => DatabaseSync | undefined;
   readDirectorDesignation: () => DirectorDesignation | null;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
+  openStartupAsks(): StartupAsk[];
+  postStartupAsk(post: StartupAskPost): string | undefined;
+  withdrawStartupAsk(id: string): void;
 };
 
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
@@ -483,7 +489,19 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     return "code" in outcome ? outcome.message : undefined;
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  function openStartupAsks(): StartupAsk[] {
+    return closed ? [] : readStartupAsks(store());
+  }
+
+  function postStartupAsk(post: StartupAskPost): string | undefined {
+    return closed ? "Operator asks unavailable" : insertStartupAsk(store(), post);
+  }
+
+  function withdrawStartupAsk(id: string): void {
+    if (!closed) withdrawStoredStartupAsk(store(), id);
+  }
+
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, postStartupAsk, withdrawStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
@@ -524,6 +542,35 @@ async function verifyReviewPost(operation: Extract<AskOperation, { action: "post
   return "error" in result ? { code: "validation-failed", message: result.error } : result;
 }
 
+// Only the sidecar creates and withdraws start-up asks, so these three have no caller to check.
+function readStartupAsks(db: DatabaseSync): StartupAsk[] {
+  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL").all()
+    .map(row => { const ask = readAsk(row.record); return { id: ask.id, ...ask.startup! }; });
+}
+
+function insertStartupAsk(db: DatabaseSync, { machine, owner, crew, title, body, startup }: StartupAskPost): string | undefined {
+  return askTransaction(db, () => {
+    if (openCount(db) >= maxOpen) return "Too many open asks";
+    const now = new Date().toISOString();
+    const label = askSchema.shape.crew.safeParse(crew);
+    const ask = storedAskSchema.parse({ id: randomUUID(), machine, owner: owner ?? "sidecar", title, body, startup,
+      postHash: createHash("sha256").update(JSON.stringify(startup)).digest("hex"),
+      crew: label.success ? label.data : "Director inbox", options: [], status: "open", createdAt: now, updatedAt: now, answer: null });
+    saveAsk(db, ask, undefined, undefined);
+    return undefined;
+  });
+}
+
+function withdrawStoredStartupAsk(db: DatabaseSync, id: string): void {
+  askTransaction(db, () => {
+    const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(id);
+    if (row === undefined) return;
+    const ask = readAsk(row.record);
+    if (ask.startup === undefined || ask.status !== "open") return;
+    saveAsk(db, { ...ask, status: "withdrawn", updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
+  });
+}
+
 function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>): AskOutcome {
   const answering = operation.action === "answer";
   return askTransaction(db, () => {
@@ -531,7 +578,8 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
     const existing = recoverQueuedAsk(row?.record, sending);
     const outcome = prepareAsk(db, existing, operation, access, sending.has(operation.id) || sending.has(deliveryKey(operation.id, true)));
     if ("code" in outcome) return outcome;
-    if (existing !== undefined && !access.operator && access.owner !== undefined && existing.machine === access.machine) {
+    if (existing !== undefined && existing.startup === undefined && !access.operator && access.owner !== undefined
+      && existing.machine === access.machine) {
       rebindAskOwner(db, outcome.ask, access.owner);
     }
     if (!outcome.changed) return outcome;
@@ -593,6 +641,9 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   const hostRead = operation.action === "get" && access.host !== undefined && existing?.machine === access.host;
   if (existing !== undefined && !access.operator && !hostRead && (existing.machine !== access.machine || access.owner === undefined)) {
     return { code: "not-found", message: "Ask not found" };
+  }
+  if (existing?.startup !== undefined && operation.action !== "get") {
+    return { code: "validation-failed", message: "Answer in the agent's terminal" };
   }
   if (operation.action === "post") return postAsk(db, operation, access, existing);
   if (existing === undefined) return { code: "not-found", message: "Ask not found" };

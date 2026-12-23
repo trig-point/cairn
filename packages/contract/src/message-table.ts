@@ -1295,6 +1295,10 @@ export const wireMessageTable = {
             reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
             run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
+            /** An agent stuck while starting; the sidecar owns the ask and the operator answers in the terminal. */
+            startup: { kind: "object", optional: true, fields: {
+              nodeId: nonEmptyStringField, agentId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
+            } },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
               ...askDeliveryFields, machine: { ...nonEmptyStringField, optional: true },

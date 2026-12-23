@@ -247,6 +247,23 @@ export function isRunningWithoutSession(row: Pick<LivenessReading<string>, "live
   return row.liveness === "starting" && row.hasWorked === true;
 }
 
+export const startingStuckThresholdSeconds = 120;
+
+/**
+ * A ready agent with no session is at its prompt, not stuck: Codex reports its session only on
+ * the first turn, so an unprompted Codex launch stays sessionless indefinitely (CAI-1947).
+ */
+export function isStartingAgentStuck(
+  row: LivenessReading<string> & Readonly<{ startingSeconds?: number | null | undefined }>,
+): boolean {
+  return row.liveness === "starting"
+    && row.inputReady !== true
+    && !isRunningWithoutSession(row)
+    && row.startingSeconds !== null
+    && row.startingSeconds !== undefined
+    && row.startingSeconds >= startingStuckThresholdSeconds;
+}
+
 // Codex may be idle at its prompt before it has a session (CAI-2160).
 export function isReadyWithoutSession(row: LivenessReading<string>): boolean {
   return row.liveness === "starting" && row.inputReady === true && row.hasWorked !== true;
