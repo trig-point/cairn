@@ -332,37 +332,56 @@ function parseProcessList(platform: string, output: string): ListedProcess[] {
   return rows;
 }
 
-/** Every release name in the files that exist, folders read through; any other failure throws. */
+/** Every release name in the files that exist. A named file may itself be a link; any other failure throws. */
 function namedInFiles(paths: readonly string[]): string[] {
-  return paths.flatMap((path) => {
-    const entry = nodeFs.statSync(path, { throwIfNoEntry: false });
-    if (entry === undefined) return [];
-    if (entry.isDirectory()) return namedInFiles(nodeFs.readdirSync(path).map((name) => join(path, name)));
-    return entry.isFile() ? releaseNames(nodeFs.readFileSync(path, "utf8")) : [];
-  });
+  return paths.flatMap((path) => nodeFs.statSync(path, { throwIfNoEntry: false })?.isFile() === true ? releaseNames(nodeFs.readFileSync(path, "utf8")) : []);
 }
 
-function referenceFiles(environment: NodeJS.ProcessEnv, home: string, tools: string, bin: string): string[] {
-  const config = join(environment.XDG_CONFIG_HOME || join(home, ".config"), "cairn", "config.json");
+/** The folder's own matching files. No link and no subfolder is entered: a Codex profile links to sign-ins and transcripts. */
+function filesIn(folder: string, pattern: RegExp): string[] {
+  if (nodeFs.statSync(folder, { throwIfNoEntry: false }) === undefined) return [];
+  return nodeFs.readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && pattern.test(entry.name)).map((entry) => join(folder, entry.name));
+}
+
+function referenceFiles(platform: string, environment: NodeJS.ProcessEnv, home: string, tools: string, bin: string): string[] {
+  const configHome = environment.XDG_CONFIG_HOME || join(home, ".config");
+  const config = join(configHome, "cairn", "config.json");
   const codexHomes = [environment.CODEX_HOME || join(home, ".codex")];
   if (nodeFs.existsSync(config)) {
     const configured = (JSON.parse(nodeFs.readFileSync(config, "utf8")) as { connector?: { transcript?: { codexHome?: unknown } } }).connector?.transcript?.codexHome;
     if (typeof configured === "string") codexHomes.push(configured);
   }
+  // Launch files can outlive the install record.
+  const launchFolder = platform === "darwin" ? join(home, "Library", "LaunchAgents") : platform === "linux" ? join(configHome, "systemd", "user") : undefined;
   return [
     installRecordPath({ ...environment, HOME: home }, home), config, join(home, ".config", "aidb-corpus", "config.json"), join(tools, "checkout.json"),
     ...["cairn", "cairn-connector", "cairn-review-credential-owner"].map((name) => join(bin, `${name}.mjs`)),
     join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json"),
-    ...codexHomes.flatMap((codex) => ["config.toml", "hooks.json", ".cairn-profile"].map((name) => join(codex, name))),
+    ...codexHomes.flatMap((codex) => [join(codex, "config.toml"), join(codex, "hooks.json"), ...filesIn(join(codex, ".cairn-profile"), /^dispatch.*\.mjs$|\.json$/u)]),
+    ...(launchFolder === undefined ? [] : filesIn(launchFolder, /cairn/iu)),
   ];
+}
+
+/** The launcher as it was before this upgrade rewrote it; `names` is undefined when it cannot say which release it ran. */
+export type OldLauncher = Readonly<{ writtenAt: number; names: readonly string[] | undefined }>;
+
+export function readOldLauncher(path: string): OldLauncher {
+  try {
+    const entry = nodeFs.statSync(path, { throwIfNoEntry: false });
+    if (entry === undefined) return { writtenAt: Number.NaN, names: [] };
+    const names = releaseNames(nodeFs.readFileSync(path, "utf8"));
+    return { writtenAt: entry.mtimeMs, names: names.length === 0 ? undefined : names };
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error)) throw error;
+    return { writtenAt: Number.NaN, names: undefined };
+  }
 }
 
 export type UpgradePrune = Readonly<{
   platform: string; environment: NodeJS.ProcessEnv; home: string; tools: string; bin: string;
   /** The release this upgrade installed, and the one the build record named before it. */
   checkout: string; previous: string | undefined;
-  /** When the launcher was last written before this upgrade, NaN when unreadable. */
-  launcherWrittenAt: number;
+  launcher: OldLauncher;
   listProcesses: () => Promise<string>;
   fs?: ReleaseLinkFileSystem;
 }>;
@@ -381,16 +400,18 @@ export async function pruneAfterUpgrade(inputs: UpgradePrune): Promise<readonly 
       const record = installRecordPath({ ...inputs.environment, HOME: home }, home);
       if (nodeFs.existsSync(record) && !("member" in (JSON.parse(nodeFs.readFileSync(record, "utf8")) as object))) return [];
     }
+    // The build record is written before the launcher, so a failed launcher write leaves it ahead of what `cairn` ran.
+    if (inputs.launcher.names === undefined) return ["Kept old releases: the old launcher names no release"];
     const folder = join(inputs.tools, "releases");
     if (!nodeFs.lstatSync(folder).isDirectory()) return ["Kept old releases: the releases folder is not a real folder"];
     const releases = nodeFs.realpathSync.native(folder);
-    const named = namedInFiles(referenceFiles(inputs.environment, home, inputs.tools, inputs.bin));
+    const named = [...inputs.launcher.names, ...namedInFiles(referenceFiles(inputs.platform, inputs.environment, home, inputs.tools, inputs.bin))];
     for (const { command, startedAt, node } of parseProcessList(inputs.platform, await inputs.listProcesses())) {
       const running = releaseNames(command ?? "");
       named.push(...running);
       // A process that started after the old launcher was written runs the previous or the live release.
       const hidden = running.length === 0 && (command === null ? node : LAUNCHER_SCRIPT.test(command));
-      if (hidden && !(startedAt > inputs.launcherWrittenAt)) return ["Kept old releases: a process from before this upgrade may still use one"];
+      if (hidden && !(startedAt > inputs.launcher.writtenAt)) return ["Kept old releases: a process from before this upgrade may still use one"];
     }
     const decision = releasesToKeep(releases, {
       linkTarget: inputs.checkout, rollbackTarget: { read: "ok", value: null }, launcherPin: { read: "ok", value: null },

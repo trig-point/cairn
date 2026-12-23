@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { REPOSITORY, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
-import { installRecordPath, pruneAfterUpgrade, refuseReleaseReplacement, releaseProcessQuery } from "../packages/cli/src/release-link.ts";
+import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
@@ -563,16 +563,19 @@ try {
   });
 }
 
-async function pruneOldReleases(runtime: CheckoutRuntime, checkout: string, previous: string | undefined, launcherWrittenAt: number): Promise<void> {
+async function pruneOldReleases(runtime: CheckoutRuntime, checkout: string, previous: string | undefined, launcher: OldLauncher): Promise<void> {
+  if (previous === undefined || previous === checkout) return;
   const listProcesses = async () => {
     const query = releaseProcessQuery(runtime.platform, powerShell);
     const result = await runtime.run(query.program, query.argumentList, false, 30_000, undefined, query.environment);
     if (result.code !== 0) throw new Error("Cannot list processes.");
     return result.output;
   };
-  const lines = await pruneAfterUpgrade({ platform: runtime.platform, environment: { ...receiptEnvironment(runtime) }, home: runtime.home,
-    tools: runtime.tools, bin: launcherBin(runtime), checkout, previous, launcherWrittenAt, listProcesses });
-  lines.forEach(runtime.say);
+  await checkoutStage(runtime, "old releases", "Checking old releases.", async () => {
+    const lines = await pruneAfterUpgrade({ platform: runtime.platform, environment: { ...receiptEnvironment(runtime) }, home: runtime.home,
+      tools: runtime.tools, bin: launcherBin(runtime), checkout, previous, launcher, listProcesses });
+    lines.forEach(runtime.say);
+  });
 }
 
 function legacyCompletion(path: string, head: string): string | undefined {
@@ -669,10 +672,10 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
       if (result.output.trim() !== "") runtime.say(result.output.trim());
       if (result.code !== 0) throw new Error(`Cannot finalize the launcher release (exit ${result.code}). Rerun the installer.`);
     }) : undefined;
-  // Read before the launcher is rewritten: it dates the last switch of release.
-  const launcherWrittenAt = statSync(join(launcherBin(runtime), "cairn.mjs"), { throwIfNoEntry: false })?.mtimeMs ?? Number.NaN;
+  // Read before the launcher is rewritten: it names what `cairn` ran until now, and since when.
+  const launcher = readOldLauncher(join(launcherBin(runtime), "cairn.mjs"));
   await installLauncher(runtime, record, options.cliOnly, finalize);
-  if (launcherOnly === undefined) await pruneOldReleases(runtime, record.checkout, previous, launcherWrittenAt);
+  if (launcherOnly === undefined) await pruneOldReleases(runtime, record.checkout, previous, launcher);
   await markBootstrapReceipt(runtime, "end");
   return exitCode;
 }
