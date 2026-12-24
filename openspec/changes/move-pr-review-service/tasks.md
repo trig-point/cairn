@@ -276,6 +276,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.105 agent-config: the review launcher removes run folders older than 14 days, so the round gate stops timing out on the pile (CAI-6936, agent-config #761 merged, 92ee6b8c)
 - [ ] 10.106 A review round that was judged on a named account is never judged again on another one (CAI-6937)
 - [ ] 10.107 On Windows, a broken-off review round frees the machine's review place once all its programs are gone, without a restart (CAI-6939)
+- [ ] 10.108 A Windows review seat whose exit could not be verified says why, in the seat's reason and on stderr (CAI-6945)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -478,7 +479,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.104", "ticket": "CAI-6910", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.105", "ticket": "CAI-6936", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.106", "ticket": "CAI-6937", "noPr": null, "dependsOn": [], "waitsFor": "A second machine with a judge setting holds a checkout of a repository whose findings may go to one account only.", "complexity": "standard", "gate": "none"},
-    {"task": "10.107", "ticket": "CAI-6939", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"}
+    {"task": "10.107", "ticket": "CAI-6939", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.108", "ticket": "CAI-6945", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
