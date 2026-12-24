@@ -4203,7 +4203,7 @@ function neonFixture(context: TestContext, origin: string | undefined) {
     writeFileSync(join(signInFolder, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", signInFolder, ...extra });
   };
-  return { signInFolder, launch, seen, started: () => existsSync(join(signInFolder, "seen.json")) };
+  return { repo, signInFolder, launch, seen, started: () => existsSync(join(signInFolder, "seen.json")) };
 }
 
 const neonGithub = `https://${["github", "com"].join(".")}`;
@@ -4217,6 +4217,8 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   const { args, cwd, env, files, uses } = fixture.seen();
   assert.equal(args[args.indexOf("--model") + 1], "gemini-4-neon-medium");
   assert.ok(args.includes("--no-server") && args.includes("--print-timeout"), args.join(" "));
+  // The read tool refuses a relative path, so the prompt has to say where the files are.
+  assert.ok(args.at(-1)?.includes(join(cwd, "review-patch.diff")), args.at(-1));
   assert.deepEqual(env.filter(name => /GEMINI|GOOGLE|PROXY/iu.test(name)), []);
   assert.deepEqual(files.sort(), [".agents", "fixture.ts", "review-files.txt", "review-patch.diff", "review-uses.txt", "use.ts"]);
   assert.match(uses, /^use\.ts:1: beacon\(\);$/mu);
@@ -4236,6 +4238,8 @@ void test("the Neon seat starts only for a trig-point origin and a present sign-
     assert.equal(fixture.started(), false);
   }
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn`);
+  // A lane rewrites GitHub addresses to its local proxy. The owner is still the configured one.
+  appendFileSync(join(fixture.repo, ".git", "config"), `[url "http://127.0.0.1:9/"]\n\tinsteadOf = ${neonGithub}/\n`);
   const { outcome } = await fixture.launch("answer", { signInFolder: join(fixture.signInFolder, "absent") });
   assert.deepEqual(outcome, { status: "unavailable", reason: "The Neon sign-in folder is not on this machine" });
 });
