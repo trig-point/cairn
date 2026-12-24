@@ -31,11 +31,13 @@ export async function readCodexAccountPresence(adapter: ModelGatewayDockerAdapte
   }
 }
 
+const sessionAddress = (port: number) => new URL(`http://127.0.0.1:${port}/api/dashboard-auth/session`);
+
 export async function readCodexDashboardSetup(port: number, clock: AdmissionClock, deadline: number,
   transport: DashboardSessionTransport = requestSession, signal?: AbortSignal): Promise<DashboardSetup> {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || clock.now() >= deadline) throw new Error("Dashboard unavailable");
   return withinGatewayReadiness(clock, deadline, async (operationSignal) => {
-    const value = await transport(new URL(`http://127.0.0.1:${port}/api/dashboard-auth/session`), operationSignal);
+    const value = await transport(sessionAddress(port), operationSignal);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("Dashboard unavailable");
     const state = value as Record<string, unknown>;
     if (state.bootstrapRequired === true && state.localPasswordConfigured === false) return "bootstrap-required";
@@ -48,7 +50,7 @@ export async function readCodexDashboardSetup(port: number, clock: AdmissionCloc
 export async function readCodexDashboardAnswer(port: number, clock: AdmissionClock, deadline: number,
   transport: DashboardSessionTransport = requestSession, signal?: AbortSignal): Promise<void> {
   await withinGatewayReadiness(clock, deadline, async (operationSignal) => {
-    const value = await transport(new URL(`http://127.0.0.1:${port}/api/dashboard-auth/session`), operationSignal);
+    const value = await transport(sessionAddress(port), operationSignal);
     if (typeof (value as Record<string, unknown> | null)?.bootstrapRequired !== "boolean") throw new Error("Dashboard unavailable");
   }, false, signal);
 }

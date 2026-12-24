@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type AddressInfo } from "node:net";
 import { emitHelperRun } from "../src/command-telemetry.ts";
-import { createModelGatewayDockerAdapter, dockerAvailable, installModelGateway, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter, type ModelGatewayPlanOverride } from "../src/model-gateway-install.ts";
+import { createModelGatewayDockerAdapter, dockerAvailable, installModelGateway, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type ModelGatewayDockerAdapter, type ModelGatewayPlanOverride } from "../src/model-gateway-install.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { cleanupCreatedResources, createSmokeRunNames, createSmokeTrackingAdapter, type SmokeVolumeIdentity } from "./model-gateway-smoke-cleanup.mts";
 import { filterTeamClaudeLogLines, SafeSmokeOutput } from "./model-gateway-smoke-output.mts";
@@ -25,7 +24,6 @@ const PROTECTED_PORTS = new Set([1455, 2455, 3456]);
 const smokeOutput = new SafeSmokeOutput();
 
 async function runSmoke(): Promise<void> {
-  if (process.platform !== "win32") throw new Error("The model gateway smoke runs on the Windows gateway.");
   const timeTag = new Date().toISOString().replaceAll(/[^0-9]/gu, "").slice(0, 17);
   const runNames = createSmokeRunNames(timeTag, process.pid);
   const prefix = runNames.prefix;
@@ -42,7 +40,7 @@ async function runSmoke(): Promise<void> {
   const publicCaPath = join(scratchDirectory, "teamclaude-ca.pem");
   const createdContainers = new Map<string, string>();
   const createdVolumes = new Map<string, SmokeVolumeIdentity>();
-  const baseAdapter = createModelGatewayDockerAdapter(process.platform, createDockerRunner());
+  const baseAdapter = createModelGatewayDockerAdapter(process.platform);
   const adapter = createSmokeTrackingAdapter(baseAdapter, createdContainers, createdVolumes, prefix);
   const containers: readonly SmokeContainer[] = [
     { name: teamClaudeName, image: TEAMCLAUDE_IMAGE, volume: teamClaudeVolume, mountPath: "/data",
@@ -170,31 +168,6 @@ async function freeLoopbackPort(): Promise<number> {
     server.close((error) => error === undefined ? resolveClose() : rejectClose(error));
   });
   return address.port;
-}
-
-function createDockerRunner(): DockerProgramRunner {
-  return (program: string, argumentsList: readonly string[], outputMode: DockerOutputMode) => new Promise((resolveResult) => {
-    const output: Buffer[] = [];
-    let settled = false;
-    const finish = (result: DockerCommandResult) => {
-      if (settled) return;
-      settled = true;
-      resolveResult(result);
-    };
-    let childProcess;
-    try {
-      childProcess = spawn(program, [...argumentsList], {
-        stdio: ["ignore", outputMode === "capture" ? "pipe" : "ignore", "ignore"],
-        windowsHide: true,
-      });
-    } catch {
-      finish({ exitCode: 127, stdout: "" });
-      return;
-    }
-    childProcess.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
-    childProcess.on("error", () => finish({ exitCode: 127, stdout: "" }));
-    childProcess.on("close", (code: number | null) => finish({ exitCode: code ?? 1, stdout: Buffer.concat(output).toString("utf8") }));
-  });
 }
 
 async function assertResourceAbsent(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string): Promise<void> {
