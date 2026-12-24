@@ -142,7 +142,7 @@ export function withCodexSeat<Result>(work: SubscriptionWork, launcher: CodexSea
       catch (error) { throw new JudgeSeatFailure("transport_failed", `Codex listed no readable catalog (${(error as Error).name})`); }
       if (catalog === undefined) throw new JudgeSeatFailure("transport_failed", `Codex has no bundled catalog entry for ${model}`);
       writeFileSync(join(cwdPath, "models.json"), catalog, { mode: 0o600, flag: "wx" });
-      const launched = profile!.review(model, effort, "", false).args;
+      const launched = profile!.review(model, effort, "").args;
       // Codex offers its question tool even with every feature off; this key is what removes it. The last argument reads stdin.
       const args = [...launched.slice(0, -1), "-c", "tools.experimental_request_user_input.enabled=false", "-"];
       return async prompt => {
