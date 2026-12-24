@@ -81,6 +81,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "gateway.key.store", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.keys.reconcile", mutation: false, scope: "read", evidence: "none" },
   { action: "balancer.accounts", mutation: false, scope: "read", evidence: "none" },
+  { action: "balancer.gatewayEndpoints", mutation: false, scope: "read", evidence: "none" },
 ];
 
 void test("the authority table covers every uplink action and nothing else", () => {

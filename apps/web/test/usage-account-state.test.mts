@@ -318,3 +318,47 @@ void test("a poll with no answer says so, and the page stops after the longest a
   await page.clock.runFor(20_000);
   assert.equal(polls, asked, "no poll after the end");
 });
+
+void test("Settings lists endpoints, shows the key command and says when an endpoint changed", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const endpoint = { name: "local", baseUrl: "http://127.0.0.1:1234/v1", models: ["model-a"], enabled: true, revision: "a".repeat(43) };
+  let stored = [endpoint];
+  const sent: unknown[] = [];
+  await page.route("**/settings/provider-endpoints", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", endpoints: stored } });
+    sent.push(request);
+    stored = [{ ...endpoint, models: ["model-b"], revision: "b".repeat(43) }];
+    return route.fulfill({ json: { status: "changed" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGatewayEndpoints(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGatewayEndpoints(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("cairn model-gateway endpoint key <name>").waitFor();
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("textbox").waitFor({ state: "detached" });
+  assert.deepEqual(sent, [], "an unchanged name sends nothing");
+  // Two clicks before the page can redraw.
+  await page.getByRole("button", { name: "Turn off" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await page.getByText("Not saved. Check the list, then try again").waitFor();
+  await page.getByText("model-b").waitFor();
+  assert.deepEqual(sent, [{ balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }]);
+});
+
+void test("a gateway without endpoints shows no Endpoints section", () => {
+  const client = new QueryClient();
+  client.setQueryData(["settings", "provider-endpoints"], { status: "unavailable", reason: "not-configured" });
+  const reading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } } as const;
+  assert.doesNotMatch(settingsMarkup(reading, undefined, client), /endpoint/iu);
+  client.setQueryData(["settings", "provider-endpoints"], { status: "available", endpoints: [] });
+  assert.match(settingsMarkup(reading, undefined, client), /No endpoints/u);
+});

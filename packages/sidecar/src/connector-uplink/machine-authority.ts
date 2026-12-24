@@ -290,6 +290,7 @@ const ACTION_AUTHORITY = {
   "gateway.keys.reconcile": { mutation: false, scope: "read", evidence: "none" },
   // A list of the gateway's balancer accounts; no daemon or pane is touched.
   "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
+  "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
   Record<
     UplinkActionName,

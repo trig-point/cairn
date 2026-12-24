@@ -1,7 +1,7 @@
 import type { ReadStream } from "node:tty";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { CliproxyEndpointRefusal, ENDPOINT_INVALID, createCliproxyEndpoints, validateCliproxyEndpoint,
+import { CliproxyEndpointRefusal, createCliproxyEndpoints, validateCliproxyEndpoint,
   type CliproxyEndpoint, type CliproxyEndpointChange } from "@cairn/host-service/cliproxy-endpoints";
 import { openInstalledCliproxyManagement } from "@cairn/host-service/cliproxy-install";
 import { admissionClock } from "./admission-probe.ts";
@@ -128,7 +128,7 @@ async function withKey(command: Exclude<Command, { action: "list" }>, current: r
   context: Context): Promise<CliproxyEndpointChange> {
   const found = current.find(endpoint => endpoint.name === command.name);
   if (command.action === "add" ? found !== undefined : found === undefined) {
-    throw new CliproxyEndpointRefusal(ENDPOINT_INVALID[command.action === "add" ? "exists" : "missing"]);
+    throw new CliproxyEndpointRefusal(command.action === "add" ? "exists" : "missing");
   }
   if (command.action === "on" || command.action === "off" || command.action === "remove") return { action: command.action, name: command.name };
   const moved = command.action === "change" && command.baseUrl !== undefined && command.baseUrl !== found?.baseUrl;

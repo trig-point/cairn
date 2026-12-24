@@ -187,6 +187,12 @@ export function providerAccountOptions(
   }) };
 }
 
+/** Endpoint work is offered only by a gateway machine with the Gemini balancer. */
+function gatewayOptions(modelGateway: ModelGateway | undefined) {
+  if (modelGateway === undefined) return {};
+  return { gatewayKeys: modelGateway.keys, ...(modelGateway.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }) };
+}
+
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
 async function seedInheritedClaudeTrust(options: ClaudeTrustSeedOptions): Promise<TrustSeedOutcome> {
   const configDirectory = process.env.CLAUDE_CONFIG_DIR || undefined;
@@ -777,7 +783,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...gatewayOptions(modelGateway),
     ...providerAccountOptions(config, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,

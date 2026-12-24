@@ -20,7 +20,8 @@ import { BalancerKeyAdmin, type BalancerKeyAdminOptions } from "./balancer-keys.
 import { GatewayClientPorts, type ClientPortsOptions } from "./client-ports.ts";
 import { readPrivateClientKey } from "./client-key.ts";
 import { systemDockerRunner } from "./docker-exec.ts";
-import { installedGeminiKeys } from "./gemini-keys.ts";
+import { installedGeminiKeys, installedGeminiManagement } from "./gemini-keys.ts";
+import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
@@ -94,6 +95,7 @@ export async function dropCodexDefaultWithoutGateway(options: RecordedCodexDefau
 export class ModelGateway {
   public readonly route: GatewayLaunchRoute;
   public readonly keys: GatewayKeyActions;
+  public readonly endpoints: GatewayEndpointsPort | undefined;
   private readonly options: ModelGatewayOptions;
   private clientPorts: GatewayClientPorts | undefined;
   private geminiClientPort: GatewayClientPorts | undefined;
@@ -124,6 +126,11 @@ export class ModelGateway {
       onDiagnostic: options.onDiagnostic,
     });
     const docker = options.keyAdmin?.docker ?? systemDockerRunner(platform, config.dockerHost);
+    const recordPath = options.installRecordPath ??
+      (() => resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, options.nodeId).recordPath);
+    if (config.mode === "gateway" && config.gemini !== undefined) {
+      this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
+    }
     this.keys = machineGatewayKeys({
       nodeId: options.nodeId,
       clientKeyPath: config.clientKeyPath,
@@ -132,8 +139,7 @@ export class ModelGateway {
         ? {
             admin: new BalancerKeyAdmin({
               docker,
-              findGemini: installedGeminiKeys(docker, options.installRecordPath ??
-                (() => resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, options.nodeId).recordPath)),
+              findGemini: installedGeminiKeys(docker, recordPath),
               onDiagnostic: options.onDiagnostic,
               keyRecords: { path: join(options.stateRoot, "gateway-keys", "keys.json"), platform,
                 ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }) },
