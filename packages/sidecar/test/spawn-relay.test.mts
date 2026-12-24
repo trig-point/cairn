@@ -514,6 +514,36 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
 });
 
+void test("a managed Codex start that exited on an expired sign-in is refused by name", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { nodeId, ...request } = { ...frame, kind: "codex" as const };
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+  world.dispatcher.queue("workspace.create", { outcome: "ok", result: {
+    paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: identity.epoch,
+  } });
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "revoked",
+    pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } } });
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
+      read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+  const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity),
+    observer: { readRecent: () => Promise.resolve(EXPIRED_SCREEN) } });
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const confirmation = { nodeId, startId, kind: request.kind, route };
+  const reply = await relay.relay("source", { ...request, workingDirectory: ".", profile: { identity },
+    placement: { version: "1", mode: "explicit", nodeId, startId, confirmation } }, new AbortController().signal);
+  assert.ok(reply.outcome === "refused", JSON.stringify(reply));
+  assert.equal(reply.code, "codex-sign-in-expired");
+  assert.match(reply.message ?? "", /Pane pane-1 was left open\./u);
+});
+
 void test("managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const { nodeId, ...request } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };

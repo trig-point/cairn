@@ -288,10 +288,8 @@ export class SpawnRelay {
         () => !reachedWaiting && startupTimedOut(cause, sent, timeout, sourceSignal, leaseLost.signal), frame.nodeId, spawned.paneId);
       const reasonCode = diagnosis?.reasonCode;
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-failed", source, target: frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default", ...diagnosis }), { cause }));
-      const lost = { ...facts, ...(reasonCode === undefined ? {} : { reasonCode }) };
-      // One literal outcome per branch: TypeScript cannot check a mixed pair against this many reason codes.
       return this.tellBrief(frame.nodeId, spawned.occurrenceId,
-        sent ? { ...lost, outcome: "delivery-unconfirmed" } : { ...lost, outcome: "started-not-delivered" });
+        { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) });
     } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
   }
 
