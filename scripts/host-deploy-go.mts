@@ -19,7 +19,7 @@ import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/hos
 import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_HOURS, KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
-import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
+import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -737,11 +737,11 @@ function publishReleaseAndPages(target: string, rollback: string, record: (step:
   const workflowRun = dispatchReleasePages(tag, command);
   record("release-pages", { tag, workflowRun });
   console.error("Waiting for release notes in workflow " + workflowRun);
-  const watched = spawnSync("gh", ["run", "watch", workflowRun, "--repo", REPOSITORY, "--exit-status"], { stdio: ["ignore", 2, 2], env: cleanEnv, timeout: 20 * 60_000, windowsHide: true });
+  const watched = spawnSync("gh", ["run", "watch", workflowRun, "--repo", REPOSITORY], { stdio: ["ignore", 2, 2], env: cleanEnv, timeout: 20 * 60_000, windowsHide: true });
   if (watched.error) throw watched.error;
-  if (watched.status !== 0 || run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "jobs", "--jq", '.jobs[] | select(.name == "page") | .conclusion']).trim() !== "success") {
-    throw new Error("Pages publication did not pass in workflow " + workflowRun);
-  }
+  // The watch only waits; a skipped run is judged from its conclusion and jobs.
+  const outcome = releasePagesOutcome(workflowRun, run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "conclusion,jobs"]));
+  if (outcome === "off") console.error("Public downloads are off; no downloads page was published.");
   return tag;
 }
 

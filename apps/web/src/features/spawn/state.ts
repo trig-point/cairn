@@ -303,6 +303,11 @@ export function recentLanesRefreshKey(
   return `${agentPart}|${feedPart}`;
 }
 
+/** A Claude or Codex resume comes back at its session's settings, so only what is typed afterwards is sent. */
+export function resumesAtSessionSettings(kind: string): boolean {
+  return kind === "claude" || kind === "codex";
+}
+
 export function draftFromRecentLane(lane: RecentClosedLane): SpawnDraft {
   const effort = lane.effort !== null && kindAcceptsEffort(lane.kind, lane.effort) ? lane.effort : "";
   // Bypass is never auto-checked from history; the operator opts in explicitly each time.
@@ -311,6 +316,7 @@ export function draftFromRecentLane(lane: RecentClosedLane): SpawnDraft {
     machine: lane.machine, name: lane.name, kind: lane.kind,
     workingDirectory: lane.workingDirectory ?? "", model: lane.model ?? "", effort,
     ...(lane.kind !== "muse" && lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
+    ...(lane.sessionId !== null && resumesAtSessionSettings(lane.kind) ? { model: "", effort: "" } : {}),
   };
 }
 
@@ -389,7 +395,8 @@ export function updateSpawnDraft(
     case "resume":
       return fieldValue === null || fieldValue === ""
         ? draftWithoutResume(currentDraft)
-        : { ...currentDraft, resumeSessionId: fieldValue };
+        : { ...currentDraft, resumeSessionId: fieldValue,
+          ...(resumesAtSessionSettings(currentDraft.kind) ? { model: "", effort: "" } : {}) };
     case "parent": {
       const chosenParent = fieldValue === null ? null : parseSpawnParentOptionValue(fieldValue);
       return {

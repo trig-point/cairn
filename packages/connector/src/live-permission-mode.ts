@@ -46,6 +46,26 @@ export function permissionModeFromRecord(harness: string, value: unknown): LiveP
 }
 
 const MAX_READ_BYTES = 1024 * 1024;
+
+/** The thread's rollout file, only when it is this session's own file inside the Codex sessions folder. */
+export async function codexRolloutPath(server: CodexAppServerClient, codexHome: string, sessionId: string,
+  signal?: AbortSignal): Promise<string | undefined> {
+  const deadline = performance.now() + 5_000;
+  const limit = AbortSignal.timeout(5_000);
+  const reply = object(await server.call({
+    method: "thread/read",
+    params: { threadId: sessionId, includeTurns: false },
+    remainingMs: () => Math.max(0, deadline - performance.now()),
+    signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
+  }));
+  const thread = object(reply?.thread);
+  if (thread?.id !== sessionId || typeof thread.path !== "string") return undefined;
+  const root = await realpath(join(codexHome, "sessions"));
+  const path = await realpath(thread.path);
+  const within = relative(root, path);
+  if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
+  return path;
+}
 type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined };
 
 export class CodexPermissionModeReader {
@@ -111,20 +131,8 @@ export class CodexPermissionModeReader {
   async #stateFor(sessionId: string): Promise<RolloutState | undefined> {
     const cached = this.#states.get(sessionId);
     if (cached !== undefined) return cached;
-    const deadline = performance.now() + 5_000;
-    const reply = object(await this.#server.call({
-      method: "thread/read",
-      params: { threadId: sessionId, includeTurns: false },
-      remainingMs: () => Math.max(0, deadline - performance.now()),
-      signal: AbortSignal.timeout(5_000),
-    }));
-    const thread = object(reply?.thread);
-    if (thread?.id !== sessionId || typeof thread.path !== "string") return undefined;
-    const root = await realpath(join(this.#home, "sessions"));
-    const path = await realpath(thread.path);
-    const within = relative(root, path);
-    if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
-    return { path, identity: "", offset: 0, anchor: "", mode: undefined };
+    const path = await codexRolloutPath(this.#server, this.#home, sessionId);
+    return path === undefined ? undefined : { path, identity: "", offset: 0, anchor: "", mode: undefined };
   }
 
   public retain(sessionIds: ReadonlySet<string>): void {
