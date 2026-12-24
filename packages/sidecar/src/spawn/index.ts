@@ -1518,19 +1518,9 @@ export class SpawnHandler {
       (!isGeminiGatewayRoute(requester.expectedRoute?.route) || route.label !== requester.expectedRoute?.route.label)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
-    if (route?.route === "unusable") {
-      return {
-        kind: "error",
-        response: this.preSendError(
-          message,
-          "validation-failed",
-          `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`,
-        ),
-      };
-    }
-    const accountRefusal = this.#accountRefusalFor?.(message.nodeId, message.kind);
-    if (accountRefusal !== undefined) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", accountRefusal) };
+    const routeRefusal = this.routeRefusal(message, route);
+    if (routeRefusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", routeRefusal) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1562,6 +1552,12 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
+    return route?.route === "unusable"
+      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`
+      : this.#accountRefusalFor?.(message.nodeId, message.kind);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */
