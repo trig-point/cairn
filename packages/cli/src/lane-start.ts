@@ -511,7 +511,7 @@ function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; paren
 }
 
 function printPlacementReply(reply: Extract<SpawnRelayReply, { outcome: "placement" }>, warn: (line: string) => void): number {
-  warn(reasonLine("placement", reply.message ?? (reply.status === "confirm" ? "Launch route changed" : "Start unconfirmed")));
+  warn(reasonLine("placement", reply.message ?? reply.reason ?? (reply.status === "confirm" ? "Launch route changed" : "Start unconfirmed")));
   if ((reply.status === "replay" && reply.message !== undefined) || reply.message === "Start ID already used") {
     warn("Confirm no lane started before choosing a new lane name.");
   } else if (reply.status !== "reusable") warn("Repeat the same command and brief.");

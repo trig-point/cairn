@@ -27,7 +27,7 @@ const roleInstaller = async (context: import("../src/install-types.ts").InstallC
   finally { held.lock.release(); }
 };
 mock.module("../src/install-host.ts", { namedExports: { runHostInstall: (_request: unknown, context: Parameters<typeof roleInstaller>[0], _stage: unknown, finish?: Finish) => roleInstaller(context, finish) } });
-mock.module("../src/install-member.ts", { namedExports: { runMemberInstall: (_request: unknown, context: Parameters<typeof roleInstaller>[0], finish?: Finish) => roleInstaller(context, finish) } });
+mock.module("../src/install-member.ts", { namedExports: { resolveMemberContext: () => assert.fail("a registration case plans no take-over"), runMemberInstall: (_request: unknown, context: Parameters<typeof roleInstaller>[0], finish?: Finish) => roleInstaller(context, finish) } });
 const { runInstall } = await import("../src/install.ts");
 const { installCommandResult } = await import("../src/install-command-result.ts");
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
