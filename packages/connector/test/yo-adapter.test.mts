@@ -234,10 +234,12 @@ void test("a failed operator ask leaves readiness available with the failure rea
   const renewed = once(sample.clock.cancelled, String(YO_SECRET_MILLISECONDS));
   sample.credentials[1]!.response.end(YO_SECRET + "\n");
   await renewed;
+  const again = once(logged, "failed");
   const answer = await expiry(1);
   assert.equal(answer.status, 503);
   assert.deepEqual(await answer.json(), { error: "yo-login-required", operatorAlert: { sent: false, reason: "posting-pane-required" } });
-  assert.deepEqual(log, ["review-adapter: yo-login-ask-post-failed (posting-pane-required)"]);
+  await again;
+  assert.deepEqual(log, Array<string>(2).fill("review-adapter: yo-login-ask-post-failed (posting-pane-required)"));
 });
 
 const expiredBody = '{"error":{"code":"login_required","message":"gateway session expired \u2014 run `yo llm login`","type":"login_required"}}';

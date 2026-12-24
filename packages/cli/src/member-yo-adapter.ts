@@ -7,7 +7,7 @@ import { configSchema } from "@cairn/contract/config";
 import { LOOPBACK_BIND_HOST } from "@cairn/contract/install-config";
 import { serviceName, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
 import { admissionClock } from "./admission-probe.ts";
-import { applyServicePlan, digest, HostServiceFailure, planService, ServiceReplacementBlocked, serviceOperationLabel, upgradeOwnsDefinitions, writeInstallRecord, type ServicePlan } from "./host-install-record.ts";
+import { applyServicePlan, digest, HostServiceFailure, planService, ServiceReplacementBlocked, serviceOperationLabel, unreadableServiceProblem, upgradeOwnsDefinitions, writeInstallRecord, type ServicePlan } from "./host-install-record.ts";
 import { connectorReleaseDigest } from "./host-install-services.ts";
 import { installWait } from "./install-progress.ts";
 import { markInstallReceipt, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
@@ -42,13 +42,14 @@ async function applyYoAdapter(plan: MemberConfigPlan, context: ResolvedMemberCon
   if (typeof settings !== "string") return context.print?.(`yo adapter: not changed: ${settings.problem}`);
   const problems: string[] = [];
   const release = connectorReleaseDigest(context, problems);
-  const planned = problems.length > 0 ? undefined : await planService(context.manager, yoAdapterSpec(plan, context),
+  const planned = problems.length > 0 ? undefined : await planService(context.manager, yoAdapterSpec(plan, context, port),
     digest(JSON.stringify({ release, settings })), plan.record, overwrite, problems);
   if (planned === undefined) return context.print?.(`yo adapter: not changed: ${problems.join("; ")}`);
   if (planned.operation === "skip") return;
-  // Only a first registration checks the port: afterwards the listener is this job.
-  const taken = planned.operation === "register" ? await listenRefusal(port) : undefined;
-  if (taken !== undefined) return context.print?.(`yo adapter: port ${port} ${taken}; not installed`);
+  // A job already on this port is its listener; any other port must be free before a job is stopped for it.
+  const registers = planned.operation === "register";
+  const taken = registers || !await jobListensOn(context, planned.spec.target, port) ? await listenRefusal(port) : undefined;
+  if (taken !== undefined) return context.print?.(`yo adapter: port ${port} ${taken}; ${registers ? "not installed" : "not changed"}`);
   await applyPlanned(plan, context, planned);
   context.print?.("yo adapter: registered; it needs a login session");
 }
@@ -82,13 +83,21 @@ async function adapterSettings(home: string, port: number): Promise<string | Rea
   }
 }
 
-function yoAdapterSpec(plan: MemberConfigPlan, context: ResolvedMemberContext): ServiceSpec {
+/** The job reads its port from adapter.json; the argument is how a later run knows which port it was given. */
+const portArgument = (port: number) => `--port=${port}`;
+
+async function jobListensOn(context: ResolvedMemberContext, target: ServiceSpec["target"], port: number): Promise<boolean> {
+  const inspection = await context.manager.inspect(target);
+  return inspection.status === "present" && inspection.definitions.some(({ text }) => text.includes(`<string>${portArgument(port)}</string>`));
+}
+
+function yoAdapterSpec(plan: MemberConfigPlan, context: ResolvedMemberContext, port: number): ServiceSpec {
   const { home, configHome, stateHome, logDirectory } = plan.paths;
   const nodeProgram = context.nodeProgram ?? process.execPath;
   return {
     target: memberServiceTarget(context, "yo-adapter"),
     program: nodeProgram,
-    arguments: [join(context.repositoryRoot, "packages", "connector", "dist", "yo-adapter", "bin.js")],
+    arguments: [join(context.repositoryRoot, "packages", "connector", "dist", "yo-adapter", "bin.js"), portArgument(port)],
     workingDirectory: home,
     environment: { HOME: home, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome },
     agentCommands: [],
@@ -112,11 +121,15 @@ async function retireYoAdapter(plan: MemberConfigPlan, context: ResolvedMemberCo
   const saved = plan.record.services[name];
   if (saved === undefined) return;
   const inspection = await context.manager.inspect(saved.target);
+  if (inspection.status === "unreadable") {
+    return context.print?.(`yo adapter: ${unreadableServiceProblem(name, inspection)}; rerun cairn install member to retry`);
+  }
   if (inspection.status !== "absent") {
-    if (inspection.status !== "present" || !upgradeOwnsDefinitions(name, saved, inspection.definitions, inspection.loadedProgram)) {
+    if (!upgradeOwnsDefinitions(name, saved, inspection.definitions, inspection.loadedProgram)) {
       return context.print?.(`yo adapter: kept ${name}; it differs from its record`);
     }
-    const failure = await removalFailure(context.manager, saved.target);
+    const failure = await installWait(context, "removing yo-adapter", context.clock ?? admissionClock,
+      () => removalFailure(context.manager, saved.target), (result) => result === undefined);
     context.signal?.throwIfAborted();
     if (failure !== undefined) return context.print?.(`yo adapter: could not remove ${name} (${failure}); rerun cairn install member to retry`);
   }

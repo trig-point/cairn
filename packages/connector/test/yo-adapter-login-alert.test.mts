@@ -48,11 +48,43 @@ void test("a failed ask is logged and retry after restart reuses its ID", async 
   };
   const first = createLoginAlert(options);
   await first.expired();
-  await first.expired();
   assert.deepEqual(messages, ["review-adapter: yo-login-ask-post-failed (post-failed)"]);
-  assert.equal(attempts.length, 1);
   await createLoginAlert(options).expired();
   assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+});
+
+void test("a failed ask is posted again at a later expiry under the same ID, once", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "yo-login-alert-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const attempts: string[] = [];
+  const alert = createLoginAlert({
+    check: () => Promise.resolve("absent"),
+    statePath: join(directory, "alert.json"),
+    post: (id) => {
+      attempts.push(id);
+      return attempts.length === 1 ? Promise.reject(new Error("simulated failure")) : Promise.resolve();
+    },
+    withdraw: () => Promise.resolve(),
+    log: () => undefined,
+  });
+  await Promise.all([alert.expired(), alert.expired(), alert.expired()]);
+  assert.equal(attempts.length, 1);
+  await alert.expired();
+  await alert.expired();
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+});
+
+void test("an open ask read from the ask command is not posted again", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "yo-login-cli-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const saved = "11111111-2222-4333-8444-555555555555";
+  await writeFile(join(directory, "review-adapter-yo-login.json"), JSON.stringify({ id: saved, posted: false }));
+  const operations: string[][] = [];
+  await serviceLoginAlert({
+    cliPath: "/fake/cairn", stateDirectory: directory, log: (message) => assert.fail(message),
+    invoke(_path, args) { operations.push(args); return Promise.resolve({ stdout: '{"status":"open"}' }); },
+  }).expired();
+  assert.deepEqual(operations, [["ask", "get", saved]]);
 });
 
 

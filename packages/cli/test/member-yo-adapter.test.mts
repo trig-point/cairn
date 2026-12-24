@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { adapterConfigPath, alertStatePath, yoProgramPath } from "@cairn/connector/yo-adapter";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "../src/host-install-record.ts";
 import { reconcileYoAdapter } from "../src/member-yo-adapter.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
@@ -126,6 +127,45 @@ void test("member install upgrades the yo adapter while it holds its port", macO
     assert.notEqual((await input.recorded())!.appliedDigest, before);
     assert.equal(input.launchctl.loaded.has(label), true);
   } finally { await close(own); }
+}));
+
+void test("member install keeps the running yo adapter when the port it is moved to is held", macOnly, () => sandbox(async (input) => {
+  await input.provide();
+  await input.install();
+  const calls = input.jobCalls(label).length;
+  const holder = await listen();
+  const moved = (holder.address() as AddressInfo).port;
+  try {
+    await writeFile(adapterConfigPath(input.paths.home), JSON.stringify(settings(moved)));
+    await input.configure({ role: "provider", relayUrl: "wss://127.0.0.1", adapterPort: moved });
+    await input.install();
+    assert.equal(input.jobCalls(label).length, calls);
+    assert.equal(input.launchctl.loaded.has(label), true);
+    assert.equal(input.adapterLines().at(-1), `yo adapter: port ${moved} is in use; not changed`);
+  } finally { await close(holder); }
+}));
+
+void test("member install replaces the yo adapter when the release changes", macOnly, () => sandbox(async (input) => {
+  await input.provide();
+  const release = (name: string) => ({ ...input.context, member: { ...input.context.member, connectorDigest: () => name } });
+  await input.install(release("first release"));
+  const before = (await input.recorded())!.appliedDigest;
+  const calls = input.jobCalls(label).length;
+  await input.install(release("second release"));
+  assert.notEqual((await input.recorded())!.appliedDigest, before);
+  assert.ok(input.jobCalls(label).length > calls);
+}));
+
+void test("member install names why the yo adapter it would remove cannot be read", macOnly, () => sandbox(async (input) => {
+  await input.provide();
+  await input.install();
+  await input.configure(undefined);
+  const real = input.launchctl.manager;
+  const manager: typeof real = { ...real, inspect: (target, options) => serviceName(target) === label
+    ? Promise.resolve({ status: "unreadable", name: label, message: "launchctl print failed" }) : real.inspect(target, options) };
+  await input.install({ ...input.context, member: { ...input.context.member, manager } });
+  assert.equal(input.launchctl.loaded.has(label), true);
+  assert.equal(input.adapterLines().at(-1), `yo adapter: service unreadable ${label}: launchctl print failed; rerun cairn install member to retry`);
 }));
 
 void test("member install removes the yo adapter without --overwrite once the config stops naming it", macOnly, () => sandbox(async (input) => {

@@ -98,9 +98,10 @@ export function createLoginAlert({ statePath, post, check, withdraw, log }: {
   /** The ask to post, or nothing when the host already holds it open. A saved, unconfirmed ID may have reached the host. */
   async function unposted(): Promise<AskState | undefined> {
     const saved = await load();
-    if (saved && (saved.posted || attempted === saved.id)) return undefined;
+    if (saved?.posted) return undefined;
     const copy = saved ? await check(saved.id) : "absent";
-    if (saved && copy === "open") {
+    // Closed after this process tried it means it reached the host and was answered: one expiry gets one ask.
+    if (saved && (copy === "open" || (copy === "closed" && attempted === saved.id))) {
       await markPosted(saved);
       return undefined;
     }

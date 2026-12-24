@@ -295,7 +295,6 @@ async function refuseLoginsInside(paths: ReturnType<typeof resolveHostInstallPat
   if (inside.length > 0) throw new Error(`agent login inside a Cairn folder: ${inside.join(", ")}; move it out, then rerun`);
 }
 
-/** Folders install narrowed that this uninstall keeps; it cannot restore their earlier rules (CAI-3254). */
 /** The sign-in ask the yo adapter may still have open; uninstall removes its state, so the ID is named first. */
 async function openSignInAsk(home: string): Promise<string[]> {
   const path = alertStatePath(home);
@@ -311,6 +310,7 @@ async function openSignInAsk(home: string): Promise<string[]> {
     ? [`A yo sign-in ask may still be open. Withdraw it with: cairn ask withdraw ${id}`] : [];
 }
 
+/** Folders install narrowed that this uninstall keeps; it cannot restore their earlier rules (CAI-3254). */
 async function nameNarrowedFolders(records: string, state: StatePlan, left: string[]): Promise<void> {
   const folders = new Set<string>();
   for (const name of await directoryNames(records)) {
