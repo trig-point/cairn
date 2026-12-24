@@ -319,7 +319,7 @@ export class ReviewAdmission {
     if (platform.windows || service.uid !== process.geteuid?.()) throw new Error(unknownOwnership);
     const admission = await retryWhileContended(window, signal,
       () => ReviewAdmission.openDatabase(service.directory, undefined, false, service.nodeId, "paid")).catch((error: unknown) => {
-        // A judge's reply and log line drop this reason, so the connector log gets it here.
+        // The subscription judge drops this reason, so the connector log gets it here.
         if (error instanceof Error && error.message === reviewAdmissionNotSetUp) process.stderr.write(`${error.message}\n`);
         throw error;
       });
