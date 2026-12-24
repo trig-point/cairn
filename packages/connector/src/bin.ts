@@ -340,6 +340,18 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   };
 }
 
+// The two judge settings exclude each other, so one scorer slot serves both.
+function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[2],
+  judges: Parameters<typeof buildConnector>[0]["reviewHistory"], admissionService: Parameters<typeof createCodexJudge>[1],
+  diagnostic: (message: string) => void) {
+  if (judges?.subscriptionJudge) {
+    return { subscriptionJudge: createSubscriptionJudge(judges.subscriptionJudge, admissionService, { diagnostic }) };
+  }
+  if (!judges?.codexJudge) return {};
+  return { subscriptionJudge: createCodexJudge(judges.codexJudge, admissionService,
+    openCodexRoute, { diagnostic }) };
+}
+
 /**
  * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
  * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
@@ -564,14 +576,8 @@ export async function buildConnector(
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
-    ...(config.reviewHistory?.subscriptionJudge && {
-      subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
-    }),
-    // The two settings exclude each other, so one scorer slot serves both.
-    ...(config.reviewHistory?.codexJudge && {
-      subscriptionJudge: createCodexJudge(config.reviewHistory.codexJudge, admissionService,
-        options => openReviewCodexRoute(connectorConfig, options), { diagnostic: onDiagnostic }),
-    }),
+    ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options), config.reviewHistory, admissionService,
+      onDiagnostic),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     shutdown,
     slashCommands,

@@ -145,7 +145,7 @@ function launchFailure(outcome: SeatOutcome, scoring: boolean): Error {
   return outcome.status === "unavailable" ? new JudgeSeatFailure("transport_failed", outcome.reason) : unavailable();
 }
 
-export type SeatLaunch = (args: string[], capture: CliSeatCapture, input?: string) => Promise<string>;
+type SeatLaunch = (args: string[], capture: CliSeatCapture, input?: string) => Promise<string>;
 
 /** What one seat brings to the shared launch loop. */
 export type LaunchedSeat = Readonly<{

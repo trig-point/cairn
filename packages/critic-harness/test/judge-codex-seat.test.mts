@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { checkoutGit } from "../src/index.ts";
 import { captureCodexScore, codexJudgeIdentity, withCodexSeat } from "../src/judge-codex-seat.ts";
-import { withQualifiedCodexJudge } from "../src/judge-execution.ts";
+import { withQualifiedCodexJudge, type SubscriptionRound } from "../src/judge-execution.ts";
 import { reviewLauncherFingerprint, verifyReviewLauncher } from "../src/review-launcher.ts";
 import { DRAIN_PROBE_MS, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
@@ -62,7 +62,7 @@ function codexRig(context: TestContext) {
       unverifiedDrain: () => assert.fail("A fixture child was left running") };
     try {
       return await withCodexSeat(work, { command, prefix: [script], check() { assert.ok(verifyReviewLauncher(command, fingerprint)); } },
-        { flags: ["-c", "model_provider='stand-in'"], pool: "codex-cap", metered: false }, prompts.length, line => diagnostics.push(line),
+        { flags: ["-c", "model_provider='stand-in'"] }, prompts.length, line => diagnostics.push(line),
         async run => {
           const answers: string[] = [];
           for (const prompt of prompts) answers.push(await run(prompt));
@@ -89,8 +89,8 @@ function codexRig(context: TestContext) {
       run(gate, () => assert.fail("A fixture child was left running"), context.signal, () => {}) };
     const work = { signal: context.signal, now: () => 0, executeUntil: 20_000, drainUntil: 21_000, launchUntil: () => 10_000,
       schedule };
-    return withQualifiedCodexJudge(permit as unknown as Parameters<typeof withQualifiedCodexJudge>[0], work,
-      { command: "/unused", registryPath: "/unused" }, { flags: [], pool: "codex-cap", metered: false }, 1, () => {},
+    return withQualifiedCodexJudge<Awaited<ReturnType<SubscriptionRound>>>(permit as unknown as Parameters<typeof withQualifiedCodexJudge>[0], work,
+      { command: "/unused", registryPath: "/unused" }, { flags: [] }, 1, () => {},
       execute => execute({ roundKey: "codex", targetRef: revision,
         findings: [{ id: "one", summary: "finding-one", severity: "high", locations: ["evidence.txt:1"] }] }, repo,
         () => "2026-12-24T00:00:00.000Z"),

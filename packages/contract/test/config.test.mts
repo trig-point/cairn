@@ -407,7 +407,7 @@ void test("the Codex judge setting stands alone on a member and never on the dat
   assert.equal(parse({ dataHostNodeId: "review-data-host", codexJudge: { ...codexJudge, command: "codex" } }).success, false);
   assert.deepEqual(messages({ dataHostNodeId: "review-data-host", codexJudge, subscriptionJudge }),
     ["Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge"]);
-  assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "reviews.db"), codexJudge }),
+  assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), codexJudge }),
     ["Subscription judging requires a separate executor"]);
 });
 

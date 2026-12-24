@@ -271,18 +271,18 @@ something to remove by hand, remove that first, then run the same install again.
 ## Review judge on a member
 
 A member can score the findings of a recorded review round with its own judge. Set one of these
-two in the member's config under `reviewHistory`, with absolute paths. The data host takes neither,
+two in the member config under `reviewHistory`, with absolute paths. The data host takes neither,
 and a config that sets both is refused.
 
 - `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
-- `codexJudge`: the Codex CLI through this machine's Codex gateway route (`command`, `registryPath`).
+- `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
   It needs no Codex sign-in; the gateway picks the account.
 
 `codexJudge.command` must name the Codex program itself. A `codex` installed with npm is a script,
 which is refused. The program is inside the package, at
 `lib/node_modules/@openai/codex/node_modules/@openai/codex-<system>/vendor/<target>/bin/codex`
-under your Node folder. The standalone installer's `~/.local/bin/codex` is already the program.
-The model registry named by `registryPath` must list the judge's model, effort and pool.
+under your Node folder. With the standalone installer, the `codex` command already points at the program.
+The model registry named by `registryPath` must list the model, effort and pool of the judge.
 
 ## OpenAI-compatible endpoints
 

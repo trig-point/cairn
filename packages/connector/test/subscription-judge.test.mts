@@ -54,7 +54,7 @@ void test("a refused route keeps its reason, and a stop or the route's time limi
   }
 });
 
-void test("the Codex judge claims as JUDGE_CODEX and names no account", async context => {
+void test("the Codex judge claims as JUDGE_CODEX and names no account", context => {
   const judge = createCodexJudge({ command: "/unused", registryPath: "/unused" }, {} as Parameters<typeof createCodexJudge>[1],
     () => assert.fail("No route before a round"), { seat: () => assert.fail("No seat before a round") });
   assert.equal(judge.account, undefined);

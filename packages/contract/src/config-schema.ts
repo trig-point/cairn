@@ -443,6 +443,18 @@ export const webhookSettingsSchema = zod.object({
   }).strict().optional(),
 }).strict();
 
+function validateReviewJudges(judges: { subscriptionJudge?: unknown; codexJudge?: unknown }, isDataHost: boolean,
+  context: zod.RefinementCtx): void {
+  const set = (["subscriptionJudge", "codexJudge"] as const).filter((key) => judges[key] !== undefined);
+  for (const key of isDataHost ? set : []) {
+    context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
+  }
+  if (set.length > 1) {
+    context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"],
+      message: "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge" });
+  }
+}
+
 export const configSchemaForHome = (home?: string) => zod
   .object({
     notifications: zod.unknown().transform(readNotificationConfig).optional(),
@@ -961,16 +973,7 @@ export const configSchemaForHome = (home?: string) => zod
         context.addIssue({ code: "custom", path: ["daemon", "nodeId"], message: "Review history requires a fleet node ID" });
       }
       const isDataHost = reviewHistory.dataHostNodeId === config.daemon.nodeId;
-      if (isDataHost && reviewHistory.subscriptionJudge !== undefined) {
-        context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge"], message: "Subscription judging requires a separate executor" });
-      }
-      if (isDataHost && reviewHistory.codexJudge !== undefined) {
-        context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"], message: "Subscription judging requires a separate executor" });
-      }
-      if (reviewHistory.subscriptionJudge !== undefined && reviewHistory.codexJudge !== undefined) {
-        context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"],
-          message: "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge" });
-      }
+      validateReviewJudges(reviewHistory, isDataHost, context);
       if (reviewHistory.judgeWrites === true && (!isDataHost || reviewHistory.serveOnDataHost !== true)) {
         context.addIssue({ code: "custom", path: ["reviewHistory", "judgeWrites"], message: "Judge writes require the selected review data host" });
       }
