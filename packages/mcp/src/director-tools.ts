@@ -10,9 +10,8 @@ import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
-import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
-import {z as zod} from "zod";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -226,12 +225,12 @@ function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: Summary
 }
 
 /** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
-async function readyAnswer(first: ServerMessage, {connection, signal}: Link, project: string | undefined) {
+async function readyAnswer(first: ServerMessage, {connection, signal}: Link, name: string | undefined) {
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
-	if (project === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
-	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === project.trim().toLowerCase());
+	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
 	for (const {itemId} of named) {
@@ -244,8 +243,8 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, pro
 	return line(JSON.stringify({sources, projects}));
 }
 
-const readReady = (options: DirectorToolOptions, project: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
-	boardRequest(null), (reply, link) => readyAnswer(reply, link, project));
+const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
+	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
 
 type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
 type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];
@@ -331,12 +330,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Read the ready tickets that nobody works on",
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
-			"Without project it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
-			"To get the tickets, call it again with project set to a name from that list: key, title and since when, the longest wait first, " +
+			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
+			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
 			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
-		inputSchema: zod.object({project: zod.string().trim().min(1).optional()}).strict(),
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({project}) => readReady(options, project));
+	}, ({name}) => readReady(options, name));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",

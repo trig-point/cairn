@@ -37,7 +37,7 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
-const ready = (project?: string) => ({name: "tracked_work_ready_read", arguments: project === undefined ? {} : {project}});
+const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
 const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
 type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
 const stored = (value: unknown, isError?: boolean): StoreResult => ({outcome: "tool-result",
