@@ -170,7 +170,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.26 The Sonnet review judge works on the Claude Code versions the fleet runs, instead of only on 2.1.336 (CAI-4682, cairn #286 merged, e38b484e7)
 - [x] 10.27 agent-config: the judge helper uses the machine's subscription judge when one is set up, instead of always calling Google (CAI-6578, agent-config #674 merged, 8ad0cb4)
 - [x] 10.28 OPS (no PR): the Sonnet judge scores real review rounds on the M5, after a check that it does not favour Claude seats (CAI-6579)
-- [ ] 10.29 The review judge can run on a Codex subscription seat, with the same prompt and rules as the Sonnet judge (CAI-6575)
+- [x] 10.29 The review judge can run on a Codex subscription seat, with the same prompt and rules as the Sonnet judge (CAI-6575, #689 merged, 1505f4006)
 - [ ] 10.30 A review round picks the Claude or the Codex judge by which subscription has more room, and says so when neither has (CAI-6576)
 - [x] 10.31 `review_query` names the judge that ran each round, with its model and effort, also when the round had no findings (CAI-5305, cairn #281 merged, 9d579f307)
   - Proved on Dec 22: the judged round of cairn #330 names its judge's model and effort.
@@ -266,6 +266,8 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.97 agent-config: the judge helper and the model registry know the Codex review judge (CAI-6871, trig-point/agent-config#748 merged, 310bf88f0)
   - Before the Codex judge of 10.29 is turned on anywhere.
 - [x] 10.98 The seat launcher's tests stay well under their time limit on the macOS job (CAI-6872, #685 merged, bf8e10251)
+- [ ] 10.99 OPS (no PR): the Codex judge scores a real review round on the M1 (CAI-6890)
+  - After 10.29 and 10.97. The director sees the switch before it is made.
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -459,7 +461,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.95", "ticket": "CAI-6865", "noPr": null, "dependsOn": [], "waitsFor": "A second failure of this test in CI.", "complexity": "standard", "gate": "none"},
     {"task": "10.96", "ticket": "CAI-6870", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.97", "ticket": "CAI-6871", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.98", "ticket": "CAI-6872", "noPr": null, "dependsOn": ["10.89"], "complexity": "standard", "gate": "none"}
+    {"task": "10.98", "ticket": "CAI-6872", "noPr": null, "dependsOn": ["10.89"], "complexity": "standard", "gate": "none"},
+    {"task": "10.99", "ticket": "CAI-6890", "noPr": "OPS", "dependsOn": ["10.29", "10.97"], "waitsFor": "The M1 runs a release that contains the Codex judge.", "complexity": "judgment", "gate": "none"}
   ]
 }
 ```
