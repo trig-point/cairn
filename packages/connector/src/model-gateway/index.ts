@@ -1,5 +1,7 @@
 import { isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type ManagedRoutes } from "@cairn/contract/fleet";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { homedir } from "node:os";
 import { resolveClaudeHome } from "../transcript/claude/mapping.ts";
@@ -11,6 +13,9 @@ import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import type { LaunchRouteTable } from "../launch-routes.ts";
 import { describeRefusal } from "./bridge.ts";
+import { repairCodexDefault, writeCodexDefault, type CodexDefaultWrite } from "./codex-default.ts";
+import { readFleetModeRecord, fleetModeRecordPath } from "../fleet-mode-record.ts";
+import { isMissingFileError } from "../trust/shared.ts";
 import { BalancerKeyAdmin, type BalancerKeyAdminOptions } from "./balancer-keys.ts";
 import { GatewayClientPorts, type ClientPortsOptions } from "./client-ports.ts";
 import { readPrivateClientKey } from "./client-key.ts";
@@ -51,6 +56,34 @@ const claudeIngressPortPath = (stateRoot: string): string => join(stateRoot, "cl
 /** Runs before the gateway starts, so a start that fails, or a config with no gateway at all, leaves no old port file. */
 export function dropClaudePortWithoutClaude(config: Readonly<{ claude?: unknown }> | undefined, stateRoot: string, onDiagnostic: (message: string) => void): void {
   if (config?.claude === undefined) removeClaudePortFile(claudeIngressPortPath(stateRoot), onDiagnostic);
+}
+
+type RecordedCodexDefault = Readonly<{ nodeId: string; installRecordPath?: string | undefined; onDiagnostic: (message: string) => void }>;
+
+/** Changes the block in the Codex config that this member's own install record names; never fails a start. */
+async function onRecordedCodexDefault({ installRecordPath, nodeId, onDiagnostic }: RecordedCodexDefault,
+  change: (configPath: string) => Promise<CodexDefaultWrite>): Promise<void> {
+  try {
+    const path = installRecordPath ?? resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, nodeId).recordPath;
+    const record = JSON.parse(await readFile(path, "utf8")) as { member?: { nodeId?: unknown }; codexDefaultConfig?: unknown };
+    if (record.member?.nodeId !== nodeId || typeof record.codexDefaultConfig !== "string") return;
+    const changed = await change(record.codexDefaultConfig);
+    if (typeof changed === "object") onDiagnostic(`model gateway: Codex's gateway block was not changed, ${"failed" in changed ? changed.failed : changed.skipped}`);
+  } catch (error: unknown) {
+    if (!isMissingFileError(error)) onDiagnostic(`model gateway: Codex's gateway block could not be checked: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
+ * Takes the block out once Codex has no gateway: the config names none, or the fleet uses own logins.
+ * A port that only fails to open keeps the block, so Codex names the gateway instead of changing account.
+ */
+export async function dropCodexDefaultWithoutGateway(options: RecordedCodexDefault & Readonly<{
+  codex: object | undefined; stateRoot: string;
+}>): Promise<void> {
+  const mode = readFleetModeRecord(fleetModeRecordPath(options.stateRoot));
+  if (options.codex !== undefined && !(mode.kind === "record" && mode.record.mode === "own-logins")) return;
+  await onRecordedCodexDefault(options, (path) => writeCodexDefault(path, undefined));
 }
 
 /**
@@ -122,7 +155,7 @@ export class ModelGateway {
     signal?.throwIfAborted();
     this.startPorts();
     if (this.clientPorts !== undefined) await this.clientPorts.start(signal);
-    if (this.options.config.codex !== undefined) await this.route.openCodexIngress();
+    if (this.options.config.codex !== undefined) await this.moveCodexDefault((await this.route.openCodexIngress()).port);
     try {
       await this.route.openClaudeIngress();
     } catch (error: unknown) {
@@ -132,6 +165,13 @@ export class ModelGateway {
     const startup = new AbortController();
     this.geminiStartup = startup;
     return { geminiReady: this.startGemini(signal === undefined ? startup.signal : AbortSignal.any([signal, startup.signal])) };
+  }
+
+  /** Keeps a member install's block on this port and release. */
+  private async moveCodexDefault(port: number): Promise<void> {
+    // Whatever moved the connector service to this release, the block follows it.
+    const entry = fileURLToPath(new URL("../../../cli/dist/bin.js", import.meta.url));
+    await onRecordedCodexDefault(this.options, (path) => repairCodexDefault(path, { port, node: process.execPath, entry }));
   }
 
   private async startGemini(signal: AbortSignal): Promise<void> {

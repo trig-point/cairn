@@ -43,6 +43,7 @@ import { memberGatewayRerunCommand, memberStatusRerunCommand } from "./install-c
 import { probeMemberQualification } from "./member-handoff-readiness.ts";
 import { setupBrowserOrigin } from "./setup-answer-schema.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
+import { applyMemberCodexDefault } from "./member-codex-default.ts";
 import { outsideCommandLogReason, withOutsideCommands } from "./outside-command.ts";
 import { publicSetupFailureReason } from "./setup-types.ts";
 export type { MemberInstallRequest, MemberInstallContext } from "./member-install-types.ts";
@@ -63,14 +64,18 @@ export async function resolveMemberRegistryHelper(home: string, inspect: (path: 
   }
 }
 
-type RegistryInstallContext = Pick<ResolvedMemberContext, "environment" | "platform" | "warn" | "print" |
+type RegistryInstallContext = Pick<ResolvedMemberContext, "codexPort" | "environment" | "platform" | "warn" | "print" |
   "progress" | "phases" | "signal" | "clock" | "runTool" | "nodeProgram" | "guidedSetup" | "writeOperations">;
 
 async function applyMemberModelRegistry(plan: MemberConfigPlan, context: RegistryInstallContext): Promise<InstallOutcome> {
   const { paths, record, nodeId } = plan;
-  const { environment, platform, warn, print, progress, phases, signal, clock, runTool, nodeProgram, guidedSetup, writeOperations } = context;
-  const written = { status: "written", configPath: paths.configPath, role: "member", nodeId } as const;
-  if (guidedSetup === true && record.modelRegistry === "installed") return { ...written, modelRegistry: "installed" };
+  const { environment, platform, warn, print, progress, phases, signal, clock, runTool, nodeProgram, guidedSetup, writeOperations, codexPort } = context;
+  // Codex's gateway default goes with every successful end of this step, the early ones too.
+  const finished = async (modelRegistry: "installed" | "skipped"): Promise<InstallOutcome> => {
+    const reason = await applyMemberCodexDefault(plan, { codexPort, environment, platform, print, progress, phases, signal, clock, nodeProgram, writeOperations });
+    return reason === undefined ? { status: "written", configPath: paths.configPath, role: "member", nodeId, modelRegistry } : { status: "refused", reason };
+  };
+  if (guidedSetup === true && record.modelRegistry === "installed") return await finished("installed");
   let helper: string | undefined;
   try {
     helper = await resolveMemberRegistryHelper(paths.home);
@@ -82,7 +87,7 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
       await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "skipped" }, writeOperations);
     }
     (warn ?? print)?.("Model registry not installed: agent-config helper is missing");
-    return { ...written, modelRegistry: "skipped" };
+    return await finished("skipped");
   }
   await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "pending" }, writeOperations);
   const program = nodeProgram ?? process.execPath;
@@ -104,7 +109,7 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
   }, { recordReceipt: false });
   if (refused !== undefined) return { status: "refused", reason: refused };
   await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "installed" }, writeOperations);
-  return { ...written, modelRegistry: "installed" };
+  return await finished("installed");
 }
 
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {

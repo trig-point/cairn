@@ -238,6 +238,8 @@ export type MemberInstallOptions = Readonly<{
   nodeProgram?: string; servicePrefix?: string; clock?: AdmissionClock; socket?: AdmissionSocketFactory;
   connectorDigest?: (repositoryRoot: string) => string;
   random?: () => Uint8Array;
+  /** The connector's live Codex ingress port; a test answers for a connector it does not run. */
+  codexPort?: ((stateRoot: string) => Promise<number | undefined>) | undefined;
   preflight?: (inputs: Pick<AdmissionProbeInputs, "url" | "clock" | "socket">) => Promise<boolean>;
   admission?: (inputs: AdmissionProbeInputs) => Promise<AdmissionResult>;
   qualifyGateway?: (url: string, credential: MachineCredential, signal: AbortSignal | undefined) => Promise<Pick<MemberQualification, "nodeId" | "modelGateway">>;
@@ -282,6 +284,8 @@ export type InstallRecord = {
   notificationRetry?: Readonly<{ operation: "application" | "retirement" }>;
   member?: MemberInstallMetadata;
   modelRegistry?: "pending" | "installed" | "skipped";
+  /** The Codex config a member install wrote its gateway block into. */
+  codexDefaultConfig?: string;
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
