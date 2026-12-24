@@ -66,6 +66,8 @@ export interface StoryWire {
   readonly claims: string[];
   /** Agent ids the page sent a restart for, in order. */
   readonly restarts: string[];
+  /** Occurrence ids the page sent a kill for, at a lease it held. */
+  readonly kills: string[];
   readonly keys: SessionKeysMessage[];
   readonly replyToKey: (reply: Record<string, unknown>) => void;
   /** Grants the latest claim on that session. */
@@ -209,6 +211,9 @@ export async function openDashboardPage(
     const fixtures = await import(`${harnessOrigin}/src/shared/fleet/fixtureSource.ts`) as typeof import("../../src/shared/fleet/fixtureSource.ts");
     const { storySendTransport } = await import(`${harnessOrigin}/src/app/pages/storySupport.tsx`) as typeof import("../../src/app/pages/storySupport.tsx");
     const restartStore = new restarts.RestartStateStore();
+    const killing = await import(`${harnessOrigin}/src/features/kill/index.ts`) as typeof import("../../src/features/kill/index.ts");
+    const killStore = new killing.KillStateStore();
+    const sentKills: string[] = [];
     const leaseStore = new leases.LeaseStateStore();
     leaseStore.setConnectionIdentity("story-operator");
     const claims: string[] = [];
@@ -219,6 +224,7 @@ export async function openDashboardPage(
     window.storyWire = {
       claims,
       restarts: sentRestarts,
+      kills: sentKills,
       keys,
       replyToKey: (reply) => receive?.(reply),
       grant: (sessionId) => {
@@ -281,6 +287,18 @@ export async function openDashboardPage(
             return leaseStore.beginClaim(key, requestId);
           },
           releaseLease: () => false,
+        }
+      : undefined;
+    const killTransport = wire
+      ? {
+          store: killStore,
+          sendKill: (key: { nodeId: string; sessionId: string }, epoch: number, target: Parameters<typeof killStore.beginKill>[0]) => {
+            const lease = leaseStore.get(key);
+            if (lease.kind !== "yours" || lease.epoch !== epoch) return false;
+            if (!killStore.beginKill({ ...target, ...key, requestId: `story-kill-${String(sentKills.length + 1)}` })) return false;
+            sentKills.push(target.occurrenceId);
+            return true;
+          },
         }
       : undefined;
     const restartTransport = {
@@ -576,6 +594,7 @@ export async function openDashboardPage(
           ...(trackedWork === undefined ? {} : { trackedWork }),
           ...(realSizeWork === undefined ? {} : { trackedWork: realSizeWork }),
           restartTransport,
+          ...(killTransport === undefined ? {} : { killTransport }),
           ...(operatorAsks === undefined ? {} : { operatorAsks }),
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
