@@ -1034,7 +1034,6 @@ async function composeStartedSidecar(
         ...fleetModelGateway,
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
-        reviewSeatWorkerNodeId: config.reviewHistory?.seatWorkerNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
         ...signInPairUplinkOptions(options.signInPair, admissionGate, machineRegistry),
         onLane: (lane) => {
