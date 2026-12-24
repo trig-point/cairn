@@ -299,7 +299,10 @@ export class SpawnRelay {
       epoch = claim.epoch;
       if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
       stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
-      const answer = await this.deliverFirstPrompt(frame, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => { sent = true; });
+      const answer = await this.deliverFirstPrompt(frame, spawned, sender, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => {
+        sent = true;
+        if (sender !== undefined) this.bindToFirstSession(source, frame, spawned);
+      });
       return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal));
     } catch (cause: unknown) {
       const diagnosis = await this.startupFailure(gateReason,
@@ -583,13 +586,9 @@ export class SpawnRelay {
       attempts++;
       if (signal.aborted) throw new Error("source-revoked");
       let writeIssued = false;
-      const sessionless = ready.sessionId === null;
-      const onWrite = (): void => {
-        writeIssued = true; onPromptWriteIssued();
-        if (sessionless && sender !== undefined) this.bindToFirstSession(ownerId, frame, spawned);
-      };
+      const onWrite = (): void => { writeIssued = true; onPromptWriteIssued(); };
       const lease = currentLease();
-      const answer = sessionless
+      const answer = ready.sessionId === null
         ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite, undefined, { kickoff: true, sender })
         : await this.#options.input.handleClientMessage({ type: "session.prompt", requestId: frame.requestId, nodeId: frame.nodeId, sessionId: lease.sessionId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, prompt: frame.firstPrompt },
             ownerId, undefined, undefined, signal, frame.kind === "claude" ? { firstClaudeTerminalId: spawned.agentId } : "automation",

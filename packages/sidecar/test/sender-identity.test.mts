@@ -64,11 +64,12 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   const feed = new FeedConsumer([sourceMac, sourceWorker], { heartbeatSilenceMs: ceiling, question: { reader: paneReader, observer: new RecordingQuestionObserver(), paneReadLines: 80 } });
   sourceMac.open(1);
   sourceWorker.open(1);
-  const [dirId, orchId, fakeOrchId, neonId, soloId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [dirId, orchId, fakeOrchId, fakeDirId, neonId, soloId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   sourceMac.emit(agentList([
     rawAgent("dir", { name: "cairn-director", agent_status: "idle", cairn_agent_id: dirId, cairn_agent_id_status: "bound" }),
     rawAgent("orch", { name: "product-orch", agent_status: "idle", cairn_agent_id: orchId, cairn_agent_id_status: "bound", parent_link: { ref: { kind: "cairn", node: "mac", value: dirId }, label: "cairn-director" } }),
-    rawAgent("fake", { name: "pretend-orch", role: "orchestrator", agent_status: "idle", cairn_agent_id: fakeOrchId, cairn_agent_id_status: "bound" }),
+    rawAgent("fake", { name: "feed-orch", role: "orchestrator", agent_status: "idle", cairn_agent_id: fakeOrchId, cairn_agent_id_status: "bound" }),
+    rawAgent("fake-dir", { name: "feed-director", role: "director", agent_status: "idle", cairn_agent_id: fakeDirId, cairn_agent_id_status: "bound" }),
   ]));
   sourceWorker.emit(agentList([
     rawAgent("neon", { name: "neon", pane_id: "pane-neon", agent_status: "idle", cairn_agent_id: neonId, cairn_agent_id_status: "bound", parent_link: { ref: { kind: "cairn", node: "mac", value: orchId }, label: "product-orch" } }),
@@ -127,7 +128,12 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: orchId }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), { kind: "orchestrator", relation: "your", name: "product-orch", machine: "mac" });
   assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: orchId }, targetNodeId: "worker-a", targetSessionId: "session-solo" }, roster), { kind: "orchestrator", relation: "other", name: "product-orch", machine: "mac" });
   assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: dirId }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), { kind: "director", relation: "your", name: "cairn-director", machine: "mac" });
-  assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: fakeOrchId }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), { kind: "lane", name: "pretend-orch", machine: "mac" });
+  // The feed's role counts only while none is stored, and never makes a director.
+  const fromFeed = (value: string) => store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster);
+  assert.deepEqual(fromFeed(fakeOrchId), { kind: "orchestrator", relation: "other", name: "feed-orch", machine: "mac" });
+  assert.deepEqual(fromFeed(fakeDirId), { kind: "lane", name: "feed-director", machine: "mac" });
+  store.setRole({ kind: "cairn", node: "mac", value: fakeOrchId }, "lane");
+  assert.deepEqual(fromFeed(fakeOrchId), { kind: "lane", name: "feed-orch", machine: "mac" });
 
   assert.equal(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), undefined);
   assert.equal(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: randomUUID() }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), undefined);
@@ -526,7 +532,7 @@ const oldLine = "[cairn-sender: orchestrator id=" + FIRST_ID + "]";
 type Kind = "claude" | "codex";
 // Joined, because the config guard reads the dotted name as a host.
 const START_FRAME = ["connector", "agent", "spawn"].join(".") as Parameters<SpawnRelay["relay"]>[1]["type"];
-type StartOptions = Readonly<{ kind: Kind; sessionId: string | null; firstPrompt?: string; senderPane?: string; terminalPane?: string; failure?: Error; parent?: "lead" | "none" | "ungrouped" }>;
+type StartOptions = Readonly<{ kind: Kind; sessionId: string | null; firstPrompt?: string; senderPane?: string; terminalPane?: string; failure?: Error; parent?: "lead" | "none" | "ungrouped"; onSpawn?: () => void }>;
 
 /** A host with the real feed, lease, input, store and relay; only the machine's daemon is scripted. */
 async function startingHost(context: TestContext) {
@@ -540,19 +546,19 @@ async function startingHost(context: TestContext) {
   worker.open(1);
   const bound = (id: string) => ({ agent_status: "idle", cairn_agent_id: id, cairn_agent_id_status: "bound" }) as const;
   host.emit(agentList([rawAgent("lead", { name: "lead-orch", ...bound(LEAD_ID) }), rawAgent("orch", { name: "review-orch", ...bound(ORCH_ID) }),
-    rawAgent("twin-a", { pane_id: "pane-twins" }), rawAgent("twin-b", { pane_id: "pane-twins" })]));
+    rawAgent("feed", { name: "feed-orch", role: "orchestrator", ...bound(randomUUID()) }), rawAgent("twin-a", { pane_id: "pane-twins" }), rawAgent("twin-b", { pane_id: "pane-twins" })]));
   store.setRole({ kind: "cairn", node: "host", value: LEAD_ID }, "orchestrator");
   // Stored before the agent had its Cairn ID.
   store.setRole({ kind: "session", node: "host", value: JSON.stringify(["claude", "session-orch"]) }, "orchestrator");
-  const row = (kind: Kind, sessionId: string | null) => rawAgent("lane", { name: "new-lane", agent: kind, interactive_ready: true, ...bound(NEW_LANE_ID),
+  const row = (kind: Kind, sessionId: string | null, id: string) => rawAgent("lane", { name: "new-lane", agent: kind, interactive_ready: true, ...bound(id),
     agent_session: sessionId === null ? null : { source: `herdr:${kind}`, agent: kind, kind: "id", value: sessionId } });
-  const show = (kind: Kind, sessionId: string | null) => {
+  const show = (kind: Kind, sessionId: string | null, id = NEW_LANE_ID) => {
     paneReader.screens.set("pane-lane", kind === "claude" ? CLAUDE_EMPTY_PROMPT_SCREEN : CODEX_EMPTY_PROMPT_SCREEN);
-    worker.emit(agentList([row(kind, sessionId)]));
+    worker.emit(agentList([row(kind, sessionId, id)]));
   };
   const shown = (text: string, sessionId: string) => store.annotateTranscriptItems("worker-a", sessionId, [turn(text)], "after")
     .map(item => item.kind === "you" ? [item.text, item.sender] : null);
-  const start = async ({ kind, sessionId, firstPrompt = "Build it", senderPane = "pane-orch", terminalPane, failure, parent = "lead" }: StartOptions) => {
+  const start = async ({ kind, sessionId, firstPrompt = "Build it", senderPane = "pane-orch", terminalPane, failure, parent = "lead", onSpawn }: StartOptions) => {
     show(kind, sessionId);
     const { occurrenceId, agentId, paneId } = feed.getRoster().find(entry => entry.nodeId === "worker-a")!.message;
     const written: string[] = [];
@@ -574,18 +580,19 @@ async function startingHost(context: TestContext) {
     const relay = new SpawnRelay({
       feed, leases, input, senders: store, onDiagnostic: error => { logged.push(error.message); },
       parentAllowed: (_node, pane) => pane !== terminalPane,
-      spawn: { handleClientMessage: message => Promise.resolve({
+      spawn: { handleClientMessage: message => { onSpawn?.(); return Promise.resolve({
         type: "agent.spawned", requestId: message.requestId, nodeId: "worker-a", name: "new-lane", agentId, paneId, occurrenceId, sessionId,
         agentKind: kind, cairnAgentId: NEW_LANE_ID, cairnAgentIdStatus: "recorded", parentAgentId: null,
         ...(parent === "lead" ? { groupingStatus: "grouped", parentRef: { kind: "name", node: "host", value: "lead-orch" } }
           : parent === "ungrouped" ? { groupingStatus: "ungrouped" } : {}),
-      }) },
+      }); } },
     });
     const reply = await relay.relay("host", { type: START_FRAME, requestId: "start", nodeId: "worker-a", name: "new-lane", kind,
       workingDirectory: "/work", keepOpen: false, firstPrompt, senderPane }, new AbortController().signal);
-    return { outcome: reply.outcome, written, logged: logged.filter(line => line.includes("brief-without-sender")), occurrenceId };
+    const noSender = () => logged.filter(line => line.includes("brief-without-sender"));
+    return { outcome: reply.outcome, written, logged: noSender(), noSender };
   };
-  return { store, show, shown, start };
+  return { store, show, shown, start, emptyHost: () => { host.emit(agentList([])); }, endLane: () => { worker.emit(agentList([])); } };
 }
 
 for (const [kind, sessionId] of [["claude", "session-new"], ["codex", null]] as const) {
@@ -605,16 +612,30 @@ for (const [kind, sessionId] of [["claude", "session-new"], ["codex", null]] as 
     // A /clear starts another session in the same pane.
     show(kind, "session-cleared");
     assert.deepEqual([shown(typed, "session-new"), shown(typed, "session-cleared")], [named, [[typed, undefined]]]);
+    if (sessionId !== null) return;
+    for (const [name, otherKind, id] of [["another kind", "claude", NEW_LANE_ID], ["another Cairn ID", "codex", randomUUID()]] as const) {
+      const other = await startingHost(context);
+      const { written: [brief], noSender } = await other.start({ kind, sessionId });
+      other.show(otherKind, "session-other", id);
+      other.endLane();
+      const sender = () => other.shown(brief!, "session-other")[0]?.[1];
+      await waitForTestCondition(() => noSender().length > 0 || sender() !== undefined, name);
+      assert.equal(sender(), undefined, name);
+      assert.match(noSender()[0]!, /"source":"host".*ended without a session/u, name);
+    }
   });
 }
 
 void test("the sender's relation is the start's own result, and an unknown one leaves the bare role", { timeout: ceiling }, async (context) => {
-  const { start } = await startingHost(context);
-  for (const [senderPane, parent, words] of [
+  const { start, emptyHost } = await startingHost(context);
+  for (const [senderPane, parent, words, onSpawn] of [
     ["pane-lead", "lead", "your-orchestrator name=lead-orch"], ["pane-orch", "lead", "other-orchestrator name=review-orch"],
     ["pane-lead", "none", "other-orchestrator name=lead-orch"], ["pane-lead", "ungrouped", "orchestrator name=lead-orch"],
+    ["pane-feed", "lead", "other-orchestrator name=feed-orch"],
+    // Last, because the caller is gone before the start answers.
+    ["pane-orch", "none", "other-orchestrator name=review-orch", emptyHost],
   ] as const) {
-    const { written } = await start({ kind: "claude", sessionId: "session-new", senderPane, parent });
+    const { written } = await start({ kind: "claude", sessionId: "session-new", senderPane, parent, ...(onSpawn === undefined ? {} : { onSpawn }) });
     assert.ok(written[0]?.startsWith(`[cairn-sender: ${words} machine=host id=`), written[0]);
   }
 });

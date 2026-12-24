@@ -134,7 +134,7 @@ const visitKey = (agent: Pick<FleetResolvableAgent, "nodeId" | "agentId">) => `$
 function collectAncestors(
   target: FleetGroupableAgent | undefined,
   roster: readonly FleetGroupableAgent[],
-  roleOf: (agent: FleetResolvableAgent) => AgentRole,
+  roleOf: (agent: FleetGroupableAgent) => AgentRole,
 ): Readonly<{ keys: Set<string>; hasDirector: boolean }> {
   const keys = new Set<string>();
   let hasDirector = false;
@@ -160,7 +160,7 @@ export function resolveRelativeAgentSender(options: Readonly<{
   senderRole: AgentRole;
   target: FleetGroupableAgent | undefined;
   roster: readonly FleetGroupableAgent[];
-  roleOf: (agent: FleetResolvableAgent) => AgentRole;
+  roleOf: (agent: FleetGroupableAgent) => AgentRole;
   primaryDirectorKey?: string | undefined;
   senderDisplayName?: string | undefined;
 }>): PromptSender {
