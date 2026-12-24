@@ -3,9 +3,10 @@ import test from "node:test";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, type ConnectionPolicy } from "../src/tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
-import type { ItemEvidence } from "../src/tracked-work-state.ts";
+import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
+import { refKey, type ItemEvidence } from "../src/tracked-work-state.ts";
 import type { StoredObservation } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
@@ -267,6 +268,56 @@ void test("CAI-6187: the first holder in rail order wins on every scope with a s
     }
   }
   assert.deepEqual(pickedSummary(crossInput(input.items, "later")).members?.map(({ identifier }) => identifier), ["CAI-1"]);
+});
+
+void test("the ready tickets are the ones the page calls ready, whichever project holds them and whatever order the projects come in", () => {
+  const plan = (dependsOn: readonly string[], ticket: string, task: string) => ({ ...KEEL_SNAPSHOT.tasks[0]!, task, ticket, checked: false, dependsOn: [...dependsOn] });
+  const tasks = [plan([], "CAI-1", "1.1"), plan(["1.1"], "CAI-2", "1.2"), plan(["1.2"], "CAI-3", "1.3"), plan([], "CAI-4", "1.4"), plan([], "CAI-5", "1.5"), plan([], "CAI-6", "1.6")];
+  const referring = { item: keeled, evidence: withKeel([member("CAI-2", "todo"), member("CAI-3", "todo"), member("CAI-4", "doing")], [row(keelScope, { ...KEEL_SNAPSHOT, tasks })]) };
+  // Two projects hold CAI-1, and only the first in rail order has read it as done.
+  const items = [projectHolding("later", [member("CAI-1", "todo")], "later"), projectHolding("owner", [member("CAI-1", "done"), member("CAI-5", "todo")]), referring];
+  const shown = detail(buildTrackedWorkPage(crossInput(items))).keel!.tasks.flatMap(({ ticket, state }) => state === "ready" ? [ticket?.identifier] : []);
+  assert.deepEqual(shown, ["CAI-2", "CAI-5"]);
+  assert.deepEqual([...readyTickets(items)].sort(), shown.map((id) => refKey(ref(id))));
+});
+
+const answeredAt = (minutes: number, category: WorkflowCategory): OutsideEntries => new Map([["PER-1", { failure: null,
+  answer: { readAt: iso(minutes), ticket: { issueId: "uuid-1", key: "PER-1", url: "https://localhost/issue/PER-1", statusName: category, category } } }]]);
+
+void test("a ticket no tracked project holds decides its task and the next by Linear's answer, a finished one at any age, and is never listed as ready", () => {
+  // The stale limit is 10 minutes, so an answer of 40 minutes still counts and one of 41 does not.
+  const cases: readonly [string, OutsideEntries, readonly string[], readonly string[]][] = [
+    ["no answer", new Map(), ["waiting", "waiting"], []],
+    ["completed, old", answeredAt(-9_000, "completed"), ["done", "ready"], ["CAI-2"]],
+    ["canceled, old", answeredAt(-9_000, "canceled"), ["done", "ready"], ["CAI-2"]],
+    ["open", answeredAt(-40, "unstarted"), ["ready", "waiting"], []],
+    ["open, too old", answeredAt(-41, "unstarted"), ["waiting", "waiting"], []],
+    ["started", answeredAt(-40, "started"), ["in-flight", "waiting"], []],
+    ["started, too old", answeredAt(-41, "started"), ["waiting", "waiting"], []],
+  ];
+  const items = [{ item: keeled, evidence: crossKeel(["PER-1", "CAI-2"], evidence([member("CAI-2", "todo")])) }];
+  for (const [name, entries, states, ready] of cases) {
+    const built = detail(buildTrackedWorkPage({ ...crossInput(items), policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }), fleetReporting: true, outsideTickets: () => entries }));
+    assert.deepEqual(built.keel?.tasks.map(({ state }) => state), states, name);
+    assert.deepEqual([built.keel?.tasks[0]?.ticket, built.keel?.tasks[0]?.warning, built.members?.length], [{ identifier: "PER-1", where: "external" }, undefined, 1], name);
+    assert.deepEqual([...readyTickets(items, () => outsideCategories(entries, T0, 10 * 60_000))], ready.map((id) => refKey(ref(id))), name);
+  }
+});
+
+void test("a stored answer yields to the board: a plan's own ticket, another project's, and a key on two issues ignore it, as does a plan whose members were never read", () => {
+  const referring = (members: readonly Member[] | null) => ({ item: keeled, evidence: crossKeel(["PER-1"], evidence(members)) });
+  const held = member("PER-1", "todo");
+  const cases = [
+    ["its own", [referring([held])], "ready", []],
+    ["another project's", [referring([]), projectHolding("owner", [held])], "ready", []],
+    ["two issues", [referring([]), projectHolding("first", [held]), projectHolding("second", [{ ...held, issueRef: ref("other") }])], "waiting", []],
+    ["never read", [referring(null)], "waiting", []],
+    ["nobody's", [referring([])], "done", ["PER-1"]],
+  ] as const;
+  for (const [name, items, state, outside] of cases) {
+    const built = detail(buildTrackedWorkPage({ ...crossInput(items), outsideTickets: () => answeredAt(0, "completed") }));
+    assert.deepEqual([built.keel?.tasks[0]?.state, [...plannedTickets(items).outside]], [state, outside], name);
+  }
 });
 
 void test("CAI-6187: one key on two distinct issues remains external and cannot unblock a dependent", () => {

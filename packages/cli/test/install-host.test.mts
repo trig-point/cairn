@@ -17,6 +17,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { runInstall, type InstallContext } from "./support/isolated-install-commands.mts";
 import { requireIsolatedInstallHome } from "./support/installation-home-guard.mts";
 import { printHostChecklist, runHostInstall, type HostInstallRequest } from "../src/install-host.ts";
@@ -34,6 +35,8 @@ import { installCommandResult } from "../src/install-command-result.ts";
 import { plutilStyle } from "./support/plutil-layout.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { withLauncherLock } from "../src/launcher-source.ts";
+import { receiptPath } from "@cairn/contract/install-receipt";
+import type { ConfigEnvironment } from "@cairn/contract/config";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -762,12 +765,31 @@ async function tunnel(fixture: Fixture): Promise<HostInstallRequest> {
 void test("tunnel routing is persisted, identical reruns change no byte or job, and hostname changes require overwrite", async () => {
   await sandbox(async (fixture) => {
     await installed(fixture);
+    // The identical rerun below covers the folder too: it changes no byte, and the receipt names it once.
+    assert.ok((await stat(join(fixture.context.environment.HOME!, ".cairn", "setup-check"))).isDirectory());
     await installed(fixture, await tunnel(fixture));
+    // A balancer an earlier release installed: the rerun, which has no gateway flags, only names it.
+    const repository = MODEL_GATEWAY_IMAGES.claude.reference.split(":")[0]!;
+    const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
+    const earlier = MODEL_GATEWAY_IMAGES.claude.earlier as (typeof pin)[];
+    earlier.push(pin);
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    await writeFile(fixture.paths.recordPath, JSON.stringify({ ...record, modelGateway: { publicCaPath: join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem"),
+      resources: [{ kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], created: true }] } }));
+    const gatewayLines = () => fixture.output.filter((line) => line.startsWith("TeamClaude"));
+    try {
+      for (const [answers, expected] of [[false, []], [true, [`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}.`]]] as const) {
+        const run = () => answers ? Promise.resolve({ exitCode: 0, stdout: `${pin.reference}\n` }) : Promise.reject(new Error("unreachable"));
+        await installed({ ...fixture, context: { ...fixture.context, docker: { ...fixture.context.docker, run } } }, rerun);
+        assert.deepEqual(gatewayLines(), expected);
+      }
+    } finally { earlier.length = 0; }
     const before = await treeBytes(fixture.root);
     fixture.launchctl.calls.length = 0;
     const taskCount = fixture.scheduler?.operations.length;
     await installed(fixture, rerun);
     assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.deepEqual(await probeFolderRecords(fixture.context.environment, fixture.context.platform), ["created"]);
     assert.equal(fixture.launchctl.calls.filter((call) => ["bootstrap", "bootout"].includes(call[1]!)).length, 0);
     if (fixture.scheduler !== undefined) assert.equal(fixture.scheduler.operations.length, taskCount);
     const changed = { ...rerun, uplinkHostname: `changed.${DOMAIN}` };
@@ -1183,3 +1205,9 @@ void test("macOS host setup registers one Antigravity pair and refuses a changed
   assert.equal(changed.status, "refused");
   assert.match(changed.reason, /Antigravity paths changed/u);
 }));
+
+/** The receipt lines that name the setup check folder, as written; reading them back would merge a second record into the first. */
+async function probeFolderRecords(environment: ConfigEnvironment, platform: NodeJS.Platform): Promise<unknown[]> {
+  const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
+  return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
+}

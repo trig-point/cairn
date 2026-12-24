@@ -9,6 +9,7 @@ import type { ChatClock, ChatFooterStatus, ChatReadFailure, ChatSentPrompt, Chat
 import { FullOutputSlotContext } from "./FullOutputView.tsx";
 import { useGlossarySource } from "./GlossaryPopover.tsx";
 import { describePromptSender } from "./sender.ts";
+import { EchoContent, PromptContent, useEchoPictures } from "./sentImages.tsx";
 import { useTicketFactsSource } from "./TicketLink.tsx";
 
 export interface ChatSegmentView {
@@ -308,7 +309,7 @@ function PromptRow({
           <span className={labelTone} data-chat-sender-label>{sender.label}</span>
           <time className="font-mono text-ink-2">{time}</time>
         </div>
-        <p className="m-0 whitespace-pre-wrap break-words text-step-0 text-ink">{item.text}</p>
+        <PromptContent item={item} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
       </div>
@@ -369,15 +370,19 @@ const ChatItemRow = memo(function ChatItemRow({
 
 /** A sent prompt before the session records it: on the operator's side, in the plain treatment. */
 function EchoRow({ echo }: { echo: ChatSentPrompt }): React.JSX.Element {
+  const pictures = useEchoPictures(echo.images);
+  const status = echo.statusLabel ?? "sent, not yet received";
   return (
     <article className={`flex justify-end ${OPERATOR_GUTTER}`} data-chat-echo={echo.sendId} data-chat-side="right">
       <div className="flex min-w-0 max-w-full flex-col gap-1 border border-dashed border-border-strong bg-accent/10 px-3 py-2 in-data-[agent-surface-compact=true]:gap-0.5 in-data-[agent-surface-compact=true]:py-1">
         <div className="flex items-baseline justify-end gap-2 text-step--1">
+          {/* A record has no status line, so beside pictures it goes where it adds no height. */}
+          {pictures.length === 0 ? null : <span className="min-w-0 truncate text-ink-2" data-chat-echo-status>{status}</span>}
           <span className="font-semibold text-ink" data-chat-sender-label>You</span>
           <time className="font-mono text-ink-2">{formatClockTime(echo.sentAt)}</time>
         </div>
-        <p className="m-0 whitespace-pre-wrap break-words text-step-0 text-ink">{echo.text}</p>
-        <span className="text-right text-step--1 text-ink-2" data-chat-echo-status>{echo.statusLabel ?? "sent, not yet received"}</span>
+        <EchoContent pictures={pictures} text={echo.text} />
+        {pictures.length === 0 ? <span className="text-right text-step--1 text-ink-2" data-chat-echo-status>{status}</span> : null}
       </div>
     </article>
   );

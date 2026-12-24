@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
-import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createConnection, createServer as createSocketServer, type Socket } from "node:net";
 import os, { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
@@ -32,7 +32,8 @@ import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
 import { assembleStreamedResponse } from "../src/core/stream-response.ts";
-import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/seat-credential.ts";
+import { HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, SeatRouteUnavailable } from "../src/seat-credential.ts";
+import { apiStageBudgetMs, reviewSlotWaitMs } from "../src/review-time-limits.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
@@ -2035,6 +2036,66 @@ else process.exitCode = 3;
   assert.ok(failures.length === 0, failures.join("; "));
 });
 
+void test("a local Codex seat on the pool runs as on its own login, without touching that login", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-pool-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const head = checkout(repo);
+  const receipt = join(root, "launches.jsonl");
+  const { executable } = await loginShellAgent(root, "codex", `
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const record = entry => fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify(entry) + "\\n");
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) { record({ login: true }); console.log("Logged in using ChatGPT"); }
+else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
+else require("node:stream/consumers").text(process.stdin).then(prompt => {
+  record({ args, prompt, env: process.env, linked: fs.existsSync(process.env.CODEX_HOME + "/auth.json") });
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The Codex fixture checked the supplied evidence.\\nAPPROVE" }));
+  console.log(JSON.stringify({type:"turn.completed"}));
+});
+`);
+  symlinkSync("/usr/bin/git", join(dirname(executable), "git"));
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  Object.assign(process.env, { PATH: dirname(executable), CODEX_HOME: authority });
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const flags = ["-c", "model_provider='fixture'"];
+  const launch = async (pooled: boolean) => {
+    rmSync(receipt, { force: true });
+    let readings = 0;
+    const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) }, preparationGate: gate, processGate: gate,
+      observeCredentials: () => { readings += 1; }, ...(pooled && { codexRoute: { flags, pool: "codex-cap" as const, metered: false } }) });
+    assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
+    const launches = readFileSync(receipt, "utf8").trim().split("\n").map(line => JSON.parse(line) as
+      { login?: true; args: string[]; prompt: string; env: Record<string, string>; linked: boolean });
+    const review = launches.at(-1)!;
+    const scratch = dirname(review.env.CODEX_HOME!);
+    assert.equal(dirname(scratch), reviewSeatScratchRoot());
+    const plain = (value: string) => value.replaceAll(scratch, "SCRATCH").replace(/REVIEW-EVIDENCE-[\w-]+/gu, "BOUNDARY");
+    return { readings, logins: launches.filter(entry => entry.login).length, launched: launches.length, linked: review.linked,
+      args: review.args.map(plain), prompt: plain(review.prompt), gateway: result.gateway };
+  };
+  const own = await launch(false);
+  assert.deepEqual([own.readings > 0, own.logins, own.linked], [true, 1, true]);
+  rmSync(join(authority, "auth.json"));
+  const pooled = await launch(true);
+  assert.deepEqual([pooled.readings, pooled.logins, pooled.launched, pooled.linked, pooled.gateway], [0, 0, 1, false, undefined]);
+  assert.equal(pooled.prompt, own.prompt);
+  const login = own.args.indexOf('cli_auth_credentials_store="file"') - 1;
+  assert.deepEqual(pooled.args, own.args.toSpliced(login, 2, ...flags));
+});
+
 void test("keeps Codex credentials and refresh lock in the authoritative profile", { skip: process.platform === "win32" }, (context) => {
   const scratch = mkdtempSync(join("/tmp", "cairn-seat-auth-"));
   const original = process.env.CODEX_HOME;
@@ -2136,6 +2197,43 @@ void test("fleet handoff permits sibling creation under a held ancestor", { skip
     if (error instanceof UnsupportedFleetCredentialFilesystem) return context.skip("Handoff fixture requires ext4 or local tmpfs");
     throw error;
   }
+});
+
+void test("a panel's credential lasts through the longest wait and run, and a judge's keeps 22 minutes", { skip: unsupportedCredentialPlatform }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-handoff-lifetime-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const endpoint = new URL("http://127.0.0.1:8001/v1/chat/completions");
+  const issued = Date.now();
+  let now = issued;
+  context.mock.method(Date, "now", () => now);
+  const directory = createCredentialDirectory(root);
+  const write = (target: string, reference?: string) => writeOwnerCredential(target, "gateway", endpoint, "fixture-only", issued, reference);
+  const judgeDirectory = createCredentialDirectory(root);
+  const panel = write(directory);
+  const judge = write(judgeDirectory, basename(judgeDirectory));
+  const accepts = (header: string) => {
+    const opened = openCredentialHeader(header, "gateway", endpoint.href);
+    if (opened.kind === "descriptor") closeSync(opened.descriptor);
+  };
+  now = issued + JUDGE_HANDOFF_LIFETIME_MS - 1;
+  accepts(judge);
+  now = issued + 22 * 60_000;
+  assert.throws(() => accepts(judge), { message: "Seat credential expired" });
+  now = issued + reviewSlotWaitMs + apiStageBudgetMs;
+  accepts(panel);
+  now = issued + PANEL_HANDOFF_LIFETIME_MS;
+  assert.throws(() => accepts(panel), { message: "Seat credential expired" });
+  // The owner process removes the files itself; report the long timer it arms for that.
+  const longTimers = "const real = setTimeout; globalThis.setTimeout = (callback, ms, ...rest) => " +
+    "{ if (ms >= 60000) process.stdout.write(`long timer ${ms}\\n`); return real(callback, ms, ...rest); };";
+  let printed = "";
+  const owner = startToolProcess({ command: process.execPath, cwd: root, signal: context.signal,
+    env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, YO_PROXY_SECRET: "fixture-only" },
+    args: ["--import", `data:text/javascript,${encodeURIComponent(longTimers)}`,
+      new URL("../src/credential-owner.mts", import.meta.url).pathname, "--gateway", "--", process.execPath, "-e", ""],
+    receive: chunk => { printed += chunk.toString(); }, disconnected: () => {} });
+  await owner.exited;
+  assert.deepEqual(printed.match(/long timer \d+/gu), [`long timer ${PANEL_HANDOFF_LIFETIME_MS}`]);
 });
 
 void test("prepared credential cannot publish into a replacement directory", { skip: unsupportedCredentialPlatform }, context => {
@@ -2361,7 +2459,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
   });
   await context.test("refuses expired and cross-route handoffs before opening a connection", async () => {
     const expired = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only",
-      Date.now() - HANDOFF_LIFETIME_MS);
+      Date.now() - PANEL_HANDOFF_LIFETIME_MS);
     const incompleteDirectory = createCredentialDirectory(scratch);
     const direct = writeOwnerCredential(createCredentialDirectory(scratch), "direct", endpoint, "fixture-only");
     const elsewhere = new URL(endpoint);
@@ -2471,6 +2569,34 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.equal(down.exitCode, 3);
   await assert.rejects(openSeatTransport(route, offlineEndpoint, new AbortController().signal)(
     offlineEndpoint.href, { method: "POST", body: "{}" }), error => error instanceof SeatRequestNotSent && !(error instanceof SeatListenerUnconfirmed));
+  await context.test("the seat's own Git runs pass through the gate, and a stop during setup is a stop", async () => {
+    errorStatus = 0;
+    redirect = undefined;
+    finishReason = "stop";
+    const setupRuns = gitRuns;
+    gitRuns = 0;
+    const fresh = writeOwnerCredential(createCredentialDirectory(mkdtempSync(join(scratch, "again-"))), "gateway", endpoint, "fixture-only");
+    assert.equal((await launchReviewSeat({ ...options, route: { ...options.route, credentialHeaderFile: fresh }, gitGate, tools: {} })).status, "reviewed");
+    assert.ok(gitRuns > setupRuns, "the Git runs of the seat's own review pass through the gate");
+    const round = new AbortController();
+    const stopping: SeatProcessGate = () => { round.abort(); return Promise.reject(new Error("The round stopped")); };
+    const stopped = await launchReviewSeat({ ...options, gitGate: stopping, signal: round.signal });
+    assert.ok(stopped.status === "no_output", stopped.status);
+    assert.deepEqual([stopped.reason, stopped.timedOut], ["Seat stopped", undefined]);
+  });
+  await context.test("a seat whose own failed preparation stopped the round keeps its reason", async () => {
+    const round = new AbortController();
+    // Stops the round on its own failure, as the panel's preparation gate does.
+    const failing: SeatProcessGate = async <TResult,>(start: (record: (pid: number | undefined) => void) => TResult): Promise<Awaited<TResult>> => {
+      try { return await start(() => undefined); }
+      catch (error) { round.abort(new Error("Seat preparation failed", { cause: error })); throw error; }
+    };
+    const own = await launchReviewSeat({ ...options, baseRef: "no-such-base", input: { focus: "Review" }, preparationGate: failing,
+      signal: round.signal });
+    assert.equal(round.signal.aborted, true);
+    assert.ok(own.status === "config_error", own.status);
+    assert.notEqual(own.reason, "Seat stopped");
+  });
 });
 
 void test("returns read-only tool results and keeps the seat running after refusals", { skip: unsupportedCredentialPlatform }, async (context) => {
@@ -2761,6 +2887,7 @@ interface SeatScript {
   readonly exit?: number;
   readonly flood?: true;
   readonly changeLauncher?: true;
+  readonly email?: string;
 }
 
 async function subscriptionRig(context: TestContext) {
@@ -2772,11 +2899,13 @@ async function subscriptionRig(context: TestContext) {
   writeFileSync(script, `
     const fs = require("node:fs");
     const options = process.argv.slice(2), control = JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8"));
-    fs.appendFileSync(${JSON.stringify(trace)}, options[0] + "\\n");
+    const call = options.includes("auth") ? "auth" : options[0];
+    fs.appendFileSync(${JSON.stringify(trace)}, call + "\\n");
+    fs.appendFileSync(${JSON.stringify(trace + ".env")}, JSON.stringify({ call, first: options[0], env: process.env }) + "\\n");
     process.stdin.resume();
     process.stdin.on("end", () => {
       if (options[0] === "--version") { console.log(control.version); process.exitCode = control.versionExit; return; }
-      if (options[0] === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty"}));
+      if (call === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty", email: control.email}));
       if (control.flood) {
         const block = "x".repeat(1 << 22);
         const pump = () => { while (process.stdout.write(block)); process.stdout.once("drain", pump); };
@@ -2792,9 +2921,10 @@ async function subscriptionRig(context: TestContext) {
   const round = { roundKey: "versions", targetRef: revision,
     findings: [{ id: "one", summary: "finding-one", severity: "high" as const, locations: ["evidence.txt:1"] }] };
   function prepare(seat: SeatScript) {
-    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher } = seat;
-    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood }));
+    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher, email } = seat;
+    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood, email }));
     writeFileSync(trace, "");
+    writeFileSync(`${trace}.env`, "");
     return {
       fixture: { kind: "controlled-fixture" as const, role: "JUDGE_SONNET" as const, uid: process.geteuid!(), script,
         fingerprint: reviewLauncherFingerprint(realpathSync(process.execPath)), scriptFingerprint: reviewLauncherFingerprint(script) },
@@ -2812,8 +2942,11 @@ async function subscriptionRig(context: TestContext) {
     };
   }
   const launched = () => readFileSync(trace, "utf8").split("\n").filter(Boolean);
+  const environments = () => readFileSync(`${trace}.env`, "utf8").split("\n").filter(Boolean)
+    .map(line => JSON.parse(line) as { call: string; first: string; env: Record<string, string> });
   return {
     launched,
+    environments,
     prepare,
     /** One probe pair and one score, without an evidence checkout. */
     async score(seat: SeatScript) {
@@ -3171,7 +3304,7 @@ require("node:fs").watch(__dirname, () => {});
   for (const row of result.rows) {
     assert.equal(row.env.HOME, row.cwd);
     const explicit = Object.keys(row.env).filter(key => !["PWD", "SHLVL", "__CF_USER_TEXT_ENCODING", "_", "NODE_V8_COVERAGE"].includes(key));
-    assert.deepEqual(explicit.sort(), ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MD", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CONFIG_DIR",
+    assert.deepEqual(explicit.sort(), ["ANTHROPIC_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CONFIG_DIR",
       "DISABLE_AUTOUPDATER", "HOME", "PATH", "TMPDIR", "XDG_CONFIG_HOME"]);
     assert.equal(existsSync(row.cwd), false);
   }
@@ -3354,16 +3487,18 @@ async function linkedJudge(context: TestContext) {
     });
   });
   return {
-    root, profile, registryPath, links, first, second, link, point,
+    root, home, profile, registryPath, links, first, second, link, point,
     launched: judge.launched,
-    async score(launcher: { command: string; fingerprint?: string }, beforeLaunch: (launch: number) => void = () => {}) {
-      const { fixture, gate, ...work } = judge.prepare({});
+    environments: judge.environments,
+    async score(launcher: { command: string; fingerprint?: string; account?: string; profile?: string },
+      beforeLaunch: (launch: number) => void = () => {}, seat: SeatScript = {}) {
+      const { fixture, gate, ...work } = judge.prepare(seat);
       script = fixture.script;
       binaries.length = 0;
       let launches = 0;
       const changingGate: SeatProcessGate = (start, role) => { beforeLaunch(++launches); return gate(start, role); };
       try {
-        const text = await withNativeSubscriptionSeat({ ...work, gate: changingGate }, { ...launcher, registryPath, profile }, 1,
+        const text = await withNativeSubscriptionSeat({ ...work, gate: changingGate }, { registryPath, profile, ...launcher }, 1,
           score => score("prompt"));
         return { text, binaries: [...binaries] };
       } catch (error) {
@@ -3418,6 +3553,89 @@ void test("native judge releases nothing more once its binary is replaced or rem
     assert.deepEqual(await judge.score({ command: judge.link }, launch => { if (launch === 2) change(); }),
       { code: "transport_failed", message: "Review launcher changed", binaries: [target] }, name);
     assert.deepEqual(judge.launched(), ["--version"], name);
+  }
+});
+
+/** Runs one score as that platform up to the first launch, where the folder and environment are already chosen. */
+async function scoreAs(judge: Awaited<ReturnType<typeof linkedJudge>>, platform: "darwin" | "linux",
+  launcher: { account?: string; profile?: string } = {}, seat: SeatScript = {}) {
+  const host = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const header = platform === "darwin" ? [0xcf, 0xfa, 0xed, 0xfe] : [0x7f, 0x45, 0x4c, 0x46];
+  writeFileSync(judge.first, Buffer.from(header));
+  Object.defineProperty(process, "platform", { ...host, value: platform });
+  const restore = () => Object.defineProperty(process, "platform", host);
+  try { return await judge.score({ command: judge.first, ...launcher }, restore, seat); }
+  finally { restore(); }
+}
+
+const platforms = ["darwin", "linux"] as const;
+
+void test("native judge with an account setting scores only on a login that reports that account",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await linkedJudge(context);
+    const account = "judge@example.invalid";
+    const other = "The review judge is signed in to another account than its setting names";
+    const unnamed = "Claude reported no account for the review judge";
+    for (const [name, setting, email, expected] of [
+      ["the named account", account, "JUDGE@example.invalid", undefined],
+      ["another account", account, "other@example.invalid", other],
+      ["no email", account, undefined, unnamed],
+      ["an empty email", account, "", unnamed],
+      ["no email and no setting", undefined, undefined, undefined],
+    ] as const) {
+      const result = await judge.score({ command: judge.first, ...(setting && { account: setting }) }, () => {},
+        email === undefined ? {} : { email });
+      assert.deepEqual([result.message, judge.launched()],
+        [expected, expected === undefined ? ["--version", "auth", "-p"] : ["--version", "auth"]], name);
+    }
+  });
+
+void test("native judge with an account setting refuses the default login folder", { skip: process.platform === "win32" }, async context => {
+  const judge = await linkedJudge(context);
+  const folder = join(judge.home, ".claude");
+  mkdirSync(folder, { mode: 0o700 });
+  for (const platform of platforms) {
+    const result = await scoreAs(judge, platform, { account: "judge@example.invalid", profile: folder }, { email: "judge@example.invalid" });
+    assert.deepEqual([result.message, judge.launched()], ["A review judge with an account setting needs its own login folder", []], platform);
+    assert.equal((await scoreAs(judge, platform, { profile: folder })).message, undefined, `${platform} without the setting`);
+  }
+});
+
+void test("native judge gives a named login folder the home its platform needs and no shared sign-in profile",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await linkedJudge(context);
+    for (const platform of platforms) {
+      assert.equal((await scoreAs(judge, platform)).message, undefined, platform);
+      const launches = judge.environments();
+      assert.equal(launches.length, 3, platform);
+      for (const { env } of launches) {
+        const scratch = env.TMPDIR;
+        assert.deepEqual([env.HOME, env.USER, env.LOGNAME, env.CLAUDE_CONFIG_DIR, env.ANTHROPIC_CONFIG_DIR],
+          platform === "darwin" ? [judge.home, os.userInfo().username, os.userInfo().username, judge.profile, scratch]
+            : [scratch, undefined, undefined, judge.profile, scratch], platform);
+      }
+      assert.equal(launches[1]!.first, platform === "darwin" ? "--restricted" : "auth", platform);
+    }
+  });
+
+void test("native judge applies the machine policy rule to the folder it really uses", { skip: process.platform === "win32" }, async context => {
+  const judge = await linkedJudge(context);
+  const run = async () => (await judge.score({ command: judge.first })).message;
+  const shared = join(judge.home, ".claude");
+  mkdirSync(shared, { mode: 0o700 });
+  writeFileSync(join(shared, "remote-settings.json"), '{"model":"other"}');
+  assert.equal(await run(), undefined, "a real policy in the default folder");
+  const remote = join(judge.profile, "remote-settings.json");
+  writeFileSync(remote, "{}\n");
+  assert.equal(await run(), undefined, "an empty remote policy");
+  writeFileSync(remote, '{"model":"other"}');
+  assert.equal(await run(), "Subscription judge seat could not be qualified", "a real remote policy");
+  rmSync(remote);
+  for (const name of ["settings.json", "settings.local.json", "managed-settings.json"]) {
+    writeFileSync(join(judge.profile, name), "{}");
+    assert.equal(await run(), "Subscription judge seat could not be qualified", name);
+    assert.deepEqual(judge.launched(), [], name);
+    rmSync(join(judge.profile, name));
   }
 });
 

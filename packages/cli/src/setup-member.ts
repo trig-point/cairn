@@ -62,6 +62,7 @@ export function setupMemberSteps(options: {
     },
     applies: context => applies(context) && context.answers.nodeId === context.answers.destination.modelGatewayMachine,
     check: (context, signal) => runtime(context).check(requestFor(context.answers), signal),
+    accounts: async (context, signal) => await runtime(context).readGatewayAccounts?.(signal) ?? { state: "absent" },
     install: (context, signal, print, handoffs) => runtime(context).install(requestFor(context.answers), signal, print, handoffs?.waitOnPerson?.bind(handoffs)),
   });
   const readiness = createSetupReadinessSteps<SetupAnswers>(setupReadinessSelection)

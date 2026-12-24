@@ -486,6 +486,14 @@
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches runPanel"
     },
+    "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openSeatLogins: a parameter reaches openReviewClaudeRoute"
+    },
     "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
       "value": [
         ""
@@ -1419,6 +1427,22 @@
       "result": [],
       "arguments": "launch",
       "reason": "GatewayKeyRecords: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewClaudeRoute: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewCodexRoute: a parameter reaches a PowerShell launch"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
       "value": [
@@ -2459,6 +2483,9 @@
     "packages/cli/src/setup-answers.ts#setupAnswersStep": {
       "reason": "setupAnswersStep starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/setup-final-check.ts#ensureSetupProbeDirectory": {
+      "reason": "ensureSetupProbeDirectory starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/setup-host.ts#setupGatewayReadinessSteps": {
       "reason": "setupGatewayReadinessSteps starts PowerShell inside and hands callers data only"
     },
@@ -2537,6 +2564,9 @@
     "packages/sidecar/src/credential-vault.ts#linearConnectionsVault": {
       "reason": "linearConnectionsVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#linearWebhooksVault": {
+      "reason": "linearWebhooksVault starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
     },
@@ -2559,6 +2589,8 @@
     "packages/connector/src/index.ts#FleetConnector": "packages/connector/src/connector.ts#FleetConnector",
     "packages/connector/src/index.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
     "packages/connector/src/index.ts#manageCodexProfile": "packages/connector/src/codex-profile.ts#manageCodexProfile",
+    "packages/connector/src/index.ts#openReviewClaudeRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute",
+    "packages/connector/src/index.ts#openReviewCodexRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
@@ -2676,7 +2708,7 @@
     },
     "packages/cli/src/bot-round-sweep/store.ts": {
       "count": 2,
-      "reason": "requestLocalReviewHistory in routeCall (2)"
+      "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
     },
     "packages/cli/src/cli-main.ts": {
       "count": 37,
@@ -2799,8 +2831,12 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 5,
-      "reason": "prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2)"
+      "count": 7,
+      "reason": "openSeatLogins in runReservedPanel; prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
+    },
+    "packages/cli/src/review-panel/seat-login.ts": {
+      "count": 2,
+      "reason": "openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -2843,8 +2879,8 @@
       "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedSetupAnswers in readSavedAnswers; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
-      "count": 11,
-      "reason": "createSetupFinalRuntime in runSetupPlaneProbe; inspectNativeFile in needsNarrowing; inspectNativeFile in qualify; inspectNativeFile in setupProbeDirectoryStep; needsNarrowing in action; needsNarrowing in check; protectPrivateDirectory in action; qualify in action (2); qualify in check; qualifyProtectedDirectory in qualify"
+      "count": 12,
+      "reason": "createSetupFinalRuntime in runSetupPlaneProbe; inspectNativeFile in needsNarrowing; inspectNativeFile in qualify; inspectNativeFile in setupProbeDirectoryStep; needsNarrowing in action; needsNarrowing in check; protectPrivateDirectory in action; qualify in action (2); qualify in check; qualifyProtectedDirectory in qualify; setupProbeDirectoryStep in ensureSetupProbeDirectory"
     },
     "packages/cli/src/setup-final-runtime.ts": {
       "count": 1,
@@ -2875,8 +2911,8 @@
       "reason": "apply in registrations; call in apply; call in inspect; call in write (2); captureLoggedToolProcess in execute (2); createSetupCliResolver in execute; desired in apply; desired in inspect (2); earlierMux in matching; execute in apply (2); execute in call; execute in inspect; execute in mcpSteps; execute in repointStaleMcpRegistrations (2); execute in setupMcpSteps (2); execute in write (2); inspect in apply (2); inspect in readBackFailure (3); inspect in registrations; inspect in repointStaleMcpRegistrations (14); matching in inspect (2); mcpSteps in setupMcpSteps; readBackFailure in repointStaleMcpRegistrations; readClaudeCorpusDefinition in desired; readRegistrationRecord in earlierMux; registrations in mcpSteps; registrations in repointStaleMcpRegistrations; runResolvedAgentCli in execute; write in apply"
     },
     "packages/cli/src/setup-member-runtime.ts": {
-      "count": 38,
-      "reason": "checkEmptyMember in checkSetupMember; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime; windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
+      "count": 40,
+      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in readGatewayAccounts; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime; windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in readCorpus; windowsUserEnvironment in readGatewayAccounts; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
     },
     "packages/cli/src/setup-member.ts": {
       "count": 2,
@@ -3039,8 +3075,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 19,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in handleControlMessage (3); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in readBirth"
+      "count": 20,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in handleControlMessage (3); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in readBirth; readWindowsProcessTable in readPaneShellTable"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3068,7 +3104,7 @@
     },
     "packages/connector/src/launch-models.ts": {
       "count": 12,
-      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner (2); probeAgentCliKindPresence in probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
+      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner; createAgentCliResolver in lookUp; probeAgentCliKindPresence in #probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
     },
     "packages/connector/src/local-listeners.ts": {
       "count": 2,
@@ -3093,6 +3129,10 @@
     "packages/connector/src/model-gateway/key-records.ts": {
       "count": 5,
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts": {
+      "count": 2,
+      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 3,
@@ -3295,8 +3335,8 @@
       "reason": "runScript in module scope"
     },
     "scripts/host-deploy-go.mts": {
-      "count": 19,
-      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
+      "count": 20,
+      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
       "count": 102,

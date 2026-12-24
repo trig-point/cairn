@@ -93,6 +93,23 @@ void test("a Codex version refusal carries the required version and only a versi
   }
 });
 
+void test("only a refused agent.start names the folder of a conversation, within its bounds", () => {
+  const frame = (reason: Readonly<Record<string, unknown>>, over: Readonly<Record<string, unknown>> = {}) => JSON.stringify({
+    type: "connector.action.reply", requestId: "start-1", action: "agent.start", outcome: "refused",
+    reason: { code: "session-not-found", ...reason }, ...over });
+  for (const reason of [{}, { cause: "Herdr refused the launch." }, { lastFolder: "/srv/work/a b" }, { lastFolder: "a".repeat(1_024) },
+    { cause: "Herdr refused the launch.", lastFolder: "C:\\work" }]) {
+    assert.deepEqual(parseConnectorFrame(frame(reason)), JSON.parse(frame(reason)));
+  }
+  const lastFolder = "/srv/secret";
+  for (const text of [frame({ code: "busy", lastFolder }), frame({ lastFolder }, { action: "agent.prompt" }),
+    frame({ lastFolder }, { outcome: "unsupported" }), frame({ lastFolder: "/srv/secret\u0007" }),
+    frame({ lastFolder: `/srv/secret${"a".repeat(1_024)}` }), frame({ lastFolder: "" }), frame({ lastFolder: 7 })]) {
+    assert.throws(() => parseConnectorFrame(text),
+      (error: unknown) => error instanceof UplinkWireError && !error.message.includes("secret"), text);
+  }
+});
+
 void test("staged agent reports round-trip one fact or diagnostic at the explicit gate", () => {
   assert.equal(AGENT_REPORT_UPLINK_VERSION, CONNECTOR_PROTOCOL_VERSION + 1);
   const facts = [{ kind: "model", value: "sonnet-4.6" }, { kind: "effort", value: "high" }, { kind: "activity", value: "working" },
@@ -371,7 +388,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
     "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
-    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report",
+    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
   assert.deepEqual([...REVIEW_HISTORY_MCP_TOOLS].sort(), expectedTools);

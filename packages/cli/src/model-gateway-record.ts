@@ -1,7 +1,34 @@
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
 export const CAIRN_CREATED_LABEL = "cairn.created=1";
+/** Setup reads these two lines from the install's output. */
+export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
+export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
+
+const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const NOT_CHECKED = ". Not checked: ";
+
+/** Ends an install that left some selected kinds alone, in place of the completion line. */
+export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unchecked: readonly ModelBalancerId[], command: string): string {
+  const names = (kinds: readonly ModelBalancerId[]) => kinds.map((kind) => BALANCER_NAMES[kind]).join(", ");
+  return `Ready: ${names(ready) || "none"}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
+}
+
+export function isGatewayPartlyCheckedLine(line: string): boolean {
+  return line.startsWith("Ready: ") && line.includes(NOT_CHECKED);
+}
+
+const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
+
+/** The line for a balancer whose image is a pin an earlier release named; nothing for any other image. */
+export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): string | undefined {
+  const pin = findGatewayPin(kind, image);
+  const current = MODEL_GATEWAY_IMAGES[kind].reference;
+  if (pin === undefined || pin.reference === current) return undefined;
+  const name = kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
+  return `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
+}
 
 type ModelGatewayVolumeRecord = Readonly<{
   kind: "volume";
@@ -24,6 +51,8 @@ export type ModelGatewayResourceRecord = ModelGatewayVolumeRecord | ModelGateway
 export type ModelGatewayInstallRecord = Readonly<{
   resources: readonly ModelGatewayResourceRecord[];
   balancers?: readonly ModelBalancerId[];
+  /** Kinds whose setup, sign-in included, has started and not finished. Absent when there are none. */
+  unfinished?: readonly ModelBalancerId[];
   publicCaPath: string;
   codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
 }>;
@@ -32,7 +61,8 @@ export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy
   async (...args) => (await import("@cairn/host-service/cliproxy-install")).resolveInstalledGemini(...args);
 
 export function validModelGatewayRecord(value: unknown): value is ModelGatewayInstallRecord {
-  if (!isRecord(value) || !Array.isArray(value.resources) || value.resources.length === 0 || !absolutePath(value.publicCaPath)) return false;
+  if (!isRecord(value) || !Array.isArray(value.resources) || !absolutePath(value.publicCaPath)) return false;
+  if (value.unfinished === undefined ? value.resources.length === 0 : !validGatewayBalancers(value.unfinished)) return false;
   if (value.balancers !== undefined && !validGatewayBalancers(value.balancers)) return false;
   const resourceKeys = new Set<string>();
   for (const resource of value.resources) {
@@ -55,7 +85,7 @@ function validCodexOnboarding(onboarding: unknown, resources: readonly unknown[]
   if (!isRecord(onboarding) || Object.keys(onboarding).length !== 2 || onboarding.confirmed !== true
     || typeof onboarding.containerId !== "string" || !validContainerId(onboarding.containerId)) return false;
   return resources.some((resource: unknown) => isRecord(resource) && resource.kind === "container"
-    && resource.image === MODEL_GATEWAY_IMAGES.codex.reference && resource.containerId === onboarding.containerId);
+    && findGatewayPin("codex", resource.image) !== undefined && resource.containerId === onboarding.containerId);
 }
 
 function validGatewayBalancers(value: unknown): boolean {

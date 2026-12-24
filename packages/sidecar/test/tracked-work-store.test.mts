@@ -925,6 +925,22 @@ void test("CAI-6167: a store one version behind migrates, keeps its items and re
   store.close();
 });
 
+void test("a store of the version before keeps its items and takes outside ticket answers, which survive a reopen until their connection goes", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  const ticket = { issueId: "issue-1", key: "OPS-7", url: "https://localhost/issue/OPS-7", statusName: "Done", category: "completed" } as const;
+  const entries = new Map([["PER-7", { answer: { readAt: at(1), ticket }, failure: { at: at(2), reason: "rate-limited" } }], ["PER-8", { answer: { readAt: at(1), ticket: null }, failure: null }]]);
+  let store = openStore(path);
+  const before = store.outsideStamp();
+  for (const connectionId of ["linear-work", "gone-work"]) assert.equal(store.saveOutsideTickets(connectionId, entries).kind, "saved");
+  assert.notEqual(store.outsideStamp(), before);
+  store.close();
+  store = openStore(path);
+  assert.deepEqual([store.listItems().length, store.outsideTickets("linear-work")], [2, entries]);
+  assert.equal(store.keepOutsideTickets(new Set(["linear-work"])).kind, "kept");
+  assert.deepEqual([store.outsideTickets("linear-work").size, store.outsideTickets("gone-work").size], [2, 0]);
+  store.close();
+});
+
 void test("CAI-6167: the membership stamp moves on every confirmed project or membership commit, in order or not, and on a drop, but not on a failed read or a keel commit", (context) => {
   const store = openStore(scratch(context));
   const first = itemId(store.register(registration("project-1")));

@@ -30,6 +30,7 @@ import {
   type GeminiSettingsTarget,
 } from "./gemini-session-launch.ts";
 import type { PaneProcessInfo } from "./process-capture.ts";
+import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 
 /** A Gemini process's mode is the bypass flag on its own command line; undefined while its argv is unread. */
 export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: number): "bypass" | "default" | undefined {
@@ -90,9 +91,10 @@ export function foregroundProcessSummary(processInfo: unknown) {
 }
 
 /** The harness's own working directory, which names its Claude project directory. */
-function harnessCwd(processInfo: unknown): string | undefined {
+function harnessCwd(processInfo: unknown, platform: NodeJS.Platform): string | undefined {
   const cwd = groupLeader(processInfo)?.cwd;
-  return typeof cwd === "string" && cwd.length > 0 ? cwd : undefined;
+  // Windows reports the folder with a separator at its end, which would name another Claude project folder.
+  return typeof cwd === "string" && cwd.length > 0 ? withoutTrailingSeparator(cwd, platform) : undefined;
 }
 
 function groupLeader(processInfo: unknown): Record<string, unknown> | undefined {
@@ -329,6 +331,12 @@ function legacyArgv(kind: LegacyKind, argv: readonly string[], start: number, se
   return session === sessionId ? { selected, permissionMode } : undefined;
 }
 
+/** Whether the harness was launched on this session, in any spelling of its session flag. */
+export function argvNamesSession(kind: LegacyKind, processInfo: unknown, sessionId: string): boolean {
+  const argv = harnessArgv(processInfo);
+  return argv !== undefined && legacyArgv(kind, argv, harnessArgsStart(argv), sessionId) !== undefined;
+}
+
 export function readLegacyLaunchSettings(kind: LegacyKind, processInfo: unknown, target: { paneId: string; sessionId: string }): SavedLaunchSettings | undefined {
   if (typeof processInfo !== "object" || processInfo === null || !("pane_id" in processInfo) || processInfo.pane_id !== target.paneId) return undefined;
   const argv = harnessArgv(processInfo);
@@ -389,6 +397,8 @@ export function relaunchOtherFlags(agentKind: SupportedAgentKind, argv: readonly
 }
 
 export type LaunchReadbackOptions = Readonly<{
+  /** Says which characters end a process folder; defaults to this machine's. */
+  platform?: NodeJS.Platform;
   /** The daemon's `pane.process_info` result for one pane. */
   readProcessInfo: (paneId: string) => Promise<unknown>;
   readProfilePin?: (sessionId: string) => Promise<boolean>;
@@ -532,10 +542,10 @@ export class LaunchReadback {
     const argv = harnessArgv(processInfo);
     const otherFlags = argv === undefined ? undefined : relaunchOtherFlags(target.agentKind, argv);
     if (target.agentKind === "claude") {
-      return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo) ?? target.cwd, otherFlags);
+      return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
     if (target.agentKind === "gemini") {
-      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo) ?? target.cwd);
+      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd);
     }
     const launch: ReadLaunch = {
       ...(argv === undefined ? {} : parseLaunchArgv(target.agentKind, argv)),

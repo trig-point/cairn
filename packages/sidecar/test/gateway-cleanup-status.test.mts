@@ -15,7 +15,7 @@ void test("status publication preserves node fingerprints and replaces protected
     const statePath = join(directory, "registry.json"); const paths = gatewayCleanupPaths(statePath);
     const diagnostics: string[] = [];
     const publish = await createGatewayCleanupPublisher(statePath, "gateway", "first-instance", (message) => diagnostics.push(message));
-    const removal = { nodeId: "member", fingerprint: "a".repeat(64), storeAbsent: true, liveRejected: false, reason: "probe-unknown" } as const;
+    const removal = { nodeId: "member", fingerprint: "a".repeat(64), storeAbsent: true, reason: "probe-unknown" } as const;
     const result = { expected: ["claude"], claude: { available: true, keys: [], cleanup: [removal] } } as const;
     await publish({ generation: 8, admitted: ["gateway"], result });
     const before = await stat(paths.status);

@@ -1,0 +1,155 @@
+import type { DatabaseSync } from "node:sqlite";
+import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
+import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers } from "./query-review.ts";
+import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
+import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
+import { canonicalReviewSeatId } from "./round/payload.ts";
+
+type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
+
+type ReportSeat = Readonly<{ reviewed: boolean; reason: string; vote: RoundVerdict | null }>;
+
+export type RoundDetail = Readonly<{
+  selected: readonly string[];
+  seats: ReadonlyMap<string, ReportSeat>;
+  findings: readonly { seats: ReadonlySet<string>; assessment: string }[];
+  timeMs: number | null;
+  judge: Judge;
+}>;
+
+export type ReportRound = {
+  key: string;
+  bot: boolean;
+  repo: string;
+  commit: string;
+  pr: number | null;
+  at: number;
+  started: boolean;
+  result: RoundVerdict | null;
+  detail?: RoundDetail;
+};
+
+function instant(value: string): number {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) throw new Error("Review round contains an invalid time");
+  return parsed;
+}
+
+function prNumber(recorded: unknown, label: string): number | null {
+  if (recorded !== null) {
+    if (!isPrNumber(recorded)) throw new Error("Review round contains an invalid recorded PR number");
+    return recorded;
+  }
+  const numbers = new Set(labelPrNumbers(label));
+  return numbers.size === 1 ? [...numbers][0] as number : null;
+}
+
+type Times = Map<string, { first: number; timed?: { from: number; to: number } }>;
+
+function seatTimes(database: DatabaseSync): Times {
+  const times: Times = new Map();
+  const rows = database.prepare("SELECT round_key, started_at, duration_ms FROM review_seat WHERE started_at IS NOT NULL").iterate();
+  for (const row of rows as IterableIterator<{ round_key: string; started_at: string; duration_ms: number | null }>) {
+    const start = instant(row.started_at);
+    const known = times.get(row.round_key) ?? { first: start };
+    known.first = Math.min(known.first, start);
+    if (row.duration_ms !== null) {
+      const end = start + row.duration_ms;
+      known.timed = { from: Math.min(known.timed?.from ?? start, start), to: Math.max(known.timed?.to ?? end, end) };
+    }
+    times.set(row.round_key, known);
+  }
+  return times;
+}
+
+type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown };
+
+/** Every round that counts, read without its payload's review texts. */
+function readRounds(database: DatabaseSync, times: Times): ReportRound[] {
+  const display = repoDisplaySpellings(storedRepoCounts(database));
+  const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at,
+      json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
+    FROM review_round round WHERE ${activeReviewRoundClause("round")}`).all() as Row[];
+  return rows.map((row) => {
+    const first = times.get(row.round_key)?.first;
+    if (row.result !== null && !roundVerdicts.has(row.result)) throw new Error("Review round contains an invalid round verdict");
+    return {
+      key: row.round_key,
+      bot: row.correlation_id.startsWith("backfill:"),
+      repo: display.get(row.repo) ?? row.repo,
+      commit: row.target_ref,
+      pr: prNumber(row.pr, row.correlation_id),
+      at: first ?? instant(row.recorded_at),
+      started: first !== undefined,
+      result: row.result as RoundVerdict | null,
+    };
+  });
+}
+
+type StoredPayload = {
+  selectedSeatIds?: string[];
+  census?: { seatId: string; outcome: Record<string, unknown> }[];
+  findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
+};
+
+function reportSeat(outcome: Record<string, unknown>): ReportSeat {
+  const status = String(outcome.status);
+  return {
+    reviewed: status === "reviewed",
+    reason: status === "quota_exhausted" ? "quota" : typeof outcome.reason === "string" ? outcome.reason : status,
+    vote: roundVerdicts.has(outcome.verdict) ? outcome.verdict as RoundVerdict : null,
+  };
+}
+
+function detail(payload: StoredPayload, judge: Judge, timeMs: number | null): RoundDetail {
+  return {
+    selected: (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId),
+    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(entry.outcome)])),
+    findings: (payload.findings ?? []).map((finding) => ({
+      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
+      assessment: finding.assessment ?? "unadjudicated",
+    })),
+    timeMs,
+    judge,
+  };
+}
+
+type Run = { judge_run_id: string; round_key: string; status: string; failure_code: string | null; recorded_at: string };
+
+function judgeOf(database: DatabaseSync, runs: readonly Run[], now: string, clock: typeof hostJudgeClock): Judge {
+  const latest = runs[0];
+  if (latest === undefined) return { state: "never asked" };
+  if (runs.some((run) => run.status === "completed")) return { state: "judged" };
+  const lease = judgeLeaseAge(database, latest.round_key, clock);
+  const live = runs.some((run) => run.status === "claimed" &&
+    !(lease?.judgeRunId === run.judge_run_id ? lease : judgeClaimAge(run.recorded_at, now)).stale);
+  if (live) return { state: "running" };
+  if (latest.status === "skipped") return { state: "skipped" };
+  // A claim that outlived its lease is stored as abandoned once another judge asks.
+  return { state: "failed", code: latest.failure_code ?? "abandoned" };
+}
+
+function addDetails(database: DatabaseSync, rounds: readonly ReportRound[], times: Times, now: string, clock: typeof hostJudgeClock) {
+  const byKey = new Map(rounds.map((round) => [round.key, round]));
+  const keys = JSON.stringify([...byKey.keys()]);
+  const runs = Map.groupBy(database.prepare(`SELECT judge_run_id, round_key, status, failure_code, recorded_at FROM review_judge_run
+    WHERE round_key IN (SELECT value FROM json_each(?)) ORDER BY recorded_at DESC, judge_run_id DESC`).all(keys) as Run[],
+  (run) => run.round_key);
+  const payloads = database.prepare(`SELECT round_key, payload_json FROM review_round
+    WHERE round_key IN (SELECT value FROM json_each(?))`).iterate(keys);
+  for (const row of payloads as IterableIterator<{ round_key: string; payload_json: string }>) {
+    const round = byKey.get(row.round_key) as ReportRound;
+    const timed = times.get(row.round_key)?.timed;
+    round.detail = detail(JSON.parse(row.payload_json) as StoredPayload,
+      judgeOf(database, runs.get(row.round_key) ?? [], now, clock), timed === undefined ? null : timed.to - timed.from);
+  }
+}
+
+/** All rounds, oldest first; only those `detailed` picks carry their full payload. */
+export function readReportRounds(database: DatabaseSync, detailed: (at: number) => boolean, now: string,
+  clock: typeof hostJudgeClock): ReportRound[] {
+  const times = seatTimes(database);
+  const rounds = readRounds(database, times).sort((left, right) => left.at - right.at);
+  addDetails(database, rounds.filter((round) => detailed(round.at)), times, now, clock);
+  return rounds;
+}

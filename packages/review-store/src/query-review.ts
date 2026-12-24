@@ -6,7 +6,7 @@ import type { DispositionFilters, RoundFilters } from "@cairn/contract/review-hi
 import type { HistoryRead, HistoryRow } from "./types.ts";
 import { readDisposition, isDispositionAction, isDispositionSeverity } from "./write-disposition.ts";
 import type { JudgeClock } from "./history-path.ts";
-import { hostJudgeClock, judgeLeaseAge, judgeLeaseMilliseconds } from "./judge-owner.ts";
+import { accountTable, accountTableExists, hostJudgeClock, judgeLeaseAge, judgeLeaseMilliseconds } from "./judge-owner.ts";
 import { isPrNumber } from "./round/format.ts";
 
 export function selectRepo(database: DatabaseSync, repo: string): readonly string[] {
@@ -25,23 +25,27 @@ function filterBy(clauses: string[], parameters: SQLInputValue[], clause: string
   parameters.push(...values);
 }
 
+/** The PR numbers a round label names in a known form. */
+export function labelPrNumbers(label: string): number[] {
+  const forms = /^pr:([1-9][0-9]*)$|(?:#|(?<![A-Za-z0-9])pr-?)([1-9][0-9]*)(?![0-9])|refs\/pull\/([1-9][0-9]*)(?![0-9])(?=\/|$)/gu;
+  return [...label.matchAll(forms)].map((match) => Number(match[1] ?? match[2] ?? match[3]));
+}
+
 function prMatch(round: Round, pr: number): "recorded-pr" | "pr-literal" | "slug" | "round-key" | null {
   const recorded = (JSON.parse(round.payload_json) as { pr?: unknown }).pr;
   if (recorded !== undefined) {
     if (!isPrNumber(recorded)) throw new Error("Review round contains an invalid recorded PR number");
     return recorded === pr ? "recorded-pr" : null;
   }
-  const literal = `pr:${pr}`;
-  if (round.correlation_id === literal) return "pr-literal";
-  const token = new RegExp(`(?:#${pr}(?![0-9])|(?:^|[^A-Za-z0-9])pr-?${pr}(?![0-9])|refs/pull/${pr}(?![0-9])(?:/|$))`);
-  if (token.test(round.correlation_id)) return "slug";
+  if (round.correlation_id === `pr:${pr}`) return "pr-literal";
+  if (labelPrNumbers(round.correlation_id).includes(pr)) return "slug";
   let parts: unknown;
   try {
     parts = JSON.parse(round.round_key);
   } catch {
     return null;
   }
-  return Array.isArray(parts) && parts.some((part: unknown) => typeof part === "string" && (part === literal || token.test(part)))
+  return Array.isArray(parts) && parts.some((part: unknown) => typeof part === "string" && labelPrNumbers(part).includes(pr))
     ? "round-key" : null;
 }
 
@@ -85,11 +89,18 @@ export function holdsSkipLabels(model: unknown, effort: unknown): boolean {
   return model === "operator-skip" && effort === "none";
 }
 
-function judgeState(run: JudgeRun | undefined, now: string, lease?: ReturnType<typeof judgeLeaseAge>) {
+function judgeAccount(database: DatabaseSync, run: JudgeRun | undefined): { account?: string } {
+  if (run === undefined || !accountTableExists(database)) return {};
+  const row = database.prepare(`SELECT account FROM main.${accountTable} WHERE judge_run_id = ?`).get(run.judge_run_id);
+  return typeof row?.account === "string" ? { account: row.account } : {};
+}
+
+function judgeState(database: DatabaseSync, run: JudgeRun | undefined, now: string, lease?: ReturnType<typeof judgeLeaseAge>) {
   if (run === undefined) return { state: "unjudged", latestRun: null, reason: "no-judge-run-recorded" };
   // A skip's stored labels are placeholders, not a judge that ran.
   const judge = holdsSkipLabels(run.model, run.effort) ? {} : { model: run.model, effort: run.effort };
-  const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at, ...judge };
+  const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at, ...judge,
+    ...judgeAccount(database, run) };
   switch (run.status) {
     case "completed": return { state: "judged", latestRun: { ...latestRun, status: run.status } };
     case "skipped": return { state: "unjudged", latestRun: { ...latestRun, status: run.status } };
@@ -185,7 +196,7 @@ function projectRound(database: DatabaseSync, history: HistoryRead, round: Round
     census?: { seatId: string; outcome: Record<string, unknown> }[]; roundVerdict?: unknown;
   };
   const outcomes = new Map(payload.census?.map(({ seatId, outcome }) => [seatId, outcome]));
-  const observedJudgeState = judgeState(judge, now, lease);
+  const observedJudgeState = judgeState(database, judge, now, lease);
   const adjudicated = roundVerdict(payload);
   return seats.map((seat) => ({
     roundKey: round.round_key,

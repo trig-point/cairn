@@ -35,6 +35,8 @@ export interface SendRecord {
   /** How many images went with the prompt; the bytes stay in the store, not the record. */
   readonly attachmentCount?: number;
   readonly sentAt: string;
+  /** When the send became `seen`. */
+  readonly seenAt?: string;
   readonly status: SendStatus;
   readonly errorCode?: ErrorMessage["code"];
   /** The sidecar's line for a refused image send, which is short enough to show as written. */
@@ -179,7 +181,7 @@ export class SendStateStore {
       return false;
     }
 
-    this.records.set(requestId, acknowledgedRecord(currentRecord, message));
+    this.records.set(requestId, acknowledgedRecord(currentRecord, message, this.now()));
     this.publish();
     return true;
   }
@@ -290,7 +292,7 @@ export class SendStateStore {
   public confirmReceipt(requestId: string): boolean {
     const record = this.records.get(requestId);
     if (record?.kind !== "prompt" || record.status === "seen" || record.status === "failed") return false;
-    this.records.set(requestId, { ...record, status: "seen" });
+    this.records.set(requestId, { ...record, status: "seen", seenAt: this.now() });
     this.publish();
     return true;
   }
@@ -355,11 +357,12 @@ function acknowledgementMatchesRecord(
 function acknowledgedRecord(
   currentRecord: SendRecord,
   message: InputAcceptedMessage | KeysAcceptedMessage,
+  now: string,
 ): SendRecord {
   const keysDeliveryNote = message.type === "keys.accepted" ? message.deliveryNote : undefined;
   return {
     ...currentRecord,
-    status: message.type === "keys.accepted" ? "delivered" : "seen",
+    ...(message.type === "keys.accepted" ? { status: "delivered" as const } : { status: "seen" as const, seenAt: now }),
     ...(keysDeliveryNote === undefined ? {} : { deliveryNote: keysDeliveryNote }),
   };
 }

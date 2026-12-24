@@ -29,7 +29,9 @@ export type RailGroupsAction =
   | { readonly kind: "set-expanded"; readonly groupId: string; readonly expanded: boolean }
   /** A transfer: the agent leaves every group, then joins this one. */
   | { readonly kind: "move"; readonly groupId: string; readonly memberId: string }
-  | { readonly kind: "remove"; readonly memberId: string };
+  | { readonly kind: "remove"; readonly memberId: string }
+  /** Said by neighbour, not by position: a group also holds members the page does not show. Null is the end. */
+  | { readonly kind: "reorder"; readonly groupId: string; readonly memberId: string; readonly beforeMemberId: string | null };
 
 /** The Cairn agent id a row is grouped by, or undefined when it has none and cannot be grouped. */
 export function rowMemberId(row: AgentRow): string | undefined {
@@ -154,5 +156,17 @@ export function applyRailGroupsAction(
       });
     case "remove":
       return groups.map((group) => without(group, action.memberId));
+    case "reorder": {
+      if (target === undefined || !target.memberIds.includes(action.memberId)) {
+        return null;
+      }
+      const others = without(target, action.memberId).memberIds;
+      const at = action.beforeMemberId === null ? others.length : others.indexOf(action.beforeMemberId);
+      return at < 0
+        ? null
+        : groups.map((group) => group === target
+          ? { ...group, memberIds: others.toSpliced(at, 0, action.memberId) }
+          : group);
+    }
   }
 }

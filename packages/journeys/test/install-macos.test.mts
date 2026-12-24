@@ -12,7 +12,7 @@ import test, { type TestContext } from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { AccessApi, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
+import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
 import type { BrowserContext, Page } from "playwright";
 import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, releaseCloudRun, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap, launchWindowsFilesInstall } from "../support/install-windows.mts";
 import { collectFailures } from "../support/install-inventory.mts";
@@ -182,7 +182,8 @@ void test("Windows results label only the current attempt's observed edition", a
     assert.equal(await readFile(summary, "utf8"), `${edition === "edition unavailable" ? "Windows (edition unavailable)" : edition}: not tested (machine-ready)\n`);
   }
 });
-import { bootstrapEnvironment, installBootstrapArguments, clearStaleReplicaState, replicaRunDirectory, checkReplicaSocketPaths, redactStageError, clearReplicaState, journeyFailure, keepMachineCheck, reportBrowserCases, runBrowserCases, verifyExcludedSignIns, parseReplicaInputs, privateBootstrap, restoreBalancerSignIns, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence } from "../support/install-macos.mts";
+import { attachBootstrapFailure, recordInstallStages, bootstrapEnvironment, installBootstrapArguments, clearStaleReplicaState, replicaRunDirectory, checkReplicaSocketPaths, redactStageError, clearReplicaState, journeyFailure, keepMachineCheck, reportBrowserCases, runBrowserCases, verifyExcludedSignIns, parseReplicaInputs, privateBootstrap, restoreBalancerSignIns, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence } from "../support/install-macos.mts";
+import { installErrorSummary } from "../support/install-macos-error-line.mts";
 
 for (const scenario of [
   { name: "5xx then success", statuses: [503, 200], attempts: 2, pauses: [1_000] },
@@ -1180,4 +1181,90 @@ void test("the receipt distinguishes zero matches from a truncated excerpt", () 
   const lines = excerpt(Array(201).fill('{"action":"self-revoke-receipt","lookup":"hit"}').join("\n"), "m").trimEnd().split("\n");
   assert.equal(lines.length, 201);
   assert.deepEqual(JSON.parse(lines[0]!), { scan: "incomplete", lines: 201, ...counts, unattributedEvents: 201, truncated: true });
+});
+
+const commit = "0123456789abcdef0123456789abcdef01234567";
+// Built from pieces so the config guard does not read fixtures as real machine values.
+const tester = ["", "Users", "tester"].join("/"), host = ["downloads", "example", "test"].join("."), site = `https://${host}`;
+const stamp = "2026-11-08T21:00:00.000Z";
+const row = (step: string, exit: number | string) => `[timing] ${stamp} exit=${exit} ms=12 setup ${step}`;
+const evidence = { log: "install-bootstrap.log", attempt: "2" };
+const script = await readFile(new URL("../../../install.sh", import.meta.url), "utf8");
+const processRow = (exit: number | string) => `[timing] ${stamp} exit=${exit} ms=900 node --disable-warning=ExperimentalWarning`;
+const preamble = [`Bootstrap log: ${tester}/.local/share/cairn/logs/bootstrap-1.log`, `[timing] ${stamp} exit=0 ms=80 node startup`, `${stamp} Tools ready.`];
+// The three places a log can end: before setup's process, inside its steps, and in its own output.
+const beforeSetup = (...lines: string[]) => lines.join("\n");
+const installLog = (...lines: string[]) => [...preamble, processRow(0), "cairn: checking prerequisites", "cairn: checking prerequisites: done", "tool-gh: Checked", row("tool-gh", 0), ...lines,
+  processRow(1), "To remove this partial install, run:", `'${tester}/node' --disable-warning=ExperimentalWarning '${tester}/bin.js' uninstall`].join("\n");
+const failed = (exit: number, log: string | undefined) => ({ exit, ...(log === undefined ? {} : { read: { log, secrets: [], script } }) });
+
+void test("a failed Mac install's summary line shows the first error the installer printed", () => {
+  const cases: [string, string, string][] = [
+    ["setup step", installLog(row("host-config", 1), `host-config: Cannot write \`<file>\` in ${tester}/.config/cairn.`, "host-config: a second error"), `host-config: Cannot write '<file>' in ${tester}/.config/cairn.`],
+    ["generic reason", installLog("cairn: Checking corpus home", "cairn corpus init refused: CORPUS_PATH_EXISTS", `[timing] ${stamp} exit=0 ms=1 setup corpus-init: read-back`, row("corpus-init", 1),
+      `corpus-init: Step action failed. Log: ${tester}/.config/cairn/logs/setup-commands.jsonl`), "cairn corpus init refused: CORPUS_PATH_EXISTS; corpus-init: Step action failed."],
+    ["generic reason with no earlier cause", installLog(row("corpus-init", 1), "corpus-init: Step action failed."), "corpus-init: Step action failed."],
+    ["step that threw", installLog(row("corpus-init", "error"), "Cannot run setup."), "Cannot run setup."],
+    ["refusal with no step", installLog("setup: No setup steps apply."), "setup: No setup steps apply."],
+    ["bare setup message", installLog("cairn: checking docker (3s)", "Setup is already running."), "Setup is already running."],
+    ["bare lock message", installLog("Cannot lock setup: the lock folder is a link."), "Cannot lock setup: the lock folder is a link."],
+    ["prerequisite", installLog("Install these prerequisites, then rerun:", "  - Docker Desktop: start it", "  - Git"), "Install these prerequisites, then rerun: - Docker Desktop: start it"],
+    ["shell message", beforeSetup("Cannot take bootstrap lock: /private/tools/bootstrap.lock"), "Cannot take bootstrap lock: /private/tools/bootstrap.lock"],
+    ["shell message with a value", beforeSetup(`Wrong Node version in ${tester}/node`), `Wrong Node version in ${tester}/node`],
+    ["curl", beforeSetup("curl: (22) The requested URL returned error: 503"), "curl: (22) The requested URL returned error: 503"],
+    ["missing archive", beforeSetup(...preamble, `cairn: No Cairn archive for this commit: ${site}/cairn/cairn-${commit}.tar.gz.sha256`), `cairn: No Cairn archive for this commit: ${site}`],
+    ["any bootstrap error", beforeSetup(...preamble, "cairn: Malformed build record."), "cairn: Malformed build record."],
+    ["network", beforeSetup(...preamble, `cairn: Cannot download ${site}/a: fetch failed (getaddrinfo ENOTFOUND ${host})`), `cairn: Cannot download ${site} fetch failed (getaddrinfo ENOTFOUND ${host})`],
+    ["setup --help", beforeSetup(...preamble, processRow(1), `cairn: Cannot run setup from ${tester}/.local/share/cairn/tools/releases/cairn-${commit}.`), `cairn: Cannot run setup from ${tester}/.local/share/cairn/tools/releases/cairn-${commit}.`],
+    ["after setup", beforeSetup(...preamble, processRow(0), "cairn: checking services", processRow(0), "cairn: Conflicting launcher ownership file."), "cairn: Conflicting launcher ownership file."],
+    ["unknown long value", installLog(`setup: id Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFy for a@${host}`), "setup: id [redacted] for [email removed]"],
+  ];
+  for (const [name, log, shown] of cases) {
+    const failure = Object.assign(new Error("Bootstrap output: private; exit code: 1"), { bootstrap: failed(1, log) });
+    assert.equal(installErrorSummary("install", failure, [], evidence), `\nMac install error (bootstrap exit 1): \`${shown}\`\n`, name);
+  }
+});
+
+void test("a Mac install error line that cannot be shown is withheld and no later line replaces it", () => {
+  const pointer = "; see install-bootstrap.log in macos-guest-evidence-2\n";
+  const show = (log: string | undefined) => installErrorSummary("install", Object.assign(new AccessFailure("ACCESS_INSTALL_FAILED"), { bootstrap: failed(3, log) }), [], evidence);
+  const summary = (...lines: string[]) => show(installLog(...lines));
+  assert.equal(summary(row("cloudflare-token", 3), `cloudflare-token: Paste ${["gh", "p_"].join("")}abc123`, "cloudflare-token: safe second line"), `\nMac install error (bootstrap exit 3): [withheld]${pointer}`);
+  assert.equal(show(beforeSetup("some unknown output")), `\nMac install error (bootstrap exit 3): No error line${pointer}`);
+  assert.equal(show(undefined), `\nMac install error (bootstrap exit 3): Error line unavailable${pointer}`);
+  assert.equal(summary(row("host-config", 1), "curl: (7) later"), `\nMac install error (bootstrap exit 3): No error line${pointer}`);
+});
+
+void test("a Mac failure with no bootstrap log shows its cleaned message or safe code", () => {
+  assert.equal(installErrorSummary("install", new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") }), [], evidence), "\nMac install error: `fetch failed: connect ECONNREFUSED`\n");
+  assert.equal(installErrorSummary("health", new Error(`Installed build: ${commit}. Selected build: ${commit}`), [], evidence),
+    `\nMac health error: \`Installed build: ${commit}. Selected build: ${commit}\`\n`);
+  assert.equal(installErrorSummary("health", new AccessFailure("ACCESS_HEALTH_UNAVAILABLE"), [], evidence), "\nMac health error: `ACCESS_HEALTH_UNAVAILABLE`\n");
+});
+
+void test("a failed bootstrap carries its log to the summary line without changing its error or receipts", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-error-line-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const token = join(directory, "token"), installer = join(directory, "install.mts"), shell = join(directory, "install.sh");
+  await writeFile(shell, "");
+  await writeFile(token, "cloudflare-private-value\n");
+  await writeFile(installer, "console.log('cairn: refused cloudflare-private-value'); process.exitCode=Number(process.argv[2]);");
+  context.mock.method(console, "error", () => {});
+  for (const code of [1, 3]) {
+    let path = "", exit = 0;
+    const error = await privateBootstrap(process.execPath, [installer, String(code)], directory, directory, undefined, { protectedOutput: true, recordLog: log => { path = log; }, recordExit: value => { exit = value!; } })
+      .then(() => assert.fail("bootstrap passed"), (thrown: unknown) => thrown as Error);
+    const kind = error.constructor, message = error.message;
+    for (const [log, tokenFile] of [[join(directory, "absent.log"), token], [path, join(directory, "absent.token")]] as const) {
+      await attachBootstrapFailure(error, exit, log, tokenFile, shell);
+      assert.equal(installErrorSummary("install", error, [], evidence), `\nMac install error (bootstrap exit ${code}): Error line unavailable; see install-bootstrap.log in macos-guest-evidence-2\n`);
+    }
+    await attachBootstrapFailure(error, exit, path, token, shell);
+    assert.deepEqual([error.constructor, error.message, kind === AccessFailure], [kind, message, code === 3]);
+    assert.equal(installErrorSummary("install", error, [], evidence), `\nMac install error (bootstrap exit ${code}): \`cairn: refused [redacted]\`\n`);
+    const stages: unknown[] = [];
+    await recordInstallStages(stage => { stages.push(stage); return Promise.resolve(); }, [], path, commit, { error }, () => Promise.resolve([]));
+    assert.equal(stages.length, 1);
+    assert.doesNotMatch(JSON.stringify(stages), /refused|cloudflare-private/u);
+  }
 });

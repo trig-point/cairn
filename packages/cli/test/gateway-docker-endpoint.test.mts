@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { configuredGatewayDockerEndpoint } from "../src/gateway-docker-endpoint.ts";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { configuredCodexGatewayImage, configuredGatewayDockerEndpoint, GatewayImageUnreadable } from "../src/gateway-docker-endpoint.ts";
 
 void test("the gateway Docker endpoint comes only from a gateway config, and a broken config refuses instead of falling back", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "cairn-gateway-endpoint-"));
@@ -15,5 +16,22 @@ void test("the gateway Docker endpoint comes only from a gateway config, and a b
     await writeFile(join(home, "cairn", "config.json"), typeof text === "string" ? text : JSON.stringify({ connector: { modelGateway: text } }));
     if (expected === Error) assert.throws(() => configuredGatewayDockerEndpoint({ XDG_CONFIG_HOME: home }));
     else assert.equal(configuredGatewayDockerEndpoint({ XDG_CONFIG_HOME: home }), expected);
+  }
+});
+
+void test("the named codex-lb image comes from the config, and a config that does not parse never counts as none named", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-gateway-image-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_CONFIG_HOME: home };
+  assert.equal(configuredCodexGatewayImage(environment), undefined);
+  await mkdir(join(home, "cairn"));
+  const config = buildInstallConfig({ role: "member", nodeId: "gateway", uplinkUrl: "wss://localhost/connector", environment });
+  const named = `sha256:${"d".repeat(64)}`;
+  for (const [text, expected] of [[JSON.stringify(config), undefined], [JSON.stringify({ ...config, connector: { ...config.connector, codexGatewayImage: named } }), named],
+    [JSON.stringify({ ...config, connector: { ...config.connector, codexGatewayImage: "codex-lb:mine" } }), GatewayImageUnreadable],
+    [JSON.stringify({ ...config, connector: { ...config.connector, codexGatewayImages: named } }), GatewayImageUnreadable], ["{not json", GatewayImageUnreadable], ["", GatewayImageUnreadable]] as const) {
+    await writeFile(join(home, "cairn", "config.json"), text);
+    if (expected === GatewayImageUnreadable) assert.throws(() => configuredCodexGatewayImage(environment), GatewayImageUnreadable);
+    else assert.equal(configuredCodexGatewayImage(environment), expected);
   }
 });

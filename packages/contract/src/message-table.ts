@@ -1489,6 +1489,36 @@ export const wireMessageTable = {
       itemId: nonEmptyStringField,
     },
   },
+  "director.startup-asks.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.startup-asks.request" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+    },
+  },
+  "director.startup-asks.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.startup-asks.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          open: { asks: { kind: "array", items: { kind: "object", fields: {
+            id: nonEmptyStringField, title: nonEmptyStringField, machine: nonEmptyStringField,
+            body: { kind: "string" }, createdAt: nonEmptyStringField,
+          } } } },
+          error: {
+            code: { kind: "enum", values: ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "unavailable"] },
+          },
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2274,8 +2304,8 @@ export const wireMessageTable = {
       nodeId: { kind: "string", minLength: 1, optional: true },
       cause: { kind: "string", minLength: 1, optional: true },
       dispatch: { kind: "string", minLength: 1, optional: true },
-      // Only kill-refused-by-daemon populates this; it carries the daemon's own refusal code,
-      // such as confirmation_required, which the sidecar has no vocabulary of its own for.
+      // The other side's own refusal code: the daemon's (such as confirmation_required) on kill-refused-by-daemon,
+      // and the connector's on a spawn-failed start it refused before launch and whose pane was closed.
       daemonCode: { kind: "string", minLength: 1, optional: true },
       // Only corpus-write-refused populates this. It carries the publisher's own refusal reason,
       // kebab-cased from CorpusWriteRefusalCode by lowercasing and turning underscores into dashes.

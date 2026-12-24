@@ -64,9 +64,8 @@ reply goes back to the agent's pane.
 - The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
 - The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
-  lets you choose an option or type a reply. Select **Send reply** to submit it. For a review-round
-  ask, selecting an option sends the answer immediately. **Retry delivery** appears when a failed
-  delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
+  lets you choose an option, type a reply, or both. Select **Send reply** to submit it.
+  **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
   `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
@@ -174,6 +173,29 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
 `waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
 
+### Keel log
+
+`keel-log.md`, in the same folder as `tasks.md`, records why the plan changed. Each entry is one
+line: date, tasks, what, reason and words.
+
+```
+- 2026-12-23 | 6.47 | added | operator | The owner asked for this.
+```
+
+- Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
+- What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
+  stopped).
+- Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
+  project's keel), `other`.
+- Headings and prose are fine. A list line in any other form is refused with its line number.
+
+`cairn keel check <tasks.md> --base main` compares the keel with its version at the point your branch
+left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
+while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
+An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
+words and moving rows need no line; write `stalled` lines yourself. The command works in any
+repository, and a repository can run it in its own CI.
+
 ## Checking a repository's map
 
 Run `cairn architecture check` anywhere inside a repository's checkout to check its map,
@@ -249,7 +271,9 @@ here. The inbox is open only to an operator signed in through Cloudflare Access.
 - **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
   list the gateway's accounts and their use, as on the Usage page.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
-- **Linear access**: **Add workspace** to connect a Linear workspace.
+- **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
+  **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
+  on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
 
 The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.

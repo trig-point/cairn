@@ -57,7 +57,7 @@ import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
-import { installModelGateway } from "./model-gateway-install.ts";
+import { earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
@@ -604,7 +604,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await retireHostCorpusSync(record, paths, context, manager, config);
     }
     if (request.modelGateway === true) step = "model gateway";
-    return await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config.sidecar.port);
+    return await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config);
   } catch (error) {
     await linked.failed();
     attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
@@ -696,14 +696,21 @@ function saveHostFleetMode(config: CairnConfig, mode: InstallRecord["fleetModelG
 }
 
 async function installGatewayAfterHostReadiness(request: HostInstallRequest, context: HostInstallContext, readiness: InstallOutcome,
-  paths: HostPaths, record: InstallRecord, sidecarPort: number): Promise<InstallOutcome> {
-  if (readiness.status !== "written" || request.modelGateway !== true) return readiness;
+  paths: HostPaths, record: InstallRecord, config: CairnConfig): Promise<InstallOutcome> {
+  if (readiness.status !== "written") return readiness;
+  if (request.modelGateway !== true) {
+    const clock = context.clock ?? admissionClock;
+    const lines = await installWait({ progress: context.progress }, "checking gateway versions", clock, () => earlierGatewayPinLines(context.docker, record, clock));
+    for (const line of lines) context.print?.(line);
+    return readiness;
+  }
   // Flag validation pairs --model-gateway with --model-gateway-machine, which needs --relay-hostname.
   if (request.relayHostname === undefined) return { status: "refused", reason: "--model-gateway on a host needs --relay-hostname", ...notificationRetryOutcome(record, paths.recordPath) };
   installStep(context, "installing model gateway");
   const gatewayProblem = await installModelGateway({
     adapter: context.docker,
-    sidecarPort,
+    codexGatewayImage: config.connector?.codexGatewayImage,
+    sidecarPort: config.sidecar.port,
     ...(context.modelGatewayRuntime?.signal === undefined ? {} : { signal: context.modelGatewayRuntime.signal }),
     stateDirectory: paths.cairnState,
     rerunCommand: hostGatewayRerunCommand(request.nodeId, request.relayHostname),

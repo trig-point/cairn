@@ -21,7 +21,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -30,6 +30,8 @@ const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:1
 }} satisfies UsageSnapshot;
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
 const KEYS = {name: "gateway_keys_read", arguments: {}};
+const STARTUPS = {name: "startup_asks_read", arguments: {}};
+const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const FAILURES = [{nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: ["alpha"], withoutKeyNodeIds: ["beta"]}];
 const healthReply = (gatewayKeyFailures?: typeof FAILURES) => ({type: ["fleet", "health", "snapshot"].join("."), version: "1",
 	readings: [{kind: "host", nodeId: "host", source: "host-reply", state: "live", ageMs: 0, expiresInMs: 15_000}],
@@ -57,7 +59,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -170,6 +172,11 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 	assert.match(refused.content[0].text, /^\[pane-proof-needed\] /u);
 	assert.equal(sidecar.connections.length, 0);
 	assert.equal((await shared.call(ADD)).isError, false);
+	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
+	const reading = await host(context, () => startups({kind: "open", asks: [ask]}));
+	const reader = await machine(context, reading.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"}, check);
+	assert.deepEqual(await reader.call(STARTUPS), {text: JSON.stringify([ask]), isError: false});
+	assert.partialDeepStrictEqual(reading.connections[0]?.frames.at(-1), {type: "director.startup-asks.request", paneId: PANE});
 	assert.deepEqual(checked, []);
 	const own = await machine(context, sidecar.port, undefined, check);
 	assert.match((await askHost({action: "add", url: ADDRESS}, {undoable: false}, own.options)).content[0].text, /^Added/u);
@@ -224,6 +231,29 @@ void test("the gateway keys read returns the host's list, and says so when the h
 	}
 });
 
+void test("the start-up asks read sends the pane ID, returns the list and says in words when it is empty", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
+	for (const [reply, text, isError] of [
+		[startups({kind: "open", asks: [ask]}), JSON.stringify([ask]), false],
+		[startups({kind: "open", asks: []}), "No start-up ask is open.", false],
+		[startups({kind: "error", code: "not-the-director"}), "[not-the-director] This session is not the named director.", true],
+		[startups({kind: "error", code: "unavailable"}), "[asks-unavailable] The host could not read its asks.", true],
+		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, "[host-too-old] Update Cairn on the host to use this tool.", true],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call(STARTUPS), {text, isError});
+		assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {type: "director.startup-asks.request", paneId: PANE});
+	}
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, lost.port);
+	const answer = await call(STARTUPS);
+	assert.equal(answer.isError, true);
+	assert.match(answer.text, /^\[no-answer\] [^\n]+\.$/u);
+	assert.doesNotMatch(answer.text, /may have been made/u);
+});
+
 void test("only a session started as a lane hides the tools that do not name lanes", async context => {
 	for (const kind of ["lane", "orchestrator", "director", "Lane", "", undefined]) {
 		const server = new McpServer({name: "role-test", version: "1"});
@@ -275,16 +305,17 @@ void test("an agent session lists the director tools, and the publisher child an
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 4], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, 5], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 4 ? DIRECTOR_TOOLS : []);
+		assert.deepEqual(marked, offered === 5 ? DIRECTOR_TOOLS : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
-		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 4 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 4 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 5 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 5 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 5 ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });

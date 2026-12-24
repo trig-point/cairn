@@ -65,8 +65,8 @@ export const teamClaudeVerdict = async (port: number, key: string, timeoutMillis
 };
 
 /** codex-lb's model catalog behind its key gate; it answers from its own registry, not upstream. */
-export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS): Promise<KeyVerdict> =>
-  catalogVerdict(CODEX_LB_CATALOG_PATH, port, key, timeoutMilliseconds);
+export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
+  signal?: AbortSignal): Promise<KeyVerdict> => catalogVerdict(CODEX_LB_CATALOG_PATH, port, key, timeoutMilliseconds, signal);
 
 async function geminiVerdict(port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS): Promise<KeyVerdict> {
   const { assertCliproxyDebugSafe } = await import("@cairn/host-service/cliproxy-management");
@@ -74,7 +74,9 @@ async function geminiVerdict(port: number, key: string, timeoutMilliseconds = PR
   return await catalogVerdict("/v1beta/models", port, key, timeoutMilliseconds);
 }
 
-const catalogVerdict = (path: string, port: number, key: string, timeoutMilliseconds: number): Promise<KeyVerdict> => new Promise((settle) => {
+const catalogVerdict = (path: string, port: number, key: string, timeoutMilliseconds: number,
+  signal?: AbortSignal): Promise<KeyVerdict> => new Promise((settle) => {
+  const deadline = AbortSignal.timeout(Math.floor(timeoutMilliseconds));
   const probe = request({
     host: "127.0.0.1",
     port,
@@ -82,7 +84,7 @@ const catalogVerdict = (path: string, port: number, key: string, timeoutMillisec
     method: "GET",
     agent: false,
     headers: { authorization: `Bearer ${key}` },
-    signal: AbortSignal.timeout(Math.floor(timeoutMilliseconds)),
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   }, (response) => {
     response.resume();
     settle(verdictOf(response.statusCode?.toString(), 401));

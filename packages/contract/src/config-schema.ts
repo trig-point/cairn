@@ -716,6 +716,15 @@ export const configSchemaForHome = (home?: string) => zod
         ),
         // Missing fields default to false for legacy configs; new installs write true unless --no-allow-bypass is given.
         allowBypass: zod.boolean().default(false),
+        // Written by an install to turn on starting agents again after a Herdr restart; absent is off.
+        restartResume: zod
+          .object({
+            executable: zod.string().min(1),
+            configPath: zod.string().min(1),
+            installConfigDirectory: zod.string().min(1),
+          })
+          .strict()
+          .optional(),
         uplink: zod
           .object({
             url: zod.string().url(),
@@ -799,7 +808,9 @@ export const configSchemaForHome = (home?: string) => zod
         modelGateway: modelGatewaySchema,
         // Beside modelGateway, not inside it: a reinstall can replace that whole block.
         reviewSeatsUsePool: zod.boolean().optional().describe(
-          "Claude review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed); Codex seats keep their own login."),
+          "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
+        reviewPanelSlots: zod.number().int().min(1).max(8).optional().describe(
+          "How many review panels may run at once on this machine while no capacity measurement is valid. Without the key, 1."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
@@ -909,6 +920,7 @@ export const configSchemaForHome = (home?: string) => zod
         fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+        account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
       }).optional(),
     }).optional(),
     paths: zod

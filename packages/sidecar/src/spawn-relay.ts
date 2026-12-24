@@ -26,6 +26,7 @@ type Options = Readonly<{
   timeoutSignal?: (milliseconds: number) => AbortSignal;
   schedule?: (callback: () => void, milliseconds: number) => () => void;
   onDiagnostic?: (error: Error) => void;
+  onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief | undefined) => void;
   parentAllowed?: (nodeId: string, paneId: string) => boolean;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
@@ -153,8 +154,11 @@ export const startupClassifiers: readonly Readonly<{ code: StartupReason; matche
 function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, source: AbortSignal, lease: AbortSignal): boolean {
   return !sent && timeout.aborted && !source.aborted && !lease.aborted && cause instanceof Error && cause.message === "spawn-relay-feed-ended";
 }
+/** How a relayed start's brief ended when it may not have arrived. */
+export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
+
 // Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch"]);
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
@@ -274,14 +278,24 @@ export class SpawnRelay {
       if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
       stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
       const answer = await this.deliverFirstPrompt(frame, spawned, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => { sent = true; });
-      return this.deliveryReply(facts, answer, sent, leaseLost.signal, signal);
+      return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal));
     } catch (cause: unknown) {
       const diagnosis = await this.startupFailure(gateReason,
         () => !reachedWaiting && startupTimedOut(cause, sent, timeout, sourceSignal, leaseLost.signal), frame.nodeId, spawned.paneId);
       const reasonCode = diagnosis?.reasonCode;
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-failed", source, target: frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default", ...diagnosis }), { cause }));
-      return { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) };
+      return this.tellBrief(frame.nodeId, spawned.occurrenceId,
+        { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) });
     } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
+  }
+
+  private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply): SpawnRelayReply {
+    if ("outcome" in reply) {
+      const lost = reply.outcome === "started-not-delivered" || reply.outcome === "delivery-unconfirmed" ? reply.outcome : undefined;
+      // A delivered brief is reported too: it replaces what was kept for an earlier start in the terminal.
+      this.#options.onBriefLost?.(nodeId, occurrenceId, lost);
+    }
+    return reply;
   }
 
   private async startOnly(source: string, frame: StartOnlyFrame, signal: AbortSignal): Promise<SpawnRelayReply> {

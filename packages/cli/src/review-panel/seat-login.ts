@@ -1,8 +1,8 @@
-import { openReviewClaudeRoute } from "@cairn/connector";
+import { openReviewClaudeRoute, openReviewCodexRoute } from "@cairn/connector";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
-import type { ClaudeGatewayRoute } from "@cairn/critic-harness";
+import type { ClaudeGatewayRoute, CodexGatewayRoute } from "@cairn/critic-harness";
 
-/** Which login this machine's config picks for the panel's Claude seats. */
+/** Which login this machine's config picks for the panel's Claude and Codex seats. */
 export type SeatLogin =
   | Readonly<{ kind: "own" }>
   | Readonly<{ kind: "pool"; connector: NonNullable<CairnConfig["connector"]> }>
@@ -12,21 +12,43 @@ export function usesClaude(seat: Readonly<{ kind: string }>): boolean {
   return seat.kind === "sonnet" || seat.kind === "conventions";
 }
 
-export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[]): SeatLogin {
-  if (!seats.some(usesClaude)) return { kind: "own" };
+export function usesCodex(seat: Readonly<{ kind: string }>): boolean {
+  return seat.kind === "codex";
+}
+
+export function usesLogin(seat: Readonly<{ kind: string }>): boolean {
+  return usesClaude(seat) || usesCodex(seat);
+}
+
+/** The one read of this machine's config that a round makes. */
+export type ReviewConfig = Readonly<{ connector?: CairnConfig["connector"]; unreadable?: string }>;
+
+export function readReviewConfig(): ReviewConfig {
   try {
-    const { connector } = loadConfigSync();
-    return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector } : { kind: "own" };
+    return { connector: loadConfigSync().connector };
   } catch (error: unknown) {
-    if (error instanceof ConfigResolutionError && error.failure === "missing") return { kind: "own" };
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return {};
     // Field paths only: a parser's own message can quote the file, which can hold a key.
     const fields = error instanceof ConfigResolutionError ? error.issues.map(issue => issue.path).join(", ") : "";
     const failure = error instanceof ConfigResolutionError ? error.failure : undefined;
-    return { kind: "unreadable", reason: `The Cairn config could not be read (${failure ?? "unreadable"}${fields && `: ${fields}`})` };
+    return { unreadable: `The Cairn config could not be read (${failure ?? "unreadable"}${fields && `: ${fields}`})` };
   }
 }
 
-export type SeatLoginRoute = Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute }>;
+/** How many panels may run at once: 1 without the setting, and 1 with a line when the config cannot be read. */
+export function reviewPanelSlots(config: ReviewConfig): number {
+  if (config.unreadable !== undefined) process.stderr.write(`${config.unreadable}; one review panel runs at a time\n`);
+  return config.connector?.reviewPanelSlots ?? 1;
+}
+
+export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[], config?: ReviewConfig): SeatLogin {
+  if (!seats.some(usesLogin)) return { kind: "own" };
+  const { connector, unreadable } = config ?? readReviewConfig();
+  if (unreadable !== undefined) return { kind: "unreadable", reason: unreadable };
+  return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector } : { kind: "own" };
+}
+
+export type SeatLoginRoute = Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute }>;
 export type SeatLogins = Readonly<{
   /** True while the round owns a listener, which nothing may then stall by blocking the event loop. */
   listens: boolean;
@@ -34,21 +56,27 @@ export type SeatLogins = Readonly<{
   release(): Promise<void>;
 }>;
 
-/** One listener for all the round's Claude seats. Only they wait for it to open. */
+/** One listener for the round's Claude seats and one for its Codex seat. Each seat waits only for its own. */
 export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
-  const opening = login.kind === "pool" && seats.some(usesClaude) ? openReviewClaudeRoute(login.connector, { signal }) : undefined;
+  const pool = login.kind === "pool" ? login.connector : undefined;
+  const claude = pool && seats.some(usesClaude) ? openReviewClaudeRoute(pool, { signal }) : undefined;
+  const codex = pool && seats.some(usesCodex) ? openReviewCodexRoute(pool, { signal }) : undefined;
   return {
-    listens: opening !== undefined,
+    listens: claude !== undefined || codex !== undefined,
     async for(seat) {
-      if (!usesClaude(seat)) return {};
+      if (!usesLogin(seat)) return {};
       if (login.kind === "unreadable") return { refusal: login.reason };
-      if (opening === undefined) return {};
-      const route = await opening;
-      return "refusal" in route ? { refusal: route.refusal } : { claudeRoute: { env: route.env } };
+      if (usesCodex(seat)) {
+        const opened = await codex;
+        if (opened === undefined) return {};
+        return "refusal" in opened ? { refusal: opened.refusal } : { codexRoute: opened.route };
+      }
+      const opened = await claude;
+      if (opened === undefined) return {};
+      return "refusal" in opened ? { refusal: opened.refusal } : { claudeRoute: { env: opened.env } };
     },
     async release() {
-      const route = await opening;
-      if (route !== undefined && "release" in route) route.release();
+      for (const opened of await Promise.all([claude, codex])) if (opened && "release" in opened) opened.release();
     },
   };
 }

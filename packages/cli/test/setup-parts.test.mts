@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { legacyCorpusHostname } from "../src/corpus-older-install.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
-import { resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, buildInstallConfig, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
 import { runSetupCommand } from "../src/setup-command.ts";
 import { setupInvocationSteps, setupPartsPath, type PartStep } from "../src/setup-parts.ts";
@@ -182,6 +182,28 @@ await test("CAI-3918 only a person's yes on an unchanged setup records check wit
   assert.deepEqual([(await setup.parts() as Record<string, unknown>).check, setup.lines.at(-1)], [undefined, "check: Setup ran during the check; run it again."]);
 }));
 
+await test("CAI-6740 unattended checks on a host that setup never set up take both names from the installed config", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context);
+  const config = join(setup.environment.XDG_CONFIG_HOME, "cairn", "config.json");
+  const run = async (argumentsList: readonly string[]) => {
+    const fake = probe(true);
+    // The harness always passes --answers, which check rejects, so these runs drop it.
+    const exit = await runSetupCommand([...argumentsList], { docker: ABSENT_DOCKER, environment: setup.environment, platform: process.platform,
+      repositoryRoot: setup.environment.HOME, print: line => setup.lines.push(line), finalCheck: { ...fake.finalCheck, progress: false } });
+    return [exit, fake.asked, setup.lines.at(-1)];
+  };
+  assert.deepEqual(await run(["check", "--machine-only"]), [1, [], `check: No installed host config at ${config}. Run cairn setup install first.`]);
+  await setup.writePrivate(config, JSON.stringify(buildInstallConfig({ role: "member", nodeId: "member", uplinkUrl: host.destination.uplinkUrl, environment: setup.environment })));
+  assert.deepEqual(await run(["check", "--machine", "member"]), [1, [], "check: Run this on the host."]);
+  await rm(config);
+  await setup.writePrivate(config, JSON.stringify(buildHostInstallConfig({ nodeId: "host", browserOrigin: `https://${host.cloudflare!.browserHostname}`, uplinkHostname: host.cloudflare!.uplinkHostname, tunnelName: "cairn-host",
+    reviewResearchHostNodeId: "host", environment: setup.environment, repositoryRoot: setup.environment.HOME, nodeProgram: process.execPath, connectorLabel: "connector" })));
+  const before = await setup.tree();
+  assert.deepEqual(await run(["check", "--machine", "host"]), [0, ["host"], "check: host passed (codex)."], setup.lines.join("\n"));
+  assert.deepEqual(await run(["check", "--machine-only"]), [0, [undefined], "Check output: /evidence.json"], setup.lines.join("\n"));
+  assert.deepEqual(await setup.tree(), before);
+}));
+
 await test("a named check is unattended, names the machine and saves no confirmation", options, async context => withWindowsFixturePowerShell(async () => {
   const setup = await machine(context, host, seeded("install", "agents"), true), before = await setup.tree();
   for (const extra of [[], ["--machine-only"]]) {
@@ -189,8 +211,8 @@ await test("a named check is unattended, names the machine and saves no confirma
     const finalCheck = { ...fake.finalCheck, progress: { isTerminal: false, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
     assert.equal(await setup.run(["check", "--machine", "member", ...extra], undefined, undefined, { finalCheck, isTTY: true, prompt: () => assert.fail("must not ask") }), 0, setup.lines.join("\n"));
     assert.deepEqual([fake.asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
-    assert.deepEqual(written.filter(text => text.startsWith("cairn:")), extra.length > 0 ? []
-      : ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
+    assert.deepEqual(written.filter(text => text.startsWith("cairn:")),
+      ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
   }
   for (const argumentsList of [["check", "--machine"], ["check", "--machine="], ["agents", "--machine", "member"]]) {
     const fake = probe(true);
@@ -207,7 +229,7 @@ await test("CAI-3918 a refused, failed, declined or machine-only check starts no
     [["check"], seeded("install", "connect", "agents"), true, true, 1, "check: not confirmed", 1],
     [["check"], seeded("install", "connect", "agents"), true, false, 1, "check: Run this in a terminal, or add --machine-only.", 0],
     [["check"], seeded("install", "agents"), true, true, 1, "check: Run cairn setup connect first.", 0],
-    [["check", "--machine-only"], seeded("install"), true, false, 1, "check: Run cairn setup agents first.", 0]] as const) {
+    [["check"], undefined, true, true, 1, "check: Run cairn setup install first.", 0]] as const) {
     const setup = await machine(context, host, record, true), before = await setup.tree(), fake = probe(ok);
     assert.equal(await setup.run(argumentsList, undefined, undefined, { finalCheck: fake.finalCheck, isTTY: tty, prompt: () => Promise.resolve("no") }), exit, setup.lines.join("\n"));
     assert.deepEqual([setup.lines.at(-1), fake.runs(), await setup.tree()], [line, runs, before]);

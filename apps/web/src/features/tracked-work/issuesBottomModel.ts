@@ -33,9 +33,9 @@ export function sectionGroups(keel: Keel, state: KeelTask["state"]): TaskGroup[]
     .filter((group) => group.tasks.length > 0);
 }
 
-/** In-flight tasks whose ticket is in another project; the lanes above list only this project's started tickets. */
+/** In-flight tasks whose ticket is in another project, tracked or not; the lanes above list only this project's started tickets. */
 export const inFlightElsewhere = (keel: Keel): TaskGroup[] =>
-  sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task)?.where === "tracked") }, "in-flight");
+  sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task) !== null) }, "in-flight");
 
 /** Open and not started: the Issues view lists started tickets with no lane under its lanes. */
 const notStarted = (member: PageMember) => member.category !== "completed" && member.category !== "canceled" && member.category !== "started";

@@ -201,6 +201,9 @@ void test("CAI-6188: a task whose ticket is outside the project shows its key, o
   const inFlight = only(task("1.1", "in-flight", tracked), task("1.2", "in-flight"));
   assert.match(text(sections.OtherOpenIssues, { detail: inFlight }), new RegExp(`^ Other open issues 1 1 in flight · 0 ready · 0 waiting In flight 1 ${label} 1\\.1 Title 1\\.1 ACME-7 Billing In Review Linear Ready 0 Waiting 0 $`, "u"));
   assert.deepEqual([hasOtherOpen(inFlight), hasOtherOpen(only(task("1.2", "in-flight")))], [true, false]);
+  const untracked = only(task("1.1", "in-flight", { where: "external", identifier: "EXT-3" }));
+  assert.equal(hasOtherOpen(untracked), true);
+  assert.match(text(sections.OtherOpenIssues, { detail: untracked }), new RegExp(`^ Other open issues 1 1 in flight · 0 ready · 0 waiting In flight 1 ${label} 1\\.1 Title 1\\.1 EXT-3 External Ready 0 Waiting 0 $`, "u"));
   const ready = text(sections.OtherOpenIssues, { detail: only(task("1.1", "ready", { ...tracked, projectName: null }), task("1.2", "ready", { where: "external", identifier: "EXT-3" }), task("1.3", "ready")) });
   assert.match(ready, / 1\.1 Title 1\.1 ACME-7 Other project In Review Linear 1\.2 Title 1\.2 EXT-3 External No lane 1\.3 Title 1\.3 No lane Waiting 0 $/u);
   const canceled = { ...tracked, category: "canceled", workflowStateName: "Canceled" } as const;

@@ -3,16 +3,16 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, ope
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
+  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
   type ApproachAnswer, type ApproachRepository, type ApproachRound, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult,
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
 import { requestIdOption } from "./options.ts";
+import { roundStopReason } from "./round-stop.ts";
 import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifest,
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 
 export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key> --round <R1|R2|R3> --include <seats> [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]";
-const roundBudgetMs = 1_200_000;
 const artifactLimit = approachAnswerLimit + 4_096;
 type Routes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 
@@ -47,9 +47,9 @@ export function parseApproachOptions(args: string[]): ApproachOptions | "help" {
   if (!seats.length || seats.length !== ids.length) throw new Error("--include requires unique approach seat IDs");
   if (ids.includes("claude-opus") && ids.includes("claude-fable")) throw new Error("Choose one Claude seat");
   const timeout = values["timeout-ms"];
-  const timeoutMs = timeout === undefined ? roundBudgetMs : Number(timeout);
-  if (timeout !== undefined && (!/^\d+$/u.test(timeout) || timeoutMs < 1 || timeoutMs > roundBudgetMs)) {
-    throw new Error(`--timeout-ms must be between 1 and ${roundBudgetMs}`);
+  const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
+  if (timeout !== undefined && (!/^\d+$/u.test(timeout) || timeoutMs < 1 || timeoutMs > apiStageBudgetMs)) {
+    throw new Error(`--timeout-ms must be between 1 and ${apiStageBudgetMs}`);
   }
   const { repo, commit } = values;
   let repository: ApproachRepository | undefined;
@@ -198,9 +198,50 @@ export function verifyApproachReplay(result: ReviewRequestResult, root: string, 
   }
 }
 
+/** Each seat's admission gate, and the end of the round's start phase once every seat has launched or ended. */
+function approachGates(options: ApproachOptions, admission: ReviewAdmission, signal: AbortSignal,
+  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void) {
+  const runId = options.requestId;
+  let gateFailed = false;
+  let seatStarted = false;
+  const starting = new Set<string>(options.seats.map(seat => seat.id));
+  const seatStartedOrFailed = (id: string) => {
+    if (!starting.delete(id) || starting.size > 0) return;
+    try { admission.endBurst(runId); }
+    catch (error) { process.stderr.write(`Review startup remains reserved: ${error instanceof Error ? error.message : "unknown error"}\n`); }
+  };
+  const forSeat = (seat: string): SeatProcessGate => (start, role = "seat") => {
+    let admitted = false;
+    return admission.launch(runId, signal, record => {
+      admitted = true;
+      if (role !== "seat") return start(record);
+      return start(pid => {
+        record(pid);
+        if (pid === undefined) return;
+        seatStarted = true;
+        seatStartedOrFailed(seat);
+      });
+    }, role, seat).catch((error: unknown) => {
+      if (!admitted && !signal.aborted) {
+        gateFailed = true;
+        // Before any seat process there is no exit left to verify.
+        if (seatStarted) unverifiedDrain();
+        else refused(seat, error);
+      }
+      throw error;
+    });
+  };
+  const failure = () => {
+    if (!gateFailed) return undefined;
+    const stop = roundStopReason(signal);
+    return stop === undefined ? "Approach seat admission failed" : `Approach seat admission failed: ${stop}`;
+  };
+  return { forSeat, seatStartedOrFailed, failure };
+}
+
 export async function runReservedApproach(options: ApproachOptions, prompt: string, root: string,
   prepared: Awaited<ReturnType<typeof prepareApproach>>, admission: ReviewAdmission, signal: AbortSignal,
-  unverifiedDrain: () => void): Promise<ReviewRequestResult> {
+  unverifiedDrain: () => void, refused: (seat: string, error: unknown) => void): Promise<ReviewRequestResult> {
   const runId = options.requestId;
   const manifest: ReviewRunManifest = {
     mode: "approach", runId, ticket: options.ticket, round: options.round, promptFile: basename(options.promptFile),
@@ -213,10 +254,10 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let scratch: string | undefined;
   const started = performance.now();
   let settled = 0;
-  let gateFailed = false;
   let drained = true;
   let completedReviews: number | undefined;
   const noteUnverifiedDrain = () => { drained = false; unverifiedDrain(); };
+  const gates = approachGates(options, admission, signal, noteUnverifiedDrain, refused);
   const progress = setInterval(() => process.stderr.write(
     `Approach panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`), 2_000).unref();
   try {
@@ -231,16 +272,10 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     runDir = publishedDir;
     completedReviews = undefined;
     const answers = await Promise.all(prepared.entries.map(async entry => {
-      const gate: SeatProcessGate = (start, role = "seat") => {
-        let admitted = false;
-        return admission.launch(runId, signal, record => { admitted = true; return start(record); }, role, entry.seat.id)
-          .catch((error: unknown) => {
-            if (!admitted && !signal.aborted) { gateFailed = true; noteUnverifiedDrain(); }
-            throw error;
-          });
-      };
+      const gate = gates.forSeat(entry.seat.id);
       const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,
-        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded });
+        signal, processGate: gate, preparationGate: gate, unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded })
+        .finally(() => gates.seatStartedOrFailed(entry.seat.id));
       settled += 1;
       return answer;
     }));
@@ -248,8 +283,8 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const answered = answers.filter(answer => answer?.exitCode === 0).length;
     completedReviews = answered === 0 && !drained ? undefined : answered;
     const seats = prepared.entries.map(({ seat }, index) => persistSeat(publishedDir, seat, answers[index]!, options.round));
-    if (gateFailed) throw new Error("Approach seat admission failed");
-    admission.endBurst(runId);
+    const refusal = gates.failure();
+    if (refusal !== undefined) throw new Error(refusal);
     const exitCode = signal.aborted || !drained ? 2 : 0;
     finishReviewRunManifest(runDir, manifest, exitCode === 0 ? "completed" : "failed", undefined, completedReviews);
     flushDirectory(runDir);

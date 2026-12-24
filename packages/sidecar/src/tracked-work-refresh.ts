@@ -13,17 +13,19 @@ import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
-import { LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
+import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
-import { confirmFailure, confirmedPrStatus, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
+import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
+import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
 import type { PendingProject, WebhookStore } from "./webhook-store.ts";
 import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 
@@ -49,6 +51,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   notices?: KeelNotices | undefined;
   /** Filled at each connection's pass. */
   teamKeys?: LinearTeamKeys | undefined;
+  /** Asked at each connection's pass whether Linear still sends its webhook. */
+  webhooks?: LinearWebhookRegistry | undefined;
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
   ticketReads?: KeptReads<TicketRead> | undefined;
@@ -64,7 +68,6 @@ const LINK_BATCH = 10;
 type StatusAnswer = Awaited<ReturnType<MergePhase["readPrStatuses"]>>["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never;
 /** One shared status read to run: every pull request due at `tickAt`, or only those in `found` for the tick's follow-up. */
 type StatusRead = Readonly<{ tickAt: number; found?: ReadonlySet<string> }>;
-const OPEN_LINKS_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
 /** A GitHub refusal that says nothing about the PR is written to its scopes, but never counts as an attempt on it. */
 const RECORDED_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "points-budget", "rate-limited"]);
 // An item on a connection no longer configured is never read again, so its last reads are never called stale.
@@ -75,7 +78,13 @@ const NO_COST: ReadCost = { requests: 0, points: 0 };
 const addCost = (left: ReadCost, right: ReadCost): ReadCost =>
   ({ requests: left.requests + right.requests, points: left.points === null || right.points === null ? null : left.points + right.points });
 
+const refusedLinks = (ids: readonly string[], failure: string, readAt: string): LinkReads =>
+  Object.assign(new Map(ids.map((id): [string, RefreshResult<"links">] => [id, { outcome: "failed", failure, readAt }])), { cost: NO_COST });
+
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
+
+/** The in-flight key of a connection's outside ticket read; never equal to an item ID. */
+const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
 
 const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
 
@@ -137,12 +146,15 @@ export class TrackedWorkRefresher {
   /** Items whose link read for a tick has not ended; a later tick joins it. */
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
+  /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
+  #ready: Readonly<{ key: string; tickets: ReadonlySet<string> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #teamKeys: LinearTeamKeys | undefined;
+  readonly #webhooks: LinearWebhookRegistry | undefined;
   readonly #onKeelSource: (repository: string) => void;
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
@@ -165,6 +177,7 @@ export class TrackedWorkRefresher {
     this.#discover = options.discover ?? (() => {});
     this.#notices = options.notices;
     this.#teamKeys = options.teamKeys;
+    this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
     this.#ticketReads = options.ticketReads;
   }
@@ -173,6 +186,7 @@ export class TrackedWorkRefresher {
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
+    if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
     return pass;
@@ -184,7 +198,16 @@ export class TrackedWorkRefresher {
     if (connectionId === undefined) return;
     void this.#enqueue(connectionId, async () => {
       for (const itemId of await this.#syncInitiatives((initiative) => initiative.initiativeId === initiativeId)) await this.refreshItem(itemId);
+      await this.#readOutsideTickets(connectionId);
     });
+  }
+
+  /** Reads a project just added, then its plan's outside tickets once the connection's queued work has ended. */
+  refreshAdded(itemId: string): void {
+    this.#spawn(this.refreshItem(itemId).then(() => {
+      const connectionId = this.#shutdown.signal.aborted ? undefined : this.#store.item(itemId)?.projectRef.connectionId;
+      return connectionId === undefined ? undefined : this.#enqueue(connectionId, () => this.#readOutsideTickets(connectionId));
+    }));
   }
 
   /**
@@ -199,10 +222,12 @@ export class TrackedWorkRefresher {
     this.#registry = registry;
     this.#policies = policies;
     this.#awaiting = false;
+    this.#dropOutsideTickets();
     for (const connectionId of known) {
       if (next.has(connectionId)) continue;
       this.#disarm(connectionId);
       void this.#teamKeys?.forget(connectionId);
+      void this.#webhooks?.forget(connectionId);
       void this.#ticketReads?.forget(connectionId);
     }
     const added = [...next].filter(([connectionId]) => !known.has(connectionId));
@@ -227,12 +252,14 @@ export class TrackedWorkRefresher {
     this.#armStatus();
     const teamKeys = this.#teamKeys?.forget(connectionId);
     const tickets = this.#ticketReads?.forget(connectionId);
-    const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
-      this.#cancels.get(item.itemId)?.abort();
-      const running = this.#inFlight.get(item.itemId);
+    const webhook = this.#webhooks?.forget(connectionId);
+    const held = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).map((item) => item.itemId);
+    const reads = [...held, outsideRead(connectionId)].flatMap((key) => {
+      this.#cancels.get(key)?.abort();
+      const running = this.#inFlight.get(key);
       return running === undefined ? [] : [running.done];
     });
-    await Promise.allSettled([...reads, teamKeys, tickets, this.#queued.get(connectionId)]);
+    await Promise.allSettled([...reads, teamKeys, tickets, webhook, this.#queued.get(connectionId)]);
   }
 
   /** Takes the open signal store after each accepted delivery and at startup, or undefined before it closes. */
@@ -257,6 +284,14 @@ export class TrackedWorkRefresher {
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
     this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal));
+  }
+
+  /** Not awaited by the pass either. */
+  readWebhook(connectionId: string): void {
+    const driver = this.#driverOf(connectionId);
+    if (this.#webhooks === undefined || driver === undefined || !readsWebhooks(driver)) return;
+    if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
+    this.#spawn(this.#webhooks.read(connectionId, driver, this.#shutdown.signal));
   }
 
   /** One pass over the connection's items, after its earlier queued pass; a removed connection's pass sends nothing and records its items as unknown. */
@@ -354,6 +389,7 @@ export class TrackedWorkRefresher {
     for (const connectionId of connectionIds) {
       this.#passing.add(connectionId);
       this.readTeamKeys(connectionId);
+      this.readWebhook(connectionId);
     }
     try {
       // Without a tracked initiative the pass starts its first read in the same tick.
@@ -367,6 +403,7 @@ export class TrackedWorkRefresher {
       }
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
+      for (const connectionId of connectionIds) await this.#readOutsideTickets(connectionId);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
     }
@@ -625,9 +662,9 @@ export class TrackedWorkRefresher {
   #coversNamed(projectRef: ExternalRef, named: ReadonlySet<string>, since: number): boolean {
     const asked = (row: Observation<"links" | "open-links">) => "latest" in row && Date.parse(row.latest.startedAt) >= since && !OPEN_LINKS_REFUSALS.has(row.latest.failure ?? "");
     const completed = [...this.#completedMembers(projectRef).values()].filter(({ issueRef }) => named.has(issueRef.externalId));
-    const started = this.#merges === undefined ? [] : this.#started(projectRef).filter(({ externalId }) => named.has(externalId));
+    const open = this.#merges === undefined ? [] : this.#ticketsToRead(projectRef).filter(({ externalId }) => named.has(externalId));
     return completed.every(({ issueRef, completion }) => asked(this.#store.readObservation(issueRef, { role: "links", completion })))
-      && started.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
+      && open.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
   }
 
   async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
@@ -763,7 +800,7 @@ export class TrackedWorkRefresher {
       const asked = tickets.map((ticket) => ticket.subject.externalId);
       const refusal = only?.refusal;
       const reads: LinkReads = refusal === undefined ? await driver.readLinks(asked, signal)
-        : Object.assign(new Map(asked.map((id): [string, RefreshResult<"links">] => [id, { outcome: "failed", failure: refusal, readAt: this.#now().toISOString() }])), { cost: NO_COST });
+        : refusedLinks(asked, refusal, this.#now().toISOString());
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
       for (const ticket of tickets) {
@@ -782,7 +819,9 @@ export class TrackedWorkRefresher {
     const begun = this.#begin(item.projectRef, { role: "keel", ...source }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return;
     const { result, record } = await reader.readKeelFile(source, signal);
-    if (!signal.aborted && record) this.#commit(begun.ticket, result);
+    if (signal.aborted || !record) return;
+    this.#commit(begun.ticket, result);
+    this.#ready = undefined;
   }
 
   /**
@@ -930,19 +969,78 @@ export class TrackedWorkRefresher {
     return completed;
   }
 
-  #started(projectRef: ExternalRef): ExternalRef[] {
-    return startedMembers(this.#store.readObservation(projectRef, { role: "membership" }));
+  /**
+   * Asks Linear for the plan tickets that no project on the board holds. Tracked under its own key, so a hold or a stop
+   * ends it, and a failure is only logged: no project's read depends on it.
+   */
+  #readOutsideTickets(connectionId: string): Promise<void> {
+    const driver = this.#driverOf(connectionId);
+    if (driver === undefined || !readsOutsideTickets(driver) || this.#held.has(connectionId) || this.#shutdown.signal.aborted) return Promise.resolve();
+    return this.#track(outsideRead(connectionId), true, (signal) => this.#askOutsideTickets(connectionId, driver, signal));
   }
 
-  /** The one rule for the shared status read: the item is tracked, not held, has a driver and has a started ticket. */
+  async #askOutsideTickets(connectionId: string, driver: TrackerDriver & OutsideTicketReader, signal: AbortSignal): Promise<void> {
+    const teamKeys = this.#teamKeys;
+    if (teamKeys === undefined) return;
+    const { named, outside } = plannedTickets(this.#keelItems(this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId)));
+    const stored = this.#store.outsideTickets(connectionId);
+    const startedAt = this.#now().toISOString();
+    const wanted = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
+    // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
+    if (wanted.length > 0 && teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
+    if (signal.aborted) return;
+    const due = wanted.filter((key) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-"))));
+    const { reads, cost }: OutsideReads = due.length === 0 ? { reads: new Map(), cost: NO_COST } : await driver.readTickets(due, signal);
+    if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
+    const next = withOutsideReads(stored, named, reads, startedAt);
+    if ((reads.size > 0 || next.size !== stored.size) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
+      this.#diagnostics(`Tracked work: the plan tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);
+    }
+    if (due.length === 0) return;
+    const failures = [...reads.values()].flatMap((read) => read.kind === "failed" ? [read.reason] : []);
+    const refused = failures.filter((reason) => OPEN_LINKS_REFUSALS.has(reason)).length;
+    this.#diagnostics(`Tracked work: asked ${connectionId} for ${due.length} plan tickets outside every tracked project: ${due.length - failures.length} answered, ${refused} refused, ${failures.length - refused} failed, ${describeCost(cost)}.`);
+  }
+
+  /** A removed connection's answers go with it, also when it was removed while the host was down. */
+  #dropOutsideTickets(): void {
+    const dropped = this.#store.keepOutsideTickets(new Set(this.#registry.connections().map(([connectionId]) => connectionId)));
+    if (dropped.kind === "busy") this.#diagnostics("Tracked work: a removed connection's plan tickets were not dropped: the store was busy.");
+  }
+
+  /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
+  #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
+    return membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), this.#readyTickets());
+  }
+
+  #keelItems(items: readonly TrackedItem[]) {
+    return items.map((item) => ({ item, evidence: {
+      project: this.#store.listObservations("project", item.projectRef),
+      membership: this.#store.listObservations("membership", item.projectRef),
+      keel: this.#store.listObservations("keel", item.projectRef),
+    } }));
+  }
+
+  #readyTickets(): ReadonlySet<string> {
+    const items = this.#store.listItems();
+    const key = JSON.stringify([this.#store.membershipStamp(), this.#store.outsideStamp(), items]);
+    if (this.#ready?.key !== key) {
+      const answers = new Map([...new Set(items.map((item) => item.projectRef.connectionId))].map((connectionId) =>
+        [connectionId, outsideCategories(this.#store.outsideTickets(connectionId), this.#now().getTime(), (this.#policies.get(connectionId) ?? unconfigured).staleAfterMs)]));
+      this.#ready = { key, tickets: readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!) };
+    }
+    return this.#ready.tickets;
+  }
+
+  /** The one rule for the shared status read: the item is tracked, not held, has a driver and has a started or ready ticket. */
   #isActive(item: TrackedItem): boolean {
     const { connectionId } = item.projectRef;
-    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.#started(item.projectRef).length > 0;
+    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.#ticketsToRead(item.projectRef).length > 0;
   }
 
-  /** Each pull request the given items' started tickets link, once, with one item that links it. */
+  /** Each pull request linked by the given items' started and ready tickets, once, with one item that links it. */
   #linkedPrs(items: readonly TrackedItem[]): Map<string, Readonly<{ ref: ExternalRef; itemId: string }>> {
-    return new Map(items.flatMap((item) => this.#started(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
+    return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
   #latestTick(): number {
@@ -1038,31 +1136,52 @@ export class TrackedWorkRefresher {
     return dueOnTick(at, last?.scheduledAt, Math.min(PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_INTERVAL_MS * 2 ** (last?.failures ?? 0)));
   }
 
-  /** Reads the started tickets' due links, or in a pass only those never read. The `named` ones are always due. */
+  /** Reads the due links of started and ready tickets, or in a pass only those never read. The `named` ones are always due. */
   async #readOpenLinks(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal, sweep = false, named?: ReadonlySet<string>): Promise<ReadCost> {
     let spent = NO_COST;
     if (this.#quota === undefined || this.#linksBlocked(item)) return spent;
+    let refusal: string | null = null;
     const tickAt = this.#latestTick();
-    const due = this.#started(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), OPEN_LINKS_INTERVAL_MS)
-      && (sweep || !("latest" in this.#store.readObservation(issue, { role: "open-links" })))));
+    const started = new Set(startedMembers(this.#store.readObservation(item.projectRef, { role: "membership" })).map(refKey));
+    const intervalOf = (issue: ExternalRef) => started.has(refKey(issue)) ? OPEN_LINKS_INTERVAL_MS : READY_LINKS_INTERVAL_MS;
+    const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
+      && (sweep || this.#linksNeverRead(issue))));
     for (let index = 0; index < due.length; index += LINK_BATCH) {
-      if (signal.aborted || this.#quota.headroom() !== null) return spent;
+      if (signal.aborted) return spent;
       const batch = due.slice(index, index + LINK_BATCH);
       const startedAt = this.#now().toISOString();
-      const reads = await driver.readLinks(batch.map(({ externalId }) => externalId), signal, true);
+      const asked = batch.map(({ externalId }) => externalId);
+      refusal ??= this.#quota.headroom();
+      const reads = refusal === null ? await driver.readLinks(asked, signal, true) : await yieldToEventLoop(refusedLinks(asked, refusal, startedAt));
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
-      if (reads.cost.requests === 0) continue;
-      for (const issue of batch) {
-        const result = reads.get(issue.externalId);
-        if (result === undefined || (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure))) continue;
-        this.#linkTicks.set(refKey(issue), tickAt);
-        if (result.outcome === "failed") this.#diagnostics(`Tracked work: open links of ${issue.externalId}: ${result.failure}.`);
-        const begun = this.#begin(issue, { role: "open-links" }, startedAt, item.itemId);
-        if (begun.kind === "begun") this.#commit(begun.ticket, result);
-      }
+      for (const issue of batch) this.#storeOpenLinks(issue, reads.get(issue.externalId), { startedAt, itemId: item.itemId, tickAt, sent: reads.cost.requests > 0 });
     }
     return spent;
+  }
+
+  /**
+   * Only a sent answer advances the ticket's tick. A refusal is written once and never over a failed send, so a
+   * missing read can be told from "no pull request".
+   */
+  #storeOpenLinks(issue: ExternalRef, result: RefreshResult<"links"> | undefined, at: Readonly<{ startedAt: string; itemId: string; tickAt: number; sent: boolean }>): void {
+    if (result === undefined) return;
+    if (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure)) {
+      const row = this.#store.readObservation(issue, { role: "open-links" });
+      if ("latest" in row && row.latest.outcome === "failed") return;
+    } else {
+      if (!at.sent) return;
+      this.#linkTicks.set(refKey(issue), at.tickAt);
+      if (result.outcome === "failed") this.#diagnostics(`Tracked work: open links of ${issue.externalId}: ${result.failure}.`);
+    }
+    const begun = this.#begin(issue, { role: "open-links" }, at.startedAt, at.itemId);
+    if (begun.kind === "begun") this.#commit(begun.ticket, result);
+  }
+
+  /** A refusal alone does not count, since nothing was sent. */
+  #linksNeverRead(issue: ExternalRef): boolean {
+    const row = this.#store.readObservation(issue, { role: "open-links" });
+    return !("latest" in row) || (row.confirmed === null && OPEN_LINKS_REFUSALS.has(row.latest.failure ?? ""));
   }
 
   /** A pass asks again about its closed pull requests, since one can be reopened. */
@@ -1151,6 +1270,8 @@ export async function startTrackedWork(options: Readonly<{
   quota: LinearQuota;
   /** The Settings vault of Linear connections, where the platform has one. */
   linearVault?: CredentialVault | undefined;
+  /** The vault of Linear webhooks, on the same platforms; read only when the host config has a webhook block. */
+  linearWebhookVault?: CredentialVault | undefined;
   schedule?: LeaseScheduler;
   fetchRequest?: typeof fetch;
   /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
@@ -1198,6 +1319,7 @@ export async function startTrackedWork(options: Readonly<{
     snapshot = next.snapshot;
     if (next.diagnostics.join("\n") !== logged) for (const message of next.diagnostics) diagnostics(message);
     logged = next.diagnostics.join("\n");
+    webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
     return Promise.all(refresher === undefined ? [] : gone.map((name) => refresher.passConnection(name)));
   };
@@ -1229,12 +1351,19 @@ export async function startTrackedWork(options: Readonly<{
   const teamKeys = new LinearTeamKeys(diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const lookups = new AbortController();
+  const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
+    vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
+    onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
+  }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, ticketReads, onKeelSource: options.onKeelSource });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource });
   void refresher?.start();
   discover();
+  webhooks?.load();
   const linear: LinearConnectionsControl = {
     configured: connections,
+    webhooks,
+    configKey: (tokenPath) => keyFileSource(tokenPath)(),
     storedWorkspaces: (name) => new Set((open ? store?.listItems() ?? [] : []).filter((item) => item.projectRef.connectionId === name).flatMap((item) => {
       const project = store!.readObservation(item.projectRef, { role: "project" });
       const url = "confirmed" in project && project.confirmed?.outcome === "read" ? project.confirmed.snapshot.url : "";
@@ -1259,15 +1388,17 @@ export async function startTrackedWork(options: Readonly<{
       } finally {
         for (const name of retiring) {
           refresher?.release(name);
-          // A rejected write leaves the connection in place with its keys dropped and no pass coming.
-          if (!settled) refresher?.readTeamKeys(name);
+          // A rejected write leaves the connection in place with its keys and webhook state dropped and no pass coming.
+          if (settled) continue;
+          refresher?.readTeamKeys(name);
+          refresher?.readWebhook(name);
         }
       }
       await swap(planned, replaced);
     },
   };
   // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
-  const stopWebhooks = startWebhooks({ ...options, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
   }) : undefined) });
@@ -1285,10 +1416,11 @@ export async function startTrackedWork(options: Readonly<{
       store: () => (open ? store : undefined),
       get connections() { return snapshot.connections; },
       policyFor: (connectionId) => snapshot.policies.get(connectionId) ?? unconfigured,
-      refreshItem: (itemId) => void refresher?.refreshItem(itemId),
+      refreshItem: (itemId) => refresher?.refreshAdded(itemId),
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
+      linearUpdatesPaused: () => webhooks?.paused() ?? [],
     },
     stop: async () => {
       open = false;
@@ -1296,7 +1428,7 @@ export async function startTrackedWork(options: Readonly<{
       // A vault read past the wait finishes alone, and `open` drops what it returns.
       const vaultSettled = new Promise<void>((settle) => {
         const cancel = schedule(VAULT_STOP_WAIT_MS, settle);
-        void (discovering ?? Promise.resolve()).then(() => { cancel(); settle(); });
+        void Promise.all([discovering, webhooks?.stop()]).then(() => { cancel(); settle(); });
       });
       try { await stopWebhooks().catch(diagnostics); await vaultSettled; notices?.stop(); await refresher?.stop(); }
       finally { store?.close(); hold?.release(); }

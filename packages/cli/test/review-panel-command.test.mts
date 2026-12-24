@@ -16,7 +16,7 @@ import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCr
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
@@ -119,7 +119,8 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   const { prompt, args } = requestSandbox(context);
   const directory = await admissionFixture(context);
   const owner = await ReviewAdmission.open(directory, fixtureHost());
-  const waiter = await ReviewAdmission.open(directory, fixtureHost());
+  let waiterWall = 100;
+  const waiter = await ReviewAdmission.open(directory, { ...fixtureHost(), wall: () => waiterWall });
   const atFinish = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const sawWait = Promise.withResolvers<string>();
@@ -135,6 +136,14 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
     sawWait.resolve(state.kind);
     return state;
   });
+  const lookup = waiter.lookup.bind(waiter);
+  const polledLate = Promise.withResolvers<void>();
+  let late = false;
+  let latePolls = 0;
+  context.mock.method(waiter, "lookup", (...parameters: Parameters<typeof lookup>) => {
+    if (late && ++latePolls === 2) polledLate.resolve();
+    return lookup(...parameters);
+  });
   const output: string[] = [];
   const retry: string[] = [];
   const runId = "approach-first";
@@ -144,6 +153,10 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   let waiterState: string;
   try {
     waiterState = await Promise.race([sawWait.promise, second.then(exit => assert.fail(`Retry stopped before admission: ${exit}`))]);
+    // Longer than a run's own time, as when the first caller waited for a slot.
+    waiterWall += 40 * 60_000;
+    late = true;
+    await Promise.race([polledLate.promise, second.then(exit => assert.fail(`Retry gave up on the first caller: ${exit}`))]);
   } finally { release.resolve(); }
   assert.deepEqual(await Promise.all([first, second]), [0, 0]);
   assert.equal(waiterState, "wait");
@@ -654,8 +667,171 @@ void test("keeps preparation and calibration spacing out of regular admission", 
   await admission.launch("second", signal, record => record(process.pid));
   assert.equal(reader.prepare("SELECT budget FROM steps WHERE id=?").get(step)?.budget, 0);
   await assert.rejects(admission.reserve("past-budget", "unknown", signal, step), /calibration stopped/u);
-  assert.equal(reader.prepare("SELECT spacing FROM authority").get()?.spacing, 200);
+  assert.equal(reader.prepare("SELECT stamp FROM authority").get()?.stamp, 100);
   assert.equal(reader.prepare("SELECT stamp FROM steps WHERE id=?").get(step)?.stamp, now);
+});
+
+/** Whether the panel is still waiting after its first try for a slot. */
+async function stillWaits(admission: ReviewAdmission, id: string): Promise<boolean> {
+  const stop = new AbortController();
+  const waiting = admission.grant(id, stop.signal);
+  stop.abort();
+  return waiting.then(() => false, (error: unknown) => {
+    assert.equal((error as Error).name, "AbortError");
+    return true;
+  });
+}
+
+async function slotFixture(context: TestContext, panelSlots: number) {
+  const directory = await admissionFixture(context);
+  const clock = { now: 100 };
+  const admission = await ReviewAdmission.open(directory, fixtureHost(() => clock.now));
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => { database.close(); admission.close(); });
+  admission.panelSlots = panelSlots;
+  const signal = new AbortController().signal;
+  const launch = (id: string) => admission.launch(id, signal, record => record(process.pid));
+  const run = async (id: string, profile: string) => {
+    await admission.reserve(id, profile, signal);
+    await launch(id);
+    admission.endBurst(id);
+  };
+  const phases = () => Object.fromEntries(database.prepare("SELECT id, phase FROM panels").all().map(row => [String(row.id), String(row.phase)]));
+  return { directory, clock, admission, database, signal, launch, run, phases };
+}
+
+void test("at setting 2 two panels with different seats run together and a third waits", posix, async context => {
+  const { clock, admission, run, phases } = await slotFixture(context, 2);
+  await run("first", "seats-one");
+  clock.now += 29_999;
+  admission.enqueue("early", "seats-two");
+  assert.equal(await stillWaits(admission, "early"), true);
+  clock.now += 1;
+  await run("second", "seats-two");
+  clock.now += 30_000;
+  admission.enqueue("third", "seats-three");
+  assert.equal(await stillWaits(admission, "third"), true);
+  assert.deepEqual(phases(), { first: "running", second: "running" });
+});
+
+void test("without the setting a second panel waits for the first", posix, async context => {
+  const { clock, admission, run, phases } = await slotFixture(context, 1);
+  await run("first", "seats-one");
+  clock.now += 30_000;
+  admission.enqueue("second", "seats-two");
+  assert.equal(await stillWaits(admission, "second"), true);
+  assert.deepEqual(phases(), { first: "running" });
+});
+
+void test("a running panel's measured limit binds a newcomer above the setting", posix, async context => {
+  const { directory, clock, admission, run, phases } = await slotFixture(context, 4);
+  const { key, approval, evidence } = approvalFixture();
+  admission.activateCalibration({ ...snapshotService(directory), profile: approval.profile }, approval, evidence);
+  await run("measured", key);
+  clock.now += 30_000;
+  await run("second", "seats-two");
+  clock.now += 30_000;
+  admission.enqueue("third", "seats-three");
+  assert.equal(await stillWaits(admission, "third"), true);
+  assert.deepEqual(phases(), { measured: "running", second: "running" });
+});
+
+void test("a granted panel whose start is refused is released and never queued again", posix, async context => {
+  const { clock, admission, signal, launch, run, phases } = await slotFixture(context, 2);
+  await run("first", "seats-one");
+  clock.now += 30_000;
+  await admission.reserve("second", "seats-two", signal);
+  admission.panelSlots = 1;
+  await assert.rejects(launch("second"), { message: "Review start refused: no slot is free" });
+  assert.equal(phases().second, "reserved");
+  await admission.finish("second", true);
+  assert.deepEqual(phases(), { first: "running" });
+});
+
+void test("an unaccounted run stops new starts and leaves a panel under way", posix, async context => {
+  const { clock, admission, database, signal, launch, run, phases } = await slotFixture(context, 4);
+  await run("under-way", "seats-one");
+  clock.now += 30_000;
+  await admission.reserve("granted", "seats-two", signal);
+  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
+  await launch("under-way");
+  await assert.rejects(launch("granted"), /Review ownership unknown/u);
+  admission.enqueue("new", "seats-three");
+  await assert.rejects(admission.grant("new", signal), /Review ownership unknown/u);
+  assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
+});
+
+void test("the config's slot setting reaches admission, and an unreadable config gives one slot with a line", posix, async context => {
+  const { scratch, args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.reviewPanelSlots = 3;
+  mkdirSync(join(scratch, "cairn"));
+  const file = join(scratch, "cairn", "config.json");
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const read = async (id: string, content: string | undefined) => {
+    if (content === undefined) rmSync(file, { force: true }); else writeFileSync(file, content);
+    stderr.length = 0;
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    await runReviewPanelCommand(args(id), () => {}, { openAdmission: () => Promise.resolve(admission) });
+    return [admission.panelSlots, stderr.filter(line => line.includes("one review panel runs at a time")).length];
+  };
+  assert.deepEqual(await read("slots-set", JSON.stringify(config)), [3, 0]);
+  assert.deepEqual(await read("slots-missing", undefined), [1, 0]);
+  assert.deepEqual(await read("slots-invalid", "{"), [1, 1]);
+});
+
+async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void,
+  opened: (admission: ReviewAdmission) => void = () => {}) {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  context.after(() => database.close());
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      asked(database);
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, header: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.header;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const openAdmission = async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    opened(admission);
+    return admission;
+  };
+  const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
+  const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
+  return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
+}
+
+void test("an approach round's start phase ends once every seat has launched or ended without a launch", posix, async context => {
+  const seen: unknown[] = [];
+  const round = await approachGatewayRound(context, database => { seen.push(database.prepare("SELECT phase FROM panels").get()?.phase); });
+  assert.deepEqual([round.exitCode, [...new Set(seen)], round.rows], [0, ["running"], []]);
+});
+
+void test("an approach round refused before anything started reports a failed admission and releases its row", posix, async context => {
+  const round = await approachGatewayRound(context, () => assert.fail("A seat asked"), admission => {
+    const launch = admission.launch.bind(admission);
+    admission.launch = (id, signal, action, role, seat) => role === "seat"
+      ? Promise.reject(new Error("Review start refused: no slot is free")) : launch(id, signal, action, role, seat);
+  });
+  assert.match(round.stderr, /Approach seat admission failed: Launch refused for seat qwen3\.8: Review start refused: no slot is free$/mu);
+  assert.deepEqual([round.exitCode, round.rows], [2, []]);
 });
 
 function emptyCommitCheckout(repo: string): void {
@@ -718,14 +894,15 @@ const options = process.argv.slice(2);
 const read = name => fs.readFileSync(__dirname + "/" + name, "utf8");
 const loggedIn = () => console.log("Logged in using ChatGPT");
 if (options[0] === "--version") console.log("codex-cli 999.0.0");
-else if (options.includes("debug")) console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
-else if (options.includes("login")) {
-  if (!fs.existsSync(__dirname + "/needs-listener")) loggedIn();
+else if (options.includes("login")) loggedIn();
+else if (options.includes("debug")) {
+  const catalog = () => console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+  if (!fs.existsSync(__dirname + "/needs-listener")) catalog();
   else {
     const tunnel = () => {
       watcher?.close();
       const socket = net.connect(Number(read("port")), "127.0.0.1", () => socket.write(["CONNECT", "codex.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
-      socket.once("data", () => { socket.destroy(); loggedIn(); });
+      socket.once("data", () => { socket.destroy(); catalog(); });
     };
     let watcher;
     if (fs.existsSync(__dirname + "/port")) tunnel();
@@ -733,6 +910,8 @@ else if (options.includes("login")) {
   }
 } else {
   fs.appendFileSync(__dirname + "/codex-reviews", "started\\n");
+  const provider = options.find(option => option.includes(".base_url="));
+  if (provider) fs.appendFileSync(__dirname + "/codex-routes", provider + "\\n");
   const socket = net.connect(Number(read("gateway-port")), "127.0.0.1", () => socket.write("CODEX\\r\\n\\r\\n"));
   socket.once("data", () => process.exit(1));
 }
@@ -798,6 +977,18 @@ socket.once("data", () => { socket.destroy(); });
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
   config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
     claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath } };
+  let catalogStatus = "200 OK";
+  let catalogReads = 0;
+  let onCatalog: (() => void) | undefined;
+  const balancer = createServer(socket => socket.on("error", () => undefined).once("data", () => {
+    catalogReads += 1;
+    if (onCatalog) return onCatalog();
+    socket.end(["HTTP/1.1 " + catalogStatus, "Content-Length: 0", "", ""].join("\r\n"));
+  }));
+  context.after(() => balancer.close());
+  balancer.listen(0, "127.0.0.1");
+  await once(balancer, "listening");
+  config.connector!.modelGateway.codex = { port: (balancer.address() as AddressInfo).port };
   const configure = (name: string, text: string) => {
     process.env.XDG_CONFIG_HOME = join(scratch, name);
     mkdirSync(join(scratch, name, "cairn"), { recursive: true });
@@ -825,6 +1016,7 @@ socket.once("data", () => { socket.destroy(); });
   configure("off", JSON.stringify(config));
   assert.deepEqual((await run("switch-off")).seats, both("reviewed", "host", undefined));
   assert.equal(heads.length, 0);
+  assert.equal(catalogReads, 0);
   assert.equal(existsSync(loginRecord), true);
   rmSync(loginRecord);
 
@@ -840,12 +1032,39 @@ socket.once("data", () => { socket.destroy(); });
   assert.deepEqual(calibrationPanelIdentity(panelArgs("calibration", "sonnet,conventions")).seats.map(seat => seat.route), ["pool", "pool"]);
 
   const withCodex = "sonnet,conventions,codex-gpt-6.2-sol";
-  const claudeStates = (seats: unknown[][]) => seats.slice(0, 3).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
+  const claudeStates = (seats: unknown[][]) => seats.slice(-2).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
   const reviewed = [["reviewed", undefined], ["reviewed", undefined]];
   // The gateway answers the pool check only once the Codex review runs: a Codex seat that waited for the check never would.
   onProbe = answer => { void codexStarted.promise.then(answer); };
   assert.deepEqual(claudeStates((await run("codex-does-not-wait", undefined, withCodex)).seats), reviewed);
   onProbe = undefined;
+
+  assert.equal(catalogReads, 1);
+  assert.match(readFileSync(join(bin, "codex-routes"), "utf8"), /base_url='http:\/\/127\.0\.0\.1:\d+\/backend-api\/codex'/u);
+  const codexPort = Number(/127\.0\.0\.1:(\d+)/u.exec(readFileSync(join(bin, "codex-routes"), "utf8"))![1]);
+  await assert.rejects(once(connect(codexPort, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+  assert.deepEqual(calibrationPanelIdentity(panelArgs("calibration", withCodex)).seats.map(seat => seat.route), ["pool", "pool", "pool"]);
+
+  const codexOnly = "codex-gpt-6.2-sol";
+  const pooledIdentity = calibrationPanelIdentity(panelArgs("calibration", codexOnly)).identity;
+  config.connector!.reviewSeatsUsePool = false;
+  configure("on", JSON.stringify(config));
+  assert.notEqual(calibrationPanelIdentity(panelArgs("calibration", codexOnly)).identity, pooledIdentity);
+  config.connector!.reviewSeatsUsePool = true;
+  configure("on", JSON.stringify(config));
+
+  catalogStatus = "401 Unauthorized";
+  rmSync(join(bin, "codex-reviews"));
+  const codexRefused = await run("codex-refused", undefined, withCodex);
+  assert.deepEqual(codexRefused.seats[0], ["unavailable", "pool", "The Codex gateway refused this machine's key"]);
+  assert.deepEqual(claudeStates(codexRefused.seats), reviewed);
+  assert.equal(existsSync(join(bin, "codex-reviews")), false);
+  catalogStatus = "200 OK";
+  status = "407 Proxy Authentication Required";
+  const claudeRefused = await run("claude-refused", undefined, withCodex);
+  assert.deepEqual(claudeStates(claudeRefused.seats).map(([state]) => state), ["unavailable", "unavailable"]);
+  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  status = "200 Connection Established";
 
   codexStarted = Promise.withResolvers<void>();
   rmSync(join(bin, "codex-reviews"));
@@ -861,11 +1080,25 @@ socket.once("data", () => { socket.destroy(); });
   assert.equal(existsSync(join(bin, "git-knocked")), true);
   rmSync(join(bin, "git-needs-listener"));
 
+  // A preparation gate refuses an API seat's optional tools, so reaching its credential shows it got the Git gate.
+  const apiRoute = { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: join(scratch, "absent-header") };
+  const priorRoute = Object.keys(apiRoute).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, apiRoute);
+  const api = await run("api-seat-beside-pool", undefined, "sonnet,qwen3.8");
+  for (const [name, value] of priorRoute) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+  assert.deepEqual(api.seats.find(seat => seat[1] === "gateway"), ["unavailable", "gateway", "Seat credential is missing or inaccessible"]);
+
   const stopOpening = new AbortController();
   onProbe = () => stopOpening.abort();
   assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
     both("unavailable", "Round stopped: Review panel was cancelled"));
   onProbe = undefined;
+
+  const stopCatalog = new AbortController();
+  onCatalog = () => stopCatalog.abort();
+  assert.deepEqual((await run("stopped-catalog", stopCatalog.signal, codexOnly)).seats,
+    [["unavailable", "pool", "Round stopped: Review panel was cancelled"]]);
+  onCatalog = undefined;
 
   writeFileSync(join(bin, "signed-out"), "");
   const refused = await run("seat-refused");
@@ -887,9 +1120,35 @@ socket.once("data", () => { socket.destroy(); });
   configure("broken", "{");
   rmSync(join(bin, "codex-reviews"));
   const broken = await run("unreadable", undefined, withCodex);
-  assert.deepEqual(broken.seats.slice(0, 3).filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 2);
-  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  assert.deepEqual(broken.seats.filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 3);
+  assert.equal(existsSync(join(bin, "codex-reviews")), false);
+  const alone = await run("unreadable-codex-only", undefined, codexOnly);
+  assert.match(String(alone.seats[0]![2]), /^The Cairn config could not be read/u);
   assert.equal(broken.launches, "");
+});
+
+void test("a pool run with a Codex seat never replays a run recorded while that seat used the machine's own login", () => {
+  const commits = { head: "a".repeat(40), base: "b".repeat(40) };
+  const routes = { gateway: undefined, direct: undefined };
+  const pool = { kind: "pool" as const, connector: undefined as never };
+  const parsed = (seats: string) => {
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo", "--include", seats]);
+    assert.ok(options !== "help");
+    return options;
+  };
+  // The record format of the releases whose Codex seat always used the machine's own login.
+  const earlier = (seats: string, login: string[]) => {
+    const options = parsed(seats);
+    return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
+      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+      null, null, null, null, null, null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
+      createHash("sha256").update("Focus").digest("hex"), ...login])).digest("hex");
+  };
+  const now = (seats: string, login: Parameters<typeof requestFingerprint>[5]) =>
+    requestFingerprint(parsed(seats), "Focus", undefined, routes, commits, login);
+  assert.notEqual(now("codex-gpt-6.2-sol", pool), earlier("codex-gpt-6.2-sol", ["pool"]));
+  assert.equal(now("sonnet", pool), earlier("sonnet", ["pool"]));
+  assert.equal(now("codex-gpt-6.2-sol", { kind: "own" }), earlier("codex-gpt-6.2-sol", []));
 });
 
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
@@ -1013,6 +1272,12 @@ void test("capacity snapshot reads committed WAL and leaves dead reservations fo
     pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='unresolved'");
     assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
     pending.exec("ROLLBACK");
+    const judgeBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:1";
+    pending.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:judge',?,1,?,'judge','running')")
+      .run(reviewBootIdentity(), judgeBirth);
+    const withJudge = { ...fixtureHost(), inspect: (pid: number) => pid === 1 ? judgeBirth : fixtureBirth };
+    assert.equal((await ReviewAdmission.readCapacity(service, withJudge)).activity?.activePanelCount, 1);
+    pending.exec("DELETE FROM panels WHERE id='@paid:judge'");
     assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "dead")), zero);
     assert.equal(pending.prepare("SELECT phase FROM panels").get()?.phase, "reserved");
     assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "unknown"))).activity, null);
@@ -1118,7 +1383,8 @@ function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => 
 type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
-type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch };
+type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch;
+  opened?: (admission: ReviewAdmission, directory: string) => Promise<void> };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1164,6 +1430,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   let listLaunches = 0;
   const openAdmission = async () => {
     const admission = await ReviewAdmission.open(directory, fixtureHost());
+    await disturbance.opened?.(admission, directory);
     const launch = admission.launch.bind(admission);
     admission.launch = (id, signal, action, role, seat) => {
       if (role === "seat" && disturbance.seatLaunch) return disturbance.seatLaunch(launch)(id, signal, action, role, seat);
@@ -1243,6 +1510,114 @@ void test("a spent time budget that stops a round is named in the result and on 
   await assertBothStopped(context, () => budget.abort(new DOMException("fixture", "TimeoutError")), "Review budget expired");
 });
 
+/** Holds the only slot, so the round under test queues; `waited` runs once it is queued. */
+async function holdSlot(context: TestContext, admission: ReviewAdmission, directory: string,
+  waited: (release: () => Promise<void>) => Promise<void>, now: () => number) {
+  const holder = await ReviewAdmission.open(directory, fixtureHost(now));
+  context.after(() => holder.close());
+  await holder.reserve("holder", "unknown", new AbortController().signal);
+  const grant = admission.grant.bind(admission);
+  context.mock.method(admission, "grant", async (...parameters: Parameters<typeof grant>) => {
+    const waiting = grant(...parameters);
+    await waited(() => holder.finish("holder", true));
+    return waiting;
+  });
+}
+
+void test("a round that waited longer than its seats' limit still gives them their full time", posix, async context => {
+  const budgets: AbortController[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (ms: number) => {
+    if (ms !== 1_200_000) return timeout(ms);
+    const budget = new AbortController();
+    budgets.push(budget);
+    return budget.signal;
+  });
+  const round = await gatewayRound(context, emptyList, undefined, undefined, {
+    opened: (admission, directory) => holdSlot(context, admission, directory, async release => {
+      // Every budget that started before the slot is now spent.
+      for (const budget of budgets) budget.abort(new DOMException("fixture", "TimeoutError"));
+      await release();
+    }, () => 100),
+  });
+  assert.equal(round.stopReason, undefined, round.stderr);
+  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), ["glm-5.3", "qwen3.8-2.4t-a95b"]);
+});
+
+void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
+  const { args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  let now = 100;
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  // The monotonic clock stands still, as it does while a machine sleeps.
+  const blocked = await ReviewAdmission.open(directory, { ...fixtureHost(), wall: () => now });
+  await holdSlot(context, blocked, directory, async release => {
+    now += 60 * 60_000;
+    await release();
+  }, () => 100);
+  assert.equal(await runReviewPanelCommand(args("starved-round"), () => assert.fail("A seat ran"),
+    { openAdmission: () => Promise.resolve(blocked) }), 2);
+  assert.match(stderr.join(""), /^cairn review-panel: No review slot came free in 60 minutes; no seat was started$/mu);
+  assert.doesNotMatch(stderr.join(""), /Review budget expired/u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "starved-round")), false);
+  const output: string[] = [];
+  await runReviewPanelCommand(args("starved-round"), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.equal(output.length, 1, stderr.join(""));
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "starved-round")), true);
+});
+
+void test("a second caller that takes over gives up 60 minutes after its own start", posix, async context => {
+  const { args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const holder = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => holder.close());
+  await holder.reserve("holder", "unknown", new AbortController().signal);
+  let firstNow = 100;
+  let secondNow = 100;
+  const first = await ReviewAdmission.open(directory, { ...fixtureHost(), wall: () => firstNow });
+  // A takeover that outlives its limit gets the slot after some polls, so it fails here instead of hanging.
+  let polls: number | undefined;
+  const second = await ReviewAdmission.open(directory, { ...fixtureHost(() => {
+    if (polls !== undefined && ++polls === 20) void holder.finish("holder", true);
+    return 100;
+  }), wall: () => secondNow });
+  const firstQueued = Promise.withResolvers<void>();
+  const firstGrant = first.grant.bind(first);
+  context.mock.method(first, "grant", (...parameters: Parameters<typeof firstGrant>) => {
+    const waiting = firstGrant(...parameters);
+    firstQueued.resolve();
+    return waiting;
+  });
+  const secondSaw = Promise.withResolvers<void>();
+  const admit = second.admit.bind(second);
+  context.mock.method(second, "admit", (...parameters: Parameters<typeof admit>) => {
+    const state = admit(...parameters);
+    secondSaw.resolve();
+    return state;
+  });
+  const secondGrant = second.grant.bind(second);
+  context.mock.method(second, "grant", (...parameters: Parameters<typeof secondGrant>) => {
+    const waiting = secondGrant(...parameters);
+    // Two more minutes pass, for a caller that had already waited 59.
+    secondNow += 2 * 60_000;
+    polls = 0;
+    return waiting;
+  });
+  const run = (admission: ReviewAdmission) => runReviewPanelCommand(args("taken-over"), () => assert.fail("A seat ran"),
+    { openAdmission: () => Promise.resolve(admission) });
+  const firstExit = run(first);
+  await firstQueued.promise;
+  const secondExit = run(second);
+  await secondSaw.promise;
+  secondNow += 59 * 60_000;
+  firstNow += 60 * 60_000;
+  assert.deepEqual(await Promise.all([firstExit, secondExit]), [2, 2]);
+  assert.equal(stderr.filter(line => line === "cairn review-panel: No review slot came free in 60 minutes; no seat was started\n").length, 2, stderr.join(""));
+});
+
 void test("a refused seat launch is named on its seat and as the stop of the others", posix, async context => {
   const asked = Promise.withResolvers<void>();
   const data = ["glm-5.3", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
@@ -1254,6 +1629,50 @@ void test("a refused seat launch is named on its seat and as the stop of the oth
   const stop = "Launch refused for seat glm-gw: Review ownership unknown";
   assertStopped(round, stop, { "qwen3.8-gw": `Round stopped: ${stop}`, "glm-gw": stop,
     "kimi-k3.1-pro-gw": "Gateway model list has no model kimi-k3.1-pro" });
+});
+
+/** Refuses every seat's start, as admission does once no slot is free. */
+function refusingSeatStarts(admission: ReviewAdmission): void {
+  const launch = admission.launch.bind(admission);
+  admission.launch = (id, signal, action, role, seat) => role === "preparation"
+    ? launch(id, signal, action, role, seat) : Promise.reject(new Error("Review start refused: no slot is free"));
+}
+
+function panelRows(directory: string): unknown[] {
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  try { return database.prepare("SELECT phase FROM panels").all().map(row => row.phase); }
+  finally { database.close(); }
+}
+
+void test("a gateway seat refused before anything started releases its panel row", posix, async context => {
+  let directory = "";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, { opened: (admission, opened) => {
+    directory = opened;
+    refusingSeatStarts(admission);
+    return Promise.resolve();
+  } });
+  assert.match(round.stopReason ?? "", /^Launch refused for seat qwen3\.8-gw: Review start refused/u);
+  assert.deepEqual(panelRows(directory), []);
+});
+
+void test("a CLI seat refused before anything started releases its panel row", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const output: string[] = [];
+  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "refused-cli", "--repo", repo, "--base-remote", "fixture",
+    "--include", "sonnet"], line => output.push(line), { openAdmission: async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    refusingSeatStarts(admission);
+    return admission;
+  } });
+  assert.match((JSON.parse(output[0]!) as PanelEnvelope).stopReason ?? "", /^Launch refused for seat sonnet: Review start refused/u);
+  assert.deepEqual(panelRows(directory), []);
 });
 
 void test("a seat process that fails unverified is named as the stop and keeps its own reason", posix, async context => {

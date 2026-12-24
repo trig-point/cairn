@@ -6,6 +6,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { readWindowsBootIdentity } from "@cairn/host-service/windows-powershell";
+import { apiStageBudgetMs, reviewSlotWaitMs } from "./review-time-limits.ts";
 import { openWindowsCredentialFile, strictWindowsDescendant, windowsCredentialDirectory, windowsCredentialFile,
   windowsCredentialRoot } from "./credential-windows.ts";
 
@@ -19,8 +20,10 @@ export const credentialRouteVariables: Readonly<Record<CredentialKind, { readonl
 };
 export const HEADER_NAME = "authorization.header";
 export const RECEIPT_NAME = "route.json";
-const MAX_CREDENTIAL_AGE_MS = 60 * 60 * 1000;
-export const HANDOFF_LIFETIME_MS = 22 * 60 * 1000;
+const panelHandoffMarginMs = 2 * 60_000;
+/** A panel's seat credentials are written before its wait for a slot, so they last through the wait and the run. */
+export const PANEL_HANDOFF_LIFETIME_MS = reviewSlotWaitMs + apiStageBudgetMs + panelHandoffMarginMs;
+export const JUDGE_HANDOFF_LIFETIME_MS = 22 * 60_000;
 // SHA-256 of the existing Gemini Neon chat-completions endpoint.
 const GOOGLE_ENDPOINT_PIN = "8b9c481a802b0805aa6c8ab52f8b85692ede3574b43bb1c557afb553a6245788";
 const OPENROUTER_ENDPOINT_PIN = "5c1332d5f9242f304584f5dca3e53a8afe9d1e0c9ea153e0ab73f27e4f341bce";
@@ -184,7 +187,7 @@ export function readCredentialReceipt(directory: string): CredentialReceipt {
         !(windows ? windowsBootIdPattern : bootIdPattern).test(receipt.boot) ||
         typeof receipt.issuedAt !== "number" || !Number.isSafeInteger(receipt.issuedAt) ||
         typeof receipt.expiresAt !== "number" || !Number.isSafeInteger(receipt.expiresAt) ||
-        receipt.expiresAt <= receipt.issuedAt || receipt.expiresAt - receipt.issuedAt > MAX_CREDENTIAL_AGE_MS) {
+        receipt.expiresAt <= receipt.issuedAt || receipt.expiresAt - receipt.issuedAt > PANEL_HANDOFF_LIFETIME_MS) {
       throw new SeatRouteUnavailable("Seat credential metadata is invalid");
     }
     return receipt as CredentialReceipt;

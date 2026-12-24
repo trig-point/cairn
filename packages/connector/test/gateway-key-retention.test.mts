@@ -12,7 +12,7 @@ import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mt
 import { withFixturePrivacyHelper } from "../../../test-support/fixture-privacy.mts";
 import fc from "fast-check";
 import { MODEL_BALANCER_IDS } from "@cairn/contract/config";
-import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, parseConnectorFrame } from "@cairn/contract/fleet";
+import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, parseConnectorFrame, type EarlierGatewayPin } from "@cairn/contract/fleet";
 import { durableReplaceFile, withNativeFileHelper, withServiceCommandPolicy } from "@cairn/host-service";
 import { currentWindowsScriptSignal } from "@cairn/host-service/windows-powershell";
 import { systemKeyVerdictProbes } from "../src/model-gateway/acceptance.ts";
@@ -289,7 +289,8 @@ void test("unknown and accepted responses retain the raw key for a later pass", 
     const result = await settleWith(fixture.configuration.clock, new BalancerKeyAdmin({ ...fixture.configuration, rejectionProbes }).reconcile(["gateway"], "gateway", 41));
     assert.ok(probed, verdict);
     assert.deepEqual(fixture.read().keys, [raw], verdict);
-    assert.ok(result.kind === "ok" && result.value.codex?.cleanup?.[0]?.liveRejected === false);
+    assert.ok(result.kind === "ok");
+    assert.equal(result.value.codex?.cleanup?.[0]?.liveRejected, verdict === "accepted" ? false : undefined, verdict);
   }
 });
 
@@ -311,7 +312,9 @@ void test("a reappearing fingerprint voids confirmation and is deleted without a
   assert.deepEqual(fixture.read().keys[0]?.confirmed, ["claude"]);
   assert.equal(fixture.balancers.codexRows.length, 0, "a reappearing revoked key must be deleted");
   const retry = await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 43);
-  assert.ok(retry.kind === "ok" && retry.value.codex?.cleanup?.[0]?.liveRejected === false, "later absence cannot repair a void tombstone");
+  assert.ok(retry.kind === "ok");
+  assert.deepEqual(retry.value.codex?.cleanup, [{ nodeId: "departed", fingerprint, storeAbsent: true, reason: "raw-key-unavailable" }],
+    "later absence cannot repair a void tombstone");
 });
 
 void test("process death after the last rejection and before replacement leaves retry material durable", options, async (context) => {
@@ -376,13 +379,15 @@ void test("an interrupted final tombstone replacement retains the key and a rest
   assert.equal(fixture.read().keys[0]?.key, undefined);
 });
 
-void test("one unavailable container does not prevent the other balancer from deleting a retained key", options, async (context) => {
+void test("an unavailable container leaves its keys unchecked while the other balancer deletes a retained key", options, async (context) => {
   const fixture = await setup(context);
   fixture.seed();
   const name = gatewayKeyName("departed", fingerprint);
   fixture.balancers.codexRows.push({ name, key: KEY, active: true });
   fixture.balancers.containerInspect.claude = "null false null null";
-  await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 41);
+  const result = await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 41);
+  assert.ok(result.kind === "ok");
+  assert.deepEqual(result.value.claude?.cleanup, [{ nodeId: "departed", fingerprint, reason: "unavailable" }]);
   assert.equal(fixture.balancers.codexRows.length, 0);
   assert.deepEqual(fixture.calls, ["codex"]);
   assert.deepEqual(fixture.read().keys, [raw]);
@@ -653,7 +658,7 @@ void test("Gemini cleanup needs a retained owner and a live kept-key control", o
   const foreign = await new BalancerKeyAdmin({ ...fixture.settings, ports: { codex: 2455 } }).reconcile(["gateway"], "gateway", 42);
   assert.ok(foreign.kind === "ok");
   assert.deepEqual(foreign.value.gemini?.cleanup, [{ nodeId: "departed", fingerprint: fingerprintOf(kept.value),
-    storeAbsent: false, liveRejected: false, reason: "key-present" }]);
+    storeAbsent: false, reason: "key-present" }]);
 });
 
 void test("a Gemini revoke runs only the Docker helpers it needs", options, async context => {
@@ -949,4 +954,24 @@ void test("transport debugging leaves legacy key actions available and names cor
   assert.equal(corrupt.value.gemini, undefined);
   assert.equal(corrupt.value.expected, undefined);
   assert.match(diagnostics.join(" "), /install record unavailable or invalid/u);
+});
+
+void test("a Gemini gateway on an earlier pin is managed with that pin's image until the pin loses key work", options, async context => {
+  const { settings, record } = await geminiFixture(context);
+  const repository = MODEL_GATEWAY_IMAGES.gemini.repoDigest.split("@")[0]!;
+  const pin = { reference: `${repository}:v1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
+  const list = MODEL_GATEWAY_IMAGES.gemini.earlier as EarlierGatewayPin[];
+  list.push(pin);
+  context.after(() => { list.length = 0; });
+  writeFileSync(record, readFileSync(record, "utf8").replace(MODEL_GATEWAY_IMAGES.gemini.repoDigest, pin.repoDigest));
+  const images: string[] = [];
+  const docker: DockerRunner = async (...args) => {
+    images.push(...args[0].filter(argument => argument.startsWith(repository)));
+    return await settings.docker(...args);
+  };
+  const create = () => new BalancerKeyAdmin({ ...settings, ports: {}, findGemini: installedGeminiKeys(docker, record, "cairn-probe-gemini") });
+  assert.equal((await create().issue("alpha")).kind, "ok");
+  assert.deepEqual([...new Set(images)], [pin.repoDigest]);
+  list.splice(0, 1, { ...pin, keys: false });
+  assert.equal((await create().issue("bravo")).kind, "refused");
 });

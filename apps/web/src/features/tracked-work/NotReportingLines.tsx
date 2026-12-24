@@ -14,3 +14,17 @@ export function NotReportingLines({ machines }: { readonly machines: TrackedWork
     </ul>
   );
 }
+
+/** One line for each Linear connection whose webhook Linear has turned off; its tickets still refresh on the poll. */
+export function LinearPausedLines({ connections }: { readonly connections: TrackedWorkPage["linearUpdatesPaused"] }): React.JSX.Element | null {
+  if (connections === undefined || connections.length === 0) return null;
+  return (
+    <ul className="tracked-work__silent" aria-label="Paused Linear connections">
+      {connections.map((connection) => (
+        <li key={connection} className="tracked-work__silent-line">
+          <span className="tracked-work__silent-machine">{connection}</span> Linear updates paused
+        </li>
+      ))}
+    </ul>
+  );
+}

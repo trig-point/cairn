@@ -66,6 +66,24 @@ function answerMirror(mirror: MirrorSource, { name, variables }: Call, size: num
   return undefined;
 }
 
+export type Webhook = { url: string; enabled: boolean; archivedAt: string | null };
+/** A workspace's webhooks and the key's user as Linear holds them; the create and the delete change `hooks` in place. */
+export type WebhookSource = Readonly<{ hooks: Map<string, Webhook>; organization: Readonly<{ id: string; urlKey: string }>; admin: boolean }>;
+
+function answerWebhooks({ hooks, organization, admin }: WebhookSource, { name, variables }: Call, size: number): Fields | undefined {
+  if (name === "SettingsCheck" || name === "SettingsWebhookAdmin") return { data: { viewer: { admin, organization } } };
+  if (name === "SettingsWebhooks") return { data: { webhooks: page([...hooks].map(([id, { url }]) => ({ id, url })), variables.after, size) } };
+  if (name === "SettingsWebhookCreate") {
+    const input = variables.input as { id: string; url: string };
+    hooks.set(input.id, { url: input.url, enabled: true, archivedAt: null });
+    return { data: { webhookCreate: { success: true, webhook: { id: input.id, enabled: true } } } };
+  }
+  if (name !== "SettingsWebhook" && name !== "SettingsWebhookDelete") return undefined;
+  const id = String(variables.id), alias = name === "SettingsWebhook" ? "webhook" : "webhookDelete";
+  if (!hooks.has(id)) return { errors: [notFound(alias, "Webhook")], data: null };
+  return { data: { [alias]: alias === "webhook" ? hooks.get(id) : { success: hooks.delete(id) } } };
+}
+
 export type Source = Readonly<{
   issues: readonly Fields[];
   /** The project's own `id` on every page; unset means PROJECT_UUID. */
@@ -88,6 +106,7 @@ export type Source = Readonly<{
   initiative?: Readonly<{ name: string; projects: readonly string[] }> | "missing";
   respond?: (call: Call, count: number) => unknown;
   mirror?: MirrorSource;
+  webhooks?: WebhookSource;
   projectUpdatedAt?: string;
   /** Applies the call, then loses its reply as a dropped connection would. */
   dropReply?: (call: Call) => boolean;
@@ -103,6 +122,8 @@ export function fakeLinear(source: Source) {
     const { name, query, variables } = call;
     const mirrored = source.mirror === undefined ? undefined : answerMirror(source.mirror, call, nested);
     if (mirrored !== undefined) return mirrored;
+    const webhook = source.webhooks === undefined ? undefined : answerWebhooks(source.webhooks, call, nested);
+    if (webhook !== undefined) return webhook;
     if (name === "WorkspaceTeams" && source.workspace !== undefined) {
       return { data: { organization: { urlKey: source.workspace.urlKey }, teams: page(source.workspace.teams.map((key) => ({ key })), variables.after, nested) } };
     }

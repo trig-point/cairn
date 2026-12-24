@@ -1,16 +1,18 @@
+import { CODEX_ROUTE_STOPPED } from "@cairn/connector";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
 
 // Only these texts of our own are repeated; any other error text may carry a path, an address or an account.
 const repeatable = new Set([
   "Review ownership unknown", "Review launch lock unavailable", "Review launch identity unverified",
   "Review process identity unavailable", "Review process census unavailable", "Review process census incomplete",
+  "Review start refused: no slot is free",
   "Review process could not start", "Review calibration stopped", "Review calibration owner changed",
   "Seat route could not be reached", "Seat route stopped sending data", "Seat route returned an invalid HTTP response",
   "Seat route listener could not be confirmed",
 ]);
 // What a seat reports when the round's stop, not its own work, ended it.
 const stoppedSeatReasons = new Set(["Seat stopped", "CLI seat stopped", "Seat could not complete", "Review preparation failed",
-  "The round stopped before the gateway answered", "Muse version probe could not be admitted", "Muse config probe could not be admitted"]);
+  "The round stopped before the gateway answered", CODEX_ROUTE_STOPPED, "Muse version probe could not be admitted", "Muse config probe could not be admitted"]);
 
 /** Why a whole round stopped; the abort reason of every path except the time budget. */
 class RoundStop extends DOMException {

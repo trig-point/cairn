@@ -12,7 +12,7 @@ const ORCHESTRATOR_AGENT_ID = "agent-orch";
 const LANE_OCCURRENCE = "occurrence-lane";
 const LANE_SESSION = "session-lane";
 
-type SpawnOutcome = "spawned" | "at-prompt-starting" | "pending" | "failed" | "bypass-refused" | "node-unavailable" | "pin-unavailable";
+type SpawnOutcome = "spawned" | "at-prompt-starting" | "pending" | "failed" | "bypass-refused" | "node-unavailable" | "pin-unavailable" | "held";
 type PromptOutcome = "accepted" | "pending" | "text-then-running" | "text-only" | "working" | "text" | "error" | "closed" | "gone" | "wrong-session";
 
 export type FakePlaneOptions = Readonly<{
@@ -30,6 +30,8 @@ export type FakePlaneOptions = Readonly<{
   promptError?: Extract<ServerMessage, { type: "error" }>["code"];
   concurrentPrompts?: number;
   spawn?: SpawnOutcome;
+  /** Answers agent.spawn with this error in place of a start. */
+  spawnError?: Omit<Extract<ServerMessage, { type: "error" }>, "type" | "requestId">;
   prompt?: PromptOutcome;
   transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string }> | "error" | "gone" | "absent";
   briefTranscript?: FakePlaneOptions["transcript"];
@@ -42,7 +44,7 @@ export type FakePlaneOptions = Readonly<{
   /** A reading of the spawned agent sent right after its brief is accepted. */
   readingAfterBrief?: AgentStateMessage["state"];
   sessionAfterBrief?: string;
-  checkPromptError?: boolean | "pending";
+  checkPromptError?: boolean | "pending" | "held";
   releaseError?: boolean | "absent";
   onRequest?: (message: ClientMessage) => void;
   startManagement?: (message: AgentSpawnStuckListMessage | AgentSpawnReleaseMessage) => ServerMessage;
@@ -129,6 +131,7 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
 
 /** The replies a test scripted for this message, or undefined when the fake answers it itself. */
 function scriptedReplies(message: ClientMessage, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
+  if (message.type === "session.prompt" && message.requestId === "setup-check-prompt" && options.checkPromptError === "held") return [];
   if (message.type === "operator.ask.request") return options.askReplies?.(message) ?? [];
   if (message.type === "operator.ruling.request") return options.rulingReplies?.(message);
   if (message.type.startsWith("tracked-work.")) return options.trackedWorkReplies?.(message);
@@ -171,7 +174,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
     case "agent.spawn":
       world.spawnedName = message.name;
       world.briefAccepted = false; world.markerSent = false; world.laneGone = false;
-      answerSpawn(message, reply, options.spawn ?? "spawned", options.prompt === "text-only");
+      answerSpawn(message, reply, options.spawnError ?? options.spawn ?? "spawned", options.prompt === "text-only");
       return;
     case "lease.claim":
       answerClaim(message, reply, options, ownerId);
@@ -329,10 +332,12 @@ function answerStartManagement(
 function answerSpawn(
   message: Extract<ClientMessage, { type: "agent.spawn" }>,
   reply: (message: ServerMessage) => void,
-  outcome: SpawnOutcome,
+  outcome: SpawnOutcome | NonNullable<FakePlaneOptions["spawnError"]>,
   runsWhileStarting: boolean,
 ): void {
   const requestId = message.requestId;
+  if (outcome === "held") return;
+  if (typeof outcome !== "string") return reply({ type: "error", requestId, ...outcome });
   if (!isValidAgentName(message.name)) return reply({ type: "error", requestId, code: "spawn-failed", message: `${message.name} is not a valid agent name` });
   if (outcome === "pin-unavailable") return reply({ type: "error", requestId, code: "spawn-failed", message: "Repository Node pin is unavailable" });
   if (outcome === "node-unavailable") return reply({ type: "error", requestId, code: "spawn-failed", message: "Node 22.23.4 is not installed" });

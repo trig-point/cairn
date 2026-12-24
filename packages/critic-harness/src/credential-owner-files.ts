@@ -7,7 +7,7 @@ import { isJudgeCredentialReference } from "@cairn/contract/review-history-tools
 import { judgeCredentialRoot } from "./judge-credential.ts";
 import { windowsCredentialFile, windowsCredentialRoot } from "./credential-windows.ts";
 import {
-  credentialEndpoint, credentialTempLocation, currentCredentialBoot, directoryStamp, fileStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, MAX_TOKEN_BYTES,
+  credentialEndpoint, credentialTempLocation, currentCredentialBoot, directoryStamp, fileStamp, HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, MAX_TOKEN_BYTES, PANEL_HANDOFF_LIFETIME_MS,
   privateCredentialDirectory, privateCredentialFile, readCredentialReceipt, RECEIPT_NAME, type CredentialKind,
   type CredentialReceipt, verifyPrivateAccess,
 } from "./seat-credential.ts";
@@ -85,7 +85,7 @@ export function prepareOwnerCredential(
   const boot = currentCredentialBoot();
   const path = join(directory, HEADER_NAME);
   const receipt: CredentialReceipt = {
-    version: 1, kind, endpoint: endpoint.href, boot, issuedAt, expiresAt: issuedAt + HANDOFF_LIFETIME_MS,
+    version: 1, kind, endpoint: endpoint.href, boot, issuedAt, expiresAt: issuedAt + (reference === undefined ? PANEL_HANDOFF_LIFETIME_MS : JUDGE_HANDOFF_LIFETIME_MS),
     header: "", directory: directoryId,
     ...(reference === undefined ? {} : { reference }),
   };
@@ -198,7 +198,8 @@ export function sweepOwnerCredentials(root: string): void {
     try {
       const info = privateCredentialDirectory(directory);
       const age = now - Number(info.birthtimeMs > 0n ? info.birthtimeMs : info.ctimeMs);
-      let expired = age >= HANDOFF_LIFETIME_MS;
+      // With no receipt the publication was interrupted, which no run depends on.
+      let expired = age >= JUDGE_HANDOFF_LIFETIME_MS;
       try {
         const receipt = readCredentialReceipt(directory);
         if (receipt.directory === directoryStamp(info)) expired = receipt.boot !== boot || now >= receipt.expiresAt;

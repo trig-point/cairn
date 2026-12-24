@@ -8,7 +8,7 @@ import { GeminiNoRetry } from "./gemini-key-errors.ts";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
-type VolumeTarget = Readonly<{ name: string; volume: string }>;
+type VolumeTarget = Readonly<{ name: string; volume: string; image: string }>;
 
 const PUBLISH_FILE = `
 set -eu

@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { defaultReviewPanelSeats, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { apiStageBudgetMs, defaultReviewPanelSeats, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
 const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
@@ -37,7 +37,6 @@ Muse also runs on Windows when named: --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. Review coverage determines panelStatus.`;
 
-const API_STAGE_BUDGET_MS = 20 * 60 * 1000;
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
 const defaultSeats = process.platform === "win32"
   ? defaultReviewPanelSeats.filter(seat => seat.kind === "direct" || (seat.transport === "cli" && seat.kind !== "muse"))
@@ -110,8 +109,8 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const seats = selectPanelSeats(include, exclude);
   if (!seats.length) throw new Error("Review panel selection is empty");
   const timeout = values["timeout-ms"];
-  const timeoutMs = timeout === undefined ? API_STAGE_BUDGET_MS : Number(timeout);
-  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? API_STAGE_BUDGET_MS : CLI_STAGE_BUDGET_MS;
+  const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
+  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : CLI_STAGE_BUDGET_MS;
   if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
     throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
   }

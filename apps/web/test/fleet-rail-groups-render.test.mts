@@ -2,7 +2,10 @@ import { directorForLegacyPeer, groupFleetAgents } from "@cairn/contract";
 
 import assert from "node:assert/strict";
 import { createElement, type ComponentType } from "react";
-import test, { before } from "node:test";
+import test, { after, before } from "node:test";
+
+import type { FleetRailGroupsRequestMessage, ServerMessage } from "@cairn/contract";
+import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright";
 
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -12,6 +15,7 @@ import type { RailGroupsControls } from "../src/features/fleet/state/useRailGrou
 import type { FleetRailProps } from "../src/features/fleet/types.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
@@ -172,4 +176,264 @@ void test("a collapsed director shows nested question and stale alerts", ceiling
 void test("a collapsed director counts a lane two levels down once", ceiling, () => {
   const markup = render([lane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
   assert.match(markup, />2 lanes</u);
+});
+
+let browser: Browser;
+before(async () => { browser = await chromium.launch(); }, ceiling);
+after(async () => { await browser.close(); }, ceiling);
+
+declare global {
+  interface Window {
+    railWire: {
+      readonly sent: FleetRailGroupsRequestMessage[];
+      readonly opened: string[];
+      readonly reply: (frame: ServerMessage) => void;
+      readonly show: (rows: readonly AgentRow[]) => void;
+    };
+  }
+}
+
+interface RailHarness {
+  readonly RailGroupsStore: typeof import("../src/features/fleet/state/railGroupsStore.ts").RailGroupsStore;
+  readonly RailGroupsContext: { readonly Provider: unknown };
+  readonly RailWithGroups: unknown;
+  readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
+  readonly createRoot: (container: HTMLElement) => { readonly render: (children: unknown) => void };
+}
+
+const id = (digit: string) => `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+const [first, away, second, last] = [id("1"), id("2"), id("3"), id("4")];
+const laneOf = (laneId: string, name: string) => agent(laneId, name, { parentRef: { kind: "name", node: "mac", name: "web-orch" } });
+const orderedRows = [
+  agent("term_a", "api-orch", { role: "orchestrator", cairnAgentId: first }),
+  agent("term_b", "web-orch", { role: "orchestrator", cairnAgentId: second }),
+  laneOf("term_c", "web-lane-one"),
+  laneOf("term_d", "web-lane-two"),
+  agent("term_e", "scratch", { cairnAgentId: last }),
+];
+/** A group that also holds a member the page does not show. */
+const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
+
+/** The rail with one named group, on a host the test answers by hand. */
+async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const origin = sharedWebTestServerUrl();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${origin}/`);
+  await page.evaluate(async ({ origin, rows, machineFeeds, group }) => {
+    const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
+    const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`) as
+      typeof import("../src/features/fleet/components/RailRowMenu.tsx");
+    const sent: FleetRailGroupsRequestMessage[] = [];
+    const opened: string[] = [];
+    const store = new harness.RailGroupsStore(
+      (text: string) => sent.push(JSON.parse(text) as FleetRailGroupsRequestMessage) > 0,
+      () => ({ getItem: () => null, removeItem: () => undefined }),
+    );
+    const root = harness.createRoot(document.getElementById("root")!);
+    const show = (next: readonly AgentRow[]) => root.render(harness.createElement(harness.RailGroupsContext.Provider, { value: store },
+      harness.createElement(harness.RailWithGroups, {
+        rows: next,
+        machineFeeds,
+        renderRowShell: (row: AgentRow, rowElement: unknown, items: unknown) => row.name === "renaming"
+          ? harness.createElement("div", { className: "fleet-rail__row" },
+            harness.createElement("input", { defaultValue: row.name }))
+          : harness.createElement(RailRowMenu, { items, children: rowElement }),
+        onAgentSelect: (selection: { sessionId: string }) => opened.push(selection.sessionId),
+      })));
+    window.railWire = { sent, opened, show, reply: (frame) => { store.receive(frame); } };
+    store.connect();
+    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
+    show(rows);
+  }, { origin, rows: orderedRows, machineFeeds: feeds, group: storedGroup });
+  await unitRow(page, "scratch").waitFor();
+  return page;
+}
+
+const unitRow = (page: Page, name: string) => page.locator("[data-rail-unit] button.fleet-rail__row", { hasText: name }).first();
+/** The order of the group's top-level rows, by the first agent name in each. */
+const shownOrder = (page: Page) => page.locator("[data-rail-unit]").evaluateAll((units) =>
+  units.map((unit) => unit.querySelector("[data-agent-name]")?.getAttribute("data-agent-name")));
+const sentOrders = (page: Page) => page.evaluate(() => window.railWire.sent.flatMap(({ operation }) =>
+  operation.action === "replace" ? [operation.groups[0]?.memberIds] : []));
+
+/** Holds a unit's head over the top of the first unit, with the mouse still down. */
+async function dragToTop(page: Page, name: string): Promise<void> {
+  const from = (await unitRow(page, name).boundingBox())!;
+  const top = (await unitRow(page, "api-orch").boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(top.x + 20, top.y + 6, { steps: 4 });
+  await page.mouse.move(top.x + 20, top.y + 4);
+  await page.locator(`[data-rail-unit="${first}"][data-rail-drop="before"]`).waitFor();
+}
+
+void test("a mouse drag moves an orchestrator and its lanes to the top, through a render, and opens nothing", ceiling, async () => {
+  const page = await openRail();
+  await dragToTop(page, "web-orch");
+  await page.evaluate((rows) => window.railWire.show(rows.map((row) => ({ ...row, quietSeconds: 95 }))), orderedRows);
+  await unitRow(page, "scratch").filter({ hasText: "1m" }).waitFor();
+  await page.mouse.up();
+  await page.locator("[data-rail-drop]").waitFor({ state: "detached" });
+  assert.deepEqual(await sentOrders(page), [[second, first, away, last]]);
+  await page.evaluate(() => {
+    const { requestId, operation } = window.railWire.sent.at(-1)!;
+    window.railWire.reply({ type: "fleet.rail-groups.snapshot", requestId, groups: operation.action === "replace" ? operation.groups : [] });
+  });
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-lane-two"]`).waitFor();
+  assert.deepEqual(await shownOrder(page), ["web-orch", "api-orch", "scratch"]);
+  assert.deepEqual(await page.evaluate(() => window.railWire.opened), []);
+  assert.equal(page.context().pages().length, 1);
+  await unitRow(page, "scratch").click();
+  assert.deepEqual(await page.evaluate(() => window.railWire.opened), ["session-term_e"], "a click still opens the agent");
+  await page.context().close();
+});
+
+void test("Escape, or the dragged row leaving the group, ends a drag with nothing sent", ceiling, async () => {
+  const page = await openRail();
+  await dragToTop(page, "scratch");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-rail-drop]").waitFor({ state: "detached" });
+  await page.mouse.up();
+
+  await dragToTop(page, "scratch");
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.filter((row) => row.name !== "scratch"));
+  await unitRow(page, "scratch").waitFor({ state: "detached" });
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows);
+  await unitRow(page, "scratch").waitFor();
+  const top = (await unitRow(page, "api-orch").boundingBox())!;
+  await page.mouse.move(top.x + 30, top.y + 4, { steps: 2 });
+  await page.mouse.up();
+  // A later click is the positive event: by then the release above has been handled.
+  await unitRow(page, "api-orch").click();
+  await page.waitForFunction(() => window.railWire.opened.length === 1);
+  assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("the keyboard menu moves a row, disables the move an end cannot make, and a refused save keeps the order", ceiling, async () => {
+  const page = await openRail();
+  const menuFor = async (name: string) => {
+    await unitRow(page, name).focus();
+    await page.keyboard.press("ContextMenu");
+    await page.getByRole("menuitem", { name: "Move up" }).waitFor();
+  };
+  const disabled = async (name: string) => (await page.getByRole("menuitem", { name }).getAttribute("data-disabled")) !== null;
+  await menuFor("api-orch");
+  assert.deepEqual([await disabled("Move up"), await disabled("Move down")], [true, false]);
+  await page.keyboard.press("Escape");
+  await menuFor("scratch");
+  assert.deepEqual([await disabled("Move up"), await disabled("Move down")], [false, true]);
+  await page.getByRole("menuitem", { name: "Move up" }).press("Enter");
+  await page.waitForFunction(() => window.railWire.sent.length === 2);
+  assert.deepEqual(await sentOrders(page), [[first, away, last, second]]);
+  await page.evaluate(() => window.railWire.reply({
+    type: "error", requestId: window.railWire.sent.at(-1)!.requestId, code: "internal", message: "refused",
+  }));
+  await page.getByText("Groups not saved").waitFor();
+  assert.deepEqual(await shownOrder(page), ["api-orch", "web-orch", "scratch"]);
+  await page.context().close();
+});
+
+void test("on a touch screen a long press opens the row menu and starts no drag", ceiling, async () => {
+  const page = await openRail({ viewport: { width: 984, height: 1092 }, hasTouch: true, isMobile: true });
+  const box = (await unitRow(page, "web-orch").boundingBox())!;
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + 20, y: box.y + box.height / 2 }] });
+  await page.getByRole("menuitem", { name: "Move up" }).waitFor();
+  assert.equal(await page.locator("[data-rail-unit][draggable=true]").count(), 0);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("a row with no session can be dragged like any other", ceiling, async () => {
+  const page = await openRail();
+  const stuck = { liveness: "starting", quietSeconds: 4000 } as const;
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.map((row) =>
+    row.name === "api-orch" ? { ...row, sessionId: null, ...stuck } : row.name.endsWith("orch") || row.name === "scratch" ? { ...row, sessionId: null } : row));
+  await page.locator("[data-rail-unit] button:disabled", { hasText: "scratch" }).waitFor();
+  for (const name of ["api-orch", "web-orch", "scratch"]) {
+    const box = (await unitRow(page, name).boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 6);
+    await page.mouse.down();
+    assert.equal(await page.locator("[data-rail-unit][draggable=true]", { hasText: name }).count(), 1, name);
+    await page.mouse.up();
+  }
+  await dragToTop(page, "scratch");
+  await page.mouse.up();
+  await page.waitForFunction(() => window.railWire.sent.length === 2);
+  assert.deepEqual(await sentOrders(page), [[last, first, away, second]]);
+  await page.context().close();
+});
+
+/** Drags something over the top of the first unit and drops it, with no mouse drag of a row. */
+const dropAtTop = (page: Page) => page.locator("[data-rail-unit]").first().evaluate((unit) => {
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData("text/plain", "selected words");
+  const at = { bubbles: true, cancelable: true, clientY: unit.getBoundingClientRect().top + 1, dataTransfer };
+  unit.dispatchEvent(new DragEvent("dragover", at));
+  unit.dispatchEvent(new DragEvent("drop", at));
+});
+
+void test("dragging selected text out of the rename field moves nothing", ceiling, async () => {
+  const page = await openRail();
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.map((row) =>
+    row.name === "scratch" ? { ...row, name: "renaming" } : row));
+  // Headless Chromium starts no text drag, so the field is sent the event a browser would send it.
+  await page.getByRole("textbox").dispatchEvent("dragstart", { dataTransfer: await page.evaluateHandle(() => new DataTransfer()) });
+  await dropAtTop(page);
+  assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("a row drawn anew during its drag leaves nothing for a later drag to move", ceiling, async () => {
+  const page = await openRail();
+  await dragToTop(page, "scratch");
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.map((row) =>
+    row.name === "scratch" ? { ...row, id: "term_f", quietSeconds: 95 } : row));
+  await unitRow(page, "scratch").filter({ hasText: "1m" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await unitRow(page, "api-orch").click();
+  await page.waitForFunction(() => window.railWire.opened.length === 1);
+  await dropAtTop(page);
+  assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("focus stays on a row moved from its menu, so the next move needs no tabbing", ceiling, async () => {
+  const page = await openRail();
+  const move = async (name: "Move up" | "Move down", open = () => page.keyboard.press("ContextMenu")) => {
+    await open();
+    await page.getByRole("menuitem", { name }).press("Enter");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+  };
+  const accept = () => page.evaluate(() => {
+    const { requestId, operation } = window.railWire.sent.at(-1)!;
+    window.railWire.reply({ type: "fleet.rail-groups.snapshot", requestId, groups: operation.action === "replace" ? operation.groups : [] });
+  });
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-agent-name"));
+  await unitRow(page, "api-orch").focus();
+  await move("Move down");
+  assert.deepEqual(await sentOrders(page), [[away, second, first, last]]);
+  await accept();
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-orch"]`).waitFor();
+  assert.equal(await focused(), "api-orch");
+  await move("Move up");
+  await accept();
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="api-orch"]`).waitFor();
+  assert.equal(await focused(), "api-orch");
+  assert.deepEqual(await sentOrders(page), [[away, second, first, last], [away, first, second, last]]);
+  // A long press opens the menu with a contextmenu event alone, while the focus is on another row.
+  await unitRow(page, "scratch").focus();
+  await move("Move down", () => unitRow(page, "api-orch").dispatchEvent("contextmenu"));
+  assert.equal(await focused(), "api-orch", "after a long press");
+  await accept();
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-orch"]`).waitFor();
+  await unitRow(page, "scratch").focus();
+  await move("Move up", () => unitRow(page, "api-orch").click({ button: "right" }));
+  assert.equal(await focused(), "api-orch", "after a right click");
+  await page.context().close();
 });

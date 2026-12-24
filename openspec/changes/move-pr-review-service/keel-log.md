@@ -1,0 +1,7 @@
+# Keel log
+
+- 2026-12-23 | 5.10 | added | operator | The operator wants to see what the reviews cost.
+- 2026-12-23 | 10.82 | added | missed | 10.78 covered the Claude seats only; the Codex seat was still refused.
+- 2026-12-23 | 10.83 | added | bug | Three seats refused a patch that did not fit while five others ran and were paid for.
+- 2026-12-23 | 10.84 | added | operator | The operator wants Neon back in the reviews.
+- 2026-12-23 | 10.85 | added | operator | A 2 to 1 round without a critical finding passes.

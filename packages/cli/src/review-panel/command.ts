@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
+  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -17,7 +17,7 @@ import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEn
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readSeatLogin, usesClaude, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, usesClaude, usesCodex, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -153,6 +153,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,
       ...(login.claudeRoute && { claudeRoute: login.claudeRoute }),
+      ...(login.codexRoute && { codexRoute: login.codexRoute }),
       ...(operatorRules !== undefined && { operatorRules }),
       ...(seat.kind === "muse" && { museContributorMode: profile.museContributorMode }),
       ...(seat.kind === "muse" || evidenceDirectory === undefined || expectedLauncher === null ? {} : {
@@ -233,6 +234,7 @@ function panelProfile(options: PanelOptions, billing: Billing["requested"] | und
   return reviewPanelProfile({
     seatIds: options.seats.map(seat => seat.id), billing,
     ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
+    ...(login.kind === "pool" && options.seats.some(usesCodex) && { codexLogin: "pool" as const }),
     gatewayUrl: routes.gateway?.baseUrl, directUrl: routes.direct?.baseUrl,
     codex: repo !== undefined && options.seats.some(seat => seat.kind === "codex")
       ? resolveReviewExecutable(repo, paths, "codex", options.codexCommand) : undefined,
@@ -292,7 +294,7 @@ async function confirmPinnedCheckout(options: PanelOptions, context: { head: str
   throw new Error(`${problem}; finished reviews are in ${reviews}`);
 }
 
-function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
+export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
     options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
@@ -300,28 +302,33 @@ function requestFingerprint(options: PanelOptions, prompt: string, billing: Bill
     routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
     createHash("sha256").update(prompt).digest("hex"),
     ...(options.expectedHead === undefined ? [] : [options.expectedHead]),
-    ...(login.kind === "own" ? [] : [login.kind])])).digest("hex");
+    ...(login.kind === "own" ? [] : [login.kind]),
+    // "pool" alone also names earlier runs whose Codex seat used the machine's own login.
+    ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : [])])).digest("hex");
 }
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
 async function acceptRequest(admission: ReviewAdmission, id: string, profile: string, fingerprint: string,
-  grantSignal: AbortSignal, waitSignal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
-  const began = performance.now();
-  let shown = began;
+  signal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
+  // Wall time, so a sleep counts: the caller's credentials run out on it.
+  const began = admission.wall();
+  let shown = performance.now();
   for (;;) {
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
-      try { await admission.grant(id, grantSignal, sampleCalibrationHost); return undefined; }
+      // A caller that takes over keeps the limit it started with, as do its credentials.
+      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began)); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {
-      const elapsed = performance.now() - began;
-      if (elapsed >= timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
+      const elapsed = admission.wall() - began;
+      // The first caller may wait for a slot and then run.
+      if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
       if (performance.now() - shown >= 2_000) {
         process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
         shown = performance.now();
       }
-      await delay(250, undefined, { signal: waitSignal });
+      await delay(250, undefined, { signal });
       state = admission.lookup(id, fingerprint);
     }
     if (state?.kind === "finished") return state.result;
@@ -335,7 +342,7 @@ function emit(result: ReviewRequestResult, output: (text: string) => void): numb
 }
 
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, execution: ReviewExecution) {
+  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
     const approach = await prepareApproach(options, routes, options.briefHash, root);
@@ -346,11 +353,11 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
           abort.abort(roundStop("Seat exit unverified"));
-        }),
+        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }))),
       }),
     };
   }
-  const login = readSeatLogin(options.seats);
+  const login = readSeatLogin(options.seats, config);
   const profile = panelProfile(options, billing, routes, login);
   let commits = execution.commits;
   return {
@@ -404,14 +411,14 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     // Before admission, which refuses every start after a panel was killed, so its login copy still goes.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
-    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution);
+    const config = readReviewConfig();
+    admission.panelSlots = reviewPanelSlots(config);
+    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution, config);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
-    const ordinaryBudget = execution.calibration === undefined ? AbortSignal.timeout(options.timeoutMs) : undefined;
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
       const fingerprint = await start.fingerprint();
-      const grantSignal = AbortSignal.any([abort.signal, ordinaryBudget!]);
-      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, grantSignal, abort.signal, options.timeoutMs);
+      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
@@ -419,7 +426,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       }
     }
     held = true;
-    const budget = ordinaryBudget ?? AbortSignal.timeout(options.timeoutMs);
+    const budget = AbortSignal.timeout(options.timeoutMs);
     const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; })
       .catch((error: unknown) => ({ result: failure(error) }));
     held = false;
@@ -438,7 +445,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
 }
 
 function recordedSeatRoute(seat: Seat, routes: ApiRoutes, login: SeatLogin): NonNullable<PanelSeatResult["route"]> {
-  if (login.kind === "pool" && usesClaude(seat)) return { kind: "pool" };
+  if (login.kind === "pool" && usesLogin(seat)) return { kind: "pool" };
   return seat.kind === "gateway" || seat.kind === "direct"
     ? { kind: seat.kind, baseUrl: routes[seat.kind]?.baseUrl }
     : { kind: "host" };

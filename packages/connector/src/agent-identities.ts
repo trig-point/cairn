@@ -58,7 +58,15 @@ export type AgentIdentityRecord = Readonly<{
   attached?: AttachedMark;
 }>;
 
-type AttachedMark = Readonly<{ cwd: string }>;
+type AttachedMark = Readonly<{
+  cwd: string;
+  /** Mid-turn as of the last complete list. */
+  working?: boolean;
+  /** Its terminal listed another session that the record did not follow. */
+  otherSession?: true;
+  /** The terminal a restart start was last written for; it is never started in twice. */
+  tried?: string;
+}>;
 
 /** A null mark removes it. */
 export type AttachmentUpdate = Readonly<{ cairnAgentId: string; attached: AttachedMark | null }>;
@@ -597,7 +605,13 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
 /** A malformed mark is dropped alone; the next complete list writes it again. */
 function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecord, "attached"> {
   const { attached } = value;
-  return isRecord(attached) && isText(attached.cwd) ? { attached: { cwd: attached.cwd } } : {};
+  if (!isRecord(attached) || !isText(attached.cwd)) return {};
+  return { attached: {
+    cwd: attached.cwd,
+    ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
+    ...(attached.otherSession === true ? { otherSession: true as const } : {}),
+    ...(isText(attached.tried) ? { tried: attached.tried } : {}),
+  } };
 }
 
 export function parseProcessIdentity(value: unknown): ProcessIdentity | undefined {

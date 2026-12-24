@@ -21,7 +21,9 @@
     "./chatTextSize": "./src/chatTextSize.ts",
     "./chatTypes": "./src/chatTypes.ts",
     "./FullOutputView": "./src/FullOutputView.tsx",
-    "./sender": "./src/sender.ts"
+    "./sender": "./src/sender.ts",
+    "./sentImageWords": "./src/sentImageWords.ts",
+    "./sentImages": "./src/sentImages.tsx"
   },
   "scripts": {
     "build": "tsc --noEmit --project tsconfig.json",

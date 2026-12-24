@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 
 type Build = (this: void, options: Record<string, unknown>) => Promise<unknown>;
-const DRIVERS = ["install-preflight", "install-windows", "install-windows-member", "install-windows-evidence-export", "install-macos-host-guest", "install-macos", "install-macos-member", "stand-in-model", "gateway-installed-host", "gateway-platform", "gateway-installed", "stand-in"];
+const DRIVERS = ["install-preflight", "install-windows", "install-windows-member", "install-windows-evidence-export", "install-macos-host-guest", "install-macos", "install-macos-member", "install-guests", "stand-in-model", "gateway-installed-host", "gateway-platform", "gateway-installed", "stand-in"];
 const PLAYWRIGHT = ["@playwright/test", "playwright", "playwright-core"];
 const journeys = join(harnessRoot, "packages", "journeys");
 // esbuild's ESM output has no require, and bundled CommonJS dependencies call it.

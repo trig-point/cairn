@@ -85,6 +85,7 @@ import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
 import { calibrationFixture, calibrationHarness } from "./support/lane-calibration.mts";
 import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
+import { SteppedClock } from "./spawn-stages-harness.mts";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 
 beforeEach(context => useTemporaryStateHome(context));
@@ -1801,7 +1802,11 @@ void test("the composed sidecar stores the effort a resume took from its saved r
   await assertRelayedParent("direct", "low");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged", savedEffort?: "low"): Promise<void> {
+void test("the ask for a relayed start stopped at folder trust says its brief was not delivered", async () => {
+  await assertRelayedParent("untrusted");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1811,7 +1816,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
     const sourceSecret = "relay-source-test-secret";
     const leaderNode = mode === "remote" ? REMOTE_NODE_ID : LOCAL_NODE_ID;
     let savedLaunch: unknown;
-    const selectedName = mode === "remote" || mode === "unmanaged" ? "parent-lane" : parentName;
+    const selectedName = mode === "remote" || mode === "unmanaged" || mode === "untrusted" ? "parent-lane" : parentName;
+    const clock = mode === "untrusted" ? new SteppedClock() : undefined;
     const tuple = { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } as const;
     const rosterPath = join(world.root, "dispatch-roster.json");
     const identityPath = resolveAgentIdentitiesPath(rosterPath);
@@ -1839,9 +1845,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           ...(selectedName === parentName ? [] : [{ ...leader, terminal_id: "selected-terminal", name: selectedName,
             pane_id: "selected-pane", role: "lane", agent_session: { ...tuple, value: "named-lane-session" } }]),
         ],
-        paneText: CODEX_EMPTY_PROMPT_SCREEN,
+        paneText: mode === "untrusted" ? "Do you trust this folder?" : CODEX_EMPTY_PROMPT_SCREEN,
         startWorkingOnPrompt: true,
-        startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true }),
+        startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true,
+          ...(mode === "untrusted" ? { agent: "claude", agent_session: null, agent_status: "blocked", interactive_ready: false } : {}) }),
       });
       register(() => daemon.close());
       await daemon.ready();
@@ -1850,7 +1857,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
         sidecar: { ...base.sidecar, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
-      }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message),
+        ...(clock === undefined ? {} : { fenceReadinessTimer: clock.timer }) });
       register(() => sidecar.close());
       const agentIdentities = createAgentIdentities({ path: identityPath, herdrSession: "compose",
         startCodexThreadServer: () => assert.fail("Resume uses the existing thread"),
@@ -1884,6 +1892,20 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           message.type === "agent.state" && (message.agentName ?? message.name) === name)), "relay parent and leader");
         const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", keepOpen: false, parentName: selectedName,
           firstPrompt: "Relay proof brief", resumeSessionId: sessionId, model: "gpt-resumed" } as const;
+        if (clock !== undefined) {
+          const { resumeSessionId, model, ...fresh } = launch;
+          void resumeSessionId; void model;
+          assert.partialDeepStrictEqual(await send({ ...fresh, kind: "claude", nodeId: LOCAL_NODE_ID }), { outcome: "started-not-delivered" });
+          const asks = new DatabaseSync(`${world.statePath}.operator-asks`, { readOnly: true });
+          try {
+            const bodies = () => asks.prepare("SELECT json_extract(record, '$.body') AS body FROM asks WHERE position < 0").all().map(row => row.body);
+            clock.advance(90_000);
+            clock.advance(30_000);
+            await waitForCondition(() => bodies().length > 0, "the start-up ask");
+            assert.deepEqual(bodies(), ["Asking to trust its folder. Brief not delivered"]);
+          } finally { asks.close(); }
+          return;
+        }
         if (mode === "unmanaged") {
           assert.partialDeepStrictEqual(await send({ ...launch, nodeId: LOCAL_NODE_ID }), { outcome: "started" });
         } else {
@@ -2474,3 +2496,79 @@ void test("a restart with the local row still present admits it from the store w
 function settlesSpawn(message: Readonly<{ type: string; requestId?: string }>, requestId: string): boolean {
   return message.requestId === requestId && message.type !== "agent.spawn.delivered";
 }
+
+void test("a switch to bypass for the host's own Claude agent is not refused as unsupported", async () => {
+  await withLocalWorld(async (world) => {
+    const cleanups: (() => unknown)[] = [];
+    const sessionId = "88da7fb0-deae-48f4-b825-84330a299c75";
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, {
+      harnessArgv: ["claude", "--model", "claude-opus-4-1"],
+      agents: [{
+        terminal_id: "host-terminal", agent_status: "idle", agent: "claude", name: "host-orch", cwd: world.root,
+        pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace",
+        agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId },
+      }],
+    });
+    cleanups.unshift(() => inPhase("daemon.close", async () => (daemon.close())));
+    try {
+      await inPhase("daemon.ready", async () => (daemon.ready()));
+      const base = world.configWith([world.localRow]);
+      // The host reads its own agents with its connector section, as a machine set up as a host has one.
+      const connectorSection = configSchema.parse({ ...base, sidecar: { ...base.sidecar, authToken: null }, connector: {
+        paths: { stateRoot: world.root },
+        uplink: {
+          url: "ws://127.0.0.1:1/connector", bindHost: "127.0.0.1", port: 1, credentialPath: world.localRow.credentialPath,
+          helloTimeoutMilliseconds: 5_000, keepaliveIntervalMilliseconds: 25_000, keepaliveTimeoutMilliseconds: 10_000,
+          reconnectInitialDelayMilliseconds: 250, reconnectMaxDelayMilliseconds: 1_000,
+        },
+        daemon: { clientSocketUrl: world.daemonSocketUrl, protocolVersion: 20, forkCommit: "0000000",
+          helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
+        session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576,
+          reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 10_000 },
+        transcript: { claudeHome: join(world.root, "claude-home") },
+      } }).connector;
+      const composed = await inPhase("composeSidecar", async () => (composeSidecar(world, {
+        ...base, connector: connectorSection,
+        fleet: { ...base.fleet, dispatchRosterPath: join(world.root, "roster.json") },
+      }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
+      cleanups.unshift(() => inPhase("composed.close", async () => (composed.close())));
+      const connector = localActionConnector(world, join(world.root, "roster.json"), undefined, undefined, undefined,
+        () => Promise.resolve([]));
+      const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-restart-hello")));
+      cleanups.unshift(() => inPhase("browser.close", async () => (browser.close())));
+      cleanups.unshift(() => inPhase("connector.stop", async () => (connector.stop())));
+      connector.start();
+      await waitForLocalActionCapability(composed, "workspace.create");
+      browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-restart-feed" }));
+      const latestRow = () => browser.messages.findLast(message => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
+      await waitForCondition(() => {
+        daemon.emitEvent({ event: "pane.agent_detected",
+          data: { pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace", agent: "claude" } });
+        const row = latestRow();
+        return row?.type === "agent.state" && row.model === "claude-opus-4-1";
+      }, "the host row's launch");
+      const row = latestRow();
+      assert.ok(row?.type === "agent.state");
+      browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "host-claim", nodeId: LOCAL_NODE_ID, sessionId }));
+      await waitForCondition(() => browser.messages.some(message => message.type === "lease.granted"), "the lease");
+      const lease = browser.messages.find(message => message.type === "lease.granted");
+      assert.ok(lease?.type === "lease.granted");
+      browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "host-restart", nodeId: LOCAL_NODE_ID,
+        agentId: row.agentId, occurrenceId: row.occurrenceId, epoch: lease.epoch, permissionMode: "bypass" }));
+      const reply = () => browser.messages.find(message => "requestId" in message && message.requestId === "host-restart");
+      await waitForCondition(() => reply() !== undefined, "the restart reply");
+      // This connector allows no bypass, so the refusal after the launch check is what a read launch reaches.
+      assert.equal((reply() as Readonly<{ outcome?: string }>).outcome, "bypass-not-allowed", JSON.stringify(reply()));
+    } finally {
+      const failed: unknown[] = [];
+      for (const close of cleanups) {
+        try {
+          await close();
+        } catch (error) {
+          failed.push(error);
+        }
+      }
+      if (failed.length > 0) assert.fail(new AggregateError(failed, "cleanup failed"));
+    }
+  });
+});

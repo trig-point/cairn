@@ -9,7 +9,9 @@ import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
+import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { TicketRead } from "./linear-ticket-lookup.ts";
+import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -22,6 +24,8 @@ type FetchRequest = (url: string, init: RequestInit) => Promise<Response>;
 export type Transport = Readonly<{ fetch: FetchRequest; quota: LinearQuota }>;
 /** What one Settings save check learned: the key's organization, a refusal (HTTP 401 or a GraphQL authentication error), or no answer. */
 type LinearKeyCheck = Readonly<{ kind: "confirmed"; organizationId: string; urlKey: string }> | Readonly<{ kind: "denied" | "failed" }>;
+/** One Settings request's outcome: `missing` is Linear's exact not-found, `unsent` changed nothing in Linear, and after `unanswered` it may have. */
+export type LinearAnswer = Readonly<{ kind: "answered"; fields: Record<string, unknown> }> | Readonly<{ kind: "missing" | "refused" }> | Readonly<{ kind: "unsent" | "unanswered"; reason: string }>;
 type Fields = Record<string, unknown>;
 type Member = SourceSnapshot<"membership">["members"][number];
 type Blocker = Extract<Member, { presence: "present" }>["blockedBy"][number];
@@ -68,6 +72,7 @@ const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
   organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
 const TICKET_QUERY = `query TicketByKey($id: String!) {
   issue(id: $id) { identifier title updatedAt trashed state { name type } project { name } } }`;
+const WEBHOOK_QUERY = "query WebhookState($id: String!) { webhook(id: $id) { enabled archivedAt } }";
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
 const COMMENT_PAGE = `nodes { id body createdAt } ${PAGE_INFO}`;
@@ -85,6 +90,7 @@ const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FI
 const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "" };
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "" };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!" };
+const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "" };
 
 function batchQuery(shape: BatchShape, count: number): string {
@@ -162,6 +168,32 @@ class ReadFailure extends Error {
 }
 
 const isAuthenticationError = (error: Fields) => fields(error.extensions ?? {}).code === "AUTHENTICATION_ERROR";
+/** The type Linear's own SDK maps to Forbidden. */
+const isForbidden = (error: Fields) => fields(error.extensions ?? {}).type === "forbidden";
+
+type BatchReply = Fields | typeof MISSING | ReadFailure;
+type BatchReplies = Map<string, BatchReply>;
+
+/** The ticket in a batch reply; null when Linear has none or only a trashed one. A failed reply throws. */
+function outsideTicket(reply: BatchReply): OutsideTicket | null {
+  if (reply instanceof ReadFailure) throw reply;
+  if (reply === MISSING || reply.trashed === true) return null;
+  const state = fields(reply.state);
+  return { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) };
+}
+
+/** The work's result, or the signal's abort when that comes first. The work itself keeps running. */
+async function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value> {
+  const cut = Promise.withResolvers<never>();
+  const onAbort = () => cut.reject(signal.reason);
+  if (signal.aborted) onAbort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([work, cut.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 
 /** The project or initiative a read started from is confirmed gone; a project read then makes both project and membership absent. */
 class RootMissing extends Error {}
@@ -444,8 +476,10 @@ export class LinearDriver implements TrackerDriver {
 
   /** The workspace's address name and every team key, never from the share of the hour kept for follow-up reads. */
   async readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> {
+    // A pass can wait for this read, so a key that never comes must not hold it.
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      const session: Session = { token: await within(AbortSignal.any([signal, timeout]), this.#token()), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
       let workspace: string | undefined;
       const teams = await collectPages(async (after) => {
         const reply = await this.#post(session, TEAM_KEYS_QUERY, { first: MAX_PAGE_SIZE, after });
@@ -456,7 +490,7 @@ export class LinearDriver implements TrackerDriver {
       });
       return { kind: "read", workspace: workspace ?? malformed(), teamKeys: teams.map((team) => text(team.key)) };
     } catch (error) {
-      return { kind: "failed", reason: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error" };
+      return { kind: "failed", reason: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : error === timeout.reason ? "timeout" : "read-error" };
     }
   }
 
@@ -477,6 +511,59 @@ export class LinearDriver implements TrackerDriver {
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.
+      return { kind: !signal.aborted && opened?.refusal != null ? "quota" : "failed", reason };
+    }
+  }
+
+  /**
+   * Plan tickets by key, archived ones included, never from the share of the hour kept for the polls. The whole
+   * read ends after one request timeout, so a slow Linear cannot hold back the connection's next pass.
+   */
+  async readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
+    const reads = new Map<string, OutsideReads["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never>();
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const limit = AbortSignal.any([signal, timeout]);
+    const failed = (error: unknown) => ({ kind: "failed", reason: signal.aborted ? "aborted" : timeout.aborted ? "timeout" : error instanceof ReadFailure ? error.reason : "read-error" }) as const;
+    let session: Session;
+    try {
+      session = { token: await within(limit, this.#token()), signal: limit, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+    } catch (error) {
+      return { reads: new Map(keys.map((key) => [key, failed(error)])), cost: costOf(undefined) };
+    }
+    for (let start = 0; start < keys.length; start += DETAIL_BATCH) {
+      const batch = keys.slice(start, start + DETAIL_BATCH);
+      const replies: BatchReplies = new Map();
+      try {
+        await this.#batch(session, TICKET_BATCH_SHAPE, batch, {}, replies);
+      } catch (error) {
+        for (const key of batch) reads.set(key, failed(error));
+      }
+      for (const [key, reply] of replies) {
+        try {
+          reads.set(key, { kind: "answered", ticket: outsideTicket(reply) });
+        } catch (error) {
+          reads.set(key, failed(error));
+        }
+      }
+    }
+    return { reads, cost: costOf(session) };
+  }
+
+  /** Whether Linear has turned this webhook off, never from the share of the hour kept for the polls. */
+  async readWebhook(webhookId: string, signal: AbortSignal): Promise<WebhookRead> {
+    let opened: Session | undefined;
+    try {
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      opened = session;
+      const reply = await this.#post(session, WEBHOOK_QUERY, { id: webhookId });
+      if (reply.errors.some((error) => isAuthenticationError(error) || isForbidden(error))) return { kind: "unknown" };
+      const webhook = single(reply, "webhook", "Webhook");
+      if (webhook === MISSING) return { kind: "unknown" };
+      if (typeof webhook.enabled !== "boolean") return malformed();
+      return { kind: "read", paused: !webhook.enabled || webhook.archivedAt != null };
+    } catch (error) {
+      if (error instanceof ReadFailure && (error.denied || error.reason === "http-403")) return { kind: "unknown" };
+      const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       return { kind: !signal.aborted && opened?.refusal != null ? "quota" : "failed", reason };
     }
   }
@@ -622,7 +709,22 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /** The one session-bound request for reads and the Settings check. */
+  /** One request for Settings with the key in hand, sent at most once and never from the share of the hour kept for the polls. */
+  static async ask(transport: Transport, key: string, signal: AbortSignal, query: string, variables: Fields, root: Readonly<{ alias: string; entity: string }>): Promise<LinearAnswer> {
+    const session: Session = { token: key, signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+    try {
+      const reply = await LinearDriver.#request(transport, session, query, variables);
+      if (reply.errors.some((error) => isAuthenticationError(error) || isForbidden(error))) return { kind: "refused" };
+      const answer = single(reply, root.alias, root.entity);
+      return answer === MISSING ? { kind: "missing" } : { kind: "answered", fields: answer };
+    } catch (error) {
+      if (error instanceof ReadFailure && (error.denied || error.reason === "http-403")) return { kind: "refused" };
+      // A rate-limited request was turned away whole, so it counts as not sent.
+      return { kind: session.sent === 0 || session.refusal === "rate-limited" ? "unsent" : "unanswered", reason: error instanceof ReadFailure ? error.reason : "aborted" };
+    }
+  }
+
+  /** The one session-bound request for reads and Settings. */
   static async #request(transport: Transport, session: Session, query: string, variables: Fields): Promise<GraphReply> {
     session.signal.throwIfAborted();
     const spend = LinearDriver.#admit(transport.quota, session);
@@ -765,9 +867,8 @@ export class LinearDriver implements TrackerDriver {
     return blockers;
   }
 
-  /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. */
-  async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields): Promise<Map<string, Fields | typeof MISSING | ReadFailure>> {
-    const results = new Map<string, Fields | typeof MISSING | ReadFailure>();
+  /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. `results` keeps the replies that came before a throw. */
+  async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields, results: BatchReplies = new Map()): Promise<BatchReplies> {
     const reply = await this.#post(session, batchQuery(shape, batch.length), { ...Object.fromEntries(batch.map((id, index) => [`id${index}`, id])), ...variables });
     if (reply.errors.length === 0 || batch.length === 1) {
       batch.forEach((id, index) => results.set(id, single(reply, `issue${index}`, "Issue")));

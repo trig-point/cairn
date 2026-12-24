@@ -18,7 +18,7 @@
 - [x] 2.4c-i Reserve `_knowledge/`: every generic corpus write path refuses it, and the doc walk, search and readers skip it. Landed in PR #83, merged as `0faccf55e`.
 - [x] 2.4c-ii Expose the host recorder through `knowledge_record`, writing into `_knowledge/`. Landed in PR #96, merged as `9dc8a0ee3`; on a test machine the host smoke recorded a statement and search did not return the hidden `_knowledge/` note.
 - [x] 2.4d Forward `knowledge_record` with the relay wire, typed receipt and hello flag. On a test machine, write a real statement from a member, read back the host stores, and verify recovery and search isolation. Landed in PR #104, merged as `4565469ba`; on a test machine a member recorded a statement, a re-submission after a dropped reply returned the same topic with nothing recorded twice, the host stores read back one transition and one observation, and an older connector got the upgrade message.
-- [ ] 2.5 Optional, later: an "I know this" mark in the glossary popover, once the knowledge log exists and only if it adds value. The mark uses the topic-scoped term lookup. A term mark records term familiarity only: it never sets a subject level and never exits topic calibration. The glossary popover itself ships first as a definition plus a Learn more link, separate from the knowledge model
+- [ ] 2.5 Optional, later: an "I know this" mark in the glossary popover. The mark uses the topic-scoped term lookup. A term mark records term familiarity only: it never sets a subject level and never exits topic calibration. The glossary popover itself ships first as a definition plus a Learn more link, separate from the knowledge model
 
 ## 3. Reachability
 
@@ -97,7 +97,7 @@ guessed here.
     {"task": "2.4c-i", "ticket": "CAI-6394", "noPr": null, "dependsOn": ["2.4a"], "complexity": "judgment", "gate": "none"},
     {"task": "2.4c-ii", "ticket": "CAI-6388", "noPr": null, "dependsOn": ["2.4b-ii", "2.4c-i"], "complexity": "judgment", "gate": "none"},
     {"task": "2.4d", "ticket": "CAI-6389", "noPr": null, "dependsOn": ["2.4c-ii"], "complexity": "judgment", "gate": "none"},
-    {"task": "2.5", "ticket": "CAI-6349", "noPr": null, "dependsOn": ["2.4c-ii"], "complexity": "judgment", "gate": "none"},
+    {"task": "2.5", "ticket": "CAI-6349", "noPr": null, "dependsOn": ["2.4c-ii"], "waitsFor": "The operator has used the glossary popover and says the mark is worth building.", "complexity": "judgment", "gate": "none"},
     {"task": "3.1", "ticket": "CAI-1171", "noPr": null, "dependsOn": ["2.2", "2.4d"], "complexity": "standard", "gate": "none"},
     {"task": "4.1", "ticket": "CAI-1164", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none"},
     {"task": "4.2", "ticket": "CAI-1165", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none"},

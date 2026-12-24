@@ -33,6 +33,7 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   target: targetSchema.optional(), directorDelivery: directorSchema.optional() });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
+export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
@@ -292,9 +293,12 @@ type AskDisposition = AskHandler & {
   readDirectorDesignation: () => DirectorDesignation | null;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
   openStartupAsks(): StartupAsk[];
+  /** Oldest first. Undefined once closed, which is not an empty list. */
+  readStartupAskWords: () => StartupAskWords[] | undefined;
   postStartupAsk(post: StartupAskPost): string | undefined;
   withdrawStartupAsk(id: string): void;
   moveStartupAsk(id: string, occurrenceId: string): void;
+  rewordStartupAsk(id: string, body: string): void;
 };
 
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
@@ -497,6 +501,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     return closed ? [] : readStartupAsks(store());
   }
 
+  function readStartupAskWords(): StartupAskWords[] | undefined {
+    return closed ? undefined : readOpenStartupRecords(store())
+      .map(({ id, title, machine, body, createdAt }) => ({ id, title, machine, body, createdAt }));
+  }
+
   function postStartupAsk(post: StartupAskPost): string | undefined {
     return closed ? "Operator asks unavailable" : insertStartupAsk(store(), post);
   }
@@ -509,7 +518,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (!closed) changeStartupAsk(store(), id, startup => ({ startup: { ...startup, occurrenceId } }));
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, postStartupAsk, withdrawStartupAsk, moveStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  function rewordStartupAsk(id: string, body: string): void {
+    if (!closed) changeStartupAsk(store(), id, () => ({ body }));
+  }
+
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
@@ -551,9 +564,14 @@ async function verifyReviewPost(operation: Extract<AskOperation, { action: "post
 }
 
 // Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
+// Oldest first, so the watcher keeps the newer of two asks for one terminal.
+function readOpenStartupRecords(db: DatabaseSync): StoredAsk[] {
+  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL ORDER BY position DESC").all()
+    .map(row => readAsk(row.record));
+}
+
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
-  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL").all()
-    .map(row => { const ask = readAsk(row.record); return { id: ask.id, ...ask.startup! }; });
+  return readOpenStartupRecords(db).map(ask => ({ id: ask.id, ...ask.startup! }));
 }
 
 function insertStartupAsk(db: DatabaseSync, { id, machine, owner, crew, title, body, startup }: StartupAskPost): string | undefined {
@@ -663,7 +681,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   const reason = changeAsk(ask, operation, updatedAt);
   if (reason !== undefined) return { code: "validation-failed", message: reason };
   if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
-    && operation.answer === APPROVE_REVIEW_ROUND && ask.options.includes(APPROVE_REVIEW_ROUND)) {
+    && ask.options.includes(APPROVE_REVIEW_ROUND)) {
     ask.reviewReceipt = "pending";
     ask.reviewWriteStarted = false;
     ask.reviewAnsweredAt = Date.parse(updatedAt);
