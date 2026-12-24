@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withPaidReviewPermit } from "../src/review-admission/paid-admission.ts";
-import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 
 const window = { now: () => 0, executeUntil: 10, drainUntil: 20, schedule: () => () => undefined };
-const gate: SeatProcessGate = () => assert.fail("no seat launches in these cases");
+const gate: Parameters<typeof withPaidReviewPermit>[2] = () => assert.fail("no seat launches in these cases");
 const finishFailure = new Error("scratch cleanup failed");
 const failingFinish = () => Promise.reject(finishFailure);
 

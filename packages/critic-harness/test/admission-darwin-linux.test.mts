@@ -158,10 +158,29 @@ void test("paid admission fences late permits and keeps ownership until group dr
   now = window.executeUntil;
   await assert.rejects(admit("expired", { work: () => assert.fail("expired admission entered work") }), cutoff);
   now = 0;
+  // The clock is read on every try, so a store released on the thirtieth reading was held for several tries.
+  const releasedLate = (release: () => void) => {
+    let readings = 0;
+    return { ...window, get drainUntil() { return window.drainUntil; }, now: () => { if (++readings === 30) release(); return now; } };
+  };
   database.exec("BEGIN IMMEDIATE");
-  try {
-    await assert.rejects(admit("locked", { work: () => assert.fail("busy admission entered work") }), /database is locked/u);
-  } finally { database.exec("ROLLBACK"); }
+  const afterStore = releasedLate(() => database.exec("ROLLBACK"));
+  assert.equal(await ReviewAdmission.runPaid(service, "locked", "fixture:fixture", afterStore, context.signal,
+    () => Promise.resolve("granted")), "granted");
+  const holder = startToolProcess({ command: process.execPath, cwd: root, env: {}, signal: context.signal,
+    args: ["--input-type=module", "-e", `
+      import { readFileSync, writeSync } from "node:fs";
+      import { privateReviewFile, withReviewLaunchLock } from ${moduleUrl("../src/review-admission/admission-host.ts")};
+      const file = process.argv[1];
+      withReviewLaunchLock(file, privateReviewFile(file), () => { writeSync(1, "held"); readFileSync(0); });
+    `, join(directory, "launch.lock")],
+    receive: () => lockHeld.resolve(), disconnected: error => lockHeld.reject(error ?? new Error("Lock holder exited")) });
+  const lockHeld = Promise.withResolvers<void>();
+  context.after(async () => { holder.close(); await holder.exited; });
+  await lockHeld.promise;
+  await ReviewAdmission.runPaid(service, "lock-held", "fixture:fixture", releasedLate(() => holder.close()), context.signal,
+    permit => permit.launch(fixture, { record: () => {}, finish: complete }));
+  assert.deepEqual(phases(), []);
 
   let release: Promise<unknown> | undefined;
   await admit("busy-finish", { async work(permit) {
@@ -192,15 +211,20 @@ void test("paid admission fences late permits and keeps ownership until group dr
     }));
   database.prepare(`INSERT INTO panels (id,boot,pid,birth,profile,phase,slots)
     VALUES ('other',?,?,?,'fixture:fixture','running',2)`).run(reviewBootIdentity(), process.pid, reviewProcessIdentity(process.pid));
-  await assert.rejects(admit("shrunk", { async work(permit) {
+  await admit("beside-a-panel", { async work(permit) {
     database.exec("DELETE FROM calibration");
-    await permit.launch(fixture, { record: () => assert.fail("child received go after capacity shrank"), finish: complete });
-  } }), (error: unknown) => error instanceof ReviewCapacityUnavailable && error.message === "Review capacity unavailable");
-  assert.deepEqual(phases(), ["running"]);
-  await assert.rejects(admit("full", { work: () => assert.fail("a full machine entered work") }), ReviewCapacityUnavailable);
-  assert.deepEqual(phases(), ["running"]);
-  assert.equal(database.prepare("SELECT 1 FROM calibration").get(), undefined);
-  database.exec("DELETE FROM panels WHERE id='other'");
+    await permit.launch(fixture, { record: () => {}, finish: complete });
+  } });
+  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'waiting',boot,pid,birth,profile,'queued' FROM panels");
+  await admit("beside-a-full-queue", { work: async permit => {
+    await permit.launch(fixture, { record: () => {}, finish: complete });
+    await assert.rejects(admit("second-judge", { work: () => assert.fail("two judges ran") }),
+      (error: unknown) => error instanceof ReviewCapacityUnavailable && error.message === "Review capacity unavailable");
+    database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='waiting'");
+    // A judge under way checks its own row only.
+    await permit.launch(fixture, { record: () => {}, finish: complete });
+  } });
+  database.exec("DELETE FROM panels");
 
   expireAtPermit = true;
   await assert.rejects(admit("late", { async work(permit) {
@@ -862,6 +886,8 @@ void test("a panel already waiting is admitted when the connector holding the ma
   let dead = false;
   const admission = await panelAdmission(context, fixture.directory, panelHost(() => fixture.evidence,
     pid => !dead && pid === held?.pid ? String(held.birth) : reviewProcessIdentity(pid)));
+  // A judge takes no slot, so another panel is what keeps this one waiting.
+  await admission.reserve("ahead", "fixture:fixture", context.signal);
   admission.enqueue("panel", "fixture:fixture");
   const granted = admission.grant("panel", context.signal);
   granted.catch(() => {});
@@ -869,6 +895,7 @@ void test("a panel already waiting is admitted when the connector holding the ma
   process.kill(Number(held?.pid), "SIGKILL");
   await connector.ended();
   dead = true;
+  await admission.finish("ahead", true);
   await granted;
   assert.equal(fixture.panel("old"), undefined);
 });
@@ -891,6 +918,70 @@ void test("a live process left by a dead connector keeps an ordinary panel refus
   stderr.mock.restore();
   assert.match(written, new RegExp(`Paid review retained @paid:old PID ${orphanPid}: seat process still running`, "u"));
   assert.ok(fixture.panel("old"));
+});
+
+/** Puts the retry wait on a stepped clock; the sync is what carries the mock into the module's own import. */
+function stepRetryWaits(context: TestContext) {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.timers.reset(); syncBuiltinESMExports(); });
+}
+
+void test("an active calibration step refuses a judge, and a judge starts once it is done", posix, async context => {
+  const { directory, database, admit } = await paidFixture(context);
+  const admission = await ReviewAdmission.open(directory, { ...panelHost(() => []),
+    observeLaunches: () => ({ complete: true, live: [], baseline: { identities: new Set<string>(), groups: new Set<number>() } }) });
+  context.after(() => admission.close());
+  await admission.reserveCalibration({ approval: "fixture", maxConcurrentPanels: 1, totalStarts: 1, spacingMs: 0,
+    durationMs: 60_000, recoveryMs: 1 }, context.signal);
+  await assert.rejects(admit("during", () => assert.fail("a judge ran inside the measurement")), ReviewCapacityUnavailable);
+  database.exec("UPDATE steps SET phase='done'");
+  assert.equal(await admit("after", () => Promise.resolve("granted")), "granted");
+});
+
+void test("a judge tries again when the store is busy while it clears a dead round", posix, async context => {
+  const { service, database, window, evidence } = await paidFixture(context);
+  insertDeadRound(database);
+  let held = false;
+  const release = () => { if (held) { held = false; database.exec("ROLLBACK"); } };
+  context.mock.method(process.stderr, "write", (line: string) => { if (line.includes("admission busy")) release(); return true; });
+  let proofs = 0;
+  const contended = { ...window, readRecoveryRows: () => {
+    if (proofs++ === 0) { database.exec("BEGIN IMMEDIATE"); held = true; }
+    return evidence;
+  } };
+  stepRetryWaits(context);
+  let done = false;
+  const running = ReviewAdmission.runPaid(service, "new", "fixture:fixture", contended, context.signal,
+    () => Promise.resolve("granted")).finally(() => { done = true; });
+  running.catch(() => {});
+  while (!done) {
+    await checkpoint();
+    release();
+    context.mock.timers.tick(250);
+  }
+  assert.equal(await running, "granted");
+});
+
+void test("a judge waits a quarter second between tries", posix, async context => {
+  const { database, admit } = await paidFixture(context);
+  database.exec("BEGIN IMMEDIATE");
+  let refused = false;
+  const exec = Reflect.get(DatabaseSync.prototype, "exec");
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { exec.call(this, sql); }
+    catch (error) { refused = true; throw error; }
+  });
+  stepRetryWaits(context);
+  let done = false;
+  const running = admit("waits", () => Promise.resolve("granted")).finally(() => { done = true; });
+  while (!refused) await checkpoint();
+  database.exec("ROLLBACK");
+  context.mock.timers.tick(249);
+  await checkpoint();
+  assert.equal(done, false);
+  context.mock.timers.tick(1);
+  assert.equal(await running, "granted");
 });
 
 for (const [title, expired, aborted] of [
