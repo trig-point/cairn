@@ -2,6 +2,12 @@ import { z } from "zod";
 
 export const PROVIDER_ENDPOINTS_PATH = "/settings/provider-endpoints";
 
+/** The host's wait for the gateway, inside the connector's 60 s budget cap: a change is several Docker calls, and can be tried twice. */
+export const PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS = 55_000;
+
+/** What an endpoint may be called, its model prefix. */
+export const PROVIDER_ENDPOINT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+
 const MAX_PROVIDER_ENDPOINTS = 50;
 const MAX_ENDPOINT_MODELS = 100;
 
@@ -25,6 +31,11 @@ export const providerEndpointsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer, op: z.literal("off"), name, revision }),
   z.strictObject({ balancer, op: z.literal("remove"), name, revision }),
 ]);
+const renameRequest = providerEndpointsRequestSchema.options[1];
+/** The arguments of the director's tool, which has no remove. */
+export const providerEndpointChangeSchema = renameRequest.omit({ balancer: true })
+  .extend({ op: z.enum(["rename", "on", "off"]), newName: renameRequest.shape.newName.optional() });
+export type ProviderEndpointChange = z.infer<typeof providerEndpointChangeSchema>;
 export const providerEndpointsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("available"), endpoints: z.array(endpoint).max(MAX_PROVIDER_ENDPOINTS) }),
   z.strictObject({ status: z.literal("unavailable"), reason }),
@@ -38,6 +49,24 @@ export type ProviderEndpointsWrite = Exclude<ProviderEndpointsRequest, { op: "li
 export type ProviderEndpointsResult = z.infer<typeof providerEndpointsResultSchema>;
 export type ProviderEndpoint = z.infer<typeof endpoint>;
 export type ProviderEndpointsUnavailable = z.infer<typeof reason>;
+
+/** What Settings and the director's tool say for each reason. */
+export const PROVIDER_ENDPOINTS_REASON_TEXT: Readonly<Record<ProviderEndpointsUnavailable, string>> = {
+  "not-configured": "Not configured",
+  unreachable: "Gateway machine unreachable",
+  unsupported: "Gateway machine needs an update",
+  "read-failed": "Read failed",
+  "container-stopped": "Gateway is stopped",
+  "too-large": "Too many to show",
+  busy: "Busy",
+  conflict: "Gateway busy, nothing changed",
+  "name-invalid": "Use lowercase letters, digits, hyphens",
+  "name-reserved": "Name is reserved",
+  "name-taken": "Name is taken",
+  "name-is-model": "Name matches a model",
+  "write-refused": "Refused",
+  "not-saved": "Not saved",
+};
 
 /** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
 export async function requestProviderEndpoints(request: ProviderEndpointsRequest, signal?: AbortSignal): Promise<ProviderEndpointsResult> {
