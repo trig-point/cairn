@@ -41,6 +41,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.11 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
 - [ ] 2.12 CAI-6763 The deploy watchdog puts the previous release back by itself (depends on: 2.3)
   - Waits for a host that stayed broken because nobody could go back.
+- [ ] 2.13 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
 
 ## 3. Setup and install say what is wrong
 
@@ -185,6 +186,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "complexity": "standard", "gate": "none" },
     { "task": "2.11", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.12", "ticket": "CAI-6763", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.13", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
