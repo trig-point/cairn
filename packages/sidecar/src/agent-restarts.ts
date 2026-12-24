@@ -2,7 +2,9 @@ import type { AgentRestartsResultMessage } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 
+import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { AuthorityCaller, MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import { operatorRequired } from "./router/feed-lease.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
 
 export type AgentRestartsOptions = Readonly<{
@@ -48,6 +50,12 @@ async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss
 /** Asks one machine or all of them at once; one that does not answer is named, never left out. */
 export function agentRestartsDisposition(options: AgentRestartsOptions): RouterDispositionTable["agent.restarts.request"] {
   return { kind: "handler", async handle({ requestId, nodeId, dismiss }, context) {
+    // The list carries folders and session IDs, and a dismissal changes what restarts.
+    const mayUse = () => isLiveOperator(context) || isLiveAutomation(context);
+    if (!mayUse()) {
+      context.send(operatorRequired(requestId));
+      return;
+    }
     if (dismiss !== undefined && nodeId === undefined) {
       context.send({ type: "error", requestId, code: "validation-failed", message: "A dismissal names its machine" });
       return;
@@ -59,6 +67,11 @@ export function agentRestartsDisposition(options: AgentRestartsOptions): RouterD
     }
     const machines = await Promise.all((nodeId === undefined ? [...members] : [nodeId])
       .map((member) => askMachine(options, member, dismiss)));
+    // A sign-in or lane credential can end while the machines answer.
+    if (!mayUse()) {
+      context.send(operatorRequired(requestId));
+      return;
+    }
     context.send({ type: "agent.restarts.result", requestId, machines });
   } };
 }

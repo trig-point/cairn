@@ -8,7 +8,11 @@ import type { RouterHandlerContext } from "../src/router/router.ts";
 
 const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{ cairnAgentId: "agent-1", kind: "claude", reason: "folder gone", working: true }] };
 
-async function ask(message: { nodeId?: string; dismiss?: string }, answer?: MachineAuthorityRegistry["dispatch"]) {
+const later = () => Date.now() + 60_000;
+const operator = () => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "now", expiresAt: later() } });
+
+async function ask(message: { nodeId?: string; dismiss?: string }, answer?: MachineAuthorityRegistry["dispatch"],
+  caller: object = operator()) {
   const dispatched: unknown[] = [];
   const dispatch = ((nodeId: string, _caller: unknown, action: UplinkActionName, payload: unknown) => {
     dispatched.push({ nodeId, action, payload });
@@ -26,7 +30,7 @@ async function ask(message: { nodeId?: string; dismiss?: string }, answer?: Mach
   const sent: ServerMessage[] = [];
   if (disposition.kind === "handler") {
     await disposition.handle({ type: "agent.restarts.request", requestId: "ask-1", ...message },
-      { send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
+      { ...caller, send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
   }
   return { sent, dispatched };
 }
@@ -61,3 +65,37 @@ void test("a dismissal goes to the one named machine, and needs one the fleet kn
     assert.deepEqual(refused.dispatched, []);
   }
 });
+
+type Caller = Readonly<{ name: string; caller: () => object; allowed: boolean; endsWhileAsking?: true }>;
+
+let laneCurrent = true;
+const CALLERS: readonly Caller[] = [
+  { name: "an operator", caller: operator, allowed: true },
+  { name: "a lane with a current credential", caller: () => ({ laneNodeId: "answers", laneCredentialCurrent: () => true }), allowed: true },
+  { name: "an automation", caller: () => ({ automationExpiresAt: later() }), allowed: true },
+  { name: "a signed-in person who is not the operator", caller: () => ({ accessRequired: true, inputOrigin: "operator" }), allowed: false },
+  { name: "a lane whose credential ends while the machines answer", caller: () => ({ laneNodeId: "answers", laneCredentialCurrent: () => laneCurrent }),
+    allowed: false, endsWhileAsking: true },
+];
+
+for (const row of CALLERS) {
+  void test(`who may read the restart list and dismiss: ${row.name}`, async () => {
+    for (const message of [{}, { nodeId: "answers", dismiss: "agent-1" }, { nodeId: "stranger" }]) {
+      laneCurrent = true;
+      let asked = 0;
+      const dispatch = (() => {
+        asked += 1;
+        if (row.endsWhileAsking === true) laneCurrent = false;
+        return { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "ok", result: LISTED } }) };
+      }) as unknown as MachineAuthorityRegistry["dispatch"];
+      const { sent } = await ask(message, dispatch, row.caller());
+      const replies = sent.map((reply) => reply.type === "error" ? reply.code : reply.type);
+      const known = message.nodeId !== "stranger";
+      // An unknown machine asks nobody, so a right that ends during the asking has not ended.
+      const holds = row.allowed || row.endsWhileAsking === true && !known;
+      assert.deepEqual(replies, [holds ? known ? "agent.restarts.result" : "not-found" : "unauthorized"]);
+      // A machine is asked only for a caller who could use it when the request arrived.
+      assert.equal(asked > 0, known && (row.allowed || row.endsWhileAsking === true));
+    }
+  });
+}
