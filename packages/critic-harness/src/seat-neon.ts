@@ -193,7 +193,8 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
         "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`, `--print=${prompt}`] },
     signal, captureNeonOutput(join(view.root, NEON_PATCH_FILE)), input.processGate);
     preserveScratch ||= !launched.canRemoveScratch;
-    if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };
+    if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true,
+      ...(launched.unverifiedExit !== undefined && { unverifiedExit: launched.unverifiedExit }) };
     const late = ownLimit();
     return done(late ?? launched.outcome, late !== undefined || launched.timedOut);
   } catch (error) {

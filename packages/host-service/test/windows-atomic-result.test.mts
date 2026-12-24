@@ -52,6 +52,23 @@ void test("each row of the exit table gives its exit and outcome, in the order t
   }
 });
 
+void test("an unconfirmed cleanup keeps what the guardian said and each observation", () => {
+  const rows = [
+    ["no terminal frame", undefined, "unconfirmed"],
+    ["the guardian says unconfirmed", { status: 1, workerExit: 7, filesRemoved: true }, "unconfirmed"],
+    ["a normal end", { status: 0, workerExit: 0, filesRemoved: true }, "unconfirmed"],
+    ["a deadline", { status: 124, workerExit: 0x4341, filesRemoved: true }, "deadline"],
+    ["a fault", { status: 2, workerExit: 0, filesRemoved: true }, "fault"],
+    ["a worker failure", { status: 0, workerExit: 7, filesRemoved: true }, "worker failed"],
+  ] as const;
+  const seen = { ...ALL_SEEN, streamsDrained: false };
+  for (const [name, terminal, ended] of rows) {
+    const result = atomicResult(terminal, seen, RUN_UNTIL);
+    assert.deepEqual(new AtomicSessionError(result).unproven, { ended, seen }, name);
+  }
+  assert.equal(atomicResult({ status: 0, workerExit: 0, filesRemoved: true }, ALL_SEEN, RUN_UNTIL).unproven, undefined);
+});
+
 void test("one missing or forged observation can never produce a passing receipt", () => {
   fc.assert(fc.property(terminals, fc.constantFrom(...OBSERVATION_NAMES), (terminal, missing) => {
     const result = atomicResult(terminal, { ...ALL_SEEN, [missing]: false }, RUN_UNTIL);

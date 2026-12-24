@@ -54,7 +54,7 @@ export type SeatProcessGate = (<TResult>(
   start: (record: SeatLaunchRecord) => TResult,
   role?: "preparation" | "seat",
 ) => Promise<Awaited<TResult>>) & {
-  readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(): void };
+  readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(words: string): void };
 };
 
 export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal) {
@@ -135,8 +135,8 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
     }, signal);
     if (!job.drained) {
       options.unverifiedDrain?.();
-      preparation.unverifiedDrain();
-      throw new Error("Review preparation exit unverified", { cause: job.failure });
+      preparation.unverifiedDrain(job.unverified);
+      throw new Error(`Review preparation exit unverified: ${job.unverified}`, { cause: job.failure });
     }
     if (job.failure !== undefined) {
       throw job.failure instanceof Error ? job.failure : new Error("Review preparation failed", { cause: job.failure });
@@ -237,6 +237,8 @@ export interface SignedInReviewResult {
   outcome: SeatOutcome;
   timedOut: boolean;
   unverifiedDrain?: true;
+  /** Why a Windows job's exit could not be verified, in fixed words. */
+  unverifiedExit?: string;
 }
 
 function lineReader(capture: CliSeatCapture) {
@@ -359,13 +361,13 @@ async function runWindowsSeat(options: CliSeatCommand, signal: AbortSignal, capt
     const timedOut = (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") || Date.now() >= deadline;
     const outcome = windowsSeatOutcome(job, signal.aborted || timedOut, overflow,
       () => capture.finish({ code: job.code, diagnostic, droppedRow: reader.finish() }));
-    return { outcome, canRemoveScratch: job.drained, timedOut };
+    return { outcome, canRemoveScratch: job.drained, timedOut, ...(!job.drained && { unverifiedExit: job.unverified }) };
   });
 }
 
 function windowsSeatOutcome(job: Awaited<ReturnType<typeof runWindowsReviewJob>>, stopped: boolean, overflow: boolean,
   finish: () => SeatOutcome): SeatOutcome {
-  if (!job.drained) return { status: "harness_error", reason: "CLI process termination could not be verified" };
+  if (!job.drained) return { status: "harness_error", reason: `CLI process termination could not be verified: ${job.unverified}` };
   if (stopped) return { status: "no_output", reason: "CLI seat stopped", usage: null };
   if (!job.started) return { status: "unavailable", reason: "Windows CLI could not start" };
   if (overflow) return { status: "truncated", reason: "CLI output exceeded the stream limit", usage: null };

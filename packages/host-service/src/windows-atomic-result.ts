@@ -42,7 +42,10 @@ export type AtomicSessionReceipt = Readonly<{ cleanup: true; active: 0; signaled
 
 export type AtomicOutcome = "success" | "worker-failed" | "deadline" | "fault" | "unconfirmed";
 
-export type AtomicResult = Readonly<{ outcome: AtomicOutcome; exitCode: number; receipt: AtomicReceiptFacts }>;
+/** What an unconfirmed cleanup still knows: what the guardian said ended the session, and each of Node's own observations. */
+export type AtomicUnproven = Readonly<{ ended: "deadline" | "fault" | "worker failed" | "unconfirmed"; seen: AtomicObservations }>;
+
+export type AtomicResult = Readonly<{ outcome: AtomicOutcome; exitCode: number; receipt: AtomicReceiptFacts; unproven?: AtomicUnproven }>;
 
 const FAILURES: Readonly<Record<Exclude<AtomicOutcome, "success">, string>> = {
   "worker-failed": "The worker exited with a failure",
@@ -72,6 +75,12 @@ function facts(terminal: AtomicTerminal | undefined, seen: AtomicObservations, r
   };
 }
 
+function ended(terminal: AtomicTerminal | undefined): AtomicUnproven["ended"] {
+  const meaning = terminal === undefined ? undefined : meaningOf(terminal.status);
+  if (meaning === "deadline" || meaning === "fault") return meaning;
+  return meaning === "normal" && terminal?.workerExit !== 0 ? "worker failed" : "unconfirmed";
+}
+
 /**
  * Builds the merged receipt and the session's exit, checking in order: unconfirmed cleanup, a latched deadline,
  * a cancellation or protocol fault, a worker failure, and only then success. Each field is assigned by name.
@@ -79,7 +88,7 @@ function facts(terminal: AtomicTerminal | undefined, seen: AtomicObservations, r
 export function atomicResult(terminal: AtomicTerminal | undefined, seen: AtomicObservations, runUntil: string): AtomicResult {
   const confirmed = cleanupConfirmed(terminal, seen);
   const settle = (outcome: AtomicOutcome, exitCode: number): AtomicResult => ({ outcome, exitCode, receipt: facts(terminal, seen, runUntil, outcome, confirmed) });
-  if (!confirmed || terminal === undefined) return settle("unconfirmed", 1);
+  if (!confirmed || terminal === undefined) return { ...settle("unconfirmed", 1), unproven: { ended: ended(terminal), seen } };
   const meaning = meaningOf(terminal.status);
   if (meaning === "deadline") return settle("deadline", 124);
   if (meaning === "fault") return settle("fault", 1);
@@ -92,6 +101,7 @@ export class AtomicSessionError extends Error {
   public readonly outcome: Exclude<AtomicOutcome, "success">;
   public readonly exitCode: number;
   public readonly evidence: AtomicReceiptFacts;
+  public readonly unproven: AtomicUnproven | undefined;
 
   public constructor(result: AtomicResult, cause?: unknown) {
     if (result.outcome === "success") throw new Error("a successful session has no error");
@@ -100,6 +110,7 @@ export class AtomicSessionError extends Error {
     this.outcome = result.outcome;
     this.exitCode = result.exitCode;
     this.evidence = result.receipt;
+    this.unproven = result.unproven;
   }
 }
 

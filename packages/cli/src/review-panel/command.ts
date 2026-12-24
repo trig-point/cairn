@@ -592,7 +592,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const windows = process.platform === "win32";
   const windowsPreparation = windows ? {
     deadline: Date.now() + options.timeoutMs,
-    unverifiedDrain: () => { unverifiedDrain(); abort.abort(roundStop("Review preparation exit unverified")); },
+    unverifiedDrain: (words: string) => { unverifiedDrain(); abort.abort(roundStop(`Review preparation exit unverified: ${words}`)); },
   } : undefined;
   const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation, seat);
   const preparationGate = calibration || windows ? admitPreparation() : undefined;
@@ -663,7 +663,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         if (result.unverifiedDrain) {
           unverified = true;
           stopUnverified();
-          result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
+          result = { ...result, outcome: { status: "harness_error",
+            reason: result.unverifiedExit === undefined ? "Seat exit unverified" : `Seat exit unverified: ${result.unverifiedExit}` } };
         }
       } catch {
         unverified = true;

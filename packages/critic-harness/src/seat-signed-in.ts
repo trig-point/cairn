@@ -224,7 +224,7 @@ function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: nu
   const start: SeatProcessGate = action => gate(action, "preparation");
   return Object.assign(start, { windowsPreparation: {
     deadline: Math.min(preparation.deadline, deadline),
-    unverifiedDrain: () => { retainScratch(); preparation.unverifiedDrain(); },
+    unverifiedDrain: (words: string) => { retainScratch(); preparation.unverifiedDrain(words); },
   } });
 }
 
@@ -346,11 +346,13 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
   let scratch: string | undefined;
   let preserveScratch = false;
+  let unverifiedExit: string | undefined;
   let step = "resolve the checkout";
   const evidence = reviewCredentialObservation(input);
   const finish = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({
     ...result(preserveScratch ? { status: "harness_error", reason: "CLI process termination could not be verified" } : outcome, timedOut),
     ...(preserveScratch && { unverifiedDrain: true }),
+    ...(unverifiedExit !== undefined && { unverifiedExit }),
   });
   try {
     signal.throwIfAborted();
@@ -415,6 +417,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
         marker => { codexStreamReset = marker; }, path => { read.add(path); });
       const launched = await runLocalSeat({ ...launch, readProcessRows, drainClock: input.drainClock, windowsDeadline: deadline }, signal, capture, input.processGate, launcher.check);
       preserveScratch ||= !launched.canRemoveScratch;
+      unverifiedExit ??= launched.unverifiedExit;
       return { ...launched, read, codexStreamReset };
     };
     const runWithRetry = async () => {

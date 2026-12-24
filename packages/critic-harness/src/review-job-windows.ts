@@ -1,5 +1,6 @@
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
+import { AtomicSessionError } from "@cairn/host-service";
 import { startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
 
 type ReviewJob = {
@@ -16,7 +17,21 @@ type ReviewJob = {
   capture(streams: Pick<WindowsJobTool, "stdout" | "stderr">, fail: (error: unknown) => void): void;
 };
 
-type ReviewJobResult = { code: number | null; started: boolean; drained: boolean; failure: unknown };
+type ReviewJobResult = { code: number | null; started: boolean; failure: unknown } &
+  ({ drained: true } | { drained: false; unverified: string });
+
+// Our own words and yes or no only: these reach seat reasons, so no error text may pass through.
+function unverified(words: string): { drained: false; unverified: string } {
+  process.stderr.write(`Review job exit unverified: ${words}\n`);
+  return { drained: false, unverified: words };
+}
+
+function receiptWords(failure: unknown): string {
+  const unproven = failure instanceof AtomicSessionError ? failure.unproven : undefined;
+  if (unproven === undefined) return "outcome no receipt";
+  const seen = Object.entries(unproven.seen).map(([name, value]) => `${name} ${value ? "yes" : "no"}`);
+  return `outcome ${unproven.ended}; ${seen.join(", ")}`;
+}
 
 function reviewTarget(command: string, args: readonly string[]) {
   if (extname(command).toLowerCase() === ".exe") return { executable: command, args };
@@ -32,7 +47,7 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
       options.record(undefined);
       return { code: null, started: false, drained: true, failure };
     } catch (cause) {
-      return { code: null, started: false, drained: false, failure: cause };
+      return { code: null, started: false, failure: cause, ...unverified("outcome record failed") };
     }
   }
   let tool: WindowsJobTool;
@@ -78,6 +93,6 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
   const workerFailed = exit.cleanup && exit.receipt !== undefined && exit.failure instanceof Error
     && "evidence" in exit.failure && exit.failure.evidence === exit.receipt
     && "outcome" in exit.failure && exit.failure.outcome === "worker-failed";
-  return { code: resumed ? exit.workerExit ?? null : null, started: resumed, drained: exit.cleanup === true,
+  return { code: resumed ? exit.workerExit ?? null : null, started: resumed, ...(exit.cleanup === true ? { drained: true } : unverified(receiptWords(exit.failure))),
     failure: failure ?? (workerFailed ? undefined : (exit.workerExit === 0 ? undefined : inputFailure) ?? exit.failure) };
 }

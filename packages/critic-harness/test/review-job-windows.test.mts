@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { AtomicSessionError, type AtomicReceiptFacts } from "@cairn/host-service";
 import type { WindowsJobToolOptions } from "@cairn/host-service/windows-job-tool";
 import { runWindowsReviewJob } from "../src/review-job-windows.ts";
@@ -155,4 +155,77 @@ void test("Windows CLI seat drains the native job and captures output through ad
   }, gate);
   assert.equal(rejected.canRemoveScratch, true);
   assert.deepEqual(rejected.outcome, { status: "unavailable", reason: "17: worker refusal" });
+});
+
+async function unprovenJob(context: TestContext, failure: unknown, record: (pid: number | undefined) => void = () => {}) {
+  const lines: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { lines.push(line); return true; });
+  const signal = new AbortController().signal;
+  const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+  const result = await runWindowsReviewJob({
+    command: "fixture-node.exe", args: [], cwd: process.cwd(), env: {}, deadline: 600, now: () => 100, record,
+    capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
+  }, signal, options => {
+    const stdout = new PassThrough(), stderr = new PassThrough();
+    const stdin = new Writable({ write(_bytes, _encoding, callback) { callback(); } });
+    const started = Promise.resolve().then(async () => {
+      await options.beforeResume?.(identity, signal);
+      return identity;
+    });
+    const exited = started.catch(() => undefined).then(() => {
+      stdout.end();
+      stderr.end();
+      return { workerExit: undefined, cleanup: false, receipt: undefined, failure };
+    });
+    return { stdout, stderr, stdin, started, exited, channel: undefined, stop() {} };
+  });
+  context.mock.restoreAll();
+  return { words: result.drained ? undefined : result.unverified, lines };
+}
+
+void test("an unverified Windows job says how it ended and each observation, on stderr too", async context => {
+  const receipt: AtomicReceiptFacts = { cleanup: false, active: 1, signaled: false, failure: "Cleanup was not confirmed",
+    supervisorSignaled: true, guardianSignaled: true, filesRemoved: false, workerExit: 0, runUntil: "600" };
+  const seen = { guardianExitedClean: true, supervisorSignaled: true, pathAbsentBeforeAck: false,
+    pathAbsentAfterExit: false, streamsDrained: true, terminalAcknowledged: false };
+  const observations = "guardianExitedClean yes, supervisorSignaled yes, pathAbsentBeforeAck no, " +
+    "pathAbsentAfterExit no, streamsDrained yes, terminalAcknowledged no";
+  const ended = (how: "deadline" | "fault" | "worker failed" | "unconfirmed") => new AtomicSessionError(
+    { outcome: "unconfirmed", exitCode: 1, receipt, unproven: { ended: how, seen } },
+    new Error("unknown text --token fixture"));
+  const rows = [
+    ["deadline", ended("deadline"), `outcome deadline; ${observations}`],
+    ["fault", ended("fault"), `outcome fault; ${observations}`],
+    ["worker failed", ended("worker failed"), `outcome worker failed; ${observations}`],
+    ["unconfirmed", ended("unconfirmed"), `outcome unconfirmed; ${observations}`],
+    ["no receipt", new Error("unknown text --token fixture"), "outcome no receipt"],
+  ] as const;
+  for (const [name, failure, words] of rows) {
+    assert.deepEqual(await unprovenJob(context, failure), { words, lines: [`Review job exit unverified: ${words}\n`] }, name);
+  }
+});
+
+void test("a launch record that cannot be written is not reported as a receipt", async context => {
+  const result = await unprovenJob(context, undefined, () => { throw new Error("database is locked"); });
+  assert.deepEqual(result, { words: "outcome record failed", lines: ["Review job exit unverified: outcome record failed\n"] });
+});
+
+// A command that is no executable is refused before any process, so only the record decides what is verified.
+void test("Windows seat and preparation reasons carry why the exit is unverified", {
+  skip: process.platform !== "win32",
+}, async context => {
+  context.mock.method(process.stderr, "write", () => true);
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => { throw new Error("database is locked"); }));
+  const command = { command: "fixture.cmd", args: [], cwd: process.cwd(), env: process.env };
+  const seat = await runSeatCli({ ...command, windowsDeadline: Date.now() + 15_000 }, context.signal,
+    { record() {}, finish: () => assert.fail("An unverified seat was read") }, gate);
+  assert.deepEqual([seat.outcome, seat.unverifiedExit], [{ status: "harness_error",
+    reason: "CLI process termination could not be verified: outcome record failed" }, "outcome record failed"]);
+  let told: string | undefined;
+  const preparing = Object.assign(gate, { windowsPreparation: {
+    deadline: Date.now() + 15_000, unverifiedDrain: (words: string) => { told = words; },
+  } });
+  await assert.rejects(runReviewPreparation({ ...command, limit: 100 }, context.signal, preparing),
+    { message: "Review preparation exit unverified: outcome record failed" });
+  assert.equal(told, "outcome record failed");
 });
