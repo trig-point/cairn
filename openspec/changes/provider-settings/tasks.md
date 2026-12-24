@@ -150,7 +150,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 4.24 Later, agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
 
-  The small callers alone. The Gemini seats stay out. Waits for the operator's answer on whether the few tool keys stay on the machines.
+  The small callers alone. The Gemini seats stay out. Starts after 4.45, because its live run needs Gemini in the live gateway. Waits for the operator's answer on whether the few tool keys stay on the machines.
 
 - [x] 4.25 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
 
@@ -513,7 +513,7 @@ Their numbers are not used again.
     { "task": "4.21", "ticket": "CAI-5997", "noPr": null, "dependsOn": ["4.7", "6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "4.19", "4.20", "4.21", "4.25"], "complexity": "standard", "gate": "none" },
     { "task": "4.23", "ticket": "CAI-6553", "noPr": null, "dependsOn": ["4.17"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22"], "waitsFor": "The operator decides whether the few tool keys stay on the machines.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22", "4.45"], "waitsFor": "The operator decides whether the few tool keys stay on the machines.", "complexity": "judgment", "gate": "none" },
     { "task": "4.25", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "4.27", "ticket": "CAI-6610", "noPr": null, "dependsOn": [], "waitsFor": "A program that is not ours runs on a fleet machine and can reach 127.0.0.1.", "complexity": "judgment", "gate": "none" },
     { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.22", "4.49"], "complexity": "judgment", "gate": "none" },
