@@ -217,6 +217,28 @@ void test("CAI-6069: tracked-work show prints one escaped line for each waiting 
   assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.includes("Waits for")), ["Task 1.1  Waits for: three green nights", `Task 1.4  Waits for: ${HOSTILE_ESCAPED}`]);
 });
 
+// Purpose: an agent reading show learns that a ticket is unknown, and why, rather than that its task waits.
+void test("tracked-work show prints each task whose ticket was not read or not found, and the tasks after it, also as JSON", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  type Task = NonNullable<SummaryDetail["keel"]>["tasks"][number];
+  const row = (task: string, state: Task["state"], more: Partial<Task> = {}): Task =>
+    ({ task, section: 1, wave: 1, line: task, title: task, flag: null, complexity: null, dependsOn: [], state, ...more });
+  const external = (identifier: string) => ({ where: "external", identifier }) as const;
+  const tasks = [row("1.1", "not-read", { ticket: external("PER-1"), notRead: "hourly-limit", waitsFor: "a vendor reply" }), row("1.2", "not-found", { ticket: external(HOSTILE) }), row("1.3", "not-read", { notRead: "project-not-read" }),
+    row("1.4", "waiting", { afterUnread: [{ ticket: "PER-1", state: "not-read" }, { ticket: HOSTILE, state: "not-found" }] }), row("1.5", "ready")];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [] }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.startsWith("Task ")), [
+    "Task 1.1  Waits for: a vendor reply", "Task 1.1  PER-1  Not read: Linear's hourly limit reached", `Task 1.2  ${HOSTILE_ESCAPED}  Not found`, "Task 1.3  Not read: project not read",
+    `Task 1.4  After PER-1 (not read), ${HOSTILE_ESCAPED} (not found)`,
+  ]);
+  const { detail } = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { detail: SummaryDetail };
+  assert.deepEqual(detail.keel?.tasks.map(({ state, notRead, afterUnread }) => [state, notRead, afterUnread?.length]),
+    [["not-read", "hourly-limit", undefined], ["not-found", undefined, undefined], ["not-read", "project-not-read", undefined], ["waiting", undefined, 2], ["ready", undefined, undefined]]);
+});
+
 // Purpose: a state added later cannot print without its own words.
 void test("CAI-5428: the orchestrator state table holds exactly these words", () => {
   assert.deepEqual(ORCHESTRATOR_STATES, { ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running" });

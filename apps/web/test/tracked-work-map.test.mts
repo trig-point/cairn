@@ -171,6 +171,18 @@ void test("CAI-6069: a wait goes from the page task to its Map card and to the u
   assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
 });
 
+void test("a card and the unlinked list say why a ticket was not read and which such tickets come before a task", () => {
+  const [first] = detail.keel!.tasks;
+  const notes = { state: "not-read" as const, notRead: "failed" as const, afterUnread: [{ ticket: "PER-1", state: "not-found" as const }] };
+  const placed = mapInputOf({ ...detail, keel: { ...detail.keel!, tasks: [{ ...first!, ...notes }] } })!.tasks[0]!;
+  const unread = { state: placed.state, notRead: placed.notRead!, afterUnread: placed.afterUnread! };
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.state === "waiting" ? { ...task, ...unread } : task)) };
+  const card = mapKeel(input, { kind: "wave", wave: 3 }).nodes.find((node) => node.id === "task:2.2");
+  assert.deepEqual(card?.chips?.map(({ text }) => text), ["Not read", "Read failed", "After PER-1 (not found)"]);
+  assert.match(card?.ariaLabel ?? "", /not read, Read failed, After PER-1 \(not found\), wave 3$/u);
+  assert.match(visibleText(mapMarkup(input)), /2\.3 Not read Read failed After PER-1 \(not found\)/u);
+});
+
 void test("CAI-6188: a ticket outside the project shows its key, owner and live state on the card and in the tray, and an absent field reads through the task mapping", () => {
   const mapping = detail.taskMapping[0] ?? assert.fail("the sample maps tasks");
   const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;

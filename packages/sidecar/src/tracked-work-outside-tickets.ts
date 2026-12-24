@@ -1,5 +1,7 @@
 import { workflowCategorySchema, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { KeelNotReadReason } from "@cairn/contract/tracked-work-page";
 import type { ReadCost } from "./tracked-work-drivers.ts";
+import { OPEN_LINKS_REFUSALS } from "./tracked-work-pr-status.ts";
 
 /** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
 export const OUTSIDE_TICKET_MS = 30 * 60_000;
@@ -22,6 +24,9 @@ export const readsOutsideTickets = <Driver extends object>(driver: Driver): driv
 
 const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
 
+const tooOld = (readAt: string, now: number, staleAfterMs: number | null): boolean =>
+  staleAfterMs !== null && now - Date.parse(readAt) > OUTSIDE_TICKET_MS + staleAfterMs;
+
 /**
  * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
  * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
@@ -30,9 +35,23 @@ export function outsideCategories(entries: OutsideEntries, now: number, staleAft
   return new Map([...entries].flatMap(([key, { answer }]): [string, WorkflowCategory][] => {
     if (answer === null || answer.ticket === null) return [];
     const { category } = answer.ticket;
-    const tooOld = staleAfterMs !== null && now - Date.parse(answer.readAt) > OUTSIDE_TICKET_MS + staleAfterMs;
-    return tooOld && !isFinished(category) ? [] : [[key, category]];
+    return tooOld(answer.readAt, now, staleAfterMs) && !isFinished(category) ? [] : [[key, category]];
   }));
+}
+
+/** Why a ticket has no state: a confirmed absence, or the reason nothing current is known. */
+export type UnreadTicket = Readonly<{ state: "not-found" }> | Readonly<{ state: "not-read"; notRead: KeelNotReadReason }>;
+
+/** For a key `outsideCategories` leaves out. `teamRead` is false only when the connection's team list is read and lacks the key's team. */
+export function unreadTicket(entry: OutsideEntry | undefined, teamRead: boolean, now: number, staleAfterMs: number | null): UnreadTicket {
+  const answer = entry?.answer ?? null;
+  if (answer?.ticket === null && !tooOld(answer.readAt, now, staleAfterMs)) return { state: "not-found" };
+  const notRead = (reason: KeelNotReadReason) => ({ state: "not-read", notRead: reason }) as const;
+  if (!teamRead) return notRead("no-connection");
+  const failure = entry?.failure ?? null;
+  // A single read's own request cap is not Linear's hourly limit.
+  if (failure !== null) return notRead(failure.reason !== "request-budget" && OPEN_LINKS_REFUSALS.has(failure.reason) ? "hourly-limit" : "failed");
+  return notRead(answer === null ? "never-read" : "too-old");
 }
 
 /**

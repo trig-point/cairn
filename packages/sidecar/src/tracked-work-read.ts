@@ -43,6 +43,8 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  /** False only when the connection's team list is read and lacks this team key. */
+  readsTeam?: (connectionId: string, teamKey: string) => boolean;
 }>;
 
 /**
@@ -362,6 +364,7 @@ export function createTrackedWorkDispositions(
         linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+        ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },
       };

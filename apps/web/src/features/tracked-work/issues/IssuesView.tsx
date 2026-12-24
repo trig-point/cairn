@@ -100,6 +100,7 @@ function Row({ row, onOpenTask }: { readonly row: IssueRow; readonly onOpenTask:
         {row.rowState === null ? row.member?.workflowStateName : <RowStateChip rowState={row.rowState} target={row.target} />}
       </span>
       {row.keel.kind === "task" && row.keel.waitsFor !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.waitsFor(row.keel.waitsFor)}</span>}
+      {row.keel.kind === "task" && row.keel.afterUnread !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.afterUnread(row.keel.afterUnread)}</span>}
     </li>
   );
 }

@@ -31,6 +31,7 @@ import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
+import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
@@ -47,7 +48,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -60,7 +61,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const connections = options.connections ?? new Set(["linear"]);
   const diagnostics: unknown[] = [];
   const access: TrackedWorkAccess = {
-    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [],
+    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], ...(options.readsTeam === undefined ? {} : { readsTeam: options.readsTeam }),
     get connections() {
       return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
     },
@@ -884,6 +885,19 @@ void test("CAI-5693: with one machine silent, the other machine's lane and owner
   assert.deepEqual([shown.orchestrator, shown.assigned], ["boss", [["CAI-1", "builder", "working"]]]);
   assert.deepEqual(shown.notSetUp.filter((section) => section === "lanes" || section === "assignments"), []);
   assert.deepEqual(selectedDetail(reply).page.notReporting, [{ machine: "linux-host", reason: "offline" }, { machine: "old", reason: "roster-not-sent" }]);
+});
+
+void test("the page asks the plan's own connection whether it reads an outside ticket's team", (t) => {
+  const { register, read, store } = harness(t, { readsTeam: (connectionId, teamKey) => !(connectionId === "linear" && teamKey === "CAI") });
+  register(registration({ keelSource: KEEL_SOURCE }));
+  const at = "2026-12-06T09:00:00.000Z";
+  const snapshots = [[{ role: "project" }, { name: "Web V1", url: "https://localhost/project" }], [{ role: "membership" }, { members: [] }], [{ role: "keel", ...KEEL_SOURCE }, KEEL_SNAPSHOT]] as const;
+  for (const [scope, snapshot] of snapshots) {
+    const begun = store.beginRefresh({ connectionId: "linear", externalId: "project-1" }, scope, at);
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", snapshot, readAt: at, sourceChangedAt: null } as never).kind, "accepted");
+  }
+  assert.equal(selectedDetail(read()).detail.keel?.tasks[0]?.notRead, "no-connection");
 });
 
 void test("the page and its summary name the connections whose webhook Linear turned off, sorted, and leave the list out when there are none", (t) => {

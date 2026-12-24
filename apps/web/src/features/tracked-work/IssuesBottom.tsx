@@ -5,7 +5,7 @@ import { Panel } from "../../shared/components/Panel.tsx";
 import { formatEastern } from "../../shared/easternTime.ts";
 import { MAP_STYLE } from "../../shared/keel-map/mapStyle.ts";
 import {
-  blockedMembers, inFlightElsewhere, latestCompletion, MERGE_WORDS, outsideKeel, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketElsewhere, ticketNames, type KeelTask, type TaskGroup,
+  blockedMembers, inFlightElsewhere, latestCompletion, listedGroups, MERGE_WORDS, outsideKeel, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketElsewhere, ticketNames, type KeelTask, type TaskGroup,
 } from "./issuesBottomModel.ts";
 import { askOn, type TaskOpenRequest } from "./issues/issuesModel.ts";
 import { AskLink } from "./issues/links.tsx";
@@ -75,6 +75,14 @@ function WaitsFor({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.waitsFor === undefined ? null : <span className="tw-muted tw-waits">{MAP_STYLE.waitsFor(task.waitsFor)}</span>;
 }
 
+/** Why the task's ticket was not read, and the unread or missing tickets before it. */
+function Unread({ task: { notRead, afterUnread } }: { task: KeelTask }): React.JSX.Element {
+  return <>
+    {notRead !== undefined && <span className="tw-muted">{MAP_STYLE.notReadReason(notRead)}</span>}
+    {afterUnread !== undefined && <span className="tw-muted tw-waits">{MAP_STYLE.afterUnread(afterUnread)}</span>}
+  </>;
+}
+
 /** Only for a task the page says has no ticket; one whose ticket has not been read yet shows nothing. */
 function NoTicket({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.ticket === null ? <span className="tw-muted">{MAP_STYLE.noTicket}</span> : null;
@@ -102,6 +110,7 @@ function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stag
             <Stage stage={stages?.get(task.task)} />
             <AskChip askId={askOf?.(task)} />
             <WaitsFor task={task} />
+            <Unread task={task} />
           </li>
         ))}
       </ul>
@@ -127,28 +136,30 @@ function MemberRows({ members, lane, onOpenTask, askOf }: { members: readonly Pa
 
 const taskCount = (groups: readonly TaskGroup[]) => groups.reduce((sum, group) => sum + group.tasks.length, 0);
 
-/** Ready and waiting keel tasks by state then section, tasks in flight in another project, and open tickets outside the keel with no lane. */
+/** Keel tasks that are ready, waiting, not read or not found, by state then section, tasks in flight in another project, and open tickets outside the keel with no lane. */
 export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSetUp }: IssuesSectionProps): React.JSX.Element {
   const { openUnassigned } = outsideKeel(detail);
   const lane = notSetUp?.has("assignments") !== true;
   const inFlight = detail.keel === null ? [] : inFlightElsewhere(detail.keel);
-  const ready = detail.keel === null ? [] : sectionGroups(detail.keel, "ready");
-  const waiting = detail.keel === null ? [] : sectionGroups(detail.keel, "waiting");
+  const listed = listedGroups(detail.keel);
+  const { ready, waiting } = listed;
+  const unread = (["not-read", "not-found"] as const).flatMap((state) => (listed[state].length === 0 ? [] : [{ groups: listed[state], label: MAP_STYLE.states[state].label }]));
   const members = new Map((detail.members ?? []).map((member) => [refKey(member.issueRef), member]));
   const memberAsk: AskOf<PageMember> = (member) => askOn(detail.asks, member)?.askId;
   const taskMembers = new Map(detail.taskMapping.map(({ task, issueRef }) => [task, members.get(refKey(issueRef)) ?? null]));
   const taskAsk: AskOf<KeelTask> = (task) => askOn(detail.asks, taskMembers.get(task.task) ?? null)?.askId;
   const parts = [
-    ...(detail.keel === null ? ["No keel"] : [...(inFlight.length > 0 ? [`${taskCount(inFlight)} in flight`] : []), `${taskCount(ready)} ready`, `${taskCount(waiting)} waiting`]),
+    ...(detail.keel === null ? ["No keel"] : [...(inFlight.length > 0 ? [`${taskCount(inFlight)} in flight`] : []), `${taskCount(ready)} ready`, `${taskCount(waiting)} waiting`, ...unread.map(({ groups, label }) => `${taskCount(groups)} ${label.toLowerCase()}`)]),
     ...(detail.members === null ? [NOT_READ] : openUnassigned.length > 0 ? [`${openUnassigned.length} outside`] : []),
   ];
   const outside = <MemberRows members={openUnassigned} lane={lane} onOpenTask={onOpenTask} askOf={memberAsk} />;
   return (
-    <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + openUnassigned.length} extra={parts.join(" · ")}>
+    <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + taskCount(unread.flatMap(({ groups }) => groups)) + openUnassigned.length} extra={parts.join(" · ")}>
       {detail.keel !== null && <>
         {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} /></Fold>}
         <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
         <Fold summary="Waiting" count={taskCount(waiting)}><TaskGroups groups={waiting} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
+        {unread.map(({ groups, label }) => <Fold key={label} summary={label} count={taskCount(groups)}><TaskGroups groups={groups} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} /></Fold>)}
       </>}
       {openUnassigned.length > 0 && (detail.keel === null ? outside : <Fold summary="Outside the keel" count={openUnassigned.length}>{outside}</Fold>)}
     </Fold>
@@ -251,6 +262,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                 <NoTicket task={task} />
                 {openPrerequisites(task) !== "" && <span className="tw-muted">waits for {openPrerequisites(task)}</span>}
                 <WaitsFor task={task} />
+                <Unread task={task} />
               </li>
             ))}
           </ul>

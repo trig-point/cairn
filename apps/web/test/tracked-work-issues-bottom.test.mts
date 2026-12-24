@@ -211,6 +211,21 @@ void test("CAI-6188: a task whose ticket is outside the project shows its key, o
   assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", tracked)) }), / 1\.1 Title 1\.1 ACME-7 Billing In Review Linear /u);
 });
 
+void test("tasks whose ticket was not read or not found have their own lists with the reason, count as open, and are named by the tasks after them", () => {
+  const worst = selected(webV1WorstCasePage);
+  const base = worst.keel!.tasks[0]!;
+  const row = (task: string, state: typeof base.state, more: Partial<typeof base> = {}) => ({ ...base, task, title: `Title ${task}`, dependsOn: [], state, ...more });
+  const only = (...tasks: (typeof base)[]): ProjectDetail => ({ ...worst, members: [], taskMapping: [], assignments: [], keel: { ...worst.keel!, tasks } });
+  const external = (identifier: string) => ({ where: "external", identifier }) as const;
+  const unread = row("1.1", "not-read", { ticket: external("PER-1"), notRead: "too-old" });
+  const missing = row("1.2", "not-found", { ticket: external("PER-2") });
+  const after = row("1.3", "waiting", { afterUnread: [{ ticket: "PER-1", state: "not-read" }] });
+  const open = text(sections.OtherOpenIssues, { detail: only(unread, missing, after) });
+  assert.match(open, /^ Other open issues 3 0 ready · 1 waiting · 1 not read · 1 not found Ready 0 Waiting 1 .*? 1\.3 Title 1\.3 No lane After PER-1 \(not read\) Not read 1 .*? 1\.1 Title 1\.1 PER-1 External Last answer too old Not found 1 .*? 1\.2 Title 1\.2 PER-2 External $/u);
+  assert.match(text(sections.BlockedBy, { detail: only(unread, missing, after) }), / 1 task waiting 1\.3 Title 1\.3 After PER-1 \(not read\) $/u);
+  assert.deepEqual([unread, missing, row("1.4", "done")].map((task) => hasOtherOpen(only(task))), [true, true, false]);
+});
+
 void test("CAI-6174: a task with no ticket reads No ticket in every Issues list, done ones too, and a task whose ticket is not read does not", () => {
   const worst = selected(webV1WorstCasePage);
   const base = worst.keel!.tasks[0]!;

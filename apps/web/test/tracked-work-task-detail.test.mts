@@ -151,6 +151,16 @@ void test("CAI-5462: a keel task, an outside ticket and a completed-slice ticket
   assert.doesNotMatch(body("9.8"), />History</u);
 });
 
+void test("the panel says why a ticket was not read and which such tickets come before the task", () => {
+  const shown = (more: object) => {
+    const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === "1.1" ? { ...task, ...more } : task)) };
+    const markup = renderToStaticMarkup(createElement(TaskDetailBody, { view: taskDetail({ ...detail, keel }, { kind: "task", task: "1.1" }) ?? assert.fail("no task 1.1") }));
+    return ["State", "Order"].map((name) => new RegExp(`<dt[^>]*>${name}</dt><dd[^>]*>(.*?)</dd>`, "u").exec(markup)?.[1]);
+  };
+  assert.deepEqual(shown({ state: "not-read", notRead: "failed", afterUnread: [{ ticket: "PER-1", state: "not-found" }] }), ["Not read: Read failed", "After PER-1 (not found)"]);
+  assert.deepEqual(shown({ state: "not-found" }), ["Not found", undefined]);
+});
+
 void test("CAI-6069: the panel shows the event a task waits for, and no such field without one", () => {
   const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === "1.1" ? { ...task, waitsFor: "three green nights" } : task)) };
   const view = taskDetail({ ...detail, keel }, { kind: "task", task: "1.1" }) ?? assert.fail("no task 1.1");
@@ -172,5 +182,6 @@ void test("CAI-6188: the panel names a ticket outside the project and points at 
   assert.deepEqual(panel(tracked, open), ["See Billing", "ACME-7 Billing In Review Linear", "Open ACME-7 in Billing", tracked.url]);
   assert.deepEqual(panel(tracked), ["See Billing", "ACME-7 Billing In Review Linear", undefined, tracked.url]);
   assert.deepEqual(panel({ where: "external", identifier: "EXT-3" }, open), ["Unknown", "EXT-3 External", undefined, undefined]);
+  assert.deepEqual(panel({ where: "external", identifier: "EXT-3", url: tracked.url }, open), ["Unknown", "EXT-3 External", undefined, tracked.url], "Linear's address opens an outside ticket");
   assert.deepEqual(panel(undefined, open), ["Unknown", "Unknown", undefined, undefined]);
 });

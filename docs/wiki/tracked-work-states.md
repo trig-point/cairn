@@ -33,7 +33,7 @@ Tickets in Todo, Backlog or triage that no lane claims get no row in the lane se
 
 A keel task whose row has `waitsFor` waits for something that is not a ticket. While its ticket is not started, the task is **Waiting**, even when its prerequisites are done (`planKeel`, `packages/contract/src/keel-plan.ts`).
 
-- **What the page shows.** `Waits for: <event>`, on the task's row, in its panel, on its Map card and in the list of unlinked tasks. The waiting list under "Blocked by" also shows the open prerequisites (`BlockedBy`, `IssuesBottom.tsx`). `cairn tracked-work show` prints one line for each waiting task that has an event.
+- **What the page shows.** `Waits for: <event>`, on the task's row, in its panel, on its Map card and in the list of unlinked tasks. The waiting list under "Blocked by" also shows the open prerequisites (`BlockedBy`, `IssuesBottom.tsx`). `cairn tracked-work show` prints one line for each task that has an event and is not in flight.
 - **Next step.** The next step skips the task's ticket until it is started, and reads "No next step" when every open ticket is skipped (`work`, `packages/sidecar/src/tracked-work-attention.ts`).
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
@@ -55,7 +55,26 @@ A keel task can name a ticket that another project holds. Its row, its panel and
 - **When it cannot open.** The ticket is looked up once. If it is not in the project, the project is missing or too large to show, or a part of Completed issues cannot be read, nothing opens and the address drops the ticket. After a failed read, Completed issues stays open with Retry; pressing it loads the list and opens no ticket.
 - **In flight.** A started task is listed under "Other open issues" in "In flight" (`inFlightElsewhere`, `issuesBottomModel.ts`). Its row has no lane text, and its panel says `See <project>` for the lane, because the lane belongs to the other project.
 - **Canceled.** A canceled ticket finishes its task, and the status still reads Canceled.
-- **External.** A key that no tracked project holds reads "External" and opens nothing. Cairn asks Linear for such a ticket's status on a refresh, about every 30 minutes at most, so a finished or canceled one still finishes its task (`#askOutsideTickets`, `packages/sidecar/src/tracked-work-refresh.ts`).
+- **External.** A key that no tracked project holds reads "External". Its key opens the ticket in Linear once Linear has answered with its address. Cairn asks Linear for such a ticket's status on a refresh, about every 30 minutes at most, so a finished or canceled one still finishes its task (`#askOutsideTickets`, `packages/sidecar/src/tracked-work-refresh.ts`).
+
+## Tasks whose ticket is not read or not found
+
+A keel task whose ticket has no known status is **Not read** or **Not found** instead of Waiting. It is never ready or done, and it gets no wave part.
+
+**Not found** means Linear answered that there is no such ticket, or has it only in the trash. Correct the key in the plan. **Not read** comes with one reason (`KEEL_NOT_READ_WORDS`, `packages/contract/src/tracked-work-page.ts`):
+
+| Reason | What it means | What to do |
+| --- | --- | --- |
+| Not read yet | Cairn has not asked Linear for this ticket. | Wait for the next refresh. |
+| Project not read | A project on the board should hold the ticket, and no read of that project settles it. | Refresh that project. |
+| Connection doesn't read this team | The Linear connection of the plan's project does not see the ticket's team. | Give the connection access to the team, or correct the key. |
+| Linear's hourly limit reached | The read was held back or refused by the hourly limit. | Wait for a later refresh. |
+| Read failed | The last read ended without an answer. | Wait for the next refresh; if it stays, check the connection in Settings. |
+| Last answer too old | Linear's last answer is too old to trust. A finished or canceled ticket never gets too old. | Wait for the next refresh. |
+
+- **Where it shows.** The two states have their own lists under "Other open issues", with the reason on the row. The task's panel, its Map card and the list of unlinked tasks show the reason too, and a folded box on the Map counts such tasks (`foldedShape`, `apps/web/src/shared/keel-map/keelMap.ts`).
+- **The tasks after it.** An unfinished task that comes after such a ticket reads `After <ticket> (not read)` or `After <ticket> (not found)`, also when finished tasks stand between (`keelView`, `packages/sidecar/src/tracked-work-page.ts`).
+- **On the command line.** `cairn tracked-work show` prints one line for each such task and for each task after one. `--json` gives them as `state`, `notRead` and `afterUnread`.
 
 ## Delivery stages
 

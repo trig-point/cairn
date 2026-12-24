@@ -1,3 +1,4 @@
+import type { ProjectDetail } from "./tracked-work-page.ts";
 import type { WorkflowCategory } from "./tracked-work.ts";
 
 /**
@@ -139,7 +140,8 @@ function compareTaskIds(left: string, right: string): number {
   return 0;
 }
 
-type PartInput = Readonly<{ task: string; wave: number; state: "done" | "in-flight" | "ready" | "waiting"; dependsOn: readonly string[]; waitsFor?: string | undefined }>;
+type PageTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
+type PartInput = Readonly<{ task: string; wave: number; state: PageTask["state"]; dependsOn: readonly string[]; waitsFor?: string | undefined }>;
 
 /**
  * Splits each wave whose unstarted (ready or waiting) tasks outnumber `freeLanes` into parts of at most that many, and

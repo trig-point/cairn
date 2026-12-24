@@ -69,10 +69,15 @@ await test("a task with more dependencies than Math.max takes as arguments still
   assert.deepEqual(plan.criticalPath.map((step) => step.task), ["2.1", "3.1"]);
 });
 
-type State = "done" | "in-flight" | "ready" | "waiting";
+type State = Parameters<typeof splitWaves>[0][number]["state"];
 const node = (id: string, wave: number, state: State = "ready", dependsOn: readonly string[] = []) => ({ task: id, wave, state, dependsOn });
 const wide = (count: number) => Array.from({ length: count }, (_, index) => node(`1.${index + 1}`, 1));
 const lettersOf = (tasks: Parameters<typeof splitWaves>[0], freeLanes: number | null) => Object.fromEntries(splitWaves(tasks, freeLanes));
+
+await test("a task whose ticket was not read or not found gets no part and takes no place in one", () => {
+  const unread = [node("1.1", 1, "not-read"), node("1.2", 1, "not-found"), node("1.3", 1), node("1.4", 1, "waiting"), node("1.5", 1)];
+  assert.deepEqual(lettersOf(unread, 1), { "1.3": "A", "1.5": "B", "1.4": "C" });
+});
 
 await test("a wave splits into parts of at most the free-lane count, blockers of the next wave first, then ready, then file order", () => {
   const mixed = [

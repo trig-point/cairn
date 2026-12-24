@@ -234,7 +234,7 @@ void test("CAI-6187: a normalized local member wins and the same key on another 
   const { keel, notes, taskMapping } = detail(buildTrackedWorkPage(crossInput([referring, projectHolding("other", [sameIssueElsewhere]),
     { ...remoteOwner, item: { ...remoteOwner.item, projectRef: ref("project-remote", "other") } }])));
   assert.deepEqual(keel?.tasks.map(({ ticket, state }) => [ticket, state]), [
-    [{ identifier: "CAI-1", where: "here" }, "ready"], [{ identifier: "CAI-2", where: "external" }, "waiting"],
+    [{ identifier: "CAI-1", where: "here" }, "ready"], [{ identifier: "CAI-2", where: "external" }, "not-read"],
   ]);
   assert.deepEqual(taskMapping, [{ task: "1.1", issueRef: local.issueRef }]);
   assert.deepEqual(notes.filter(({ code }) => code === "keel-ticket-not-member"), [{ code: "keel-ticket-not-member", task: "1.2", ticket: "CAI-2" }]);
@@ -248,7 +248,7 @@ void test("CAI-6187: a UUID registration for the selected slug is the same proje
       { item: { ...keeled, canonicalProjectId }, evidence: crossKeel(["CAI-1"]) },
       { ...other, item: { ...other.item, canonicalProjectId: storedId, projectRef: ref(canonicalProjectId) } },
     ])));
-    assert.deepEqual([keel?.tasks[0]?.ticket, keel?.tasks[0]?.state], [{ identifier: "CAI-1", where: "external" }, "waiting"], String(storedId));
+    assert.deepEqual([keel?.tasks[0]?.ticket, keel?.tasks[0]?.state], [{ identifier: "CAI-1", where: "external" }, "not-read"], String(storedId));
   }
 });
 
@@ -287,21 +287,70 @@ const answeredAt = (minutes: number, category: WorkflowCategory): OutsideEntries
 void test("a ticket no tracked project holds decides its task and the next by Linear's answer, a finished one at any age, and is never listed as ready", () => {
   // The stale limit is 10 minutes, so an answer of 40 minutes still counts and one of 41 does not.
   const cases: readonly [string, OutsideEntries, readonly string[], readonly string[]][] = [
-    ["no answer", new Map(), ["waiting", "waiting"], []],
+    ["no answer", new Map(), ["not-read", "waiting"], []],
     ["completed, old", answeredAt(-9_000, "completed"), ["done", "ready"], ["CAI-2"]],
     ["canceled, old", answeredAt(-9_000, "canceled"), ["done", "ready"], ["CAI-2"]],
     ["open", answeredAt(-40, "unstarted"), ["ready", "waiting"], []],
-    ["open, too old", answeredAt(-41, "unstarted"), ["waiting", "waiting"], []],
+    ["open, too old", answeredAt(-41, "unstarted"), ["not-read", "waiting"], []],
     ["started", answeredAt(-40, "started"), ["in-flight", "waiting"], []],
-    ["started, too old", answeredAt(-41, "started"), ["waiting", "waiting"], []],
+    ["started, too old", answeredAt(-41, "started"), ["not-read", "waiting"], []],
   ];
   const items = [{ item: keeled, evidence: crossKeel(["PER-1", "CAI-2"], evidence([member("CAI-2", "todo")])) }];
   for (const [name, entries, states, ready] of cases) {
     const built = detail(buildTrackedWorkPage({ ...crossInput(items), policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }), fleetReporting: true, outsideTickets: () => entries }));
     assert.deepEqual(built.keel?.tasks.map(({ state }) => state), states, name);
-    assert.deepEqual([built.keel?.tasks[0]?.ticket, built.keel?.tasks[0]?.warning, built.members?.length], [{ identifier: "PER-1", where: "external" }, undefined, 1], name);
+    assert.deepEqual([built.keel?.tasks[0]?.ticket, built.keel?.tasks[0]?.warning, built.members?.length],
+      [{ identifier: "PER-1", where: "external", ...(entries.size === 0 ? {} : { url: "https://localhost/issue/PER-1" }) }, undefined, 1], name);
     assert.deepEqual([...readyTickets(items, () => outsideCategories(entries, T0, 10 * 60_000))], ready.map((id) => refKey(ref(id))), name);
   }
+});
+
+void test("a ticket with no current answer says why, and only Linear's own current answer makes it not found", () => {
+  const answered = (minutes: number, failure: string | null, ticket: "open" | null = null): OutsideEntries => new Map([["PER-1", {
+    answer: { readAt: iso(minutes), ticket: ticket === null ? null : answeredAt(minutes, "unstarted").get("PER-1")!.answer!.ticket },
+    failure: failure === null ? null : { at: iso(minutes), reason: failure } }]]);
+  const failedOnly = (reason: string): OutsideEntries => new Map([["PER-1", { answer: null, failure: { at: iso(-1), reason } }]]);
+  const own = evidence([member("CAI-2", "todo")]);
+  const cases: readonly [string, OutsideEntries, string | null, { teams?: readonly string[]; rows?: ItemEvidence }?][] = [
+    ["never asked", new Map(), "never-read"],
+    ["the plan's project never read", answered(0, null), "project-not-read", { rows: evidence(null) }],
+    ["a team the connection does not read", new Map(), "no-connection", { teams: ["CAI"] }],
+    ["a team it reads", new Map(), "never-read", { teams: ["CAI", "PER"] }],
+    ["the hour's requests spent", failedOnly("hourly-request-budget"), "hourly-limit"],
+    ["the hour's points spent", failedOnly("hourly-points-budget"), "hourly-limit"],
+    ["Linear refused the rate", failedOnly("rate-limited"), "hourly-limit"],
+    ["one read's own cap", failedOnly("request-budget"), "failed"],
+    ["timed out", failedOnly("timeout"), "failed"],
+    ["an open answer too old", answered(-41, null, "open"), "too-old"],
+    ["an absence too old", answered(-41, null), "too-old"],
+    ["an absence too old, then a failure", answered(-41, "timeout"), "failed"],
+    ["an absence", answered(-40, null), null],
+    ["an absence, then a failure", answered(-40, "timeout"), null],
+  ];
+  for (const [name, entries, reason, { teams, rows = own } = {}] of cases) {
+    const input = { ...crossInput([{ item: keeled, evidence: crossKeel(["PER-1", "CAI-2"], rows) }]), policyFor: () => ({ ...policy, staleAfterMs: 10 * 60_000 }),
+      outsideTickets: () => entries, freeLanes: { kind: "known", count: 1 } as const, ...(teams === undefined ? {} : { readsTeam: (_connection: string, team: string) => teams.includes(team) }) };
+    const built = buildTrackedWorkPage(input);
+    const [task] = detail(built).keel!.tasks;
+    assert.deepEqual([task?.state, task?.notRead ?? null, task?.part], [reason === null ? "not-found" : "not-read", reason, undefined], name);
+    const encoded = encodeTrackedWorkPage(built);
+    assert.ok(encoded.ok, `${name}: ${encoded.ok ? "" : encoded.detail}`);
+  }
+});
+
+void test("a task after an unread or missing ticket names it, directly or through finished tasks, and not past an open one", () => {
+  const plan = (task: string, ticket: string, ...dependsOn: string[]) => ({ ...KEEL_SNAPSHOT.tasks[0]!, task, ticket, checked: false, dependsOn });
+  const tasks = [plan("1.1", "PER-1"), plan("1.2", "PER-2"), plan("1.3", "CAI-3", "1.1"), plan("1.4", "CAI-4", "1.3"), plan("1.5", "CAI-5", "1.4", "1.2"),
+    plan("1.6", "CAI-6", "1.5"), plan("1.7", "CAI-7", "1.2"), plan("1.8", "CAI-8")];
+  const rows = withKeel([member("CAI-3", "done"), member("CAI-4", "done"), member("CAI-5", "todo"), member("CAI-6", "todo"), member("CAI-7", "doing"), member("CAI-8", "todo")],
+    [row(keelScope, { ...KEEL_SNAPSHOT, tasks })]);
+  const outsideTickets = (): OutsideEntries => new Map([["PER-2", { answer: { readAt: iso(0), ticket: null }, failure: null }]]);
+  const built = detail(buildTrackedWorkPage({ ...crossInput([{ item: keeled, evidence: rows }]), outsideTickets })).keel!.tasks;
+  const [unread, missing] = [{ ticket: "PER-1", state: "not-read" }, { ticket: "PER-2", state: "not-found" }];
+  assert.deepEqual(built.map(({ task, state, afterUnread }) => [task, state, afterUnread]), [
+    ["1.1", "not-read", undefined], ["1.2", "not-found", undefined], ["1.3", "done", undefined], ["1.4", "done", undefined],
+    ["1.5", "waiting", [missing, unread]], ["1.6", "waiting", undefined], ["1.7", "in-flight", [missing]], ["1.8", "ready", undefined],
+  ]);
 });
 
 void test("a stored answer yields to the board: a plan's own ticket, another project's, and a key on two issues ignore it, as does a plan whose members were never read", () => {
@@ -310,8 +359,8 @@ void test("a stored answer yields to the board: a plan's own ticket, another pro
   const cases = [
     ["its own", [referring([held])], "ready", []],
     ["another project's", [referring([]), projectHolding("owner", [held])], "ready", []],
-    ["two issues", [referring([]), projectHolding("first", [held]), projectHolding("second", [{ ...held, issueRef: ref("other") }])], "waiting", []],
-    ["never read", [referring(null)], "waiting", []],
+    ["two issues", [referring([]), projectHolding("first", [held]), projectHolding("second", [{ ...held, issueRef: ref("other") }])], "not-read", []],
+    ["never read", [referring(null)], "not-read", []],
     ["nobody's", [referring([])], "done", ["PER-1"]],
   ] as const;
   for (const [name, items, state, outside] of cases) {
@@ -327,7 +376,7 @@ void test("CAI-6187: one key on two distinct issues remains external and cannot 
     projectHolding("first", [held]), projectHolding("second", [{ ...held, issueRef: ref("different-issue") }]),
   ]);
   const { keel, notes } = detail(buildTrackedWorkPage(input));
-  assert.deepEqual([keel?.tasks[0]?.ticket, keel?.tasks.map(({ state }) => state)], [{ identifier: "CAI-1", where: "external" }, ["waiting", "waiting"]]);
+  assert.deepEqual([keel?.tasks[0]?.ticket, keel?.tasks.map(({ state }) => state)], [{ identifier: "CAI-1", where: "external" }, ["not-read", "waiting"]]);
   assert.ok(notes.some(({ code }) => code === "keel-ticket-not-member"));
   assert.deepEqual(pickedSummary(crossInput(input.items, "first")).members, []);
 });
@@ -391,14 +440,14 @@ void test("CAI-5426: a keel source shows its tasks, mapping and the members outs
   const members = [member("CAI-1", "done"), member("CAI-2", "doing"), member("CAI-3", "todo"), member("CAI-7", "todo")];
   const before = keelOf(members);
   assert.deepEqual(mapped(before), {
-    tasks: ["1.1 w1 done", "1.2 w2 in-flight", "1.3 w3 waiting", "1.4 w1 waiting"],
+    tasks: ["1.1 w1 done", "1.2 w2 in-flight", "1.3 w3 waiting", "1.4 w1 not-read"],
     mapping: ["1.1:CAI-1", "1.2:CAI-2", "1.3:CAI-3"],
     outside: ["CAI-7"],
   });
   assert.deepEqual([before.keel?.criticalPath, before.keel?.sections, before.keel?.tasks[1]], [["1.1", "1.2", "1.3"], [{ section: 1, title: "Build" }],
     { task: "1.2", section: 1, wave: 2, line: "Task 1.2", title: "Task 1.2", flag: null, complexity: "standard", dependsOn: ["1.1"], state: "in-flight", ticket: { identifier: "CAI-2", where: "here" } }]);
   const after = keelOf([member("CAI-1", "done"), member("CAI-2", "done"), member("CAI-3", "todo"), member("CAI-7", "todo")]);
-  assert.deepEqual(mapped(after).tasks, ["1.1 w1 done", "1.2 w2 done", "1.3 w3 ready", "1.4 w1 waiting"]);
+  assert.deepEqual(mapped(after).tasks, ["1.1 w1 done", "1.2 w2 done", "1.3 w3 ready", "1.4 w1 not-read"]);
   assert.equal(encodeTrackedWorkPage(page([{ item: keeled, evidence: withKeel(members) }])).ok, true);
 });
 
@@ -411,7 +460,7 @@ void test("CAI-6069: the page and the summary show a wait on a waiting or in-fli
   assert.equal(encodeTrackedWorkSummary(buildTrackedWorkSummary(input)).ok, true);
   for (const { keel: shown } of [detail(full), pickedSummary(input)]) {
     assert.deepEqual(shown?.tasks.map((task) => [task.task, task.state, task.waitsFor]),
-      [["1.1", "done", undefined], ["1.2", "in-flight", waitsFor], ["1.3", "waiting", waitsFor], ["1.4", "waiting", waitsFor]]);
+      [["1.1", "done", undefined], ["1.2", "in-flight", waitsFor], ["1.3", "waiting", waitsFor], ["1.4", "not-read", waitsFor]]);
   }
 });
 
@@ -437,7 +486,7 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
   assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [{ ...laneOn("CAI-2"), live: false }]), ["in-flight", { reason: "no-lane-or-pr" }]);
   // 1.1 is done with no lane and 1.3 waits on 1.2; neither is in flight, so neither warns.
   assert.deepEqual(keelTasks([member("CAI-1", "done"), member("CAI-2", "doing")], []).filter(({ task }) => task !== "1.2").map(({ task, state, warning }) => [task, state, warning]),
-    [["1.1", "done", undefined], ["1.3", "waiting", undefined], ["1.4", "waiting", undefined]]);
+    [["1.1", "done", undefined], ["1.3", "waiting", undefined], ["1.4", "not-read", undefined]]);
 });
 
 void test("open PRs rank ahead of closed PRs at the started member's row cap", () => {

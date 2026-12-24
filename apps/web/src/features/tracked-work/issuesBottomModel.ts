@@ -37,6 +37,15 @@ export function sectionGroups(keel: Keel, state: KeelTask["state"]): TaskGroup[]
 export const inFlightElsewhere = (keel: Keel): TaskGroup[] =>
   sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task) !== null) }, "in-flight");
 
+/** The keel states listed under Other open issues, in order. */
+const LISTED_STATES = ["ready", "waiting", "not-read", "not-found"] as const;
+type ListedGroups = Readonly<Record<(typeof LISTED_STATES)[number], TaskGroup[]>>;
+
+export const listedGroups = (keel: Keel | null): ListedGroups => {
+  const groups = (state: KeelTask["state"]) => (keel === null ? [] : sectionGroups(keel, state));
+  return { ready: groups("ready"), waiting: groups("waiting"), "not-read": groups("not-read"), "not-found": groups("not-found") };
+};
+
 /** Open and not started: the Issues view lists started tickets with no lane under its lanes. */
 const notStarted = (member: PageMember) => member.category !== "completed" && member.category !== "canceled" && member.category !== "started";
 
@@ -52,10 +61,10 @@ export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly P
   };
 }
 
-/** Whether Other open issues lists anything: a ready or waiting keel task, one in flight in another project, or an open ticket outside the keel with no lane. */
+/** Whether Other open issues lists anything: a keel task that is ready, waiting, not read or not found, one in flight in another project, or an open ticket outside the keel with no lane. */
 export function hasOtherOpen(detail: ProjectDetail): boolean {
   const keel = detail.keel;
-  return (keel !== null && (sectionGroups(keel, "ready").length > 0 || sectionGroups(keel, "waiting").length > 0 || inFlightElsewhere(keel).length > 0))
+  return Object.values(listedGroups(keel)).some((groups) => groups.length > 0) || (keel !== null && inFlightElsewhere(keel).length > 0)
     || outsideKeel(detail).openUnassigned.length > 0;
 }
 

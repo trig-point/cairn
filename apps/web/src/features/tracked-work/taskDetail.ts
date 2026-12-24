@@ -2,6 +2,7 @@ import type { ExternalRef } from "@cairn/contract/tracked-work";
 import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import { formatEastern } from "../../shared/easternTime.ts";
+import { MAP_STYLE } from "../../shared/keel-map/mapStyle.ts";
 
 import { UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
 import { ownerName, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
@@ -25,6 +26,8 @@ export type TaskDetail = Readonly<{
   state: string;
   /** The outside event a keel task waits for. */
   waitsFor: string | null;
+  /** The unread or missing tickets a keel task comes after. */
+  afterUnread: string | null;
   complexity: string | null;
   lane: string;
   prerequisites: readonly string[] | null;
@@ -93,8 +96,9 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     flag: task.flag,
     section: section ? `${section.section}. ${section.title}` : String(task.section),
     wave: String(task.wave),
-    state: spoken(task.state),
+    state: task.notRead === undefined ? spoken(task.state) : `${spoken(task.state)}: ${MAP_STYLE.notReadReason(task.notRead)}`,
     waitsFor: task.waitsFor ?? null,
+    afterUnread: task.afterUnread === undefined ? null : MAP_STYLE.afterUnread(task.afterUnread),
     complexity: task.complexity,
     lane: elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp),
     prerequisites: task.dependsOn,
@@ -121,6 +125,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     wave: null,
     state: ticket.workflowStateName,
     waitsFor: null,
+    afterUnread: null,
     complexity: null,
     lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
     prerequisites: null,

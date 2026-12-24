@@ -2,7 +2,7 @@ import type { ExternalRef } from "@cairn/contract/tracked-work";
 import type { PageMember, ProjectDetail, RowState } from "@cairn/contract/tracked-work-page";
 
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import type { MapTaskWarning } from "../../../shared/keel-map/mapStyle.ts";
+import type { MapTaskWarning, UnreadTickets } from "../../../shared/keel-map/mapStyle.ts";
 import { selectionForRow, type AgentSelection } from "../../../shared/fleet/selection.ts";
 
 type Assignment = ProjectDetail["assignments"][number];
@@ -34,7 +34,7 @@ function laneView(fleetAgents: readonly FleetAgent[] | null, lane: Lane): LaneVi
 }
 
 /** A row's keel cell; "none" when the project has no keel. */
-export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning; readonly waitsFor?: string } | { readonly kind: "outside" } | { readonly kind: "none" };
+export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning; readonly waitsFor?: string; readonly afterUnread?: UnreadTickets } | { readonly kind: "outside" } | { readonly kind: "none" };
 
 export const UNKEELED_LABEL = "Unkeeled";
 
@@ -76,6 +76,7 @@ interface Joins {
   readonly taskTitles: ReadonlyMap<string, string>;
   readonly taskWarnings: ReadonlyMap<string, MapTaskWarning>;
   readonly taskWaits: ReadonlyMap<string, string>;
+  readonly taskUnread: ReadonlyMap<string, UnreadTickets>;
   readonly asks: ProjectDetail["asks"];
   readonly pullRequests: ProjectDetail["pullRequests"];
   readonly assignments: readonly Assignment[];
@@ -90,6 +91,7 @@ function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null)
     taskTitles: new Map((keel?.tasks ?? []).map((task) => [task.task, task.title])),
     taskWarnings: new Map((keel?.tasks ?? []).flatMap((task) => (task.warning === undefined ? [] : [[task.task, task.warning] as const]))),
     taskWaits: new Map((keel?.tasks ?? []).flatMap((task) => (task.waitsFor === undefined ? [] : [[task.task, task.waitsFor] as const]))),
+    taskUnread: new Map((keel?.tasks ?? []).flatMap((task) => (task.afterUnread === undefined ? [] : [[task.task, task.afterUnread] as const]))),
     asks: detail.asks,
     pullRequests: detail.pullRequests,
     assignments: detail.assignments,
@@ -101,7 +103,8 @@ function keelCell(joined: Joins, task: string | null, issueRef: ExternalRef | nu
   const taskCell = (number: string): KeelCell => {
     const warning = joined.taskWarnings.get(number);
     const waitsFor = joined.taskWaits.get(number);
-    return { kind: "task", task: number, ...(warning === undefined ? {} : { warning }), ...(waitsFor === undefined ? {} : { waitsFor }) };
+    const afterUnread = joined.taskUnread.get(number);
+    return { kind: "task", task: number, ...(afterUnread === undefined ? {} : { afterUnread }), ...(warning === undefined ? {} : { warning }), ...(waitsFor === undefined ? {} : { waitsFor }) };
   };
   if (task !== null) return taskCell(task);
   if (joined.tasks === null) return { kind: "none" };

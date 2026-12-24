@@ -1663,13 +1663,13 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   planOf(run, [...OUTSIDE_PLAN, { task: "1.3", ticket: "NOBODY-9" }]);
   run.outside.tickets.set("PER-1", "unstarted");
   await run.pass(0);
-  assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"]], ["ready", "waiting", "waiting"]], "two plans name the key, and no connection reads NOBODY");
+  assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"]], ["ready", "waiting", "not-read"]], "two plans name the key, and no connection reads NOBODY");
   assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 1 plan tickets outside every tracked project: 1 answered, 0 refused, 0 failed, 1 requests, 1 points."));
   await run.pass(15);
   assert.equal(run.outside.asked.length, 1);
   run.outside.tickets.set("PER-1", "completed");
   await run.pass(30);
-  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "waiting"], []]);
+  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], []]);
   run.fireDue(32);
   await run.refresher.idle();
   assert.deepEqual(run.linksAsked, [["1"]], "the ready ticket is read, never the outside one");
@@ -3002,6 +3002,8 @@ void test("the team key list keeps the last keys after a failed read and stays i
   const run = await startWith("team-keys-failed", rowsVault([settingsRow("second", "lin_api_b")]), { fetchRequest, configKeyPath: tokenPath, schedule: stepped.schedule });
   await run.logged("Linear team keys of second could not be read");
   const unread = await listedOnce(run, ({ teams }) => teams.length > 0);
+  // Only a list that was read can rule a team out.
+  assert.deepEqual([["config-work", "CAI"], ["config-work", "OPS"], ["second", "OPS"]].map(([connection, team]) => run.access.readsTeam!(connection!, team!)), [true, false, true]);
   sources.lin_api_fixture = refused;
   const configReads = () => sent.filter((call) => call === "lin_api_fixture WorkspaceTeams").length;
   // A tick that finds the first pass still running only joins it, so the tick is repeated until one reads.
