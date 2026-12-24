@@ -208,7 +208,8 @@ function decodedChip(lane: RowState | null, fields: Partial<PageMember>, asked =
     asks: asked ? [{ askId: "ask_CI", title: "Merge it?", issueRef, createdAt: summary.readAt }] : [],
   };
   const decoded = decodeTrackedWorkSummary(JSON.stringify({ ...summary, selection: { kind: "project", detail: changed } }));
-  const found = chip(row(render(selected(pageFromSummary(decoded).page)), "CAI-5410"));
+  assert.ok(decoded.ok, "the summary decodes");
+  const found = chip(row(render(selected(pageFromSummary(decoded.value).page)), "CAI-5410"));
   return [found?.[2], found?.[1]];
 }
 
