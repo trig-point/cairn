@@ -5,6 +5,7 @@ import type { UsageReader } from "../../transport/index.ts";
 import { ProviderAccounts, usageStatusText, useUsageReading } from "../../usage/index.tsx";
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
 import { CodexAccounts } from "./CodexAccounts.tsx";
+import { GatewayEndpoints } from "./GatewayEndpoints.tsx";
 
 const queryKey = ["settings", "providers"] as const;
 const providerNames: Record<ProviderModeChange["provider"], string> = {
@@ -84,6 +85,7 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
           })}
         </ul>
       )}
+      <GatewayEndpoints operator={accessSession} />
       {reading.kind === "ready" ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{usageStatusText(reading, fleetLive)}</p>}
       {error === undefined ? null : <p role="alert" className="m-0 text-caution">{error}</p>}
       {unconfirmed ? (

@@ -5,9 +5,9 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
-import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
+import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
@@ -25,6 +25,7 @@ interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: Pa
 
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const ROLES = ["director"] as const;
+const LANE_STARTERS = ["director", "orchestrator"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
@@ -189,6 +190,18 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
 
+/** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
+async function readMayStart(options: DirectorToolOptions, key: string) {
+	const answerWith = (read: MayStartAnswer) => line(JSON.stringify({key, ...read}));
+	const link = await connectHost(options, MAX_REPLY_BYTES, MAY_START_DEADLINE_MS);
+	if (typeof link === "string") return answerWith(link === "host-unreachable" ? MAY_START_UNREACHABLE : mayStartNotRead(FAILURE[link]));
+	try {
+		return answerWith(await askMayStart(() => sendAndWait(link.connection, {type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, link.signal),
+			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
+			error => { console.error("[cairn-mcp] no answer to a may-start read:", error instanceof Error ? error.name : typeof error); }));
+	} finally { link.connection.close("terminate"); }
+}
+
 type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
 type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];
 
@@ -299,4 +312,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: reportReadInput,
 		annotations: {readOnlyHint: true},
 	}, ({date, data}) => readReviewReport(options, date, data === true));
+	registrar.registerTool("tracked_work_may_start", {
+		roles: LANE_STARTERS,
+		title: "Read whether a lane may start on a ticket",
+		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
+			"kind is ready, already-started, finished, waits-for-task, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
+			"not-read says nothing about the ticket.",
+		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
+		annotations: {readOnlyHint: true},
+	}, ({key}) => readMayStart(options, key));
 }

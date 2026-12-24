@@ -24,7 +24,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read", "tracked_work_may_start"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -34,6 +34,7 @@ const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:1
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
+const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
 type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
@@ -71,7 +72,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | ReturnType<typeof report>) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | ReturnType<typeof report>) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -243,6 +244,28 @@ void test("the gateway keys read returns the host's list, and says so when the h
 	}
 });
 
+void test("the may-start read returns the host's answer as JSON, asks again once after too-soon, and an older, busy or unreachable host reads as not-read", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
+	const unreachable = {kind: "not-read", reason: "Cannot reach the host"};
+	const waits = {kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it"};
+	const ready = {type: "tracked-work.may-start.result", answer: {kind: "ready"}};
+	for (const [replies, options, asked, answer] of [
+		[[{type: "tracked-work.may-start.result", answer: waits}], {}, 1, waits],
+		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, {kind: "not-read", reason: "Update Cairn on the host"}],
+		[[tooSoon, ready], {}, 2, {kind: "ready"}],
+		[[tooSoon, tooSoon, ready], {}, 2, {kind: "not-read", reason: "Host is busy"}],
+		[[ready], {closeOnRequest: 1011}, 1, unreachable],
+		[[ready], {startingConnections: Number.POSITIVE_INFINITY}, 0, unreachable],
+	] as [Record<string, unknown>[], FakeOptions, number, object][]) {
+		const sidecar = await host(context, () => replies.shift(), options);
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(MAY_START), {text: JSON.stringify({key: "CAI-1", ...answer}), isError: false});
+		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.may-start.get");
+		assert.deepEqual(frames.map(({version, key}) => [version, key]), Array.from({length: asked}, () => ["1", "CAI-1"]));
+	}
+});
+
 void test("the start-up asks read sends the pane ID, returns the list and says in words when it is empty", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
@@ -317,18 +340,18 @@ void test("an agent session lists the director tools, and the publisher child an
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 6], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, DIRECTOR_TOOLS.length], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
-		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 6 ? DIRECTOR_TOOLS : []);
+		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
+		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? DIRECTOR_TOOLS : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
-		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });

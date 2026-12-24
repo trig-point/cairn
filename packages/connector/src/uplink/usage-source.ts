@@ -83,7 +83,7 @@ type UsageReply = Readonly<{ status: number | undefined; headers: IncomingHttpHe
 
 type UsageRequest = Readonly<{
   port: number; path: string; headers: Record<string, string>; body?: string; maxBytes: number; signal: AbortSignal;
-  method?: "PUT" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   /** The `error.code` values to keep from a refusal; nothing else of its body is kept. */
   errorCodes?: readonly string[];
 }>;

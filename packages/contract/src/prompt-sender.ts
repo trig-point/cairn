@@ -10,6 +10,9 @@ export const PROMPT_SENDER_VIAS = ["web", "ask"] as const;
 export const PROMPT_SENDER_REF_KINDS = ["cairn", "session", "pane"] as const;
 export const PROMPT_SENDER_ID_PATTERN = /^[0-9a-f]{12,32}$/u;
 
+/** One image of a delivery, numbered from 1 in the order it was sent. */
+export const sentImageId = (deliveryId: string, number: number): string => `${deliveryId}-${String(number)}`;
+
 export type PromptSenderKind = (typeof PROMPT_SENDER_KINDS)[number];
 export type PromptSenderRelation = (typeof PROMPT_SENDER_RELATIONS)[number];
 export type PromptSenderVia = (typeof PROMPT_SENDER_VIAS)[number];

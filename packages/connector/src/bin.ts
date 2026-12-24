@@ -9,7 +9,7 @@ import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
-import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
+import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
@@ -94,7 +94,7 @@ import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, type ModelGatewayOptions } from "./model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
@@ -184,6 +184,12 @@ export function providerAccountOptions(
   return { providerAccounts: open({
     installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic,
   }) };
+}
+
+/** Endpoint work is offered only by a gateway machine with the Gemini balancer. */
+function gatewayOptions(modelGateway: ModelGateway | undefined) {
+  if (modelGateway === undefined) return {};
+  return { gatewayKeys: modelGateway.keys, ...(modelGateway.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }) };
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
@@ -562,6 +568,7 @@ export async function buildConnector(
       ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
+    judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
     ...(config.reviewHistory?.subscriptionJudge && {
       subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
     }),
@@ -764,7 +771,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...gatewayOptions(modelGateway),
     ...providerAccountOptions(config, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
@@ -1099,6 +1106,8 @@ async function runConnector(
     if (!stopAnnounced) {
       try {
         dropClaudePortWithoutClaude(listenerConfig.modelGateway, listenerConfig.paths.stateRoot, writeDiagnostic);
+        await dropCodexDefaultWithoutGateway({ codex: listenerConfig.modelGateway?.codex, stateRoot: listenerConfig.paths.stateRoot,
+          nodeId: credential.nodeId, onDiagnostic: writeDiagnostic });
         await modelGateway?.start(localStarting.signal);
       } catch (error) {
         if (!localStarting.signal.aborted || error !== localStarting.signal.reason) throw error;

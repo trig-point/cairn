@@ -44,7 +44,7 @@ const localJudgeRequest = zod.union([
 const recordedJudgeFields = { model: zod.string().min(1).max(256), effort: zod.string().min(1).max(64) };
 /** The judge that scored a round. A replay names only model and effort; otherwise the paying pool and route come together. */
 const localJudgeTier = zod.union([
-  zod.strictObject({ ...recordedJudgeFields, pool: zod.enum(["dollars", "gateway-budget", "claude-cap"]),
+  zod.strictObject({ ...recordedJudgeFields, pool: zod.enum(["dollars", "gateway-budget", "claude-cap", "codex-cap"]),
     route: zod.enum(["direct", "openrouter", "gateway", "subscription"]) }),
   zod.strictObject(recordedJudgeFields),
 ]);

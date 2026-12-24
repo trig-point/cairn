@@ -204,7 +204,8 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
   const { request, skip, subscription, unsent } = prepared;
   const roundKey = input.data.roundKey.trim();
   try {
-    if (subscription && await io.judgeUnenrolled()) {
+    // An operation ID may name an earlier claim, which the connector can report without a judge.
+    if (subscription && !callerOperationId && await io.judgeUnenrolled()) {
       return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE",
         `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. ${handoffAdvice}`, unsent);
     }

@@ -156,6 +156,9 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 ## Keel wave map
 
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
+earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.

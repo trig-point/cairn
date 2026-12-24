@@ -128,7 +128,7 @@ Every endpoint SHALL have its name as its model prefix, and the balancer SHALL h
 
 ### Requirement: Endpoint writes keep what they do not change
 
-The balancer writes the endpoint list only as a whole. Every write SHALL carry `If-Match`, and a conflict SHALL leave the other writer's list in place and be reported. A change to one endpoint SHALL keep every other endpoint and its stored key as they are. Adding, failing or removing an endpoint SHALL leave the Gemini keys and their limits unchanged, and Gemini key changes SHALL leave endpoints unchanged. A write whose reply is lost SHALL be read back, and reported as unknown when it cannot be read.
+The balancer writes the endpoint list only as a whole. Every write SHALL carry `If-Match`, and a conflict SHALL leave the other writer's list in place and be reported. A change to one endpoint SHALL keep every other endpoint and its stored key as they are. Adding, failing or removing an endpoint SHALL leave the Gemini keys and their limits unchanged, and Gemini key changes SHALL leave endpoints unchanged. A write whose reply is lost SHALL be read back, and reported as unknown when it cannot be read. A write from Settings that the balancer refuses as overtaken MAY be tried once more, after the entry is read again and found unchanged.
 
 #### Scenario: Another write came first
 - **WHEN** the list changes between the read and the write
@@ -141,6 +141,23 @@ An endpoint key SHALL be entered and replaced only through the command on the ga
 #### Scenario: The endpoints are listed
 - **WHEN** the endpoint list is read
 - **THEN** each entry carries its name, base URL, models and whether it is on, and no key
+- **AND** a list for Settings also carries an opaque revision of each entry
+
+### Requirement: Settings lists, renames, turns off and removes endpoints
+
+Settings SHALL show each endpoint's name, base URL, models and whether it is on, and SHALL let the operator rename it, turn it off and on, and remove it. No request SHALL carry a key; for a new endpoint or a new key, Settings SHALL show the command to run on the gateway machine. A write SHALL name the revision the operator was shown. When the stored entry, its key included, is not that one any more, nothing SHALL be written, Settings SHALL say so and show the current list. A rename SHALL change only the name and the model prefix, and SHALL be refused when another endpoint or one of the entry's models has the name. A write whose outcome cannot be read SHALL be shown as not confirmed. A gateway without the Gemini balancer SHALL show no endpoints and no error.
+
+#### Scenario: An endpoint is renamed
+- **WHEN** the operator renames an endpoint
+- **THEN** callers reach its models as the new name, with the same key
+
+#### Scenario: A change was overtaken
+- **WHEN** the entry was replaced, changed or removed after Settings showed it
+- **THEN** nothing is written and Settings shows the current list
+
+#### Scenario: An endpoint is turned off or removed
+- **WHEN** the operator turns an endpoint off or removes it
+- **THEN** its models are no longer served, and a removed endpoint's key is deleted
 
 ### Requirement: A failing endpoint is not locked
 
