@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+import { splitImageWords } from "@cairn/chat-view/sentImageWords";
 import { parsePromptSenderHeaders } from "@cairn/contract";
 
 import { echoAnchor, matchEchoes, type ChatSentPrompt } from "../src/features/chat/echo.ts";
@@ -173,4 +174,26 @@ void test("identical sends pair one to one with split pieces and a later identic
   const anchors = new Map(sends.map((send) => [send.sendId, echoAnchor([])]));
   assert.deepEqual([...matchEchoes(new Map(), sends, anchors, splitTurn(at, ["go", "go", "go"]))],
     [["send-0", "turn"], ["send-1", "turn#cccccccccccccccc"]]);
+});
+
+void test("each recorded form of an image's words leaves the prompt's text and goes with its image", () => {
+  const [codex] = fixture.codex;
+  assert.ok(codex !== undefined);
+  const codexText = codex.content.map((part) => part.text).join("\n");
+  const cases: readonly (readonly [string, number, string, readonly string[]])[] = [
+    [claudeReaderText(claudeRecord("pass")), 1, "pass", ["[Image #180]\nAttached image:\n[image]"]],
+    [claudeReaderText(claudeRecord("just did it again")), 2, "just did it again",
+      ["[Image #186]\nAttached image:\n[image]", "[Image #187]\nAttached image:\n[image]"]],
+    [codexText, 1, codex.sent, [codexText.slice(codexText.indexOf("Attached image:"))]],
+    ["Look.\r\n\r\nAttached image: C:\\pictures\\one.png\r\n", 1, "Look.", ["Attached image: C:\\pictures\\one.png"]],
+    ["Attached image: /tmp/one.png\nAttached image: /tmp/two.png", 2, "", ["Attached image: /tmp/one.png", "Attached image: /tmp/two.png"]],
+    // A merged turn: the first send's line is in the middle, so it stays with the text.
+    ["One.\n\nAttached image: /tmp/one.png\nTwo.\n\nAttached image: /tmp/two.png", 2, "One.\n\nAttached image: /tmp/one.png\nTwo.", ["", "Attached image: /tmp/two.png"]],
+    ["Typed:\n[image]\nAttached image: mine\n\nAttached image: /tmp/one.png", 1, "Typed:\n[image]\nAttached image: mine", ["Attached image: /tmp/one.png"]],
+    ["Typed:\n[image]\n\nAttached image: /tmp/one.png", 1, "Typed:\n[image]", ["Attached image: /tmp/one.png"]],
+    ["[Image #1] No images.\n\nAttached image: /tmp/one.png\n", 0, "[Image #1] No images.\n\nAttached image: /tmp/one.png\n", []],
+  ];
+  for (const [recorded, imageCount, text, words] of cases) {
+    assert.deepEqual(splitImageWords(recorded, imageCount), { text, words }, recorded);
+  }
 });

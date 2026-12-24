@@ -6,7 +6,7 @@ import { formatEastern } from "../../shared/easternTime.ts";
 
 const LOOKUP_REQUEST_DEADLINE_MS = 10_000;
 
-const browserTicketClock: GlossaryClock = {
+export const browserTicketClock: GlossaryClock = {
   now: () => Date.now(),
   schedule: (delayMs, callback) => {
     const timer = setTimeout(callback, delayMs);

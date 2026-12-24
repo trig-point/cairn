@@ -145,7 +145,7 @@ void test("transcript receipts settle identical prompts separately and reset can
     text: "same prompt", clip: { clipped: false }, abandoned: false } as const;
   assert.deepEqual(echoes.pending(scope, sends(), [item], sessionId).map((send) => send.sendId), ["second"]);
   for (const received of echoes.received(scope)) store.confirmReceipt(received);
-  assert.equal(latestSendOutcomeLine([store.get(requestId)!])?.text, "Sent");
+  assert.deepEqual(latestSendOutcomeLine([store.get(requestId)!]), { text: "Sent", detail: null, seenAt: "2026-09-27T22:00:00.000Z" });
   context.mock.timers.tick(PROMPT_RECEIPT_TIMEOUT_MS - 1);
   store.reset();
   const changes: string[] = [];

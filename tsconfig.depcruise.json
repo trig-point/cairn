@@ -20,6 +20,8 @@
       "@cairn/chat-view/markdownSanitize": ["packages/chat-view/src/markdownSanitize.ts"],
       "@cairn/chat-view/references": ["packages/chat-view/src/references.ts"],
       "@cairn/chat-view/sender": ["packages/chat-view/src/sender.ts"],
+      "@cairn/chat-view/sentImages": ["packages/chat-view/src/sentImages.tsx"],
+      "@cairn/chat-view/sentImageWords": ["packages/chat-view/src/sentImageWords.ts"],
       "@cairn/chat-view/textRules": ["packages/chat-view/src/textRules.ts"],
       "@cairn/chat-view/ticketFactsSource": ["packages/chat-view/src/ticketFactsSource.ts"],
       "@cairn/chat-view/TicketLink": ["packages/chat-view/src/TicketLink.tsx"],
