@@ -5,7 +5,7 @@ import test from "node:test";
 import { splitImageWords } from "@cairn/chat-view/sentImageWords";
 import { parsePromptSenderHeaders } from "@cairn/contract";
 
-import { echoAnchor, matchEchoes, type ChatSentPrompt } from "../src/features/chat/echo.ts";
+import { ChatEchoStore, chatSentPrompts, echoAnchor, matchEchoes, type ChatSentPrompt } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
 
 interface CapturedClaudeRecord {
@@ -196,4 +196,50 @@ void test("each recorded form of an image's words leaves the prompt's text and g
   for (const [recorded, imageCount, text, words] of cases) {
     assert.deepEqual(splitImageWords(recorded, imageCount), { text, words }, recorded);
   }
+});
+
+void test("a record takes the copies of one send only, and only for the images the host kept", () => {
+  const scope = { nodeId: "orbit", vendor: "claude" as const, paneId: "pane" };
+  const image = (id: string, state: "kept" | "not-kept") => id === "one"
+    ? { id, type: "png" as const, sizeBytes: 8, state }
+    : { id, type: "jpeg" as const, sizeBytes: 4, state };
+  const handed = (texts: readonly string[], record: Partial<Extract<TranscriptItem, { kind: "you" }>>) => {
+    const store = new ChatEchoStore();
+    const sends = chatSentPrompts(texts.map((text, index) => ({ id: `send-${String(index)}`, kind: "prompt" as const, text, sentAt: "2026-01-01T00:00:00Z", status: "sent" })),
+      () => [{ data: "iVBORw0KGgo=" }, { data: "/9j/4A==" }]);
+    store.pending(scope, [], [], "session");
+    store.pending(scope, sends, [], "session");
+    store.pending(scope, sends, [{ ...youItem("turn", texts.join("\n"), "2026-01-01T00:00:01Z"), ...record }], "session");
+    return store.copiesOf(scope, "turn");
+  };
+  const kept = [image("one", "kept"), image("two", "kept")];
+  const copies = ["data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,/9j/4A=="];
+  assert.deepEqual(handed(["go"], { images: kept }), copies);
+  assert.deepEqual(handed(["go"], { images: [image("one", "not-kept"), image("two", "kept")] }), [undefined, copies[1]]);
+  assert.equal(handed(["go"], {}), undefined);
+  assert.equal(handed(["go", "on"], { images: kept }), undefined);
+});
+
+void test("a record's box takes a copy only when the copy is that image", () => {
+  const scope = { nodeId: "orbit", vendor: "claude" as const, paneId: "pane" };
+  const sentAt = "2026-01-01T00:00:00Z";
+  const first = "iVBORw0KGgo=";
+  const handed = (second: string, recorded: readonly (readonly ["png" | "jpeg", number])[]) => {
+    const store = new ChatEchoStore();
+    const sends = chatSentPrompts(["send-0", "send-1"].map((id) => ({ id, kind: "prompt" as const, text: "", sentAt, status: "sent" })),
+      (sendId) => [{ data: sendId === "send-0" ? first : second }]);
+    const items = recorded.map(([type, sizeBytes], index) => ({
+      ...youItem(`turn-${String(index)}`, "", "2026-01-01T00:00:01Z"),
+      images: [{ id: `image-${String(index)}`, type, sizeBytes, state: "kept" as const }],
+    }));
+    store.pending(scope, [], [], "session");
+    store.pending(scope, sends, [], "session");
+    store.pending(scope, sends, items, "session");
+    return recorded.map((_, index) => store.copiesOf(scope, `turn-${String(index)}`));
+  };
+  // The first send never reached the agent, so the only record is the second one's.
+  assert.deepEqual(handed("iVBORw0KGgoA", [["png", 9]]), [undefined], "another size");
+  assert.deepEqual(handed("/9j/4AAQSkY=", [["jpeg", 8]]), [undefined], "another type");
+  assert.deepEqual(handed("iVBORw0KGgoA", [["png", 8], ["png", 9]]),
+    [[`data:image/png;base64,${first}`], ["data:image/png;base64,iVBORw0KGgoA"]]);
 });
