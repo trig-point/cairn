@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema,
+  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
@@ -43,7 +43,8 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") return settlement.result;
     // A change that left this host may have been made, whatever became of its reply.
-    return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
+    // A lost poll changed nothing either, so the page asks again.
+    return request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
   };
 }
 
@@ -51,11 +52,13 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
 export function createOperatorPostHandler<
   Request extends Readonly<{ balancer: string; op: string }>, Result extends Readonly<{ status: string; reason?: string }>,
 >(
-  config: CairnConfig["sidecar"], { path, schema, label, dispatch }: Readonly<{
+  config: CairnConfig["sidecar"], { path, schema, label, dispatch, poll }: Readonly<{
     path: string;
     schema: Readonly<{ safeParse(value: unknown): { success: true; data: Request } | { success: false } }>;
     label: string;
     dispatch: (request: Request, live: () => boolean) => Promise<Result | undefined>;
+    /** An operation the page repeats every few seconds, so of its requests only an end is logged. */
+    poll?: Readonly<{ op: Request["op"]; ended: (result: Result) => boolean }>;
   }>, verifier: AccessAssertionVerifier | undefined, onDiagnostic: (message: string) => void,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   const refused = { error: `${label} request refused` };
@@ -72,18 +75,21 @@ export function createOperatorPostHandler<
     const parsed = schema.safeParse(await readSettingsJson(request));
     if (!parsed.success) return replySettings(response, 400, refused);
     const { balancer, op } = parsed.data;
-    onDiagnostic(`${diagnosticName}: ${balancer} ${op} requested`);
+    const polled = op === poll?.op;
+    if (!polled) onDiagnostic(`${diagnosticName}: ${balancer} ${op} requested`);
     let outcome = "failed";
+    let ended = false;
     try {
       const result = await dispatch(parsed.data, live);
       if (result === undefined || !live()) {
         outcome = "operator session ended";
         return replySettings(response, 403, { error: "Operator sign-in required" });
       }
+      ended = polled && poll.ended(result);
       outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason ?? result.status : result.status;
       replySettings(response, 200, result);
     } finally {
-      onDiagnostic(`${diagnosticName}: ${balancer} ${op} answered: ${outcome}`);
+      if (!polled || ended) onDiagnostic(`${diagnosticName}: ${balancer} ${op} answered: ${outcome}`);
     }
   }
 
@@ -102,5 +108,6 @@ export function createProviderAccountsHandler(
 ) {
   return createOperatorPostHandler(config, {
     path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema, label: "Provider accounts", dispatch,
+    poll: { op: "sign-in-status", ended: providerSignInEnded },
   }, verifier, onDiagnostic);
 }

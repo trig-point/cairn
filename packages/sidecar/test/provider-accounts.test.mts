@@ -18,10 +18,11 @@ const operator = (expiresAt = Date.now() + 60_000) => ({ verify: () => Promise.r
   operatorAccess: { email: "operator@localhost", assertion: "verified", expiresAt },
 }) }) as unknown as Verifier;
 
-async function route(context: TestContext, verifier: Verifier | undefined, create: typeof createProviderAccountsHandler = createProviderAccountsHandler,
-  path: string = PROVIDER_ACCOUNTS_PATH) {
+async function route(context: TestContext, verifier: Verifier | undefined,
+  answer: () => unknown = () => available, logged: string[] = [],
+  create: typeof createProviderAccountsHandler = createProviderAccountsHandler, path: string = PROVIDER_ACCOUNTS_PATH) {
   const reached: unknown[] = [];
-  const handle = create(config, (request) => { reached.push(request); return Promise.resolve(available); }, verifier);
+  const handle = create(config, (request) => { reached.push(request); return Promise.resolve(answer() as never); }, verifier, (message) => logged.push(message));
   const server = createServer((request, response) => { handle(request, response); });
   context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
   server.listen(0, "127.0.0.1");
@@ -81,12 +82,28 @@ void test("a change whose reply never settles is unconfirmed, and a list is read
     uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
   });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true), { status: "unconfirmed" });
+  assert.deepEqual(await dispatch({ balancer: "codex", op: "add" }, () => true), { status: "unconfirmed" });
+  // A lost poll changed nothing, so the page may ask again.
+  assert.deepEqual(await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true),
+    { status: "unavailable", reason: "read-failed" });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "list" }, () => true), { status: "unavailable", reason: "read-failed" });
+});
+
+void test("of a sign-in's polls only its end is logged", async (context) => {
+  const logged: string[] = [];
+  let answer: object = { status: "pending" };
+  const { call } = await route(context, operator(), () => answer, logged);
+  const ask = () => call({ origin }, "POST", JSON.stringify({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }));
+  for (const next of [{ status: "pending" }, { status: "unavailable", reason: "unreachable" }, { status: "unavailable", reason: "read-failed" }, { status: "unavailable", reason: "authentication-failed" }, { status: "done" }]) {
+    answer = next;
+    assert.equal(await ask(), 200);
+  }
+  assert.deepEqual(logged, ["provider accounts: codex sign-in-status answered: done"]);
 });
 
 void test("only an Access operator on the exact origin reaches the endpoints action", async (context) => {
   const list = JSON.stringify({ balancer: "endpoints", op: "list" });
-  const { reached, call } = await route(context, operator(), createProviderEndpointsHandler as never, PROVIDER_ENDPOINTS_PATH);
+  const { reached, call } = await route(context, operator(), undefined, undefined, createProviderEndpointsHandler as never, PROVIDER_ENDPOINTS_PATH);
   assert.equal(await call({}, "POST", list), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", list), 403);
   assert.equal(await call({ origin }, "POST", body), 400);
