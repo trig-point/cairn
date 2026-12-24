@@ -15,6 +15,7 @@ import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { directorStartupAsksDisposition } from "../src/director-startup-asks.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -71,6 +72,10 @@ async function fixture(context: TestContext) {
   const router = new MessageRouter({ nodeIdDefault: host, dispositions: {
     ...controller.createDispositionTable({ kind: "handler", handle: (message, caller) => inbox.handle(message, caller) }),
     "operator.ask.request": asks,
+    "director.startup-asks.request": directorStartupAsksDisposition({
+      checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
+      readAsks: asks.readStartupAskWords, onError: error => { failures.push(error); },
+    }),
     ...trackedRoutes,
   } });
   const reopen = () => { inbox.close(); inbox = openInbox(); };
@@ -526,4 +531,50 @@ void test("the named director adds a project and sets its orchestrator but canno
   assert.deepEqual(await write({ ...set, name: null }, member, "other"), { kind: "orchestrator-cleared", itemId });
   assert.deepEqual([tracked.item(itemId)?.orchestratorName, tracked.item(itemId)?.addedBy, tracked.item(itemId)?.orchestratorSetBy],
     [undefined, first, { kind: "director", ref: next, name: "second-director" }]);
+});
+
+async function startupFixture(context: TestContext) {
+  const live = await fixture(context);
+  const post = (id: string, machine: string) => live.asks.postStartupAsk({ id, machine, owner: "owner", crew: undefined,
+    title: `lane on ${machine} needs you`, body: "Asking to sign in", startup: { nodeId: machine, agentId: `agent-${id}`, occurrenceId: id } });
+  const read = async (node = member, pane = "director") => {
+    const reply = await live.laneRequest(node, { type: "director.startup-asks.request", paneId: `pane-${pane}` });
+    assert.equal(reply.type, "director.startup-asks.result", JSON.stringify(reply));
+    return reply.result;
+  };
+  const stored = () => live.asks.openDatabase()!.prepare("SELECT * FROM asks ORDER BY id").all();
+  return { ...live, post, read, stored };
+}
+
+void test("the named director reads the open start-up asks oldest first, and no closed or ordinary ask", { timeout }, async context => {
+  const { asks, post, read, stored } = await startupFixture(context);
+  const [first, closed, second] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const id of [first, closed, second]) assert.equal(post(id, host), undefined);
+  asks.withdrawStartupAsk(closed);
+  assert.equal(asks.postInboxAsk(member, "owner", "pane-other", { action: "post", id: randomUUID(), crew: "build", title: "Ordinary", body: "Choose", options: [] }), undefined);
+  const before = stored();
+  assert.equal(before.length, 4);
+  const result = await read();
+  assert.ok(result.kind === "open", JSON.stringify(result));
+  assert.deepEqual(result.asks.map(({ createdAt, ...ask }) => ({ ...ask, dated: !Number.isNaN(Date.parse(createdAt)) })),
+    [first, second].map(id => ({ id, title: `lane on ${host} needs you`, machine: host, body: "Asking to sign in", dated: true })));
+  assert.deepEqual(stored(), before, "asking changes no stored record");
+});
+
+void test("start-up asks are refused to another agent, without a designation and from an unknown pane", { timeout }, async context => {
+  const { asks, post, read } = await startupFixture(context);
+  post(randomUUID(), host);
+  assert.deepEqual(await read(member, "other"), { kind: "error", code: "not-the-director" });
+  assert.deepEqual(await read(host, "orch"), { kind: "error", code: "not-the-director" });
+  assert.deepEqual(await read(member, "nowhere"), { kind: "error", code: "pane-not-found" });
+  asks.openDatabase()!.prepare("DELETE FROM director_designation").run();
+  assert.deepEqual(await read(), { kind: "error", code: "no-director-named" });
+});
+
+void test("a start-up ask store that cannot be read answers unavailable, never an empty list", { timeout }, async context => {
+  const { asks, read, failures } = await startupFixture(context);
+  assert.deepEqual(await read(), { kind: "open", asks: [] });
+  asks.openDatabase()!.prepare("INSERT INTO asks VALUES (?, ?, ?)").run("damaged", -1, JSON.stringify({ startup: {} }));
+  assert.deepEqual(await read(), { kind: "error", code: "unavailable" });
+  assert.equal(failures.length, 1);
 });

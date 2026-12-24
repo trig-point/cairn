@@ -474,9 +474,11 @@ export class StartupAsks {
    * Who to tell, from what is true now. No parent settles nothing, because a restarting parent reads as none for seconds.
    */
   private owedTo(terminal: string, start: Start) {
-    if (this.closed || this.starts.get(terminal) !== start || start.brief !== "started-not-delivered" || start.worked || start.noticed) return;
+    if (this.closed || this.starts.get(terminal) !== start) return;
     const row = this.options.feed.agentsOn(start.nodeId).get(start.row.agentId);
-    if (row === undefined || !ready(row)) return;
+    // Idle and done publish as the same row, so a turn that ended between two readings shows only here.
+    if (row !== undefined) start.worked ||= this.options.feed.locateOccurrence(start.nodeId, row.occurrenceId)?.agentStatus === "done";
+    if (start.brief !== "started-not-delivered" || start.worked || start.noticed || row === undefined || !ready(row)) return;
     const parent = LaneFinishedNotices.parentOf(this.options.feed, row);
     return parent.kind === "found" ? { row, target: parent.target } : undefined;
   }

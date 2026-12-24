@@ -1489,6 +1489,36 @@ export const wireMessageTable = {
       itemId: nonEmptyStringField,
     },
   },
+  "director.startup-asks.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.startup-asks.request" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+    },
+  },
+  "director.startup-asks.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.startup-asks.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          open: { asks: { kind: "array", items: { kind: "object", fields: {
+            id: nonEmptyStringField, title: nonEmptyStringField, machine: nonEmptyStringField,
+            body: { kind: "string" }, createdAt: nonEmptyStringField,
+          } } } },
+          error: {
+            code: { kind: "enum", values: ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "unavailable"] },
+          },
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",

@@ -267,6 +267,7 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
 - `operator-asks.ts`, `operator-ask-delivery.ts`, `operator-rulings*.ts`: operator asks, answers,
   the director designation and rulings. See [Operator asks](features.md#operator-asks-and-answers).
 - `director-inbox.ts`: the director's inbox, read with `cairn director`.
+- `director-startup-asks.ts`: the named director's read of the open start-up asks.
 - `operator-review-round.ts`: the review-round checkpoint on an operator ask.
 - `answer`: reads an agent's visible question from its pane.
 - `attach`: pane streaming. See [pane-stream.md](pane-stream.md).
