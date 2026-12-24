@@ -20,3 +20,14 @@
 - 2026-12-24 | 7.7, 8.7 | stalled | other | What each waits for is now in waitsFor.
 - 2026-12-24 | 7.20 | added | bug | A stopped-lane notice was dropped while the orchestrator's machine was still connecting
 - 2026-12-24 | 6.17 | added | bug | An install run stopped because Defender was restarting right after the test machine booted
+- 2026-12-24 | 10.1 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.2 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.3 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.4 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.5 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.6 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.7 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.8 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.9 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 8.1 | stalled | operator | Canceled in Linear and replaced by 10.7.
+- 2026-12-24 | 6.12 | stalled | operator | It now waits for task 10.7, which removes this case.

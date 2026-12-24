@@ -151,7 +151,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 
 Each waits for the trigger on its ticket.
 
-- [ ] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall
+- [x] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall; canceled in Linear, replaced by 10.7
 - [ ] 8.2 CAI-6034 Retire per-commit Build sha GitHub pre-releases once deploy and install fetch tarballs from the R2 downloads host
 - [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
 - [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
@@ -176,6 +176,20 @@ The nightly install runs moved to test machines at home. These tickets are cance
 - [ ] 9.11 CAI-4459 Installed journeys run on the Mac test host with the AWS Windows member
 - [ ] 9.12 CAI-4091 Cloud install runs keep failure captures on the runner and copy raw captures to a private store, with no PowerShell Direct
 - [ ] 9.13 CAI-4090 The cloud preflight checks the Windows machine against the contract and stops as "harness blocked" naming the failed item
+
+## 10. Setup without a Claude or Codex sign-in
+
+Setup asks which model gateways to run; accounts are added in Settings afterwards.
+
+- [ ] 10.1 CAI-6877 SPIKE (no PR): plan for setup without the Claude and Codex sign-in, which moves to Settings
+- [ ] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
+- [ ] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
+- [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first
+- [ ] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
+- [ ] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
+- [ ] 10.7 CAI-6886 Setup and the host install ask for no Claude or Codex sign-in; the last line names Settings (depends on: 10.5, 10.6)
+- [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.7)
+- [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
 
 ## Keel
 
@@ -241,7 +255,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "6.9", "ticket": "CAI-4099", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "An install run touches the Cairn in use on the Mac test host.", "complexity": "judgment", "gate": "none" },
     { "task": "6.10", "ticket": "CAI-4157", "noPr": "OPS", "dependsOn": [], "waitsFor": "An install run touches the Cairn in use on the Mac test host, or its runner stays offline after a restart.", "complexity": "standard", "gate": "none" },
     { "task": "6.11", "ticket": "CAI-4313", "noPr": null, "dependsOn": [], "waitsFor": "A person's sign-in with an emailed code fails while the install checks pass.", "complexity": "standard", "gate": "none" },
-    { "task": "6.12", "ticket": "CAI-4541", "noPr": null, "dependsOn": [], "waitsFor": "The first install run whose host is its own gateway.", "complexity": "standard", "gate": "none" },
+    { "task": "6.12", "ticket": "CAI-4541", "noPr": null, "dependsOn": [], "waitsFor": "Task 10.7, which removes this case.", "complexity": "standard", "gate": "none" },
     { "task": "6.13", "ticket": "CAI-4596", "noPr": null, "dependsOn": [], "waitsFor": "A test guest is found still installed or held after a cancelled run.", "complexity": null, "gate": "none" },
     { "task": "6.14", "ticket": "CAI-3730", "noPr": null, "dependsOn": [], "waitsFor": "The status accepts a sign-in and calls with it then fail.", "complexity": "judgment", "gate": "none" },
     { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "waitsFor": "The two windows without a known owner in the install run are explained.", "complexity": "standard", "gate": "none" },
@@ -267,7 +281,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "7.17", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.18", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
-    { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "waitsFor": "The operator's go; the design is ready.", "complexity": "judgment", "gate": "none" },
+    { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "waitsFor": "The deploy and the installer read their downloads from the downloads host.", "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
     { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants to move the host to another machine.", "complexity": "judgment", "gate": "none" },
@@ -286,7 +300,16 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "9.10", "ticket": "CAI-4597", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": null, "gate": "none" },
     { "task": "9.11", "ticket": "CAI-4459", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
     { "task": "9.12", "ticket": "CAI-4091", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" },
-    { "task": "9.13", "ticket": "CAI-4090", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" }
+    { "task": "9.13", "ticket": "CAI-4090", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" },
+    { "task": "10.1", "ticket": "CAI-6877", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator's word on when the installer half may merge.", "complexity": "judgment", "gate": "none" },
+    { "task": "10.2", "ticket": "CAI-6881", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "10.3", "ticket": "CAI-6882", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5014 is in main.", "complexity": "standard", "gate": "none" },
+    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.5", "ticket": "CAI-6884", "noPr": null, "dependsOn": ["10.2", "10.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.6", "ticket": "CAI-6885", "noPr": null, "dependsOn": ["10.4"], "complexity": "standard", "gate": "none" },
+    { "task": "10.7", "ticket": "CAI-6886", "noPr": null, "dependsOn": ["10.5", "10.6"], "waitsFor": "CAI-5014, CAI-6879 and CAI-6880 are in main.", "complexity": "judgment", "gate": "none" },
+    { "task": "10.8", "ticket": "CAI-6887", "noPr": null, "dependsOn": ["10.7"], "complexity": "standard", "gate": "none" },
+    { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
