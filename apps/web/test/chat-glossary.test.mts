@@ -1232,7 +1232,7 @@ const RECORD = { 400: { text: "Look.", images: [sentImage("one"), sentImage("two
 const copiesDrawn = (page: Page) => page.locator("img[src^='data:']").count();
 
 /** Sends the prompt, then brings its record with the next read. */
-async function echoed(page: Page, between: () => Promise<void> = async () => undefined): Promise<void> {
+async function echoed(page: Page, between: () => Promise<void> = () => Promise.resolve()): Promise<void> {
   await chat.change(page, { sentPrompts: [SENT] });
   await between();
   await chat.advance(page, 60_000);
@@ -1256,18 +1256,18 @@ void test("an echo shows the browser's pictures, and its record takes the boxes 
   await echoed(page, async () => {
     before = await places();
     assert.deepEqual(await page.locator("[data-chat-echo-image] img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))), SENT.images);
-    // Every frame from here on notes whether each box has a picture drawn in it.
+    // Every change to the page from here on notes, before it is painted, whether each box has a picture drawn in it.
     await page.evaluate(() => {
-      const blank: number[] = [];
-      Object.assign(window, { blank });
+      const root = document.documentElement;
+      root.dataset["blankBoxes"] = "0";
       const look = (): void => {
         const boxes = Array.from(document.querySelectorAll("[data-chat-echo-image], [data-chat-sent-image]"));
         const drawn = boxes.filter((node) => Array.from(node.querySelectorAll("img")).some((image) =>
           image.complete && image.naturalWidth > 0 && image.checkVisibility({ visibilityProperty: true })));
-        if (boxes.length !== 2 || drawn.length !== 2) blank.push(boxes.length - drawn.length);
-        requestAnimationFrame(look);
+        if (boxes.length !== 2 || drawn.length !== 2) root.dataset["blankBoxes"] = String(Number(root.dataset["blankBoxes"]) + 1);
       };
       look();
+      new MutationObserver(look).observe(document.body, { attributes: true, childList: true, subtree: true });
     });
   });
   assert.equal(await page.locator("[data-chat-echo]").count(), 0);
@@ -1279,7 +1279,7 @@ void test("an echo shows the browser's pictures, and its record takes the boxes 
   await chat.reading(page);
   assert.deepEqual(asked, ["one", "two"]);
   await unmoved();
-  assert.deepEqual(await page.evaluate(() => (window as unknown as { blank: number[] }).blank), []);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset["blankBoxes"]), "0");
   assert.equal(await copiesDrawn(page), 0);
   // Released, not merely hidden: a chat mounted again has only the host's pictures.
   await chat.change(page, { paneId: "other" });

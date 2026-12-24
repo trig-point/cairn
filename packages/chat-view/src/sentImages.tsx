@@ -135,6 +135,12 @@ export function SentImagesProvider({ source, viewer: Viewer, children }: {
 
 type Load = Readonly<{ view: "waiting" | "offline" | "unavailable" } | { view: "read"; url: string }>;
 
+function noticeOf(state: SentImage["state"], view: Load["view"]): string | null {
+  if (state === "not-kept") return "Image not kept";
+  if (state === "gone" || view === "unavailable") return NOT_AVAILABLE;
+  return view === "offline" ? "Trying again" : null;
+}
+
 /** One image in a box of fixed size. It owns the object URL, from the image's arrival until the message leaves the page. */
 function SentImageBox({ image, label, words, copy, onDrawn, watch, Viewer }: {
   image: SentImage;
@@ -168,9 +174,7 @@ function SentImageBox({ image, label, words, copy, onDrawn, watch, Viewer }: {
   }, [id, state, watch]);
 
   const url = state === "kept" && load.view === "read" ? load.url : undefined;
-  const notice = state === "not-kept" ? "Image not kept"
-    : state === "gone" || load.view === "unavailable" ? NOT_AVAILABLE
-      : load.view === "offline" ? "Trying again" : null;
+  const notice = noticeOf(state, load.view);
   const shown = url !== undefined && drawn;
   const standIn = state === "kept" && !shown ? copy : undefined;
   useEffect(() => { if (shown) onDrawn(); }, [shown, onDrawn]);
