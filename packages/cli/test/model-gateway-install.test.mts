@@ -324,6 +324,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
     if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
+    // Docker leaves an empty Tmpfs out of its answer, and a template that names it then fails.
+    if (format.includes(".HostConfig.Tmpfs") && container.tmpfs === undefined) return { exitCode: 1, stdout: "" };
     const effectivePorts = JSON.stringify(container.effectivePorts);
     const mounts = [
       { Type: "volume", Name: container.volume, Destination: container.mountPath, RW: !container.volumeReadOnly },
@@ -341,7 +343,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       String(container.running), String(container.restarting), JSON.stringify(container.command), JSON.stringify(container.entrypoint),
       ...(inspectionFormat.includes(".HostConfig.PortBindings") ? [JSON.stringify(container.ports)] : []),
       ...(inspectionFormat.includes("{{.Image}}") ? [container.imageId ?? fixtureImageId(container.image)] : []),
-      ...(inspectionFormat.includes(".HostConfig.Tmpfs") ? [JSON.stringify(container.tmpfs ?? null)] : []),
+      ...(inspectionFormat.includes("Tmpfs") ? [JSON.stringify(container.tmpfs ?? null)] : []),
     ].join("|");
     return { exitCode: 0, stdout: inspectedValues };
   }
@@ -3197,6 +3199,22 @@ void test("taking Gemini out removes its container, volume and record entries an
   assert.ok(at("Removed Docker volume cliproxyapi-data.") < at(GEMINI_REMOVED), output.join("\n"));
   assert.equal(output.includes("Left Docker container cliproxyapi unchanged."), false);
 }));
+
+void test("taking Gemini out names the endpoints it deletes, also with the container stopped", async () => {
+  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab."],
+    [["not a name"], "Any endpoints and their keys are deleted too."]] as const) {
+    await withTemporaryDirectory(async (directory) => {
+      const { docker, state, output, run } = await geminiGateway(directory);
+      const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };
+      config["api-keys"]["openai-compatibility"] = names.map((name) => ({ name }));
+      state.config = JSON.stringify(config);
+      docker.containers.get("cliproxyapi")!.running = false;
+      assert.equal(await run(["claude", "codex"]), undefined);
+      const warned = output.indexOf(line);
+      assert.ok(warned >= 0 && warned < output.indexOf("Removed Docker container cliproxyapi."), output.join("\n"));
+    });
+  }
+});
 
 void test("a rerun finishes a Gemini removal stopped at any step", async () => {
   const stopOn = (adapter: ModelGatewayDockerAdapter, matches: (args: readonly string[]) => boolean): ModelGatewayDockerAdapter =>

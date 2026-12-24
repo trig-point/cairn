@@ -113,11 +113,11 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.2 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
 - [ ] 7.3 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
 - [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
-- [ ] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
+- [x] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
 - [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
 - [ ] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
-- [ ] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
+- [x] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
 - [x] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
 - [ ] 7.11 CAI-4508 cairn uninstall on a member whose join approval never completed exits 1 and leaves Cairn's tools and bin behind
 - [ ] 7.12 CAI-4496 A Mac connector update keeps the old plist until the new job is confirmed, and reports a cleanup failure without undoing the install
@@ -125,7 +125,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
 - [ ] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
 - [ ] 7.16 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
-- [ ] 7.17 CAI-6380 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
+- [x] 7.17 CAI-6380 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
 - [ ] 7.18 CAI-6427 On `windows-latest`, find who holds the folder of the connector's concurrent Corepack test when its removal fails with `EBUSY`
   - The case already waits for its child processes, so they are not the holder.
 
