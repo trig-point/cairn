@@ -13,7 +13,7 @@ import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
 import { resolveJudgeScorer } from "../src/judge-scorer.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
-import { credentialEndpoint, HEADER_NAME, openCredentialHeader, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
+import { credentialEndpoint, HEADER_NAME, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
 import { openSeatTransport, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
@@ -57,7 +57,7 @@ void test("Windows owner sweeps expired credentials and retains live ones", wind
   const root = ownerFiles(context);
   const old = createCredentialDirectory(root);
   const live = createCredentialDirectory(root);
-  writeOwnerCredential(old, "direct", endpoint, token, Date.now() - 23 * 60_000);
+  writeOwnerCredential(old, "direct", endpoint, token, Date.now() - PANEL_HANDOFF_LIFETIME_MS - 60_000);
   writeOwnerCredential(live, "direct", endpoint, token);
   sweepOwnerCredentials(root);
   assert.deepEqual(readdirSync(root), [live.slice(root.length + 1)]);
