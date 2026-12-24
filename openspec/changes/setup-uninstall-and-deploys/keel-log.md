@@ -6,3 +6,5 @@
 - 2026-12-24 | 2.12 | added | split | The automatic way back, taken out of 2.2
 - 2026-12-24 | 2.13 | added | bug | Seen while the go-back page was tried on the Windows test machine
 - 2026-12-24 | 7.19 | added | bug | Seen while the go-back page was written; waits for its trigger
+- 2026-12-24 | 2.14 | added | bug | The update of the live host stopped while the build was copied
+- 2026-12-24 | 2.15 | added | missed | An open ticket of this project that had no row
