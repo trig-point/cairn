@@ -113,7 +113,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.2 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
 - [ ] 7.3 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
 - [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
-- [ ] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
+- [x] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
 - [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
 - [ ] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
