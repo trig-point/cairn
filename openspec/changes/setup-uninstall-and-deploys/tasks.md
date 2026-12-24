@@ -47,6 +47,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
 - [ ] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
   - First show which of the two really restarts it.
+- [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 
 ## 3. Setup and install say what is wrong
 
@@ -196,6 +197,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "2.13", "ticket": "CAI-6844", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
