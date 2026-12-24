@@ -285,7 +285,7 @@ void test("the text lists the biggest rounds after the weeks and each seat's fin
   const { add, report } = store(context);
   for (let index = 1; index <= 21; index += 1) {
     add({ pr: index, commit: `branch@${String(index).padStart(2, "0")}abcdef0123`, seats: [
-      { id: "a", model: index === 1 ? "m1" : "m2", usage: spent("dollars", index, 0, 0) },
+      { id: "a", model: index <= 2 ? "m1" : "m2", usage: spent(index === 2 ? "codex-cap" : "dollars", index, 0, 0) },
     ] });
   }
   const { day, markdown } = report();
@@ -293,5 +293,5 @@ void test("the text lists the biggest rounds after the weeks and each seat's fin
   assert.match(markdown, /## 7 days before[\s\S]*## Tokens per round of the day\n\nThe 20 rounds with the most tokens\. Rounds left out: 1\./u);
   assert.match(markdown, /\| 21abcdef0 \| paid \| 21 \|/u);
   assert.doesNotMatch(markdown, /01abcdef0/u);
-  assert.match(markdown, /\| a \| m1 \| paid \|[^\n]*\| 0 of 0 assessed \|\n\| a \| m2 \| paid \|[^\n]*\| {2}\|/u);
+  assert.match(markdown, /\| a \| m1 \| paid \|[^\n]*\| 0 of 0 assessed \|\n\| a \| m1 \| subscription \|[^\n]*\| {2}\|\n\| a \| m2 \| paid \|[^\n]*\| {2}\|/u);
 });
