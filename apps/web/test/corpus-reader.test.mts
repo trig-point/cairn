@@ -260,13 +260,14 @@ void test("a link that could not be read or looked for is not called missing", (
   const refused = new inboxModule.CorpusInboxStore();
   refused.beginListing("inbox-refused", nodeId);
   refused.receive({ type: "error", requestId: "inbox-refused", code: "operator-session-required", message: "no" });
+  const empty = listedInbox([]).getSnapshot();
   const unreadable = { kind: "error", code: "internal", message: "broken" } as const;
   const cases = [
-    [unreadable, listed, machine],
-    [{ kind: "unknown", message: "lost" }, listed, machine],
+    [unreadable, empty, machine],
+    [{ kind: "unknown", message: "lost" }, empty, machine],
     [notFound, listed, machine],
     [notFound, refused.getSnapshot(), machine],
-    [notFound, listed, { nodeId: undefined, known: true }],
+    [notFound, empty, { nodeId: undefined, known: true }],
   ] as const;
   for (const [live, inbox, inboxMachine] of cases) {
     const view = resolveLinkedDocument(waitingPath, live, inbox, inboxMachine);
