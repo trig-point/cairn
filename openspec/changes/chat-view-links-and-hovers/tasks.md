@@ -121,9 +121,9 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
 - [ ] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
   The sixth bug with one cause, so a rewrite and not another special case. The approach review of Dec 23, 2026 approved it and split it: 5.23 reads and names the ids, 5.24 proves that every agent program keeps them, this task lets the browser make the id of its own send and deletes the comparison.
-- [ ] 5.23 Read the id of every sent message from the agent's whole record, name it to the operator's page, and count records whose id cannot be read (CAI-6820)
+- [x] 5.23 Read the id of every sent message from the agent's whole record, name it to the operator's page, and count records whose id cannot be read (CAI-6820) (merged: #578)
   Nothing on the page changes. Today only the strict first line of the shown text is read.
-- [ ] 5.24 OPS (no PR): capture how Codex, Antigravity and Claude Code record a message sent by Cairn, with and without pictures (CAI-6821)
+- [x] 5.24 OPS (no PR): capture how Codex, Antigravity and Claude Code record a message sent by Cairn, with and without pictures (CAI-6821)
   A program that loses the line sends 5.22 back to its approach review.
 
 ## Keel

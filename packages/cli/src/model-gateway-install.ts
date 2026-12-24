@@ -9,8 +9,9 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
-import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
+import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
+import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
@@ -48,6 +49,7 @@ type ContainerPlan = Readonly<{
   restartPolicy: "no" | "always";
   entrypoint?: string;
   readOnlyVolume?: boolean;
+  tmpfs?: Readonly<{ path: string; options: string }>;
 }>;
 const BALANCER_OF: Readonly<Record<ContainerPlan["kind"], ModelBalancerId>> = { teamclaude: "claude", "codex-lb": "codex", cliproxyapi: "gemini" };
 type ImageSettings = Readonly<{ command: readonly string[] | null; entrypoint: readonly string[] | null; repoDigests: readonly string[] }>;
@@ -124,7 +126,8 @@ export type ModelGatewayHealthPolling = Readonly<{
   wait: (milliseconds: number) => Promise<void>;
 }>;
 
-const CONTAINER_INSPECT_FORMAT = "{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}|{{.Image}}";
+// Docker leaves an empty Tmpfs out of its answer and refuses a template that names a missing field; `index` reads null.
+const CONTAINER_INSPECT_FORMAT = '{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}|{{.Image}}|{{json (index .HostConfig "Tmpfs")}}';
 const IMAGE_INSPECT_FORMAT = "{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{json .RepoDigests}}";
 const TEAMCLAUDE_HEALTH_INSPECT_FORMAT = "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}";
 const TEAMCLAUDE_CA_IN_CONTAINER = "/data/teamclaude-ca.pem";
@@ -620,6 +623,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   if ("what" in state) return state;
   const { container, volume } = recordedGemini(inputs.record, plan);
   print("Removing Gemini deletes its Google keys and every machine's access to Gemini.");
+  if (state.volumeExists) await warnOfEndpoints(inputs, plan.cliproxy, print);
   const problems: string[] = [];
   if (container !== undefined && !await removeContainer(inputs.adapter, container, print, problems)) {
     return problems[0] === undefined ? leftContainer(container.name, "was replaced") : { what: problems[0] };
@@ -630,6 +634,12 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   inputs.record.modelGateway = { ...withoutUnfinished(gateway, "gemini"), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
   await inputs.persist();
   return undefined;
+}
+
+async function warnOfEndpoints(inputs: ModelGatewayResourceInputs, target: ContainerPlan, print: (line: string) => void): Promise<void> {
+  const { readCliproxyEndpointNames } = await import("@cairn/host-service/cliproxy-endpoints");
+  const line = endpointLine(await readCliproxyEndpointNames(inputs.adapter, target, inputs.signal));
+  if (line !== undefined) print(line);
 }
 
 // Docker keeps a volume any container mounts, so a rerun cannot get past another container's mount.
@@ -2064,11 +2074,14 @@ function buildPlan(stateDirectory: string, override: ModelGatewayPlanOverride | 
     kind: "cliproxyapi",
     name: override?.cliproxyName ?? MODEL_GATEWAY_CONTAINER_NAMES.gemini,
     image: MODEL_GATEWAY_IMAGES.gemini.repoDigest,
-    volume: override?.cliproxyVolume ?? "cliproxyapi-data",
+    volume: override?.cliproxyVolume ?? GEMINI_VOLUME,
     mountPath: "/data",
     ports: [{ hostPort: override?.cliproxyHostPort ?? CLIPROXYAPI_HOST_PORT, containerPort: CLIPROXYAPI_HOST_PORT }],
     command: ["/CLIProxyAPI/CLIProxyAPI", "--config", "/data/config.yaml"],
     restartPolicy: "always",
+    // A failed request's body lands here despite request-log: false; a tmpfs keeps it off the volume.
+    // When the pin moves, repeat the search for a marker prompt on the volume and in the container.
+    tmpfs: { path: `${CLIPROXY_AUTH_DIR}/logs`, options: "size=16m" },
   };
   const servers = [teamClaude, codexLb, ...(balancers.includes("gemini") ? [cliproxy] : [])];
   if (balancers.includes("gemini") && sidecarPort === cliproxy.ports[0]?.hostPort) return undefined;
@@ -2193,24 +2206,26 @@ type ContainerSettings = Readonly<{
   restarting: boolean;
   command: readonly string[] | null;
   entrypoint: readonly string[] | null;
+  tmpfs: Readonly<Record<string, unknown>> | null;
 }>;
 
 type ContainerMount = Readonly<{ type: string; name?: string; destination: string; readOnly: boolean }>;
 
 function parseContainerSettings(output: string): ContainerSettings | undefined {
-  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, imageId, ...extra] = output.trim().split("|");
+  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, imageId, rawTmpfs, ...extra] = output.trim().split("|");
   if (id === undefined || !validContainerId(id) || image === undefined || restart === undefined || networkMode === undefined
     || rawEffectivePorts === undefined || rawMounts === undefined
     || rawRunning === undefined || rawRestarting === undefined || rawCommand === undefined || rawEntrypoint === undefined || rawPortBindings === undefined
-    || imageId === undefined || extra.length > 0) return undefined;
+    || imageId === undefined || rawTmpfs === undefined || extra.length > 0) return undefined;
   const effectivePorts = parseEffectivePorts(rawEffectivePorts);
   const portBindings = parseEffectivePorts(rawPortBindings);
   const mounts = parseContainerMounts(rawMounts);
   const command = parseNullableStringArray(rawCommand);
   const entrypoint = parseNullableStringArray(rawEntrypoint);
-  if (effectivePorts === undefined || portBindings === undefined || mounts === undefined || command === undefined || entrypoint === undefined
+  const tmpfs = parseNullableRecord(rawTmpfs);
+  if (tmpfs === undefined || effectivePorts === undefined || portBindings === undefined || mounts === undefined || command === undefined || entrypoint === undefined
     || (rawRunning !== "true" && rawRunning !== "false") || (rawRestarting !== "true" && rawRestarting !== "false")) return undefined;
-  return { id, image, imageId, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", command, entrypoint };
+  return { id, image, imageId, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", command, entrypoint, tmpfs };
 }
 
 function parseContainerMounts(rawMounts: string): readonly ContainerMount[] | undefined {
@@ -2272,14 +2287,24 @@ function parseEffectivePortBinding(value: unknown): Readonly<{ HostIp?: string; 
   };
 }
 
-function parseNullableStringArray(value: string): readonly string[] | null | undefined {
+/** JSON never parses to undefined, so undefined says the text was not JSON. */
+function parseJson(value: string): unknown {
   try {
-    const parsed: unknown = JSON.parse(value);
-    if (parsed === null) return null;
-    return Array.isArray(parsed) && parsed.every((argument) => typeof argument === "string") ? parsed : undefined;
+    return JSON.parse(value) as unknown;
   } catch {
     return undefined;
   }
+}
+
+function parseNullableRecord(value: string): Readonly<Record<string, unknown>> | null | undefined {
+  const parsed = parseJson(value);
+  return parsed === null || isRecord(parsed) ? parsed : undefined;
+}
+
+function parseNullableStringArray(value: string): readonly string[] | null | undefined {
+  const parsed = parseJson(value);
+  if (parsed === null) return null;
+  return Array.isArray(parsed) && parsed.every((argument) => typeof argument === "string") ? parsed : undefined;
 }
 
 async function inspectImageSettings(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<ImageSettings | Readonly<{ reason: string }>> {
@@ -2376,6 +2401,9 @@ function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, 
     const mountDescription = actualMounts.map(describeContainerMount).join(", ") || "missing";
     differences.push(`mounts are ${mountDescription}, expected only volume ${plan.volume} at ${plan.mountPath}`);
   }
+  if (plan.tmpfs !== undefined && settings.tmpfs?.[plan.tmpfs.path] !== plan.tmpfs.options) {
+    differences.push(`tmpfs at ${plan.tmpfs.path} is missing or differs, expected ${plan.tmpfs.options}; remove container ${plan.name} and run the same command again, its keys and settings stay on volume ${plan.volume}`);
+  }
   const expectedCommand = plan.command.length === 0 ? defaults.command : plan.command;
   if (JSON.stringify(settings.command) !== JSON.stringify(expectedCommand)) {
     differences.push(`container command differs, expected ${describeExpectedArguments(expectedCommand)}`);
@@ -2442,6 +2470,7 @@ function createContainerArguments(plan: ContainerPlan, autoRemove: boolean): rea
     ...(plan.entrypoint === undefined ? [] : ["--entrypoint", plan.entrypoint]),
     ...plan.ports.flatMap((port) => ["--publish", `127.0.0.1:${port.hostPort}:${port.containerPort}`]),
     "--volume", `${plan.volume}:${plan.mountPath}${plan.readOnlyVolume === true ? ":ro" : ""}`,
+    ...(plan.tmpfs === undefined ? [] : ["--tmpfs", `${plan.tmpfs.path}:${plan.tmpfs.options}`]),
     plan.image,
     ...plan.command,
   ];

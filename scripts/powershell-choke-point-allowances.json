@@ -2120,6 +2120,14 @@
       "arguments": "launch",
       "reason": "sweepTunnelStrays: a parameter reaches hasArguments"
     },
+    "packages/mcp/src/director-tools.ts#registerDirectorTools": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "registerDirectorTools: a parameter reaches readReviewReport"
+    },
     "packages/model-relay/src/follower.ts#RegistryFollower": {
       "value": [
         ""
@@ -2341,6 +2349,14 @@
       ],
       "arguments": "launch",
       "reason": "scanProblems: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "scripts/host-deploy-go.mts#hostJson": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "hostJson: a parameter reaches encodedInvocation"
     },
     "scripts/host-deploy-runner.mts#agentLister": {
       "value": [
@@ -2711,8 +2727,8 @@
       "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 37,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayLoginCommand in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 38,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -3250,6 +3266,14 @@
       "count": 14,
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
+    "packages/mcp/src/director-tools.ts": {
+      "count": 2,
+      "reason": "readReviewReport in registerDirectorTools; requestLocalReviewHistory in readReviewReport"
+    },
+    "packages/mcp/src/server.ts": {
+      "count": 1,
+      "reason": "registerDirectorTools in module scope"
+    },
     "packages/model-relay/src/bin.ts": {
       "count": 1,
       "reason": "RegistryFollower in main"
@@ -3329,6 +3353,10 @@
     "scripts/check-setup-prerequisites.mts": {
       "count": 7,
       "reason": "createAgentCliResolver in module scope (2); createAgentCliResolver in tool; runResolvedAgentCli in runAgent; runResolvedAgentCli in tool; tool in module scope (2)"
+    },
+    "scripts/deploy-watchdog.mts": {
+      "count": 3,
+      "reason": "hostJson in readHost (2); readHost in readHost"
     },
     "scripts/hide-windows-ci-runner.mts": {
       "count": 1,

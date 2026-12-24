@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
+import { BulkMoves, BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
 import { SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
 import test from "node:test";
 
@@ -13,7 +13,7 @@ import type { AgentStartActionPayload, RawAgentSnapshot } from "@cairn/contract/
 import { CONNECTOR_PROTOCOL_VERSION, decodeSocketText, machineSubprotocols, parseSidecarFrame } from "@cairn/contract/fleet";
 import type { ConnectorHelloAckFrame, SidecarToConnectorFrame } from "@cairn/contract/fleet";
 
-import type { AuthorityCaller } from "../src/connector-uplink/machine-authority.ts";
+import { MachineAuthorityRegistry, type AuthorityCaller } from "../src/connector-uplink/machine-authority.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import type {
   AgentLaunchRecord,
@@ -38,10 +38,10 @@ import {
   type RestartScreenRead,
   type RestartStep,
 } from "../src/restart/index.ts";
-import type { RestartEffect } from "../src/restart/journal.ts";
+import type { RestartEffect } from "../src/restart/holds.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
-import { PLAIN_SHELL_SCREEN, readPromptFixture } from "./feed-question-harness.mts";
+import { PLAIN_SHELL_SCREEN, readPromptFixture, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { openUplinkSocket, startUplink } from "./connector-uplink-harness.mts";
 import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
@@ -214,11 +214,12 @@ class FakePort implements RestartPort {
   }
 
   public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void): Promise<RestartStep> {
+    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep> {
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
     if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
     beforeDispatch?.();
+    onSent?.();
     return Promise.resolve(this.startStep);
   }
 
@@ -286,6 +287,7 @@ function world(options: Readonly<{
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
+  holdManagedRestart?: RestartHandlerOptions["holdManagedRestart"];
   trackLaunch?: RestartHandlerOptions["trackLaunch"];
   onDiagnostic?: (error: unknown) => void;
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
@@ -308,6 +310,7 @@ function world(options: Readonly<{
     ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
+    ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
@@ -502,7 +505,7 @@ void test("a source claim and permission restart exclude each other before termi
     canStop = true;
     target.port.held = "not-held";
     assert.equal(resultOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent)).outcome, "no-conversation");
-    assert.equal(moves.restartPending(NODE_ID), false);
+    assert.equal(moves.restarts.running(NODE_ID), false);
     assert.equal(moves.begin(request, () => true).kind, "accepted");
     assert.equal(errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent)).code, "spawn-failed");
     assert.deepEqual(target.port.writes(), []);
@@ -960,6 +963,9 @@ void test("a switch reads the live permission mode before the launch stamp", asy
       permissionMode: "default", screen: EMPTY_BOX, back: agent() },
     { name: "a bypass stamp with live default switches to bypass", snapshot: agent({ permission_mode: "bypass", live_permission_mode: "default" }),
       permissionMode: "bypass", screen: BYPASS_BOX, back: agent({ permission_mode: "bypass" }) },
+    // What the connector lists right after a switch, before the resumed process has recorded a mode.
+    { name: "a switched agent with no live mode yet switches back", snapshot: agent({ permission_mode: "bypass" }),
+      permissionMode: "default", screen: EMPTY_BOX, back: agent() },
   ] as const;
   for (const { name, snapshot, permissionMode, screen, back } of cases) {
     await context.test(name, async () => {
@@ -1199,22 +1205,6 @@ void test("terminal input that arrives while the empty box is being read waits u
   assert.equal(resultOf(await pending).outcome, "stop-timeout");
 });
 
-void test("a live pre-stop timeout clears only acknowledged wrap-up effects", async (context) => {
-  const database = new DatabaseSync(":memory:");
-  context.after(() => database.close());
-  const moves = new BulkMoveStore(database);
-  for (const kind of ["done", "unknown"] as const) {
-    const target = world({ snapshot: agent({ agent_status: "working" }),
-      admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
-    target.port.promptStep = { kind };
-    const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
-    await until(() => hasWrite(target.port, "prompt"), "wrap-up dispatch");
-    target.timers.fireAll();
-    await pending;
-    assert.equal(new BulkMoveStore(database).restartPending(NODE_ID), kind === "unknown");
-  }
-});
-
 void test("a stop timer after acknowledged exit text admits a later restart", async (context) => {
   const database = new DatabaseSync(":memory:");
   context.after(() => database.close());
@@ -1252,90 +1242,18 @@ void test("a switch whose typed command shows the command menu presses Enter onc
   assert.deepEqual(target.port.writes().filter(call => call.write === "keys"), [{ write: "keys", keys: ["Enter"] }]);
 });
 
-const restartRefusalPhases = ["before-send", "receipt-failure", "text", "enter", "relaunch", "relaunch-unsent"] as const;
-
-async function checkRestartRefusal(phase: (typeof restartRefusalPhases)[number]): Promise<void> {
-  const beforeEnter = phase === "before-send" || phase === "receipt-failure";
-  const relaunch = phase.startsWith("relaunch");
-  const directory = mkdtempSync(join(tmpdir(), "cairn-restart-refusal-"));
-  const path = join(directory, "state.sqlite");
-  const database = new DatabaseSync(path);
-  let reopened: DatabaseSync | undefined;
-  try {
-    const moves = new BulkMoveStore(database);
-    const diagnostics: unknown[] = [];
-    const target = world({ onDiagnostic: error => diagnostics.push(error),
-      admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
-    if (beforeEnter) {
-      target.port.sendKeys = (_nodeId, _caller, _paneId, keys, effect) => {
-        assert.deepEqual(keys, ["Enter"]);
-        assert.equal(effect?.admit(undefined, undefined, () => false), false);
-        return Promise.resolve({ kind: "refused", code: "not-authorized" });
-      };
-    }
-    if (phase === "before-send") database.exec(`CREATE TEMP TRIGGER interrupt_restart_delete BEFORE DELETE ON bulk_move_restarts
-      BEGIN SELECT RAISE(IGNORE); END`);
-    if (phase === "receipt-failure") database.exec(`CREATE TEMP TRIGGER reject_restart_receipt BEFORE UPDATE ON bulk_move_restarts
-      WHEN json_extract(NEW.record, '$.settledBeforeEnter') = 1
-      BEGIN SELECT RAISE(ABORT, 'Restart receipt rejected'); END`);
-    if (phase === "text") target.port.typeStep = { kind: "unknown" };
-    if (phase === "enter") target.port.enterStep = { kind: "refused", code: "not-authorized" };
-    if (phase === "relaunch") target.port.startStep = { kind: "refused", code: "unsupported" };
-    if (phase === "relaunch-unsent") target.port.start = () => Promise.resolve({ kind: "refused", code: "not-authorized" });
-    const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
-    await until(() => hasWrite(target.port, "type"), "exit text was sent");
-    target.port.screen = EMPTY_BOX.replace("❯", "❯ /exit");
-    target.feed.roster();
-    if (phase === "enter" || relaunch) {
-      await until(() => hasWrite(target.port, "keys"), "confirmed exit text led to Enter");
-      if (relaunch) departs(target);
-    }
-    const outcome = await pending;
-    assert.notEqual(outcome.type === "agent.restart.result" ? outcome.outcome : outcome.type, "restarted");
-    if (beforeEnter) assert.equal(errorOf(outcome).code, "no-lease");
-    assert.deepEqual(diagnostics.map(String), phase === "receipt-failure" ? ["Error: Restart receipt rejected"] : [], phase);
-    assert.equal(hasWrite(target.port, "keys"), phase === "enter" || relaunch);
-    assert.equal(hasWrite(target.port, "start"), phase === "relaunch");
-    assert.equal(moves.restartPending(NODE_ID), true, phase);
-    database.close();
-    reopened = new DatabaseSync(path);
-    const recovered = new BulkMoveStore(reopened);
-    const held = phase !== "before-send";
-    assert.equal(managedStartRefusal(NODE_ID, recovered, null, "workspace.create"), held ? "source-held" : undefined, phase);
-    const retry = recovered.restarts.start(NODE_ID, { paneId: PANE, terminalId: TERMINAL, sessionId: SESSION_ID }, () => true);
-    assert.equal(retry === undefined, held, phase);
-    retry?.finish();
-  } finally {
-    if (database.isOpen) database.close();
-    reopened?.close();
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-void test("only a refusal before Enter dispatch releases the restart hold after reopening SQLite", async () => {
-  for (const phase of restartRefusalPhases) await checkRestartRefusal(phase);
-});
-
-void test("restart expiry settles known writes and reports a stopped session", async (context) => {
-  for (const boundary of ["enter", "enter-receipt-failure", "relaunch", "relaunch-receipt-failure", "unconfirmed-text"] as const) {
+void test("an expired sign-in ends a switch, names a stopped session and holds nothing", async (context) => {
+  for (const boundary of ["enter", "relaunch", "unconfirmed-text"] as const) {
     await context.test(boundary, async (caseContext) => {
-      const stopped = boundary.startsWith("relaunch");
-      const receiptFailure = boundary.endsWith("receipt-failure");
+      const stopped = boundary === "relaunch";
       const expiresAt = 2_000;
       caseContext.mock.timers.enable({ apis: ["Date"], now: 1_000 });
       const expire = () => caseContext.mock.timers.setTime(expiresAt);
-      const directory = mkdtempSync(join(tmpdir(), "cairn-restart-expiry-"));
-      const path = join(directory, "state.sqlite");
-      const database = new DatabaseSync(path);
-      caseContext.after(() => {
-        if (database.isOpen) database.close();
-        rmSync(directory, { recursive: true, force: true });
-      });
+      const database = new DatabaseSync(":memory:");
+      caseContext.after(() => database.close());
       const moves = new BulkMoveStore(database);
-      const diagnostics: unknown[] = [];
-      const target = world({ onDiagnostic: error => diagnostics.push(error),
-        admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
-      if (boundary.startsWith("enter")) {
+      const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+      if (boundary === "enter") {
         const sendKeys = target.port.sendKeys.bind(target.port);
         target.port.sendKeys = (...args) => {
           expire();
@@ -1346,10 +1264,6 @@ void test("restart expiry settles known writes and reports a stopped session", a
           expire();
           return Promise.resolve(true);
         };
-        if (!receiptFailure) {
-          database.exec(`CREATE TEMP TRIGGER interrupt_restart_delete BEFORE DELETE ON bulk_move_restarts
-            BEGIN SELECT RAISE(IGNORE); END`);
-        }
       } else {
         target.port.typeStep = { kind: "unknown" };
         const sendText = target.port.sendText.bind(target.port);
@@ -1358,11 +1272,6 @@ void test("restart expiry settles known writes and reports a stopped session", a
           expire();
           return sent;
         };
-      }
-      if (receiptFailure) {
-        database.exec(`CREATE TEMP TRIGGER reject_expiry_receipt BEFORE UPDATE ON bulk_move_restarts
-          WHEN json_extract(NEW.record, '$.settledOnExpiry') = 1
-          BEGIN SELECT RAISE(ABORT, 'Expiry receipt rejected'); END`);
       }
       const messages: ServerMessage[] = [];
       const connection: RouterHandlerContext = {
@@ -1392,26 +1301,15 @@ void test("restart expiry settles known writes and reports a stopped session", a
         const result = resultOf(messages[0]!);
         assert.deepEqual([result.outcome, result.sessionId, result.startCode], ["start-failed", SESSION_ID, "operator-session-required"]);
       } else {
-        assert.equal(errorOf(messages[0]!).code, boundary.startsWith("enter") ? "operator-session-required" : "spawn-failed");
+        assert.equal(errorOf(messages[0]!).code, boundary === "enter" ? "operator-session-required" : "spawn-failed");
         assert.equal(target.feed.records.has(TERMINAL), true);
       }
-      assert.deepEqual(diagnostics.map(String), receiptFailure ? ["Error: Expiry receipt rejected"] : []);
-      assert.equal(moves.restartPending(NODE_ID), boundary !== "enter");
-      database.close();
-      const reopened = new DatabaseSync(path);
-      try {
-        const recovered = new BulkMoveStore(reopened);
-        const holdRetained = boundary === "unconfirmed-text" || receiptFailure;
-        assert.equal(recovered.restartPending(NODE_ID), holdRetained);
-        assert.equal(managedStartRefusal(NODE_ID, recovered, null, "workspace.create"), holdRetained ? "source-held" : undefined);
-      } finally {
-        reopened.close();
-      }
+      assert.equal(moves.restarts.running(NODE_ID), false);
     });
   }
 });
 
-void test("a restart settles only for the acknowledged ready replacement process", async () => {
+void test("a switch counts only a ready replacement process", async () => {
   for (const scenario of ["replacement", "same-process", "wrong-terminal"] as const) {
     const database = new DatabaseSync(":memory:");
     try {
@@ -1447,9 +1345,296 @@ void test("a restart settles only for the acknowledged ready replacement process
         target.feed.roster();
       }
       assert.equal(resultOf(await pending).outcome, scenario === "replacement" ? "restarted" : "start-unconfirmed");
-      assert.equal(moves.restartPending(NODE_ID), scenario !== "replacement");
+      assert.equal(moves.restarts.running(NODE_ID), false);
     } finally {
       database.close();
     }
   }
+});
+
+const SECOND_SESSION = "7d3b1a90-2f64-4c1e-9b0a-5e8f2c6d4a17";
+const SECOND_TERMINAL = "term_second";
+const SECOND_PANE = "w38G:p2";
+const OTHER_PANE = "w38G:p9";
+
+function secondAgent(): RawAgentSnapshot {
+  return agent({ terminal_id: SECOND_TERMINAL, pane_id: SECOND_PANE, name: "second-lane",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: SECOND_SESSION } });
+}
+
+function claimSecond(leases: LeaseRegistry): void {
+  assert.equal(leases.claim({ nodeId: NODE_ID, sessionId: SECOND_SESSION }, OPERATOR, "claim-second").type, "lease.granted");
+}
+
+/** Types /exit, shows it in the box and waits for Enter, with the switch still unfinished. */
+async function toEnter(target: ReturnType<typeof world>): Promise<void> {
+  await until(() => hasWrite(target.port, "type"), "exit text was sent");
+  target.port.screen = EMPTY_BOX.replace("❯", "❯ /exit");
+  target.feed.roster();
+  await until(() => hasWrite(target.port, "keys"), "Enter was sent");
+}
+
+/** A relaunch reply that sends the switch on to confirm the replacement. */
+const REPLACED: RestartStep = { kind: "done", replacement: { agentId: TERMINAL, paneId: PANE, sessionId: SESSION_ID } };
+
+type Admission = NonNullable<ReturnType<NonNullable<RestartHandlerOptions["admitRestart"]>>>;
+type Ending = Readonly<{
+  name: string;
+  /** What the reply must be: a named outcome, which names the session unless no exit was entered, or an error code. */
+  expected: Readonly<{ outcome: string; startCode?: string; session?: "none" }> | Readonly<{ error: string }>;
+  arrange?: (target: ReturnType<typeof world>, control: { connected: boolean; signedIn: boolean }) => void;
+  admission?: (admission: Admission) => Admission;
+  /** The error the switch must report as a diagnostic. */
+  throws?: string;
+  drive: (target: ReturnType<typeof world>) => Promise<void>;
+}>;
+
+async function leave(target: ReturnType<typeof world>): Promise<void> {
+  await toEnter(target);
+  departs(target);
+}
+
+const ENDINGS: readonly Ending[] = [
+  { name: "a stop limit after Enter", expected: { outcome: "stop-timeout" },
+    drive: async (target) => { await toEnter(target); target.timers.fireAll(); } },
+  { name: "a refused relaunch", expected: { outcome: "start-failed", startCode: "unsupported" },
+    arrange: (target) => { target.port.startStep = { kind: "refused", code: "unsupported" }; }, drive: leave },
+  { name: "an unconfirmed relaunch", expected: { outcome: "start-unconfirmed" },
+    drive: async (target) => { await leave(target); await until(() => hasWrite(target.port, "start"), "the relaunch"); target.timers.fireAll(); } },
+  { name: "no reply to Enter", expected: { outcome: "stop-timeout" },
+    arrange: (target) => { target.port.enterStep = { kind: "unknown" }; }, drive: toEnter },
+  { name: "a refused Enter", expected: { error: "internal" },
+    arrange: (target) => { target.port.enterStep = { kind: "refused", code: "not-found" }; }, drive: toEnter },
+  { name: "a sign-in that ended", expected: { outcome: "start-failed", startCode: "operator-session-required" },
+    drive: leave, arrange: (target, control) => {
+      target.port.processExited = () => { control.signedIn = false; return Promise.resolve(true); };
+    } },
+  { name: "a reconnect after the stop", expected: { outcome: "start-failed", startCode: "source-held" },
+    drive: leave, arrange: (target, control) => {
+      target.port.processExited = () => { control.connected = false; return Promise.resolve(true); };
+    } },
+  { name: "a relaunch that is not admitted", expected: { outcome: "start-failed", startCode: "source-held" },
+    admission: (admission) => ({ ...admission, effect: (phase) => phase === "relaunch" ? undefined : admission.effect(phase) }),
+    drive: leave },
+  { name: "an error thrown before the stop was seen", expected: { outcome: "stop-timeout" }, drive: leave,
+    throws: "process read failed", arrange: (target) => { target.port.processExited = () => Promise.reject(new Error("process read failed")); } },
+  { name: "an error thrown after the stop was seen", expected: { outcome: "start-failed", startCode: "internal" }, drive: leave,
+    throws: "start failed", arrange: (target) => { target.port.start = () => Promise.reject(new Error("start failed")); } },
+  { name: "an error thrown while the replacement is confirmed", expected: { outcome: "start-unconfirmed" },
+    throws: "screen read failed", arrange: (target) => { target.port.startStep = REPLACED; }, drive: async (target) => {
+      await leave(target);
+      await until(() => hasWrite(target.port, "start"), "the relaunch");
+      target.port.readScreen = () => Promise.reject(new Error("screen read failed"));
+      target.feed.apply(agent({ permission_mode: "bypass", interactive_ready: true }), "occurrence-2");
+    } },
+  { name: "an error thrown before Enter", expected: { error: "internal" }, drive: () => Promise.resolve(),
+    throws: "type failed", arrange: (target) => { target.port.sendText = () => Promise.reject(new Error("type failed")); } },
+  // An unanswered prompt ends the switch at once, so the limit that follows it finds nothing to end.
+  ...([["done", { outcome: "wrap-up-timeout", session: "none" }], ["unknown", { error: "spawn-failed" }]] as const).map(([kind, expected]): Ending => ({
+    name: `a wrap-up limit after a prompt answered ${kind}`, expected,
+    arrange: (target) => { target.feed.apply(agent({ agent_status: "working" })); target.port.promptStep = { kind }; },
+    drive: async (target) => { await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt"); target.timers.fireAll(); },
+  })),
+];
+
+void test("after every ending of a switch, the machine accepts other starts and another switch", async (context) => {
+  for (const ending of ENDINGS) {
+    await context.test(ending.name, async (caseContext) => {
+      const database = new DatabaseSync(":memory:");
+      caseContext.after(() => database.close());
+      const moves = new BulkMoveStore(database);
+      const control = { connected: true, signedIn: true };
+      const diagnostics: unknown[] = [];
+      const target = world({ onDiagnostic: (error) => diagnostics.push(error), admitRestart: (nodeId, restartTarget) => {
+        const admission = moves.restarts.start(nodeId, restartTarget, () => control.connected);
+        return admission === undefined || ending.admission === undefined ? admission : ending.admission(admission);
+      } });
+      target.feed.apply(secondAgent());
+      claimSecond(target.leases);
+      const sendText = target.port.sendText.bind(target.port);
+      const processExited = target.port.processExited.bind(target.port);
+      const start = target.port.start.bind(target.port);
+      const readScreen = target.port.readScreen.bind(target.port);
+      ending.arrange?.(target, control);
+      const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", () => control.signedIn);
+      await ending.drive(target);
+      const response = await pending;
+      if ("error" in ending.expected) {
+        assert.equal(errorOf(response).code, ending.expected.error);
+      } else {
+        const result = resultOf(response);
+        assert.deepEqual([result.outcome, result.startCode, result.sessionId],
+          [ending.expected.outcome, ending.expected.startCode, ending.expected.session === "none" ? undefined : SESSION_ID]);
+      }
+
+      assert.deepEqual(diagnostics.map((error) => (error as Error).message), ending.throws === undefined ? [] : [ending.throws]);
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE }), undefined, "a lane start in another pane");
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined, "a start in the switched pane");
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE, resumeSessionId: SESSION_ID }), undefined,
+        "a resume of the conversation");
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "workspace.create" }), undefined, "a workspace create");
+      Object.assign(control, { connected: true, signedIn: true });
+      Object.assign(target.port, { sendText, processExited, start, readScreen, screen: EMPTY_BOX, enterStep: { kind: "done" }, promptStep: { kind: "done" } });
+      target.feed.apply(agent());
+      const typed = () => target.port.calls.filter((call) => call.write === "type").length;
+      const typedBefore = typed();
+      let reply: ServerMessage | undefined;
+      const second = target.handler.handle(restartMessage({ agentId: SECOND_TERMINAL }), OPERATOR, "operator", operatorCurrent)
+        .then((message) => { reply = message; });
+      await until(() => reply !== undefined || typed() > typedBefore, "the second switch typing or answering");
+      assert.equal(reply, undefined, `the second switch is admitted: ${JSON.stringify(reply)}`);
+      target.timers.fireAll();
+      await second;
+    });
+  }
+});
+
+void test("a switch that reached its stop limit leaves no feed subscription behind", async () => {
+  const moves = new BulkMoveStore(new DatabaseSync(":memory:"));
+  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await toEnter(target);
+  target.timers.fireAll();
+  await pending;
+  assert.equal(target.feed.observerCount, 0);
+});
+
+void test("a stop limit that passes while the typed /exit is read sends no Enter", async () => {
+  const moves = new BulkMoveStore(new DatabaseSync(":memory:"));
+  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  let releaseRead: () => void = () => undefined;
+  const sendText = target.port.sendText.bind(target.port);
+  target.port.sendText = (...args) => {
+    target.port.screen = EMPTY_BOX.replace("❯", "❯ /exit");
+    target.port.readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    return sendText(...args);
+  };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => target.port.calls.findIndex((call) => call.write === "type") >= 0
+    && target.port.calls.at(-1)?.write === "read", "the read of the typed /exit");
+  target.timers.fireAll();
+  releaseRead();
+  assert.equal(resultOf(await pending).outcome, "exit-not-entered");
+  assert.equal(hasWrite(target.port, "keys"), false);
+});
+
+void test("a running switch holds its own pane and conversation and nothing else", async () => {
+  const moves = new BulkMoveStore(new DatabaseSync(":memory:"));
+  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  target.port.startStep = REPLACED;
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await toEnter(target);
+  const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true });
+  assert.equal(new BulkMoves(moves, authority, () => null, 1000).holdForPlacement(NODE_ID), "clear", "a placed lane start");
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE }), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "workspace.create" }), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), "source-held");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent and no agent is listed");
+  const resume = (sessionId: string) => managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE, resumeSessionId: sessionId });
+  assert.equal(resume(SESSION_ID), "source-held", "a resume of the switched conversation");
+  assert.equal(resume(SECOND_SESSION), undefined, "a resume of another conversation");
+  // The same conversation resumed by hand in a second pane has its own row and its own switch.
+  target.feed.apply(agent({ terminal_id: SECOND_TERMINAL, pane_id: SECOND_PANE, name: "second-lane" }));
+  target.port.screen = EMPTY_BOX;
+  const writes = () => target.port.calls.filter((call) => call.write !== "read").length;
+  const switchSecond = () => target.handler.handle(restartMessage({ agentId: SECOND_TERMINAL }), OPERATOR, "operator", operatorCurrent);
+  const writesBefore = writes();
+  let reply: ServerMessage | undefined;
+  const refused = switchSecond().then((message) => { reply = message; });
+  await until(() => reply !== undefined || writes() > writesBefore, "the second switch of the conversation answering or writing");
+  assert.equal(reply && errorOf(reply).code, "spawn-failed", "a second switch of the conversation");
+  await refused;
+  assert.equal(writes(), writesBefore);
+  target.timers.fireAll();
+  await pending;
+  const admitted = switchSecond();
+  await until(() => writes() > writesBefore, "the second switch of the conversation is admitted");
+  target.timers.fireAll();
+  await admitted;
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined);
+  assert.equal(resume(SESSION_ID), undefined);
+});
+
+void test("two switches on one machine both bring their agents back, and the end of one leaves the other held", async () => {
+  const moves = new BulkMoveStore(new DatabaseSync(":memory:"));
+  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  target.feed.apply(secondAgent());
+  claimSecond(target.leases);
+  const agents = [
+    { pane: PANE, terminal: TERMINAL, snapshot: agent(), session: SESSION_ID },
+    { pane: SECOND_PANE, terminal: SECOND_TERMINAL, snapshot: secondAgent(), session: SECOND_SESSION },
+  ] as const;
+  const screens = new Map<string, string>(agents.map(({ pane }) => [pane, EMPTY_BOX]));
+  const processes = new Map<string, typeof target.port.process>(agents.map(({ pane }) => [pane, target.port.process]));
+  const entered = new Set<string>();
+  const started = new Set<string>();
+  target.port.readScreen = (_nodeId?: string, paneId?: string) => Promise.resolve({ kind: "read", text: screens.get(paneId!)! });
+  target.port.readProcess = (_nodeId?: string, paneId?: string) => Promise.resolve(processes.get(paneId!));
+  target.port.sendText = (_nodeId, _caller, paneId, _text, effect) => {
+    assert.equal(effect?.admit(), true);
+    screens.set(paneId, EMPTY_BOX.replace("❯", "❯ /exit"));
+    target.feed.roster();
+    return Promise.resolve({ kind: "done" });
+  };
+  target.port.sendKeys = (_nodeId, _caller, paneId, _keys, effect) => {
+    assert.equal(effect?.admit(), true);
+    entered.add(paneId);
+    return Promise.resolve({ kind: "done" });
+  };
+  target.port.start = (_nodeId, _caller, payload, effect) => {
+    assert.equal(effect?.admit(), true);
+    started.add(payload.paneId);
+    const back = agents.find(({ pane }) => pane === payload.paneId)!;
+    return Promise.resolve({ kind: "done", replacement: { agentId: back.terminal, paneId: back.pane, sessionId: back.session } });
+  };
+  const replies = agents.map(({ terminal }) =>
+    target.handler.handle(restartMessage({ agentId: terminal }), OPERATOR, "operator", operatorCurrent));
+  await until(() => entered.size === 2, "both exits entered");
+  for (const { pane, terminal } of agents) {
+    screens.set(pane, PLAIN_SHELL_SCREEN);
+    target.feed.depart(terminal);
+  }
+  await until(() => started.size === 2, "both relaunches");
+  const comeBack = async (index: 0 | 1) => {
+    const { pane, snapshot } = agents[index];
+    processes.set(pane, { ...target.port.process, pid: 175 + index, startedAtMs: 2_000 });
+    screens.set(pane, BYPASS_BOX);
+    target.feed.apply({ ...snapshot, permission_mode: "bypass", interactive_ready: true }, "occurrence-2");
+    const reply = await replies[index]!;
+    assert.equal(reply.type === "agent.restart.result" ? reply.outcome : reply.type, "restarted", JSON.stringify(reply));
+  };
+  await comeBack(0);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: SECOND_PANE }), "source-held");
+  await comeBack(1);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: SECOND_PANE }), undefined);
+});
+
+void test("a lane whose relaunch stays unconfirmed and whose pane is gone no longer counts as a used slot", async (context) => {
+  const source = new ScriptedFeedSource(NODE_ID);
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
+  context.after(() => consumer.close());
+  const slots = () => readFleetOccupancy(consumer.occupancyInventory(), [], performance.now(), Infinity, Infinity)
+    .nodes[NODE_ID]?.slotOccupancy;
+  const launch = agent({ role: "orchestrator" });
+  const listed = (agents: readonly RawAgentSnapshot[]) => source.emit({ event: "agent.list", agents });
+  source.open();
+  listed([]);
+  const settle = consumer.beginManagedLaunch(NODE_ID, "managed-request",
+    { paneId: PANE, terminalId: TERMINAL, agentName: launch.name!, agentKind: "claude" });
+  settle("delivered");
+  listed([launch]);
+  assert.equal(slots(), 1);
+  const occurrenceId = consumer.getRoster()[0]!.message.occurrenceId;
+  const target = world({ holdManagedRestart: (nodeId) => consumer.holdManagedRestart(nodeId, occurrenceId) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  listed([]);
+  await until(() => hasWrite(target.port, "start"), "the relaunch");
+  target.timers.fireAll();
+  assert.equal(resultOf(await pending).outcome, "start-unconfirmed");
+  listed([]);
+  assert.equal(slots(), 0);
 });

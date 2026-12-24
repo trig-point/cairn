@@ -89,6 +89,7 @@ void test("the sidecar's own machine stamps its Claude agents with their launch 
     stateRoot: "/no-state-root",
     nodeId: HOST_NODE_ID,
     claudeReader: { readPermissionMode: () => Promise.resolve("auto") },
+    claudeProcesses: undefined,
     codexServer: undefined,
     readProcessInfo: () => Promise.resolve({
       foreground_process_group_id: PID,
