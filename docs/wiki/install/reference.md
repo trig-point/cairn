@@ -279,6 +279,50 @@ asks for the key again. The base URL must work from inside the gateway's contain
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
 keeps it. Cairn's lanes don't use these endpoints.
 
+## yo adapter
+
+On a Mac that has `yo`, `cairn install member` can run a small local program that lets review
+seats reach models through `yo`. It runs only on a macOS member whose config sets
+`connector.yoAdapter.role` to `provider`.
+
+Before the install, create `.config/cairn/review/adapter.json` in your home folder, owned by you with mode 600.
+No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`, and
+`tokenSha256` is the SHA-256 of the review token, in lowercase hex. Keep every other value as shown:
+
+```json
+{
+  "listenPort": 4152,
+  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "yoOrigin": "http://127.0.0.1:4141",
+  "requestHeaderBytes": 16384,
+  "requestHeaderFields": 32,
+  "requestHeaderMilliseconds": 5000,
+  "requestBodyMilliseconds": 30000,
+  "requestBodyBytes": 4194304,
+  "maxUnauthenticated": 16,
+  "maxActive": 8,
+  "responseHeaderBytes": 16384,
+  "responseHeaderFields": 128,
+  "responseBytes": 16777216,
+  "eventBytes": 1048576,
+  "responseHeaderMilliseconds": 1200000,
+  "responseIdleMilliseconds": 1200000,
+  "absoluteMilliseconds": 1200000,
+  "secretMilliseconds": 5000,
+  "stopMilliseconds": 5000
+}
+```
+
+The install prints one `yo adapter:` line when it registers the program or cannot. A problem with
+it never fails the install. It needs a login session, and Cairn keeps its log.
+
+When the program starts, it reads a secret with `yo llm proxy secret`. If that gives nothing, the program
+stops and is started again, and no ask is posted. An ask to sign in is posted only when a running
+program is refused because the `yo` sign-in expired.
+
+To remove it, take `connector.yoAdapter` out of the config and run `cairn install member` again.
+Uninstall removes it, keeps `adapter.json`, and prints the ID of a sign-in ask that may still be open.
+
 ## Linux limitation
 
 Host installation on Linux is unavailable. The command refuses before writing anything. Use a
