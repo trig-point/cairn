@@ -230,9 +230,30 @@ void test("tracked-work show prints the project's waits and each ticket's time o
   const { out } = await cairn("show", "tracker");
   const first = out.findIndex(line => line.includes("ready, no lane"));
   assert.deepEqual(out.slice(first, first + 5), ["1 ready, no lane, oldest seen Dec 24, 7:00 AM ET", "Cannot tell if waiting: 1 ticket",
-    "  CAI-1  Ready, no lane, seen since Dec 24, 7:00 AM ET", `  ${HOSTILE_ESCAPED}  Cannot tell if waiting: lanes not read`, "Not connected: mini"]);
+    "  CAI-1  Ready, no lane, seen since Dec 24, 7:00 AM ET", `  ${HOSTILE_ESCAPED}  Cannot tell if waiting: lanes not read`, "mini not connected"]);
   const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { item: object; detail: object };
   assert.deepEqual([Reflect.get(parsed.item, "readyWaits"), Reflect.get(parsed.detail, "readyTickets")], [readyWaits, readyTickets]);
+});
+
+// Purpose: list and show say why nothing moves, whom it needs and which machines were not seen, on one escaped line.
+void test("tracked-work prints a Blocked project's reason, its need-you count and the machines not connected, and a count on Not started", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  let status: RailEntry["status"] = { word: "not-started" };
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({ status }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const cases: readonly [RailEntry["status"], string][] = [
+    [{ word: "blocked", reason: "Waits for CAI-50" }, "blocked: Waits for CAI-50"],
+    [{ word: "blocked", reason: "Waiting on you, and on CAI-50", needYou: 1, notConnected: ["laptop", HOSTILE] }, `blocked: Waiting on you, and on CAI-50 (1 need you, laptop, ${HOSTILE_ESCAPED} not connected)`],
+    [{ word: "not-started", needYou: 2 }, "not started (2 need you)"],
+    [{ word: "not-started" }, "not started"],
+  ];
+  for (const [next, expected] of cases) {
+    status = next;
+    assert.equal((await cairn("show", "tracker")).out[0], `tracker  ${expected}`);
+    assert.equal((await cairn("list")).out[0], `tracker  ${HOSTILE_ESCAPED}  ${expected}  ${HOSTILE_ESCAPED}`);
+  }
 });
 
 // Purpose: a state added later cannot print without its own words.
