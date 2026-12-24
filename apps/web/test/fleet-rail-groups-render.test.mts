@@ -405,8 +405,8 @@ void test("a row drawn anew during its drag leaves nothing for a later drag to m
 
 void test("focus stays on a row moved from its menu, so the next move needs no tabbing", ceiling, async () => {
   const page = await openRail();
-  const move = async (name: "Move up" | "Move down") => {
-    await page.keyboard.press("ContextMenu");
+  const move = async (name: "Move up" | "Move down", open = () => page.keyboard.press("ContextMenu")) => {
+    await open();
     await page.getByRole("menuitem", { name }).press("Enter");
     await page.getByRole("menu").waitFor({ state: "detached" });
   };
@@ -426,5 +426,14 @@ void test("focus stays on a row moved from its menu, so the next move needs no t
   await page.locator(`[data-rail-unit]:first-child [data-agent-name="api-orch"]`).waitFor();
   assert.equal(await focused(), "api-orch");
   assert.deepEqual(await sentOrders(page), [[away, second, first, last], [away, first, second, last]]);
+  // A long press opens the menu with a contextmenu event alone, while the focus is on another row.
+  await unitRow(page, "scratch").focus();
+  await move("Move down", () => unitRow(page, "api-orch").dispatchEvent("contextmenu"));
+  assert.equal(await focused(), "api-orch", "after a long press");
+  await accept();
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-orch"]`).waitFor();
+  await unitRow(page, "scratch").focus();
+  await move("Move up", () => unitRow(page, "api-orch").click({ button: "right" }));
+  assert.equal(await focused(), "api-orch", "after a right click");
   await page.context().close();
 });
