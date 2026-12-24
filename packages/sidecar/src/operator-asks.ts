@@ -42,7 +42,7 @@ const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machi
 type StoredAnswer = ReturnType<typeof storedAnswerSchema.parse>;
 type AnswerOperation = Extract<AskOperation, { action: "post-answer" | "get-answer" | "open-answer" | "list-answers" }>;
 type DirectorOperation = Extract<AskOperation, { action: "get-director" | "set-director" | "set-directed" }>;
-/** `configured` seeds a store that has no list; `tracked` names the orchestrators of the tracked projects. */
+/** `configured` is the list until the operator changes it; `tracked` names the orchestrators of the tracked projects. */
 export type DirectedPorts = Readonly<{ configured?: readonly string[] | undefined; tracked?: () => readonly string[] }>;
 const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
@@ -153,18 +153,14 @@ function writeDesignation(db: DatabaseSync, selected: Omit<DirectorDesignation, 
 }
 
 function readDirected(db: DatabaseSync, configured: readonly string[] = []): string[] {
-  const select = db.prepare("SELECT record FROM directed_crews WHERE id = 1");
-  let row = select.get();
-  if (row === undefined) {
-    db.prepare("INSERT INTO directed_crews VALUES (1, ?) ON CONFLICT DO NOTHING").run(JSON.stringify(configured));
-    row = select.get();
-  }
-  return directedSchema.parse(JSON.parse(String(row?.record)));
+  // No row until the operator changes the list, so an untouched store still restores as unchanged.
+  const row = db.prepare("SELECT record FROM directed_crews WHERE id = 1").get();
+  return row === undefined ? [...configured] : directedSchema.parse(JSON.parse(String(row.record)));
 }
 
 function writeDirected(db: DatabaseSync, crews: readonly string[], crew: string, directed: boolean): string[] {
   const next = crews.filter(name => name !== crew).concat(directed ? [crew] : []);
-  db.prepare("UPDATE directed_crews SET record = ? WHERE id = 1").run(JSON.stringify(next));
+  db.prepare("INSERT INTO directed_crews VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET record = excluded.record").run(JSON.stringify(next));
   return next;
 }
 

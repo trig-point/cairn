@@ -159,15 +159,18 @@ function HistoryRow({ ask }: { ask: Pick<OperatorAsk, "id" | "title" | "crew" | 
 
 type SetDirector = Extract<AskOperation, { action: "set-director" | "set-directed" }>;
 
+/** `complete` is false while a roster is still to come, when a missing name proves nothing. */
+type LiveNames = Readonly<{ names: readonly string[]; complete: boolean }>;
+
 function DirectedList({ director, live, submit, pending }: {
-  director: DirectorSnapshot; live: readonly string[] | undefined; submit: (operation: SetDirector) => void; pending: boolean;
+  director: DirectorSnapshot; live: LiveNames | undefined; submit: (operation: SetDirector) => void; pending: boolean;
 }): React.JSX.Element {
-  const known = [...(live ?? []), ...director.tracked];
+  const known = [...(live?.names ?? []), ...director.tracked];
   const names = [...new Set([...known, ...director.directed])].sort((left, right) => left.localeCompare(right));
   return <ul aria-label="Directed crews" className="m-0 grid max-h-64 list-none gap-2 overflow-y-auto p-0">
     {names.map(name => <li className="flex min-w-0 flex-wrap items-center gap-3" key={name}>
       <span className="break-words">{name}</span>
-      {live !== undefined && !known.includes(name) && <span>Not found</span>}
+      {live?.complete === true && !known.includes(name) && <span>Not found</span>}
       <label className="flex items-center gap-1">
         <input type="checkbox" aria-label={`Directed ${name}`} checked={director.directed.includes(name)} disabled={!director.canSet || pending}
           onChange={event => submit({ action: "set-directed", crew: name, directed: event.target.checked })} />
@@ -178,7 +181,7 @@ function DirectedList({ director, live, submit, pending }: {
 }
 
 export function DirectorRow({ director, live, changingFrom, change, submit, pending }: {
-  director: DirectorSnapshot; live?: readonly string[] | undefined; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
+  director: DirectorSnapshot; live?: LiveNames | undefined; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
 }): React.JSX.Element {
   const { designation, state, candidates, canSet } = director;
   const replacements = state === "Gone" && designation !== null
@@ -221,8 +224,8 @@ function AskDirector({ client, connection }: { client: OperatorAskClient; connec
   const queryKey = [...askQueryKey(connection), "director"] as const;
   const [changingFrom, setChangingFrom] = useState<string | null>();
   const agents = useFleetSnapshot().data?.agents;
-  // Before the first roster every name would read as missing.
-  const live = agents?.length ? orchestratorNames(listOrchestrators(agents), agents) : undefined;
+  const live = agents && { names: orchestratorNames(listOrchestrators(agents), agents),
+    complete: agents.length > 0 && !agents.some(agent => agent.rosterPending === true) };
   const read = useQuery({ queryKey, retry: false, refetchInterval: ASK_POLL_MILLISECONDS, queryFn: async () => {
     const result = await client.request({ action: "get-director" });
     if (result.kind !== "director") throw new Error("Director designation unavailable");

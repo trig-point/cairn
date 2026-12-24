@@ -344,12 +344,21 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   });
 
   await context.test("the config list is taken over once and not read again after a change", async () => {
-    assert.deepEqual((await designation()).directed, listedCrews);
-    await setDirected("build", false);
+    const stored = new DatabaseSync(file);
+    try { stored.exec("DELETE FROM directed_crews"); } finally { stored.close(); }
     configuredCrews = ["build", "added-later"];
     reopen();
+    assert.deepEqual((await designation()).directed, ["build", "added-later"]);
+    await setDirected("added-later", false);
+    await setDirected("build", false);
+    configuredCrews = ["added-later"];
+    reopen();
     assert.deepEqual((await designation()).directed, []);
+    await setDirected("x".repeat(200), true);
+    assert.deepEqual((await designation()).directed, ["x".repeat(200)]);
+    await setDirected("x".repeat(200), false);
     await setDirected("build", true);
+    configuredCrews = listedCrews;
   });
 
   await context.test("orchestrator and lane answers reach the director even if the poster is gone", async () => {

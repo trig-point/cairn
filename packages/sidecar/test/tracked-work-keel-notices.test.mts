@@ -138,7 +138,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
       if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
-    director: { crews: () => crews ?? [], pane: () => { counts.director += 1; return DIRECTOR; } },
+    director: { crews: () => [...(crews ?? [])], pane: () => { counts.director += 1; return DIRECTOR; } },
     now: () => state.clock,
     diagnostics: (message) => diagnostics.push(message),
   });

@@ -531,7 +531,7 @@ export const operatorAskRequestSchema = zod.object({
     "action": zod.literal("get-director"),
   }).strict(), zod.object({
     "action": zod.literal("set-directed"),
-    "crew": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")),
+    "crew": zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u")),
     "directed": zod.boolean(),
   }).strict(), zod.object({
     "action": zod.literal("set-director"),
@@ -685,7 +685,7 @@ export const operatorAskResultSchema = zod.object({
       "label": zod.string().min(1).nullable(),
       "updatedAt": zod.string().min(1),
     }).strip().nullable(),
-    "directed": zod.array(zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u"))),
+    "directed": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
     "tracked": zod.array(zod.string().min(1)),
     "state": zod.enum(["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"]),
     "canSet": zod.boolean(),
@@ -924,7 +924,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
     "itemId": zod.string().min(1),
   }).strict(), zod.object({
     "kind": zod.literal("directed-crews"),
-    "crews": zod.array(zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u"))),
+    "crews": zod.array(zod.string().regex(new RegExp("^(?=[^\\r\\n]*\\S)[^\\r\\n]{1,200}$", "u"))),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"]),

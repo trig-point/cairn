@@ -171,9 +171,11 @@ void test("a new designation closes the picker for the superseded revision", () 
 void test("a directed name that no orchestrator has reads Not found and only a signed-in operator can untick it", () => {
   const director: DirectorSnapshot = { kind: "director", state: "Not set", designation: null, canSet: false, candidates: [],
     directed: ["old-name"], tracked: ["planned-orch"] };
-  const markup = renderToStaticMarkup(renderDirector({
-    director, live: ["new-name"], changingFrom: undefined, change: () => undefined, submit: () => undefined, pending: false,
+  const render = (complete: boolean) => renderToStaticMarkup(renderDirector({
+    director, live: { names: ["new-name"], complete }, changingFrom: undefined, change: () => undefined, submit: () => undefined, pending: false,
   }));
+  assert.doesNotMatch(render(false), /Not found/);
+  const markup = render(true);
   const items: string[] = markup.split("<li").slice(1);
   const rows = new Map(items.map(row => [/<span[^>]*>([^<]*)</.exec(row)?.[1] ?? "", row]));
   assert.deepEqual([...rows.keys()], ["new-name", "old-name", "planned-orch"]);

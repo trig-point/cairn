@@ -240,7 +240,7 @@ const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || is
 export const LANE_READ_BUDGET_MS = 2_500;
 export const LANE_READ_WINDOW_MS = 10_000;
 
-/** Refused director writes logged in any window; one more line says that the rest are left out. */
+/** Refused director requests logged in any window; one more line says that the rest are left out. */
 export const REFUSAL_LOG_LIMIT = 20;
 export const REFUSAL_LOG_WINDOW_MS = 60_000;
 
@@ -495,10 +495,10 @@ export function createTrackedWorkDispositions(
     if (at - refusalLog.startedAt >= REFUSAL_LOG_WINDOW_MS) refusalLog = { startedAt: at, lines: 0 };
     refusalLog.lines += 1;
     if (refusalLog.lines <= REFUSAL_LOG_LIMIT) diagnostics(line);
-    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director writes are left out of the log for up to a minute");
+    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director requests are left out of the log for up to a minute");
   }
 
-  /** The named director's two writes. Check and write are one synchronous pass, so the director cannot change between them. */
+  /** The named director's two writes and one read. Check and use are one synchronous pass, so the director cannot change between them. */
   function directorWrite(operation: DirectorOperation, paneId: string, context: RouterHandlerContext): DirectorResult {
     try {
       const director = options.checkDirector?.(context, paneId);
