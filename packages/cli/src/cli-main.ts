@@ -33,6 +33,7 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
+import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
@@ -71,6 +72,7 @@ const USAGE = [
   LANE_STARTS_USAGE,
   LANE_CANARY_USAGE,
   "  cairn agent report",
+  AGENT_COMMAND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,

@@ -4,6 +4,7 @@ import { AGENT_COMMANDS, AGENT_COMMAND_REQUEST_MILLISECONDS, type AgentCommandNa
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { LANE_EXIT, messageOf, type LaneCommandRuntime } from "./lane-target.ts";
 import { findNamedParent, readFleetRoster } from "./managed-lane-start.ts";
+import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 
 export const AGENT_COMMAND_USAGE = "  cairn agent command <agent> reconnect-tools [--machine <node>] [--send-id <id>]\n"
   + "  Runs one approved command in another agent's session.\n"
@@ -28,8 +29,8 @@ async function send(command: Command, pane: string, runtime: LaneCommandRuntime)
   const { plane, nodeId } = await installWait(progress, "connecting to the plane", installProgressClock,
     () => runtime.connect(signal, line => { runtime.warn(line); }));
   try {
-    await installWait(progress, "reading the agent list", installProgressClock,
-      () => plane.waitFor(() => readFleetRoster(plane.history(), nodeId).feed(command.machine ?? nodeId) === "available" ? true : undefined, signal));
+    await installWait(progress, "reading the agent list", installProgressClock, () => awaitFeedSnapshot(plane,
+      { feedId: `agent-command-feed-${randomUUID()}`, fenceId: `agent-command-fence-${randomUUID()}`, nodeId, signal }));
     const roster = readFleetRoster(plane.history(), nodeId);
     const found = findNamedParent(roster, command.agent, [command.machine ?? nodeId]);
     if (found.outcome !== "found") {

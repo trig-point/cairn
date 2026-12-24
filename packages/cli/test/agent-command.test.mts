@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ClientMessage, ServerMessage } from "@cairn/contract";
+import { AGENT_COMMAND_USAGE, runAgentCommandCommand } from "../src/agent-command.ts";
+import { agent, fakePlane, HERE } from "./fake-lane-plane.mts";
+
+type Reply = Extract<ServerMessage, { type: "agent.command.result" }>;
+
+async function run(args: readonly string[], reply: Partial<Reply> | "lost" = { outcome: "done" }, environment: NodeJS.ProcessEnv = { HERDR_PANE_ID: "w1:p1" }) {
+  const fake = fakePlane({ roster: [agent("lane", HERE, "lane", { occurrenceId: "occurrence-lane" })] }, message => {
+    if (message.type !== "agent.command.request") return [];
+    if (reply === "lost") throw new Error("connection closed");
+    return [{ type: "agent.command.result", requestId: message.requestId, outcome: "done", ...reply }];
+  });
+  const printed: string[] = [];
+  const warned: string[] = [];
+  const code = await runAgentCommandCommand(args, { print: line => printed.push(line), warn: line => warned.push(line), environment,
+    progress: { write: () => undefined, isTerminal: false },
+    connect: () => Promise.resolve({ plane: fake.plane, nodeId: HERE }) });
+  return { code, printed, warned, sent: fake.sent.filter((message: ClientMessage) => message.type === "agent.command.request") };
+}
+
+const ARGS = ["lane", "reconnect-tools", "--send-id", "send-1"];
+
+void test("agent command sends the caller's pane and prints done, refused or not confirmed with its exit code", async () => {
+  for (const [reply, code, line] of [
+    [{ outcome: "done" }, 0, "done (send ID send-1)"],
+    [{ outcome: "refused", reason: "you do not direct this agent" }, 1, "refused: you do not direct this agent (send ID send-1)"],
+    [{ outcome: "not-confirmed", reason: "no output in time" }, 4, "not-confirmed: no output in time (send ID send-1)"],
+  ] as const) {
+    const result = await run(ARGS, reply);
+    assert.deepEqual([result.code, result.printed], [code, [line]]);
+    assert.deepEqual(result.sent, [{ type: "agent.command.request", requestId: "send-1", nodeId: HERE, occurrenceId: "occurrence-lane",
+      command: "reconnect-tools", senderRef: { kind: "pane", value: "w1:p1" } }]);
+  }
+});
+
+void test("agent command reads a lost answer as not confirmed, and sends nothing for a bad command, name or caller", async () => {
+  const lost = await run(ARGS, "lost");
+  assert.deepEqual([lost.code, lost.printed], [4, ["not-confirmed: connection closed (send ID send-1)"]]);
+  for (const [args, environment, code] of [
+    [["lane", "/clear"], { HERDR_PANE_ID: "w1:p1" }, 2],
+    [["lane"], { HERDR_PANE_ID: "w1:p1" }, 2],
+    [["nobody", "reconnect-tools"], { HERDR_PANE_ID: "w1:p1" }, 1],
+    [ARGS, {}, 1],
+  ] as const) {
+    const result = await run(args, { outcome: "done" }, environment);
+    assert.deepEqual([result.code, result.sent], [code, []], args.join(" "));
+  }
+  assert.deepEqual((await run(["--help"])).printed, [AGENT_COMMAND_USAGE]);
+});
