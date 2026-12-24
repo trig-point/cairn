@@ -20,7 +20,7 @@ At each run the installer tries the Operator's password and names a file whose p
 
 The host install also writes the two settings that let Settings use these logins, `codex` in the `providerUsage` blocks of `connector` and `sidecar`, before it starts Cairn's services. A new host needs no edits or restarts. Until the logins are finished, Settings says "no usable codex-lb login". Once the files exist, the list appears without a restart.
 
-The install writes the settings only in the run that makes the host the Codex gateway, and only if codex-lb is new or has Cairn's logins. If either setting is already there, it writes neither. Later runs never change them, so a setting you removed or turned off stays that way. With `--check`, the install says whether it would add them.
+The install writes the settings only in the run that makes the host the Codex gateway, and only if codex-lb is new or has Cairn's logins. If either setting is already there, it writes neither. Later runs never change them, so a setting you removed or turned off stays that way. With `--check`, the install prints a line only when it would add them.
 
 Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below.
 
@@ -42,9 +42,10 @@ A new host whose install made the logins is already set up. Do these steps if:
 
 - codex-lb was set up by hand
 - the gateway was installed before the installer wrote these settings
+- Settings shows no Codex accounts although the installer made `codex-lb-operator.json`
 - the gateway runs on a machine other than the host
 
-Work on the gateway machine. If the installer made `codex-lb-operator.json`, start at step 3 with that file.
+Work on the gateway machine. If the installer made `codex-lb-operator.json`, start at step 3 with that file and `codex-lb-guest.json`.
 
 1. In the codex-lb dashboard, create a user with the Operator role. Choose a user name that no account in codex-lb uses as its name.
 2. Save that user in a file only you can read. The whole file is one line of plain ASCII with no space anywhere in it, at most 1,024 characters:
@@ -52,6 +53,8 @@ Work on the gateway machine. If the installer made `codex-lb-operator.json`, sta
    ```json
    {"username":"<name>","password":"<password>"}
    ```
+
+   For usage, turn on guest access in the dashboard with a password, and save that password in a second file by the same rules, as `{"password":"<password>"}`.
 
 3. In the Cairn config, set `connector.providerUsage.codex`. `port` is codex-lb's port, `guestPasswordPath` is the full path of the guest password file, and `adminLoginPath` is the full path of the user's file:
 
