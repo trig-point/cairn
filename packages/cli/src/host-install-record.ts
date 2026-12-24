@@ -520,7 +520,7 @@ async function saveStartedRelease(saved: RecordedService, release: string | unde
 /** A failed disable never stopped the old process, so it still runs what it ran. */
 function releaseStartedBy(result: ServiceResult, expected: "registered" | "replaced", plan: ServicePlan): string | undefined {
   if (result.outcome === expected) return plan.startedRelease;
-  return result.outcome === "failed" && result.previousJob === "restored" && result.step !== "disable" ? plan.restartedRelease?.() : undefined;
+  return result.outcome === "failed" && result.previousStarted === true && result.step !== "disable" ? plan.restartedRelease?.() : undefined;
 }
 
 export async function applyServicePlan(manager: ServiceManager, plan: ServicePlan, record: InstallRecord, path: string, operations?: ConfigWriteOperations, confirmApplication?: () => Promise<boolean>, progress: ServiceProgress = {},

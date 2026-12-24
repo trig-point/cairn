@@ -115,6 +115,8 @@ void test("a replace that fails after the host is written restores the previous 
   const steps = tool(capture("replace-read"), capture("disable-disabled"), capture("stop-job-ended"), install, capture("disable-disabled"), capture("stop-job-ended"), restored, counted(0));
   const result = await manager(steps.runTool, taskHost).replace(spec());
   assert.ok(result.outcome === "failed" && result.previousJob === "restored", JSON.stringify(result));
+  // The captured task was not running, so the restore started nothing.
+  assert.equal(result.previousStarted, answerOf(capture("replace-read")).wasRunning === true ? true : undefined);
   assert.deepEqual(events, [`write ${HOST_PATH}`, `remove ${HOST_PATH}`]);
 });
 

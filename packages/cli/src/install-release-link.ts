@@ -15,6 +15,8 @@ type LinkRecord = NonNullable<InstallRecord["releaseLink"]>;
 const same = (first: string, second: string) => win32.resolve(first).toLowerCase() === win32.resolve(second).toLowerCase();
 const emptyLink = (): LinkRecord => ({ lastGood: null, intended: null, launcherPin: null, flips: [] });
 
+const unreadableLink = (error: unknown) => `Could not read the release link: ${error instanceof Error ? error.message : String(error)}`;
+
 /** The link is read each time: a move that failed, or one a restore made, shows only there. */
 function linkNames(releases: string, release: string, fs: ReleaseLinkFileSystem | undefined): boolean {
   const reading = readReleaseLink(releases, fs);
@@ -227,10 +229,12 @@ export class LinkedInstall {
     });
     return (plan) => {
       const guard = guards(plan);
-      return guard === undefined ? undefined : async (previous) => {
-        const refusal = await guard(previous);
-        const link = this.link, target = this.target;
-        if (refusal === undefined && link !== undefined && target !== undefined && this.wentBack(link, target)
+      const link = this.link;
+      // A plan with no check of its own still restarts through the link, on a rerun of the same release too.
+      return link === undefined || plan.operation === "skip" ? guard : async (previous) => {
+        const refusal = await guard?.(previous);
+        const target = this.target;
+        if (refusal === undefined && target !== undefined && this.wentBack(link, target)
           && runsFromLink(previous, plan.spec.target.kind, link.current)) this.restarted.set(serviceName(plan.spec.target), target);
         return refusal;
       };
@@ -241,9 +245,15 @@ export class LinkedInstall {
   private wentBack(link: ReleaseLinkPaths, target: string): boolean {
     try { return linkNames(link.releases, target, this.fs); }
     catch (error) {
-      this.print(`Could not read the release link: ${error instanceof Error ? error.message : String(error)}`);
+      this.print(unreadableLink(error));
       return false;
     }
+  }
+
+  /** Why a ready install cannot count its release as the one `current` names; undefined when it can. */
+  private movedOff(link: ReleaseLinkPaths): string | undefined {
+    try { return linkNames(link.releases, link.release, this.fs) ? undefined : "The release link went back during the install"; }
+    catch (error) { return unreadableLink(error); }
   }
 
   /** The plan as applied: a service run from the link records this release the moment it starts. */
@@ -261,9 +271,8 @@ export class LinkedInstall {
     refused: (reason: string) => Outcome): Promise<Outcome> {
     let outcome = readiness;
     // A restore may have pointed the link back, so this release is not what `current` names.
-    if (outcome.status === "written" && this.link !== undefined && !linkNames(this.link.releases, this.link.release, this.fs)) {
-      outcome = refused("The release link went back during the install");
-    }
+    const moved = outcome.status === "written" && this.link !== undefined ? this.movedOff(this.link) : undefined;
+    if (moved !== undefined) outcome = refused(moved);
     if (outcome.status === "written" && this.link !== undefined) {
       const link = this.link;
       const problem = await installWait(this.progress, "checking the served release", this.clock, () => served(link), (found) => found === undefined);
@@ -297,7 +306,7 @@ export class LinkedInstall {
       if (record === undefined) { this.print("Kept old releases: the install record could not be read"); return; }
       // A record file that vanished reads back empty; writing it would drop everything the install recorded.
       if (record.releaseLink === undefined) { this.print("Kept old releases: the install record names no release link"); return; }
-      const reading = readReleaseLink(link.releases);
+      const reading = readReleaseLink(link.releases, this.fs);
       const recorded = record.releaseLink ?? emptyLink();
       const oldest = await (options?.oldestStart ?? this.oldestStart)();
       const decision = releasesToKeep(link.releases, {
@@ -309,7 +318,7 @@ export class LinkedInstall {
         flipHistory: recorded.flips,
         oldestLiveStart: oldest,
       });
-      pruneReleases(link.releases, decision).warnings.forEach(this.print);
+      pruneReleases(link.releases, decision, this.fs).warnings.forEach(this.print);
       if (decision.kind === "uncertain") return;
       await saved.write({ ...record, releaseLink: { ...recorded, flips: [...trimFlipHistory(recorded.flips, oldest)] } });
     } catch (error) { this.print(`Kept old releases: ${error instanceof Error ? error.message : String(error)}`); }

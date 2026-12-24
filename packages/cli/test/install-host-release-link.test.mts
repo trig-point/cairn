@@ -5,13 +5,13 @@ import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, readlink, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, readlink, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, win32 } from "node:path";
 import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, type CairnConfigInput } from "@cairn/contract/config";
-import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { flipReleaseLink, readReleaseLink, type ReleaseLinkFileSystem, type RetentionInputs } from "../src/release-link.ts";
@@ -603,10 +603,11 @@ async function memoryLink(persist: (record: InstallRecord) => Promise<void> = ()
   const key = (path: string) => win32.resolve(path).toLowerCase();
   const folders = new Set(["a", "b", "c"].map((digit) => key(release(digit))));
   const links = new Map([[key(current), release("a")]]);
-  const refuse: { rename?: (from: string, to: string) => boolean } = {};
+  const refuse: { rename?: (from: string, to: string) => boolean; read?: boolean } = {};
   const printed: string[] = [];
   const fs: ReleaseLinkFileSystem = {
     lstat: (path) => {
+      if (refuse.read === true) throw new Error("read denied");
       const link = links.has(key(path));
       return link || folders.has(key(path)) ? { isSymbolicLink: () => link, isDirectory: () => !link } as ReturnType<ReleaseLinkFileSystem["lstat"]> : undefined;
     },
@@ -634,25 +635,28 @@ async function memoryLink(persist: (record: InstallRecord) => Promise<void> = ()
 const refused = () => ({ status: "refused" });
 
 void test("a restore that starts the old task through the link records the release it started", async (context) => {
-  const steps = await memoryLink();
   const directory = await privateTempDirectory(join(tmpdir(), "cairn-restored-release-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const name = "cairn.sidecar", spec = { target: { kind: "windows-task" as const, taskName: name }, releaseLink: {} };
+  // A stopped task stays stopped, so its recorded release stands; a rerun on the linked release flips nothing.
+  for (const [flip, previousStarted, expected] of [[true, true, "a"], [true, false, "c"], [false, true, "a"]] as const) {
+  const steps = await memoryLink();
   steps.record.services[name] = { target: spec.target, recorded: null, pending: null, adopted: false, appliedDigest: null, startedRelease: steps.release("c") };
-  await steps.install.flip();
+  if (flip) await steps.install.flip();
   const guard = steps.install.restoreGuards(() => () => undefined, () => Promise.resolve(undefined));
   const plan = steps.install.planned({ operation: "replace", spec, definitions: [], digest: "next", adopted: false } as unknown as ServicePlan);
   const previous = [{ path: "launcher.ps1", text: `$programArguments = @('${steps.current}\\packages\\sidecar\\dist\\bin.js')` }];
   const manager = {
     replace: async (...args: Parameters<Parameters<typeof applyServicePlan>[0]["replace"]>) => {
       assert.equal(await args[3]?.(previous), undefined);
-      return { outcome: "failed", name, step: "verify", message: "the new task did not start", previousJob: "restored" };
+      return { outcome: "failed", name, step: "verify", message: "the new task did not start", previousJob: "restored", ...(previousStarted ? { previousStarted } : {}) };
     },
     inspect: () => Promise.resolve({ status: "unreadable", name, message: "not read" }),
   } as unknown as Parameters<typeof applyServicePlan>[0];
   const path = join(directory, "install-record.json");
   await assert.rejects(applyServicePlan(manager, plan, steps.record, path, undefined, undefined, {}, undefined, undefined, guard(plan)));
-  assert.equal((JSON.parse(await readFile(path, "utf8")) as InstallRecord).services[name]?.startedRelease, steps.release("a"));
+  assert.equal((JSON.parse(await readFile(path, "utf8")) as InstallRecord).services[name]?.startedRelease, steps.release(expected));
+  }
 });
 
 void test("a last good write that lands and then throws leaves the saved record on the release the link goes back to", async (context) => {
@@ -661,11 +665,14 @@ void test("a last good write that lands and then throws leaves the saved record 
   const path = join(directory, "install-record.json");
   const saved = async () => (JSON.parse(await readFile(path, "utf8")) as InstallRecord).releaseLink!;
   let failures = 1;
-  // As on Windows: a write over anything but the expected file is refused, and one can land and still throw.
-  const operations: ConfigWriteOperations = { ...nodeConfigWriteOperations, commitReplacing: async (source, target, baseline) => {
-    const found = (await readConfigFileSnapshot(target, () => undefined, nodeConfigWriteOperations)).baseline;
-    if (baseline != null && found?.digest !== baseline.digest) throw new ConfigPublicationError("confirmed-refused", "the record changed");
-    await nodeConfigWriteOperations.commitReplacing(source, target, baseline);
+  // As the Windows writer does: it reads its own snapshots, refuses a write over anything but the expected file, and can throw after one lands.
+  const readSnapshot: NonNullable<ConfigWriteOperations["readSnapshot"]> = async (file, decode) => {
+    const bytes = await readFile(file);
+    return { baseline: { identity: String((await stat(file, { bigint: true })).ino), digest: createHash("sha256").update(bytes).digest("hex") }, text: decode(bytes), links: 1 };
+  };
+  const operations: ConfigWriteOperations = { ...nodeConfigWriteOperations, readSnapshot, commitReplacing: async (source, target, baseline) => {
+    if (baseline != null && (await readSnapshot(target, () => undefined)).baseline?.digest !== baseline.digest) throw new ConfigPublicationError("confirmed-refused", "the record changed");
+    await nodeConfigWriteOperations.commitReplacing(source, target);
     if ((await saved()).intended === null && failures-- > 0) throw new ConfigPublicationError("unconfirmed", "backup cleanup failed");
   } };
   const pinned = pinInstallRecordWrites(path, null, operations);
@@ -700,6 +707,31 @@ void test("a flip that moved nothing is not pointed back", async () => {
   assert.equal(denied, 1, "the live link is not renamed a second time");
   assert.equal(steps.record.releaseLink?.flips.length, 1);
   assert.deepEqual(steps.printed, []);
+});
+
+void test("a ready install whose release link cannot be read is refused with the reason", async () => {
+  const steps = await memoryLink();
+  await steps.install.flip();
+  steps.refuse.read = true;
+  let asked = false;
+  const outcome = await steps.install.settle<{ status: string; reason?: string }>({ status: "written" }, () => { asked = true; return Promise.resolve(undefined); },
+    (reason) => ({ status: "refused", reason }));
+  assert.deepEqual([asked, outcome], [false, { status: "refused", reason: "Could not read the release link: read denied" }]);
+});
+
+void test("a failed record write whose record cannot be read back says both", async (context) => {
+  const directory = await privateTempDirectory(join(tmpdir(), "cairn-unread-record-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "install-record.json");
+  const operations: ConfigWriteOperations = { ...nodeConfigWriteOperations,
+    readSnapshot: async (file, decode) => {
+      if (file === path) throw new Error("access denied");
+      return { baseline: { identity: "staged", digest: "staged" }, text: decode(await readFile(file)), links: 1 };
+    },
+    commitWithoutReplacing: () => Promise.reject(new ConfigPublicationError("unconfirmed", "the move failed")),
+  };
+  await assert.rejects(writeInstallRecord(path, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null }, pinInstallRecordWrites(path, null, operations)),
+    /the move failed\. The record could not be read back: access denied/u);
 });
 
 const nothingRuns = { releaseProcesses: () => Promise.resolve({ job: "absent" as const }) };
