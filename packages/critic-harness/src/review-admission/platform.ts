@@ -19,6 +19,9 @@ type ReviewAdmissionPlatform = Readonly<{
   lock<TResult>(file: string, identity: string, action: () => TResult, remainingMs?: number): TResult;
 }>;
 
+/** Another process holds the lock, unlike a lock that cannot be taken at all. */
+export class ReviewLaunchLockHeld extends Error { constructor() { super("Review launch lock unavailable"); } }
+
 export type ProcessEvidence = `darwin:${string}` | `linux:${string}` | `win32pid:${number}` | "dead" | "unknown";
 
 export function processSignal(pid: number): "present" | "dead" | "unknown" {
@@ -80,9 +83,9 @@ function withPosixLock<TResult>(file: string, identity: string, action: () => TR
         env: {}, stdio: ["ignore", "ignore", "ignore", descriptor], timeout: Math.min(2_000, Math.max(1, Math.floor(remainingMs ?? 2_000))), windowsHide: true,
       });
       if (result.status === 0) return action();
-      if (result.status !== (process.platform === "darwin" ? 75 : 1)) break;
+      if (result.status !== (process.platform === "darwin" ? 75 : 1)) throw new Error("Review launch lock unavailable");
     }
-    throw new Error("Review launch lock unavailable");
+    throw new ReviewLaunchLockHeld();
   } finally { closeSync(descriptor); }
 }
 
@@ -144,7 +147,7 @@ function withWindowsLock<TResult>(file: string, identity: string, action: () => 
       } catch (cause) { throw new Error("Review launch lock unavailable", { cause }); }
       return action();
     }
-    throw new Error("Review launch lock unavailable");
+    throw new ReviewLaunchLockHeld();
   } finally {
     try { if (begun) database.exec("ROLLBACK"); }
     finally { database.close(); }

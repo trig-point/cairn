@@ -10,7 +10,7 @@ import type { ReceiptedReviewOperation, ReceiptedReviewResult } from "./receipts
 import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, queryInput, reviewDateError, recurrenceInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, queryInput, reviewDateError, recurrenceInput, reportInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -122,6 +122,8 @@ export function dispatchReviewHistoryTool(
           const recurrence = store.queryRecurrence(filters, now);
           return toolResult(operation.name === "review_recurrence_report" ? buildReviewRecurrenceAlertReport(recurrence) : recurrence);
         });
+      case "review_report":
+        return withInput(reportInput, input, ({ date }) => toolResult(store.queryReport(date, now)));
       case "review_backfill":
         return withInput(backfillInput, input, (backfill) => {
           switch (backfillMode(backfill)) {

@@ -146,7 +146,7 @@ export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSe
   return (
     <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + openUnassigned.length} extra={parts.join(" · ")}>
       {detail.keel !== null && <>
-        {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} /></Fold>}
+        {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} /></Fold>}
         <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
         <Fold summary="Waiting" count={taskCount(waiting)}><TaskGroups groups={waiting} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
       </>}

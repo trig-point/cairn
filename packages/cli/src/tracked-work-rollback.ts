@@ -25,9 +25,10 @@ const ORIGINAL_SUFFIX = ".original";
 const RESTORE_CHANGED_EXIT_CODE = 2;
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  observations: "Refresh rewrites evidence at tracked-work-refresh.ts:784 and tracked-work-store.ts:516. The cache reset at tracked-work-command.ts:25,67 and tracked-work-store.ts:260-264 clears re-fetchable merge evidence until the next read.",
-  refresh_counter: "Refresh advances its sequence at tracked-work-refresh.ts:778 and tracked-work-store.ts:456.",
-  "tracked_items.canonical_project_id": "The project read fills the cached Linear ID at tracked-work-refresh.ts:524 and tracked-work-store.ts:518.",
+  observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
+  outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
+  refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
+  "tracked_items.canonical_project_id": "The project read fills the cached Linear ID through #readMembership (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts).",
 });
 
 function storesFor(fleetStatePath: string, includesRulings: boolean): readonly Store[] {

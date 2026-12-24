@@ -391,3 +391,22 @@ void test("a locked history answers busy to a query and to an open", (context) =
   assert.throws(() => readScorecardSnapshot({ databasePath: history, environment: {} }, {}), busy);
   writer.exec("ROLLBACK");
 });
+
+void test("review_report returns data with its Markdown and refuses a bad date or an unreadable store", (context) => {
+  const { open } = fixture(context);
+  const reader = open();
+  const store = Object.assign(reader, { write: () => assert.fail("a report never writes") });
+  const call = (date: string) => {
+    const reply = dispatchReviewHistoryTool({ name: "review_report", arguments: { date } }, store, "2026-12-23T12:00:00.000Z");
+    assert.ok(reply.outcome === "tool-result");
+    const value = JSON.parse(reply.result.content[0]?.text as string) as { code?: string; date?: string; markdown?: string };
+    return { isError: reply.result.isError ?? false, value };
+  };
+  const { value } = call("2026-12-22");
+  assert.equal(value.date, "2026-12-22");
+  assert.match(value.markdown ?? "", /^# Review report, 2026-12-22\n/u);
+  assert.equal(call("2026-02-30").value.code, "BAD_INPUT");
+  reader.close();
+  const unreadable = call("2026-12-22");
+  assert.deepEqual([unreadable.isError, unreadable.value.code], [true, "STORE_ERROR"]);
+});

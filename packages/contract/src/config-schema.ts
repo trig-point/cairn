@@ -809,6 +809,8 @@ export const configSchemaForHome = (home?: string) => zod
         // Beside modelGateway, not inside it: a reinstall can replace that whole block.
         reviewSeatsUsePool: zod.boolean().optional().describe(
           "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
+        reviewPanelSlots: zod.number().int().min(1).max(8).optional().describe(
+          "How many review panels may run at once on this machine while no capacity measurement is valid. Without the key, 1."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),

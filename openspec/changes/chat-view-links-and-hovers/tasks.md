@@ -117,10 +117,14 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
 - [x] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
-- [ ] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811)
+- [x] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811) (merged: #566)
   Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
 - [ ] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
-  The sixth bug with one cause, so a rewrite and not another special case. Approach review first: how the browser learns the id of its own send, and which agents keep the sender line in their record.
+  The sixth bug with one cause, so a rewrite and not another special case. The approach review of Dec 23, 2026 approved it and split it: 5.23 reads and names the ids, 5.24 proves that every agent program keeps them, this task lets the browser make the id of its own send and deletes the comparison.
+- [ ] 5.23 Read the id of every sent message from the agent's whole record, name it to the operator's page, and count records whose id cannot be read (CAI-6820)
+  Nothing on the page changes. Today only the strict first line of the shown text is read.
+- [ ] 5.24 OPS (no PR): capture how Codex, Antigravity and Claude Code record a message sent by Cairn, with and without pictures (CAI-6821)
+  A program that loses the line sends 5.22 back to its approach review.
 
 ## Keel
 
@@ -169,7 +173,9 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.19", "ticket": "CAI-6749", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
     { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.21", "ticket": "CAI-6811", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.22", "ticket": "CAI-6812", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" }
+    { "task": "5.22", "ticket": "CAI-6812", "noPr": null, "dependsOn": ["5.21", "5.23", "5.24"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.23", "ticket": "CAI-6820", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.24", "ticket": "CAI-6821", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
