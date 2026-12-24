@@ -452,15 +452,21 @@ void test("a project with nothing counted says whether it was judged, so an old,
     run.pass();
     assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: doubt }, tickets: [] });
   });
-  await context.test("a ready ticket whose wait is not stored yet", (inner) => {
+  await context.test("a ready ticket whose wait is not stored yet, new or after its lane left", (inner) => {
     const run = host(inner);
     const itemId = run.register("board");
     run.membership("board", { "CAI-1": "unstarted" });
     run.keel("board", [{ ticket: "CAI-1" }]);
     run.links("CAI-1");
-    assert.equal(run.waits.answer(run.store.item(itemId)!, STALE_MS).judged, doubt);
+    const judged = () => run.waits.answer(run.store.item(itemId)!, STALE_MS).judged;
+    const seen = [judged()];
+    run.state.fleet = fleetOf([LANE]);
     run.pass();
-    assert.equal(run.waits.answer(run.store.item(itemId)!, STALE_MS).judged, "yes");
+    seen.push(judged());
+    run.state.fleet = fleetOf();
+    seen.push(judged());
+    run.pass();
+    assert.deepEqual([...seen, judged()], [doubt, "yes", doubt, "yes"]);
   });
 });
 
