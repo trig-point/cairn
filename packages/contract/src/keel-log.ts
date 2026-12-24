@@ -22,11 +22,14 @@ export type KeelLogInput = Readonly<{ before: string | null; after: string; oldL
 export function checkKeelLog({ before, after, oldLog, newLog }: KeelLogInput): KeelLogResult {
   const log = parseLog(newLog ?? "");
   if (typeof log === "string") return { status: "refused", detail: log };
+  const current = readKeel(after, null);
+  if (current.status === "rejected") {
+    const where = [current.line === null ? "" : `line ${current.line}`, current.task === null ? "" : `task ${current.task}`].filter(Boolean).join(", ");
+    return { status: "refused", detail: `the keel cannot be read: ${current.reason}${where === "" ? "" : ` at ${where}`}: ${current.detail}` };
+  }
   const base = before === null ? null : readKeel(before, null);
   // A base without a readable keel has nothing to compare with.
   if (base?.status !== "read") return { status: "passed" };
-  const current = readKeel(after, null);
-  if (current.status === "rejected") return { status: "refused", detail: `the keel cannot be read: ${current.reason}: ${current.detail}` };
   const missing = changesBetween(base.tasks, current.status === "read" ? current.tasks : []);
   const added = newEntries(log, oldLog ?? "");
   const unlogged = missing.filter(({ task, what, formerTask }) => !added.some(entry =>

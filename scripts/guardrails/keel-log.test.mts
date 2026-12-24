@@ -30,3 +30,8 @@ void test("a pull request that adds a task needs its log line, and a push passes
   assert.deepEqual(guard({ ...grown, "openspec/changes/example/keel-log.md": "- 2026-12-23 | 1.2 | added | missed | Planning skipped it.\n" }), []);
   assert.equal(guard(grown, "push"), null);
 });
+
+void test("a checkbox row with no entry in the block is refused with the reader's line and reason", () => {
+  const rowOnly = keel(["1.1"]).replace("\n\n## Keel", "\n- [ ] 1.2 Title\n\n## Keel");
+  assert.deepEqual(guard({ [path]: rowOnly }), [`${path}:`, "the keel cannot be read: row-without-task at line 2, task 1.2: a checkbox row has no task in the block"]);
+});

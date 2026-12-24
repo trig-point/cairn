@@ -65,6 +65,7 @@ void test("a keel the base lacks passes, and a removed block removes every task"
     { status: "missing", missing: [{ task: "1.1", what: "removed" }] });
   const broken = checkKeelLog({ before: keel(first), after: keel({ ...first, deps: ["9.9"] }), oldLog: null, newLog: null });
   assert.equal(broken.status, "refused");
+  assert.equal(checkKeelLog({ before: null, after: keel({ ...first, deps: ["9.9"] }), oldLog: null, newLog: null }).status, "refused");
 });
 
 void test("a list line that does not parse is refused with its line number", () => {
