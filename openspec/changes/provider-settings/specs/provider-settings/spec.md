@@ -116,7 +116,7 @@ A command on the gateway machine SHALL add, change, turn off, turn on, list and 
 
 ### Requirement: A request reaches an endpoint only by the endpoint's name
 
-Every endpoint SHALL have its name as its model prefix, and the balancer SHALL have `routing.force-model-prefix` on before an endpoint is written. A caller SHALL name an endpoint's model as `name/model`. A model name without a prefix SHALL not reach an endpoint, including after a Gemini request fails. The one exception is the balancer's own `auto`, which asks it to pick any model it serves, endpoints included; lane ingress SHALL refuse it. Lane ingress SHALL keep passing Gemini model paths only. A machine's client key reaches every endpoint, because the balancer cannot limit a client key. An endpoint's models SHALL never make Gemini read as ready.
+Every endpoint SHALL have its name as its model prefix, and the balancer SHALL have `force-model-prefix` on in its `routing` settings before an endpoint is written. A caller SHALL name an endpoint's model as `name/model`. A model name without a prefix SHALL not reach an endpoint, including after a Gemini request fails. The one exception is the balancer's own `auto`, which asks it to pick any model it serves, endpoints included; lane ingress SHALL refuse it. Lane ingress SHALL keep passing Gemini model paths only. A machine's client key reaches every endpoint, because the balancer cannot limit a client key. An endpoint's models SHALL never make Gemini read as ready.
 
 #### Scenario: Endpoints exist and the Gemini pool is empty
 - **WHEN** the model list holds only endpoint models
