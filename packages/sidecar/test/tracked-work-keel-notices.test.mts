@@ -712,7 +712,7 @@ void test("CAI-6819: a notice for the director is withdrawn when another crew's 
   assert.deepEqual(recorded(store, itemId), []);
 });
 
-const STALE = new Map<string, NotReportingMachine>([["m1", { machine: "m1", reason: "roster-stale" }]]);
+const STALE = new Map<string, NotReportingMachine>([["quiet", { machine: "quiet", reason: "roster-stale" }]]);
 
 /** One notice waiting for its pane: the project's running orchestrator, or the director when `named` is not running. */
 function waiting(context: TestContext, named: string | null, roster: FleetReading["roster"], crews = ["providers-orch"]) {
