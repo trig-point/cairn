@@ -54,7 +54,8 @@ function page(text: string, sends: readonly string[]) {
 
 /** An open chat with these prompts sent from it, each with the pictures `picturesOf` gives it. */
 function openChat(sendIds: readonly string[], text: string, picturesOf?: (sendId: string) => readonly Readonly<{ data: string }>[]) {
-  const sends = new SendStateStore({ schedule: () => () => undefined });
+  const waits: (() => void)[] = [];
+  const sends = new SendStateStore({ schedule: (callback) => { waits.push(callback); return () => undefined; } });
   const echoes = new ChatEchoStore();
   echoes.follow(sends);
   echoes.pending(scope, [], sessionId);
@@ -64,7 +65,7 @@ function openChat(sendIds: readonly string[], text: string, picturesOf?: (sendId
   }
   const shown = () => echoes.pending(scope, chatSentPrompts(sends.list(scope.nodeId, sessionId), (sendId) => sends.attachmentsFor(sendId)), sessionId);
   shown();
-  return { sends, echoes, shown };
+  return { sends, echoes, shown, endWaits: () => { for (const end of waits) end(); } };
 }
 
 void test("each captured record of every agent program clears the echoes of its own sends and no other", () => {
@@ -116,4 +117,33 @@ void test("a picture copy belongs to its send's id and the picture's number, wha
   assert.equal(echoes.copyOf(scope, "second-2"), "data:image/jpeg;base64,/9j/4AAB");
   sends.receive({ type: "error", requestId: "first", code: "internal", message: "Images could not be saved on the machine." });
   assert.equal(echoes.copyOf(scope, "first-1"), undefined, "refused");
+});
+
+void test("the picture copies of a send without a receipt go when its wait ends, and a late record still marks it received", () => {
+  const { sends, echoes, shown, endWaits } = openChat(["late"], "look", () => [{ data: "iVBORw0KGgoA" }]);
+  assert.equal(echoes.copyOf(scope, "late-1"), "data:image/png;base64,iVBORw0KGgoA");
+  endWaits();
+  assert.deepEqual([sends.get("late")?.status, echoes.copyOf(scope, "late-1"), shown()], ["not-received", undefined, []]);
+  sends.receivePage(page("look", ["late"]));
+  assert.equal(sends.get("late")?.status, "seen");
+});
+
+void test("an echo store that another one replaces on the same sends stops listening and keeps nothing", () => {
+  const { sends, echoes, shown } = openChat(["one"], "look", () => [{ data: "iVBORw0KGgoA" }]);
+  let listeners = 0;
+  const feed = {
+    get: (sendId: string) => sends.get(sendId),
+    subscribe: (listener: () => void) => { listeners += 1; const stop = sends.subscribe(listener); return () => { listeners -= 1; stop(); }; },
+  };
+  echoes.follow(feed);
+  shown();
+  const next = new ChatEchoStore();
+  next.follow(feed);
+  assert.deepEqual([listeners, echoes.copyOf(scope, "one-1")], [1, undefined]);
+  // One that moved on to other sends is not stopped by a new listener on the sends it left.
+  const other = new SendStateStore({ schedule: () => () => undefined });
+  let otherListeners = 0;
+  next.follow({ get: (sendId) => other.get(sendId), subscribe: () => { otherListeners += 1; return () => { otherListeners -= 1; }; } });
+  new ChatEchoStore().follow(feed);
+  assert.deepEqual([listeners, otherListeners], [1, 1]);
 });

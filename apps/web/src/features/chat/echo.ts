@@ -44,7 +44,7 @@ interface EchoTracking {
   readonly hidden: Set<string>;
   /** Each shown echo and the session it was first shown in; null until the agent has one. */
   readonly shown: Map<string, string | null>;
-  /** The browser's picture copies by the host's image ID, each kept until the host's picture is drawn. */
+  /** The browser's picture copies by the host's image ID, each kept until the host's picture is drawn or the wait ends. */
   readonly copies: Map<string, string>;
   sessionId: string | null;
 }
@@ -90,6 +90,9 @@ export interface ChatEchoScope {
   readonly paneId: string;
 }
 
+/** The one echo store that listens to each send store; a new page connection brings a new one. */
+const followers = new WeakMap<SendFeed, ChatEchoStore>();
+
 const scopeKey = (scope: ChatEchoScope): string => JSON.stringify([scope.nodeId, scope.vendor, scope.paneId]);
 
 /** Which sent prompts each agent's chat shows until they are received, kept while the chat is closed. */
@@ -126,9 +129,12 @@ export class ChatEchoStore {
     return visible.map((send) => withCopies(send, copies));
   }
 
-  /** Ends each echo once its send settles, also while its chat is closed. */
+  /** Ends each echo once its send settles, also while its chat is closed. The store that listened before ends. */
   public follow(sends: SendFeed): void {
     if (this.#followed === sends) return;
+    const replaced = followers.get(sends);
+    if (replaced !== undefined && replaced.#followed === sends) replaced.clear();
+    followers.set(sends, this);
     this.#unfollow();
     this.#followed = sends;
     this.#unfollow = sends.subscribe(() => this.#endSettled(sends));
@@ -140,8 +146,11 @@ export class ChatEchoStore {
         const status = sends.get(sendId)?.status;
         if (status !== undefined && !SETTLED_STATUSES.has(status)) continue;
         tracking.shown.delete(sendId);
-        if (status === undefined || status === "failed") forgetCopies(tracking.copies, (goneId) => goneId === sendId);
       }
+      forgetCopies(tracking.copies, (sendId) => {
+        const status = sends.get(sendId)?.status;
+        return status === undefined || status === "failed" || status === "not-received";
+      });
     }
     this.#onChange();
   }
@@ -180,6 +189,7 @@ export class ChatEchoStore {
 
   public clear(): void {
     this.#unfollow();
+    this.#unfollow = () => undefined;
     this.#followed = null;
     this.#agents.clear();
     this.#onChange();
