@@ -175,7 +175,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Until then such a host keeps the pane ID as its rule, and tools that start an agent or cannot be undone refuse there by name. Tests: two sessions behind the shared process, one of them moved; the moved one is refused and the other is accepted.
 - [x] 6.38 The host reads the pull requests of ready tickets too, not only of started ones (CAI-6787)
   Not every Linear team moves a ticket to started when its pull request opens, so such work would count as forgotten. It uses the reader and budgets of started tickets, and asks for a ready ticket's links every half hour. Tests: a ready ticket's open pull request is read, a waiting one's is not; one hour with 13 projects stays inside the shares; a refused read is not "none".
-- [ ] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788)
+- [x] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788) (merged: #609)
   The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
 - [ ] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
   Read only, for the director only, over the answer of 6.22. Tests: another role does not see it; an unreachable host is an error, not an empty list.
