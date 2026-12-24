@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { scoreBucket } from "@cairn/contract/review-panel";
-import type { ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
@@ -46,6 +46,7 @@ import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath,
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
 import { evidenceAroundProbe, signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+import { captureNeonOutput, launchNeonReviewSeat, neonSettings } from "../src/seat-neon.ts";
 import { stageQualifiedMuse } from "../src/review-launcher.ts";
 
 // Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
@@ -4158,4 +4159,111 @@ void test("closing one seat helper leaves a sibling in the shared group running"
   first.tool.close();
   await first.tool.exited;
   assert.equal(inspectReviewProcess(sibling)?.live, true);
+});
+
+// Answers as agy's stream-json does. Its HOME is the sign-in folder, so the test steers and observes it there.
+const neonAgy = `#!${process.execPath}
+const fs = require("node:fs");
+const home = process.env.HOME, mode = fs.readFileSync(home + "/mode", "utf8");
+fs.writeFileSync(home + "/seen.json", JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env),
+  files: fs.readdirSync(process.cwd()), uses: fs.readFileSync("review-uses.txt", "utf8") }));
+if (mode === "hang") setInterval(() => {}, 1000);
+else {
+  console.log(JSON.stringify({ event: "init", init: { model: "gemini-4-neon-medium" } }));
+  console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "tool", state: "DONE", tool_name: "read_file" } }));
+  console.log(JSON.stringify({ event: "result", result: mode === "limit"
+    ? { status: "ERROR", response: "", error: "You have exhausted your quota on this model." }
+    : { status: "SUCCESS", response: "No findings.\\nVERDICT: SHIP", usage: { input_tokens: 7 } } }));
+}
+`;
+
+function neonFixture(context: TestContext, origin: string | undefined) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-neon-seat-")));
+  const original = { PATH: process.env.PATH, GEMINI_API_KEY: process.env.GEMINI_API_KEY, HTTPS_PROXY: process.env.HTTPS_PROXY };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const base = checkout(repo, [["use.ts", "beacon();\n", "100644"], [".agents/hooks.json", "{}\n", "100644"]]);
+  const head = checkout(repo, [["fixture.ts", "export function beacon() {}\n", "100644"], ["use.ts", "beacon();\n", "100644"],
+    [".agents/hooks.json", "{}\n", "100644"]], base);
+  if (origin !== undefined) execFileSync("/usr/bin/git", ["-C", repo, "remote", "add", "origin", origin]);
+  const bin = join(root, "bin");
+  const signInFolder = join(root, "sign-in");
+  for (const directory of [bin, signInFolder]) mkdirSync(directory);
+  writeFileSync(join(bin, "agy"), neonAgy, { mode: 0o700 });
+  symlinkSync("/usr/bin/git", join(bin, "git"));
+  Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://proxy.invalid" });
+  const seen = () => JSON.parse(readFileSync(join(signInFolder, "seen.json"), "utf8")) as
+    { args: string[]; cwd: string; env: string[]; files: string[]; uses: string };
+  const launch = (mode: string, extra: { signal?: AbortSignal; signInFolder?: string } = {}) => {
+    writeFileSync(join(signInFolder, "mode"), mode);
+    return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", signInFolder, ...extra });
+  };
+  return { signInFolder, launch, seen, started: () => existsSync(join(signInFolder, "seen.json")) };
+}
+
+const neonSkip = { skip: process.platform === "win32" };
+
+void test("the Neon seat reviews at medium with only read access, no paid key, and removes its folder", neonSkip, async context => {
+  const fixture = neonFixture(context, "git@github.com:trig-point/cairn.git");
+  const { outcome } = await fixture.launch("answer");
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
+  assert.equal((outcome as { observedModel?: string }).observedModel, "gemini-4-neon-medium");
+  const { args, cwd, env, files, uses } = fixture.seen();
+  assert.equal(args[args.indexOf("--model") + 1], "gemini-4-neon-medium");
+  assert.ok(args.includes("--no-server") && args.includes("--print-timeout"), args.join(" "));
+  assert.deepEqual(env.filter(name => /GEMINI|GOOGLE|PROXY/iu.test(name)), []);
+  assert.deepEqual(files.sort(), [".agents", "fixture.ts", "review-files.txt", "review-patch.diff", "review-uses.txt", "use.ts"]);
+  assert.match(uses, /^use\.ts:1: beacon\(\);$/mu);
+  assert.equal(existsSync(cwd), false);
+  const { permissions, toolPermission } = neonSettings("/work");
+  assert.equal(toolPermission, "request-review");
+  assert.deepEqual(permissions, { allow: ["read_file(/work)"],
+    deny: ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] });
+});
+
+void test("the Neon seat starts only for a trig-point origin and a present sign-in folder", neonSkip, async context => {
+  for (const origin of ["git@github.com:other/cairn.git", "https://example.com/trig-point/cairn.git", "/trig-point/cairn", undefined]) {
+    const fixture = neonFixture(context, origin);
+    const { outcome } = await fixture.launch("answer");
+    assert.equal(outcome.status, "unavailable", String(origin));
+    assert.match((outcome as { reason: string }).reason, origin === undefined ? /no readable origin/u : /only trig-point/u);
+    assert.equal(fixture.started(), false);
+  }
+  const fixture = neonFixture(context, "https://github.com/trig-point/cairn");
+  const { outcome } = await fixture.launch("answer", { signInFolder: join(fixture.signInFolder, "absent") });
+  assert.deepEqual(outcome, { status: "unavailable", reason: "The Neon sign-in folder is not on this machine" });
+});
+
+void test("the Neon seat is left out with its reason at the limit and removes its folder after a stop", neonSkip, async context => {
+  const fixture = neonFixture(context, "git@github.com:trig-point/cairn.git");
+  assert.deepEqual((await fixture.launch("limit")).outcome, { status: "unavailable", reason: "The Neon account is at its limit" });
+  rmSync(join(fixture.signInFolder, "seen.json"));
+  const stop = new AbortController();
+  const running = fixture.launch("hang", { signal: stop.signal });
+  while (!fixture.started()) await checkpoint();
+  stop.abort();
+  assert.equal((await running).outcome.status, "no_output");
+  assert.equal(existsSync(fixture.seen().cwd), false);
+});
+
+void test("a Neon answer that is empty, unsigned, denied or from another model is not a review", () => {
+  const finish = (result: object, model = "gemini-4-neon-medium", diagnostic = "") => {
+    const capture = captureNeonOutput();
+    capture.record(JSON.stringify({ init: { model } }));
+    capture.record(JSON.stringify({ result }));
+    return capture.finish({ code: 0, diagnostic, droppedRow: false });
+  };
+  const success = { status: "SUCCESS", response: "" };
+  const rows = [
+    [finish(success), "no_output", "agy returned an empty answer"],
+    [finish({ ...success, denied_actions: [{ action: "read_file" }] }), "no_output", "agy answered nothing after a denied action"],
+    [finish({ status: "ERROR", response: "", error: "authentication failed or timed out" }), "unavailable", "agy is not signed in"],
+    [finish({ ...success, response: "VERDICT: SHIP" }, "gemini-4-neon-xhigh"), "harness_error", "agy did not report the requested model and effort"],
+  ] as const;
+  for (const [outcome, status, reason] of rows) assert.deepEqual([outcome.status, (outcome as { reason: string }).reason], [status, reason]);
 });

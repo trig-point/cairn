@@ -811,6 +811,8 @@ export const configSchemaForHome = (home?: string) => zod
           "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
         reviewPanelSlots: zod.number().int().min(1).max(8).optional().describe(
           "How many review panels may run at once on this machine while no capacity measurement is valid. Without the key, 1."),
+        reviewNeonSignInFolder: zod.string().min(1).optional().describe(
+          "The absolute folder agy uses as its home for the Neon review seat, holding that account's sign-in. Without it the seat is unavailable."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),

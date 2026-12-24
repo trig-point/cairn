@@ -1850,3 +1850,12 @@ void test("a checkout made with CRLF line endings is clean until its content cha
   writeFileSync(join(repo, "extra.txt"), "untracked\r\n");
   assert.equal(await review("crlf-untracked"), refused);
 });
+
+void test("the Neon seat runs only when named and does not vote", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
+  const full = parseReviewPanelOptions(args);
+  const named = parseReviewPanelOptions([...args, "--include", "neon-agy"]);
+  if (full === "help" || named === "help") assert.fail("Expected review options");
+  assert.equal(full.seats.some(seat => seat.id === "neon-agy"), false);
+  assert.deepEqual(named.seats.map(seat => [seat.id, seat.voteWeight, seat.pool]), [["neon-agy", 0, null]]);
+});

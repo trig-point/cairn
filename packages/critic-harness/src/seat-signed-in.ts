@@ -64,7 +64,7 @@ export interface SignedInReviewSeatInput {
 export type RemoteReviewSeatInput = SignedInReviewSeatInput &
   Required<Pick<SignedInReviewSeatInput, "gateway" | "preparationGate" | "processGate">> & { readonly codexRoute?: never };
 
-const DEFAULT_TIMEOUT_MS = 900_000;
+export const DEFAULT_TIMEOUT_MS = 900_000;
 export const REVIEW_SEAT_SCRATCH_PREFIX = "cairn-cli-seat-";
 // Matches the snapshot's preparation, which also runs unsupervised when the panel gives no preparation gate.
 const ungated: SeatProcessGate = start => Promise.resolve(start(() => undefined));
@@ -195,7 +195,7 @@ export function reviewSeatScratchRoot(home = homedir()): string {
   return process.platform === "win32" ? join(home, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
 }
 
-function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
+export function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
   const home = realpathSync.native(homedir());
   if (process.platform === "win32") {
     const tempRoot = reviewSeatScratchRoot(home);

@@ -8,9 +8,13 @@ type SeatIdentity = { readonly id: string; readonly displayName: string; readonl
   readonly metered: boolean; readonly transport: "agentic-harness" | "cli"; readonly voteWeight?: 0 };
 type CliKind = SignedInReviewSeatInput["kind"];
 type ApiRoute = "gateway" | "direct";
-export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string; readonly pool: ReviewPool } & (
-  | { readonly kind: CliKind }
-  | { readonly kind: ApiRoute; readonly provider: string; readonly effort: string; readonly tokens: number;
+// A null pool is a seat whose account is none of the listed ones, so no pool is reported as charged.
+export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string } & (
+  // Codex is its own member so a lookup by that kind keeps a pool that is never null.
+  | { readonly kind: "codex"; readonly pool: ReviewPool }
+  | { readonly kind: Exclude<CliKind, "codex">; readonly pool: ReviewPool }
+  | { readonly kind: "neon"; readonly pool: null }
+  | { readonly kind: ApiRoute; readonly pool: ReviewPool; readonly provider: string; readonly effort: string; readonly tokens: number;
       readonly temperature?: number | "omit" }
 );
 
@@ -44,10 +48,13 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
     { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default", tokens: 32000 }),
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
+  // Its answer is recorded and does not vote; dropping voteWeight gives it a vote.
+  { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
+    pool: null, metered: false, voteWeight: 0 },
 ];
 
 /** Seats that run only when a caller names them; the full panel leaves them out. */
-const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
+const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw", "neon-agy"]);
 
 /** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
 export const pausedSeatIds: readonly string[] = ["gemini-4-neon", "gemini-neon"];
@@ -117,6 +124,8 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
       case "sonnet": return sonnet?.digest !== undefined;
       case "conventions": return conventions?.digest !== undefined;
       case "muse": return muse?.digest !== undefined;
+      // Outside the vote, so never part of a measured roster.
+      case "neon": return false;
     }
   });
   const identity = (resolved: ReturnType<typeof launcher> | undefined) =>
