@@ -121,7 +121,7 @@ function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead)
 }
 
 export interface ReviewToolReads {
-  queryRounds(filters: RoundFilters, now: string): ReturnType<typeof queryReviewRounds>;
+  queryRounds(filters: RoundFilters, now: string, onCutOff?: () => void): ReturnType<typeof queryReviewRounds>;
   queryDispositions(filters: DispositionFilters, now: string): ReturnType<typeof queryReviewDispositions>;
   queryDispositionFamilyLabels(): string[];
   queryRecurrence(filters: RecurrenceFilters, now: string): ReturnType<typeof queryReviewRecurrence>;
@@ -248,7 +248,8 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       databasePath: path,
       readRows,
       readRound: (roundKey) => readTransaction((history) => history.readRound(roundKey)),
-      queryRounds: (filters, now) => readTransaction((history) => queryReviewRounds(opened, history, filters, now, options.judgeClock)),
+      queryRounds: (filters, now, onCutOff) => readTransaction((history) =>
+        queryReviewRounds(opened, history, filters, now, options.judgeClock, onCutOff)),
       queryDispositions: (filters, now) => readWithin(opened, (history) => queryReviewDispositions(opened, history, filters, now)),
       queryDispositionFamilyLabels: () => readWithin(opened, () => queryDispositionFamilyLabels(opened)),
       queryRecurrence: (filters, now) => readWithin(opened, (history) => queryReviewRecurrence(opened, history, filters, now)),
