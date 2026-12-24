@@ -115,7 +115,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       return [{ handle, displayLabel: usageDisplayLabel(account.name, Array.isArray(account.identities) ? account.identities : [], []), ...state }];
     });
     sortByDisplayLabel(listed);
-    const identities = stored.flatMap((account) => Array.isArray(account.identities) ? account.identities : []);
+    const identities = stored.flatMap((account) => Array.isArray(account.identities) ? account.identities as unknown[] : []);
     return { container: id, entries, names, running: rows.map((row) => record(row)?.name), identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
   }
 
