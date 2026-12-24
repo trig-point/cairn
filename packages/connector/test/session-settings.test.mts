@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { recordAgentIdentity, readAgentIdentities, registerAgentIdentity } from "../src/agent-identities.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
-import { createSessionSettingsReader, type SessionSettingsReader } from "../src/session-settings.ts";
+import { createSessionSettingsReader, SUCCESS, type SessionSettingsReader } from "../src/session-settings.ts";
 
 const SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
 const NEXT_SESSION = "3297649e-199c-4330-a97f-f23d31c12bb0";
@@ -61,11 +61,24 @@ void test("a Claude session's model and effort changes are read from the person'
     // Built from the captured command and output by marking them as a sidechain.
     { name: "a sidechain", entries: [...low, { ...command("effort", "max"), isSidechain: true }, { ...effortSet("max"), isSidechain: true }],
       found: { effort: "low" } },
+    // Captured from Claude 2.1.358: the effort chosen with the arrows inside the picker.
+    { name: "an effort chosen in the picker", entries: [...low, command("model", ""),
+      output("Set model to `Opus 5.6` for this session only with `high` effort")], found: { effort: "high" } },
     { name: "an assistant record alone", entries: [assistant("claude-haiku-5-5", { effort: "high" })], found: {} },
     { name: "pasted command text", entries: [user(`see <command-name>/effort</command-name><command-args>max</command-args>`), effortSet("max"),
       command("effort", "high"), assistant("claude-haiku-5-5")], found: {} },
   ]) assert.deepEqual(await claude(row.entries), row.found, row.name);
   assert.deepEqual(await claude(low, Date.parse(AT) + 1), {}, "a record older than the launch");
+  const older = { ...assistant("claude-haiku-5-5"), timestamp: "2026-12-19T12:00:00.000Z" };
+  assert.deepEqual(await claude([...low, older], Date.parse(AT)), { effort: "low" }, "an older record after a newer one");
+});
+
+void test("the table of command outputs holds exactly the model, the effort and the picker's effort", () => {
+  assert.deepEqual(Object.fromEntries(Object.entries(SUCCESS).map(([key, pattern]) => [key, pattern.source])), {
+    model: "^<local-command-stdout>Set model to ",
+    effort: "^<local-command-stdout>(?:Set effort level to (\\w+)|(?:Effort set|Effort level set) to (auto))",
+    modelEffort: " with `(\\w+)` effort",
+  });
 });
 
 void test("a Codex session's model and effort come from the rollout's newest settings record", async context => {
@@ -81,6 +94,9 @@ void test("a Codex session's model and effort come from the rollout's newest set
   assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD }), { model: "gpt-6.2-astra", effort: "medium" });
   await writeFile(path, `${JSON.stringify({ timestamp: AT, type: "turn_context", payload: { model: "gpt-6.2-sol", effort: "high" } })}\n`);
   assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD, sinceMs: Date.parse(AT) + 1 }), {}, "a record older than the launch");
+  await writeFile(path, [{ timestamp: AT, model: "gpt-6.2-sol" }, { timestamp: "2026-12-19T12:00:00.000Z", model: "gpt-6.2-astra" }]
+    .map(({ timestamp, model }) => `${JSON.stringify({ timestamp, type: "turn_context", payload: { model } })}\n`).join(""));
+  assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD, sinceMs: Date.parse(AT) }), { model: "gpt-6.2-sol" }, "an older record after a newer one");
 });
 
 void test("a record that moves to a new session takes the old session's changes into its launch settings", async context => {

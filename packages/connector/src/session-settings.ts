@@ -9,7 +9,7 @@ import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type Js
 export type SessionSettingsTarget = Readonly<{
   kind: "claude" | "codex";
   sessionId: string;
-  /** Claude only: the recorded launch's start, before which a change is already in the saved values. */
+  /** The current launch's start; a change older than it is already in the launch's values. */
   sinceMs?: number | undefined;
   signal?: AbortSignal;
 }>;
@@ -22,9 +22,11 @@ function object(value: unknown): Record<string, unknown> | undefined {
 
 const COMMAND = /^<command-name>\/(model|effort)<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/u;
 const OUTPUT = "<local-command-stdout>";
-const SUCCESS = {
+export const SUCCESS = {
   model: /^<local-command-stdout>Set model to /u,
   effort: /^<local-command-stdout>(?:Set effort level to (\w+)|(?:Effort set|Effort level set) to (auto))/u,
+  /** The effort chosen with the arrows inside the `/model` picker. */
+  modelEffort: / with `(\w+)` effort/u,
 } as const;
 
 /** Reads newest first; `take` returns true once nothing older can matter. */
@@ -61,7 +63,7 @@ function commandChange(name: "model" | "effort", argument: string, named: string
   return { effort: level as AgentEffortLevel | "auto" };
 }
 
-/** Read newest first, so the first record from before the launch ends the search. */
+/** A resumed session holds older records after newer ones, so one is skipped and the search goes on. */
 function olderThan(record: Readonly<Record<string, unknown>>, sinceMs: number | undefined): boolean {
   return sinceMs !== undefined && typeof record.timestamp === "string" && Date.parse(record.timestamp) < sinceMs;
 }
@@ -73,8 +75,7 @@ async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }
   const outputs = new Map<string, string>();
   await scanBackwards(async cursor => await readClaudeSessionBackwards({ claudeHome, sessionId, ...(cursor === undefined ? {} : { cursor }) }),
     signal, record => {
-      if (olderThan(record, sinceMs)) return true;
-      if (record.isSidechain === true) return false;
+      if (olderThan(record, sinceMs) || record.isSidechain === true) return false;
       const message = object(record.message);
       if (record.type === "assistant") {
         if (typeof message?.model === "string" && message.model !== "<synthetic>") laterModel = message.model;
@@ -89,10 +90,16 @@ async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }
       const command = COMMAND.exec(content);
       if (command === null || typeof record.uuid !== "string") return false;
       const name = command[1] as "model" | "effort";
-      const success = SUCCESS[name].exec(outputs.get(record.uuid) ?? "");
-      if (success === null || settled.has(name)) return false;
-      settled.add(name);
-      found = { ...found, ...commandChange(name, command[2]!.trim(), success[1] ?? success[2], laterModel) };
+      const output = outputs.get(record.uuid) ?? "";
+      const success = SUCCESS[name].exec(output);
+      if (success === null) return false;
+      const picked = name === "model" ? SUCCESS.modelEffort.exec(output)?.[1] : undefined;
+      for (const [setting, argument, named] of [[name, command[2]!.trim(), success[1] ?? success[2]],
+        ...(picked === undefined ? [] : [["effort", "", picked] as const])] as const) {
+        if (settled.has(setting)) continue;
+        settled.add(setting);
+        found = { ...found, ...commandChange(setting, argument, named, laterModel) };
+      }
       return settled.size === 2;
     });
   return found;
@@ -108,7 +115,7 @@ async function codexSettings(server: CodexAppServerClient, codexHome: string,
     ...(cursor === undefined ? {} : { cursor }), makeError,
     openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Codex", makeError) }),
   signal, record => {
-    if (olderThan(record, sinceMs)) return true;
+    if (olderThan(record, sinceMs)) return false;
     const payload = object(record.payload);
     const settings = record.type === "turn_context" ? payload
       : record.type === "event_msg" && payload?.type === "thread_settings_applied" ? object(payload.thread_settings) : undefined;

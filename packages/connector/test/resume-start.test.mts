@@ -1884,10 +1884,11 @@ async function paneAtShell(context: test.TestContext, machine: Parameters<typeof
 }
 
 /** A pane at its shell whose Claude conversation has a record holding these settings. */
-async function paneWithRecord(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"]) {
+async function paneWithRecord(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"],
+  launched: Pick<AgentIdentityRecord, "launchedAtMs"> = {}) {
   const harness = await paneAtShell(context, machine);
   // In the store's own key order, so a record put back compares byte for byte.
-  const { agentKind, tuple, herdrSession, ...held } = keptIdentity("claude", { ...previousPane,
+  const { agentKind, tuple, herdrSession, ...held } = keptIdentity("claude", { ...previousPane, ...launched,
     ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved, ...(saved.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}) }) });
   await recordAgentIdentity(harness.path, { agentKind, tuple, herdrSession, ...held }, []);
   return harness;
@@ -2043,7 +2044,7 @@ void test("a resume takes what was typed, else the session's change, else the sa
       recorded: { model: "opus", effortAuto: true, permissionMode: "default" } as const, launch: ["opus", undefined] },
   ]) {
     const harness = await world(context, { sessionSettings: row.sessionSettings, platform: "linux" });
-    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchSettings: row.recorded ?? saved }), []);
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1, launchSettings: row.recorded ?? saved }), []);
     harness.receive(resumePayload("claude", { workingDirectory: harness.directory, ...row.given }));
     await harness.replied();
     assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
@@ -2059,7 +2060,8 @@ void test("a change older than the current launch never beats that launch", asyn
   for (const row of [
     // The session's one change is dated: the reader gives it only to a bound that is not newer.
     { name: "a first start's /effort beats its flag", kind: "claude", record: { launchedAtMs: before - 1 }, given: {}, launch: "low" },
-    { name: "a record without a time reads the session", kind: "claude", record: {}, given: {}, launch: "low" },
+    { name: "without a launch time the saved value stays", kind: "claude", record: {}, given: {}, launch: "high" },
+    { name: "without a launch time a change fills an empty field", kind: "claude", record: {}, given: {}, saved: {}, launch: "low" },
     { name: "a Claude launch with a typed value", kind: "claude", record: { launchedAtMs: before + 1 }, given: {}, launch: "high" },
     { name: "a Codex launch with a typed value", kind: "codex", record: { launchedAtMs: before + 1 }, given: {}, launch: "high" },
     { name: "the process start time over the launch time", kind: "claude",
@@ -2068,7 +2070,7 @@ void test("a change older than the current launch never beats that launch", asyn
     const harness = await world(context, { platform: "linux",
       sessionSettings: ({ sinceMs }) => Promise.resolve(sinceMs === undefined || sinceMs <= before ? low : {}) });
     await recordAgentIdentity(harness.path, keptIdentity(row.kind, { launchId: "launch-old", ...row.record,
-      launchSettings: { model: "opus", effort: "high", permissionMode: "default" } }), []);
+      launchSettings: { model: "opus", ...("saved" in row ? row.saved : { effort: "high" }), permissionMode: "default" } }), []);
     const sent = Date.now();
     harness.receive(resumePayload(row.kind, { workingDirectory: harness.directory, ...row.given }));
     await harness.replied();
@@ -2080,9 +2082,23 @@ void test("a change older than the current launch never beats that launch", asyn
   }
 });
 
+void test("an upgrade keeps what it captured over a change not known to be newer than that launch", async context => {
+  const harness = await world(context, { gatewayMember: "configured", allowBypass: true, trustWorkspace: true,
+    sessionSettings: () => Promise.resolve({ model: "sonnet" }) });
+  // The record is of an earlier launch: the upgrade does not match it to the pane.
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+    launchSettings: { model: "haiku", permissionMode: "default" } }), []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, duringUpgrade: true,
+    priorTerminalId: "previous", legacySettings: { model: "opus", permissionMode: "default" } }, 0);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args), harness.diagnostics.join("\n"));
+  assert.equal(args[args.indexOf("--model") + 1], "opus");
+});
+
 void test("a resume in a pane takes the session's change over the settings it recorded", async context => {
   const harness = await paneWithRecord(context, { ownLogins: true, allowBypass: true,
-    sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings);
+    sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings, { launchedAtMs: 1 });
   assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
   assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
 });

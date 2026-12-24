@@ -3873,7 +3873,7 @@ export class ActionExecutor {
     return undefined;
   }
 
-  /** Each of model and effort: the one sent, else the person's change in the session, else the saved one. */
+  /** Each of model and effort: the one typed, else the session's change if it is newer than the launch, else the known one. */
   private async withSavedLaunch(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
   ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
@@ -3885,9 +3885,12 @@ export class ActionExecutor {
     // Of an upgrade's own settings only "auto" is not on the wire.
     const saved = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId)?.settings : record?.launchSettings;
     // A pinned session's flags are compared in full, so nothing may change them.
+    const upgrade = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId) : undefined;
+    const launchedAtMs = currentLaunchAtMs(upgrade, record);
     const changed = start.pinned?.launch.resumeFlags === undefined
-      ? await this.sessionChange(entry, resume, record?.launchProcess?.startedAtMs ?? record?.launchedAtMs) : {};
-    const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved, changed);
+      ? await this.sessionChange(entry, resume, launchedAtMs) : {};
+    const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved,
+      { ...changed, newer: launchedAtMs !== undefined });
     entry.effortAuto = effortAuto;
     // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
     const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
@@ -6708,12 +6711,21 @@ function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeT
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
 }
 
+/** An upgrade's record counts only if the upgrade matched it: another one may describe an earlier launch. */
+function currentLaunchAtMs(upgrade: LocalResumeAttempt | undefined, record: AgentIdentityRecord | undefined): number | undefined {
+  const launch = upgrade === undefined ? record : upgrade.priorLaunch;
+  return upgrade?.target.priorProcess?.startedAtMs ?? launch?.launchProcess?.startedAtMs ?? launch?.launchedAtMs;
+}
+
 function resumedModelAndEffort(kind: ResumeTarget["kind"],
   sent: Readonly<{ model?: string; effort?: AgentEffortLevel; settingsAreFallback?: boolean }>,
-  saved: SavedLaunchSettings | undefined, changed: SessionSettings): { model?: string; effort?: AgentEffortLevel; effortAuto?: boolean } {
+  saved: SavedLaunchSettings | undefined, changed: SessionSettings & Readonly<{ newer: boolean }>): { model?: string; effort?: AgentEffortLevel; effortAuto?: boolean } {
   const typed = sent.settingsAreFallback === true ? {} : sent;
-  const model = typed.model ?? changed.model ?? saved?.model ?? sent.model;
-  const chosen = typed.effort ?? changed.effort ?? saved?.effort ?? (saved?.effortAuto === true ? "auto" : sent.effort);
+  // A change not known to be newer than the launch only fills an empty field.
+  const newer: SessionSettings = changed.newer ? changed : {};
+  const model = typed.model ?? newer.model ?? saved?.model ?? sent.model ?? changed.model;
+  const chosen = typed.effort ?? newer.effort ?? saved?.effort
+    ?? (saved?.effortAuto === true ? "auto" : sent.effort ?? changed.effort);
   const effort = chosen === "auto" ? undefined : chosen;
   if (kind === "gemini") return resumedGeminiLaunch(sent, model, saved?.effort);
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
