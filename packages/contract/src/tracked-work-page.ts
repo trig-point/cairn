@@ -96,8 +96,8 @@ export const READY_DOUBT_TEXT = {
 } as const;
 export type ReadyDoubt = keyof typeof READY_DOUBT_TEXT;
 
-/** `longestSince` is null while `waiting` is 0. `switchedOff` is empty unless a ticket waits or cannot be judged. */
-const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, switchedOff: zod.array(label(200)) }).strict();
+/** `longestSince` is null while `waiting` is 0. `notConnected` names machines, and is empty unless a ticket waits or cannot be judged. */
+const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, notConnected: zod.array(label(200)) }).strict();
 export type ReadyWaitsCount = zod.output<typeof readyWaitsSchema>;
 
 const readyTicketFields = { issueRef: externalRefSchema, identifier: label(200), task: taskNumber.nullable() };
@@ -111,14 +111,14 @@ export type ReadyTicket = zod.output<typeof readyTicketSchema>;
 export const readyTicketText = (ticket: ReadyTicket, formatTime: (timestamp: string) => string): string =>
   "since" in ticket ? `Ready, no lane, seen since ${formatTime(ticket.since)}` : `Cannot tell if waiting: ${READY_DOUBT_TEXT[ticket.reason]}`;
 
-/** A project's waiting tickets, then those that cannot be judged, then the machines switched off, one line each. */
-export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: (timestamp: string) => string): string[] {
-  if (waits === undefined) return [];
-  return [
+/** A project's waiting tickets, then those that cannot be judged, one line each; the machines are apart so the command can print them after the tickets. */
+export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: (timestamp: string) => string): Readonly<{ counts: string[]; machines: string[] }> {
+  if (waits === undefined) return { counts: [], machines: [] };
+  const counts = [
     ...(waits.longestSince === null ? [] : [`${waits.waiting} ready, no lane, oldest seen ${formatTime(waits.longestSince)}`]),
-    ...(waits.cannotTell === 0 ? [] : [`Cannot tell for ${waits.cannotTell}`]),
-    ...(waits.switchedOff.length === 0 ? [] : [`Switched off: ${waits.switchedOff.join(", ")}`]),
+    ...(waits.cannotTell === 0 ? [] : [`Cannot tell if waiting: ${waits.cannotTell} ${waits.cannotTell === 1 ? "ticket" : "tickets"}`]),
   ];
+  return { counts, machines: waits.notConnected.length === 0 ? [] : [`Not connected: ${waits.notConnected.join(", ")}`] };
 }
 
 const freeLanesSchema = zod.discriminatedUnion("kind", [

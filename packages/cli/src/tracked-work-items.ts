@@ -83,10 +83,14 @@ const easternTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_Yo
 const formatEastern = (timestamp: string): string => `${easternTime.format(new Date(timestamp))} ET`;
 
 /** The project's ready tickets with nobody on them, in the page's words. */
-const readyLines = ({ readyWaits }: RailEntry, { readyTickets = [] }: SummaryDetail): string[] => [
-  ...readyWaitsLines(readyWaits, formatEastern).map(printable),
-  ...readyTickets.map(ticket => `  ${printable(ticket.identifier)}  ${readyTicketText(ticket, formatEastern)}`),
-];
+const readyLines = ({ readyWaits }: RailEntry, { readyTickets = [] }: SummaryDetail): string[] => {
+  const { counts, machines } = readyWaitsLines(readyWaits, formatEastern);
+  return [
+    ...counts,
+    ...readyTickets.map(ticket => `  ${printable(ticket.identifier)}  ${readyTicketText(ticket, formatEastern)}`),
+    ...machines.map(printable),
+  ];
+};
 
 function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: SummaryDetail): string[] {
   const members = (detail.members ?? []).map(member =>

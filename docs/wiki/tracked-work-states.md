@@ -44,10 +44,11 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 A ready ticket waits when no lane and no open pull request is on it. The host stores when it first saw that, so the time is "seen", and a restart keeps it. The page and `cairn tracked-work show` print the same answer (`readyWaits`, `packages/sidecar/src/tracked-work-ready-waits.ts`), and `--json` carries it as `readyWaits` and `readyTickets`.
 
-- **The ticket.** `Ready, no lane, seen since <time>`, on its row under "Ready" in "Other open issues" and as "Lane" in its panel.
+- **The ticket.** `Ready, no lane, seen since <time>`, with its key, on its task's row in "Other open issues" and as "Lane" in its panel.
 - **The project.** Its row in the project list says how many tickets wait and the oldest time: `3 ready, no lane, oldest seen <time>`. A started ticket is never counted.
-- **Cannot tell.** The project's row says `Cannot tell for 2`, apart from the count. The ticket says `Cannot tell if waiting:` with a reason from the table below.
-- **Switched off.** `Switched off: <machines>` names the machines whose lanes nobody can see now. It shows only beside a count or a "Cannot tell". A lane on such a machine that Cairn never saw does not stop a wait.
+- **Cannot tell.** The project's row says `Cannot tell if waiting: 2 tickets`, apart from the count. The ticket says `Cannot tell if waiting:` with a reason from the table below.
+- **No row of its own.** A counted ticket that no other row shows is listed under "Other ready tickets", for example one that started or finished while the plan could not be read. A ticket that left the tracked projects goes by the key the plan last used.
+- **Not connected.** `Not connected: <machines>` names the machines whose lanes nobody can see now. It shows only beside a count or a "Cannot tell". A lane on such a machine that Cairn never saw does not stop a wait.
 - **Nothing at all.** No ready ticket waits, or lanes were never set up.
 - **When a wait ends.** A lane on the ticket or an open pull request ends it, and so does a ticket that is no longer ready. A new time starts only when Cairn has confirmed that both the lane and the pull request are gone. The old time never comes back.
 
@@ -59,7 +60,7 @@ A ready ticket waits when no lane and no open pull request is on it. The host st
 | its last lane's machine is not reporting | Start that machine or its connector, or check there that the lane has ended. |
 | a lane's ticket was not read | Open the lane that last had the ticket. If it has ended, close it. If two tracked issues share the key, remove the wrong one. |
 | Cairn just started | Wait for the machines to connect. |
-| pull requests not read yet | Wait for the next read, at most half an hour. |
+| pull requests not read yet | Wait for the next read, usually within half an hour. |
 | pull request read limit reached | Wait. Cairn reads again when the limit allows it. |
 | pull request read failed | Check the source indicators for Linear and GitHub. |
 | pull requests not up to date | Wait for the next read. If it stays, check the source indicators. |

@@ -123,7 +123,7 @@ export function ProjectRail({ page, selectedId, onSelect, onRemove }: ProjectRai
                     {severalWorkspaces ? <WorkspaceLabel project={entry.project} /> : null}
                     <span className="tracked-work-rail__meta">{orchestratorText(entry)} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}</span>
                     <StatusLine status={statusText(entry.status)} />
-                    {readyWaitsLines(entry.readyWaits, formatEastern).map((line) => <span key={line} className="tracked-work-rail__meta">{line}</span>)}
+                    {Object.values(readyWaitsLines(entry.readyWaits, formatEastern)).flat().map((line) => <span key={line} className="tracked-work-rail__meta">{line}</span>)}
                   </button>
                   {onRemove === undefined || block.initiative !== undefined ? null : <RemoveProject name={projectName(entry)} onRemove={() => onRemove(entry.itemId)} />}
                 </div>

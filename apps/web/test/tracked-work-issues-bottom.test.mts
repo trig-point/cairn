@@ -233,3 +233,17 @@ void test("a ready row says since when nobody has been on its ticket, or why tha
   assert.match(row(other!), /No lane/u);
   assert.doesNotMatch(row(other!), /Ready, no lane|Cannot tell/u);
 });
+
+void test("every ticket the project counts is on the page once with its key and its time or reason, whatever row it has", () => {
+  const worst = selected(webV1WorstCasePage);
+  const taskIn = (state: string) => worst.keel!.tasks.find((task) => task.state === state)!.task;
+  const outside = outsideKeel(worst).openUnassigned[0]!;
+  const ticket = (identifier: string, task: string | null) => ({ issueRef: { connectionId: "linear", externalId: `internal-${identifier}` }, identifier, task, reason: "readiness-not-confirmed" as const });
+  const readyTickets = [ticket("AAA-1", taskIn("ready")), ticket("AAA-2", taskIn("waiting")), ticket("AAA-3", taskIn("in-flight")), ticket("AAA-4", taskIn("done")), ticket("AAA-5", null),
+    ticket("AAA-6", taskIn("ready")), { ...ticket(outside.identifier, null), issueRef: (outside as unknown as { issueRef: { connectionId: string; externalId: string } }).issueRef }];
+  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, readyTickets } }));
+  const rows = markup.split("<li>").filter((row) => row.includes("Cannot tell if waiting: plan or tickets not up to date"));
+  assert.deepEqual(readyTickets.map(({ identifier }) => rows.filter((row) => row.includes(`<code>${identifier}</code>`)).length), readyTickets.map(() => 1));
+  assert.doesNotMatch(markup, /internal-/u);
+  assert.equal(hasOtherOpen({ ...selected(trackedWorkSamplePage("muse")), readyTickets: [ticket("AAA-5", null)] }), true);
+});

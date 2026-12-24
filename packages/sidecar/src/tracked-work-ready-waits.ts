@@ -16,10 +16,10 @@ type LaneDoubt = "lanes-not-read" | "machine-list-not-current" | "last-lane-mach
 type PullRequestDoubt = "pull-requests-not-read" | "pull-requests-refused" | "pull-requests-failed" | "pull-requests-too-old";
 type WaitDoubt = "readiness-not-confirmed" | LaneDoubt | PullRequestDoubt;
 
-/** `waits` is longest first. `switchedOff` names the machines whose lanes nobody can see now. */
+/** `waits` is longest first. `planKey` is the key the plan last named the ticket by. `switchedOff` names the machines whose lanes nobody can see now. */
 export type ReadyWaitsAnswer = Readonly<{
-  waits: readonly Readonly<{ issueRef: ExternalRef; since: string }>[];
-  cannotTell: readonly Readonly<{ issueRef: ExternalRef; reason: WaitDoubt }>[];
+  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
+  cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: WaitDoubt }>[];
   switchedOff: readonly string[];
 }>;
 
@@ -45,9 +45,9 @@ type Assessed = Readiness & Readonly<{ row: ReadyWaitRow | undefined; cover: Wai
 function readyWaits(input: ReadyWaitsInput): ReadyWaitsAnswer {
   const open = assess(input).filter(({ ready, row, cover }) => ready !== false && row !== undefined && cover === null);
   return {
-    waits: open.flatMap(({ issueRef, row, doubt }) => doubt === null && row!.since !== null ? [{ issueRef, since: row!.since }] : [])
+    waits: open.flatMap(({ issueRef, planKey, row, doubt }) => doubt === null && row!.since !== null ? [{ issueRef, planKey, since: row!.since }] : [])
       .sort((left, right) => Date.parse(left.since) - Date.parse(right.since)),
-    cannotTell: open.flatMap(({ issueRef, doubt }) => doubt === null ? [] : [{ issueRef, reason: doubt }]),
+    cannotTell: open.flatMap(({ issueRef, planKey, doubt }) => doubt === null ? [] : [{ issueRef, planKey, reason: doubt }]),
     switchedOff: notConnected(input.fleet).sort(),
   };
 }
@@ -244,32 +244,33 @@ export class ReadyWaits {
     this.#options.diagnostics?.(`Tracked work: the waits of ${itemId} ${what}.`);
   }
 
-  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded = (wanted: TrackedItem): Evidence => evidenceOf(this.#options.store, wanted)): ReadyWaitsInput {
+  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded?: (item: TrackedItem) => Evidence): ReadyWaitsInput {
     const { store } = this.#options;
+    const readsOf = loaded ?? ((wanted: TrackedItem) => evidenceOf(store, wanted));
     const now = this.#now();
-    const board = this.#boardNow(loaded);
+    const board = this.#boardNow(readsOf);
     const rows = store.readyWaits(item.itemId);
     const holders = new Map<string, boolean>();
     // A membership read can be half a megabyte, so each holder is read once for all the tickets it holds.
     const holderIsCurrent = (holder: TrackedItem): boolean => {
       const known = holders.get(holder.itemId);
       if (known !== undefined) return known;
-      const read = store.readObservation(holder.projectRef, { role: "membership" });
-      const current = "latest" in read && read.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(read.latest.readAt) <= staleAfterMs);
+      const read = loaded === undefined ? store.readObservation(holder.projectRef, { role: "membership" }) : loaded(holder).membership[0];
+      const current = read !== undefined && "latest" in read && read.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(read.latest.readAt) <= staleAfterMs);
       holders.set(holder.itemId, current);
       return current;
     };
-    const readiness = readinessOf(item, loaded(item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
+    const readiness = readinessOf(item, readsOf(item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
     return { rows, readiness, fleet, issueOf: board.issueOf, keyOf: (issueRef) => board.keys.get(refKey(issueRef)), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
       now, startedAt: this.#startedAt };
   }
 
   /** Who holds each ticket across the projects, rebuilt only after a project or membership read landed. */
-  #boardNow(loaded: (item: TrackedItem) => Evidence): Board {
+  #boardNow(readsOf: (item: TrackedItem) => Evidence): Board {
     const { store } = this.#options;
     const stamp = store.membershipStamp();
     if (this.#board?.stamp === stamp) return this.#board;
-    const items = store.listItems().map((item) => ({ item, evidence: { ...loaded(item), links: [], merges: [] } }));
+    const items = store.listItems().map((item) => ({ item, evidence: { ...readsOf(item), links: [], merges: [] } }));
     const keys = new Map(items.flatMap(({ evidence }) => (newestConfirmed(evidence.membership)?.snapshot?.members ?? [])
       .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member.identifier.toUpperCase()] as const] : [])));
     return this.#board = { stamp, ticketsOf: buildKeelTicketResolver(items, 0, () => null), issueOf: ticketIndex(items), keys };

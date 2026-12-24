@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
@@ -9,6 +9,13 @@ import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, or
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+
+let ProjectRail!: typeof ProjectRailComponent;
+let LinearPausedLines!: typeof LinearPausedLinesComponent;
+before(async () => {
+  [{ ProjectRail }, { LinearPausedLines }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx", "/src/features/tracked-work/NotReportingLines.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }, { LinearPausedLines: typeof LinearPausedLinesComponent }];
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 void test("CAI-5415: every read and note code has its own line, written out", () => {
   const issue = { connectionId: "linear", externalId: "issue-uuid-1" };
@@ -40,8 +47,7 @@ void test("CAI-5693: each reason code has its own text, written out pair by pair
   assert.equal(notReportingText("host-not-set-up"), "This host has no connector set up.");
 });
 
-void test("the page shows one line for each connection Linear has paused, and none otherwise", async () => {
-  const [{ LinearPausedLines }] = await loadWebSsrModules(["/src/features/tracked-work/NotReportingLines.tsx"]) as [{ LinearPausedLines: typeof LinearPausedLinesComponent }];
+void test("the page shows one line for each connection Linear has paused, and none otherwise", () => {
   const lines = (connections: readonly string[] | undefined) => [...renderToStaticMarkup(createElement(LinearPausedLines, { connections: connections === undefined ? undefined : [...connections] }))
     .matchAll(/<li[^>]*>(.*?)<\/li>/gu)].map(([, body]) => body!.replace(/<[^>]*>/gu, ""));
   assert.deepEqual([lines(["personal", "work"]), lines(undefined)], [["personal Linear updates paused", "work Linear updates paused"], []]);
@@ -61,8 +67,7 @@ void test("CAI-5428: the page's orchestrator state and save tables hold exactly 
   assert.deepEqual(SAVE_TEXT, { refused: "Could not save", unknown: "Not known if saved" });
 });
 
-void test("CAI-5523: a rail entry names its Linear workspace only while the rail holds two", async () => {
-  const [{ ProjectRail }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }];
+void test("CAI-5523: a rail entry names its Linear workspace only while the rail holds two", () => {
   const page = trackedWorkSamplePage();
   const sample = page.rail[0] ?? assert.fail("the sample has a rail");
   const entry = (itemId: string, workspace: string | null) => ({
@@ -79,14 +84,13 @@ void test("CAI-5523: a rail entry names its Linear workspace only while the rail
   assert.deepEqual(labels(entry("alpha", "acme"), entry("gamma", null)), [["alpha", null], ["gamma", null]]);
 });
 
-void test("a project's row counts its waiting tickets with the oldest time, and keeps cannot tell and none apart", async () => {
-  const [{ ProjectRail }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }];
+void test("a project's row counts its waiting tickets with the oldest time, and keeps cannot tell and none apart", () => {
   const page = trackedWorkSamplePage();
   const sample = page.rail[0] ?? assert.fail("the sample has a rail");
   const lines = (readyWaits: typeof sample.readyWaits) => renderToStaticMarkup(createElement(ProjectRail, { page: { ...page, rail: [{ ...sample, readyWaits }] }, selectedId: null, onSelect: () => {} }))
-    .replace(/<[^>]+>/gu, "\n").split("\n").filter((line) => /ready, no lane|Cannot tell|Switched off/u.test(line));
-  assert.deepEqual(lines({ waiting: 3, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 2, switchedOff: ["mini", "win"] }),
-    ["3 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell for 2", "Switched off: mini, win"]);
-  assert.deepEqual(lines({ waiting: 0, longestSince: null, cannotTell: 1, switchedOff: [] }), ["Cannot tell for 1"]);
-  assert.deepEqual([lines({ waiting: 0, longestSince: null, cannotTell: 0, switchedOff: [] }), lines(undefined)], [[], []]);
+    .replace(/<[^>]+>/gu, "\n").split("\n").filter((line) => /ready, no lane|Cannot tell|Not connected/u.test(line));
+  assert.deepEqual(lines({ waiting: 3, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 2, notConnected: ["mini", "win"] }),
+    ["3 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if waiting: 2 tickets", "Not connected: mini, win"]);
+  assert.deepEqual(lines({ waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }), ["Cannot tell if waiting: 1 ticket"]);
+  assert.deepEqual([lines({ waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] }), lines(undefined)], [[], []]);
 });

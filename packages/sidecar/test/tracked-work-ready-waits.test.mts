@@ -400,7 +400,7 @@ void test("the page and the summary carry the same waits: a count with the oldes
   run.state.fleet = fleetOf([], { "node-off": "offline" });
   run.pass();
   assert.deepEqual(shown(run), {
-    rail: { waiting: 2, longestSince: at(NOW), cannotTell: 1, switchedOff: ["node-off machine"] },
+    rail: { waiting: 2, longestSince: at(NOW), cannotTell: 1, notConnected: ["node-off machine"] },
     tickets: [["CAI-2", "1.2", at(NOW)], ["CAI-1", "1.1", at(NOW + 5 * MINUTE)], ["CAI-3", "1.3", "pull-requests-failed"]],
   });
 });
@@ -410,11 +410,11 @@ void test("a project without lanes shows no wait fields, and one with nothing to
   run.state.fleet = fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" });
   assert.deepEqual(shown(run), { rail: undefined, tickets: undefined });
   run.state.fleet = new Error("feed closed");
-  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, switchedOff: [] }, tickets: [["CAI-1", "1.1", "lanes-not-read"]] });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }, tickets: [["CAI-1", "1.1", "lanes-not-read"]] });
   run.state.fleet = fleetOf([], { "node-off": "offline" });
   run.membership("board", { "CAI-1": "started" });
   run.pass();
-  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, switchedOff: [] }, tickets: [] });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] }, tickets: [] });
 });
 
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
@@ -437,4 +437,29 @@ void test("the answer from reads a page has loaded equals the answer from the st
   assert.deepEqual(both(), { waits: ["id-CAI-1"], cannotTell: ["id-CAI-2"], switchedOff: ["node-off machine"] });
   run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }, { "CAI-1": "WEB-4" });
   assert.deepEqual(both(), { waits: [], cannotTell: ["id-CAI-2"], switchedOff: ["node-off machine"] }, "the new key in Linear joins the lane to its ticket");
+});
+
+void test("a counted ticket that left the tracked projects keeps its task and the key the plan names it by", (context) => {
+  const run = waiting(context);
+  run.membership("board", { "CAI-2": "unstarted" });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }, tickets: [["CAI-1", "1.1", "readiness-not-confirmed"]] });
+  run.keel("board", [{ ticket: "CAI-2" }]);
+  run.commit(run.project("board"), { role: "membership" }, failed);
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }, tickets: [["CAI-1", null, "readiness-not-confirmed"]] });
+});
+
+void test("handed-in reads also decide whether the project that holds a plan's ticket is up to date", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.register("other", false);
+  run.membership("board", {});
+  run.membership("other", { "CAI-1": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }]);
+  run.links("CAI-1");
+  run.pass();
+  const item = run.store.item(itemId)!;
+  const loaded = new Map(run.store.listItems().map((listed) => [listed.itemId, loadItemEvidence(run.store, listed)]));
+  run.commit(run.project("other"), { role: "membership" }, failed);
+  assert.equal(run.waits.answer(item, STALE_MS, (listed) => loaded.get(listed.itemId)!).waits.length, 1);
+  assert.equal(run.waits.answer(item, STALE_MS).cannotTell.length, 1);
 });

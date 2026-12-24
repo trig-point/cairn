@@ -220,7 +220,7 @@ void test("CAI-6069: tracked-work show prints one escaped line for each waiting 
 // Purpose: the command names the tickets, times, reasons and machines that the page shows, and --json carries them as data.
 void test("tracked-work show prints the project's waits and each ticket's time or reason, plain and --json", SOCKET, async context => {
   const secret = randomBytes(32).toString("base64url");
-  const readyWaits = { waiting: 1, longestSince: "2026-12-24T12:00:00.000Z", cannotTell: 1, switchedOff: ["mini"] };
+  const readyWaits = { waiting: 1, longestSince: "2026-12-24T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"] };
   const issueRef = { connectionId: "linear", externalId: "id-1" };
   const readyTickets = [{ issueRef, identifier: "CAI-1", task: "1.1", since: "2026-12-24T12:00:00.000Z" }, { issueRef, identifier: HOSTILE, task: null, reason: "lanes-not-read" as const }];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
@@ -229,8 +229,8 @@ void test("tracked-work show prints the project's waits and each ticket's time o
   const cairn = await member(context, plane.endpoint.url, secret);
   const { out } = await cairn("show", "tracker");
   const first = out.findIndex(line => line.includes("ready, no lane"));
-  assert.deepEqual(out.slice(first, first + 5), ["1 ready, no lane, oldest seen Dec 24, 7:00 AM ET", "Cannot tell for 1", "Switched off: mini",
-    "  CAI-1  Ready, no lane, seen since Dec 24, 7:00 AM ET", `  ${HOSTILE_ESCAPED}  Cannot tell if waiting: lanes not read`]);
+  assert.deepEqual(out.slice(first, first + 5), ["1 ready, no lane, oldest seen Dec 24, 7:00 AM ET", "Cannot tell if waiting: 1 ticket",
+    "  CAI-1  Ready, no lane, seen since Dec 24, 7:00 AM ET", `  ${HOSTILE_ESCAPED}  Cannot tell if waiting: lanes not read`, "Not connected: mini"]);
   const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { item: object; detail: object };
   assert.deepEqual([Reflect.get(parsed.item, "readyWaits"), Reflect.get(parsed.detail, "readyTickets")], [readyWaits, readyTickets]);
 });

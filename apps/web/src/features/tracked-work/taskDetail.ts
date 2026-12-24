@@ -4,7 +4,7 @@ import { readyTicketText, type PageMember, type ProjectDetail } from "@cairn/con
 import { formatEastern } from "../../shared/easternTime.ts";
 
 import { issuesByLane, ROW_STATE_WORDS, UNKEELED_LABEL, type IssueRow, type TaskOpenRequest } from "./issues/issuesModel.ts";
-import { ownerName, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
+import { ownerName, readyTicketOf, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
 import { splitTaskText, type TaskTextPart } from "./taskText.ts";
 
 type KeelTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
@@ -46,9 +46,9 @@ const spoken = (word: string) => {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
 
-/** The Issues row's words for a ready task, so the panel says the same; null for any other task. */
-function readyText({ readyTickets }: ProjectDetail, { task, state }: KeelTask): string | null {
-  const ready = state === "ready" ? readyTickets?.find((ticket) => ticket.task === task) : undefined;
+/** The Issues row's words for a counted ready ticket, so the panel says the same; null for any other. */
+function readyText(detail: ProjectDetail, task: string | null, issueRef: ExternalRef | null): string | null {
+  const ready = readyTicketOf(detail, task, issueRef);
   return ready === undefined ? null : readyTicketText(ready, formatEastern);
 }
 
@@ -110,7 +110,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     state: spoken(task.state),
     waitsFor: task.waitsFor ?? null,
     complexity: task.complexity,
-    lane: readyText(detail, task) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp)),
+    lane: readyText(detail, task.task, issueRef) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp)),
     rows: rowsOpening(detail, { kind: "task", task: task.task }),
     prerequisites: task.dependsOn,
     blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),
@@ -137,7 +137,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     state: ticket.workflowStateName,
     waitsFor: null,
     complexity: null,
-    lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
+    lane: readyText(detail, null, ticket.issueRef) ?? laneText(detail, ticket.issueRef, null, lanesSetUp),
     rows: rowsOpening(detail, request),
     prerequisites: null,
     blocks: null,
