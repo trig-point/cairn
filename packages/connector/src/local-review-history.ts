@@ -197,13 +197,9 @@ export async function requestLocalReviewHistory(paths: LocalPaths, input: Review
   } finally { key?.fill(0); socket?.destroy(); }
 }
 
-function fleetReply(result: ReviewHistoryResult, write: boolean): Buffer {
-  let bytes = Buffer.from(JSON.stringify(result, finiteJsonNumber));
-  if (bytes.length > localReviewHistoryResultLimit()) {
-    // A write may have landed, so only a read can name the size.
-    if (write) return Buffer.from([replyUnconfirmed]);
-    bytes = Buffer.from(JSON.stringify({ outcome: "unavailable", reason: "reply-too-large" } satisfies ReviewHistoryResult));
-  }
+function fleetReply(result: ReviewHistoryResult): Buffer {
+  const bytes = Buffer.from(JSON.stringify(result, finiteJsonNumber));
+  if (bytes.length > localReviewHistoryResultLimit()) return Buffer.from([replyUnconfirmed]);
   return Buffer.concat([Buffer.from([replyFleet]), bytes]);
 }
 
@@ -257,7 +253,7 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     else if (running || historyBusy?.()) reply = Buffer.from([replyBusy]);
     else {
       running = true;
-      try { reply = fleetReply(await call(operation), reviewHistoryOperationId(operation) !== undefined); } catch { reply = Buffer.from([replyUnconfirmed]); }
+      try { reply = fleetReply(await call(operation)); } catch { reply = Buffer.from([replyUnconfirmed]); }
       finally { running = false; }
     }
     if (signal?.aborted || closing || socket.destroyed) return;

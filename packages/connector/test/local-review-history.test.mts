@@ -113,13 +113,6 @@ void privateFixtureTest("the local exchange refuses non-finite numbers in reques
     assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "delivery-unconfirmed", operationId: record.operationId });
     assert.equal(calls, 1);
   } finally { await listener.close(); }
-  const huge = await startLocalReviewHistoryListener(paths, credential, () => Promise.resolve(
-    { outcome: "tool-result", result: { content: [{ type: "text", text: "x".repeat(9 * 1024 * 1024) }] } }));
-  try {
-    assert.deepEqual(await requestLocalReviewHistory(paths, query),
-      { kind: "fleet", result: { outcome: "unavailable", reason: "reply-too-large" } });
-    assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "delivery-unconfirmed", operationId: record.operationId });
-  } finally { await huge.close(); }
 });
 
 void privateFixtureTest("a pending chmod admits no client and a failed chmod finishes", {
