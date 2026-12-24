@@ -117,6 +117,7 @@ Any one of these paths starts it:
 - a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/` other than `journeys`;
 - any `.plist` file under `packages/`, except under `packages/journeys/`;
 - `packages/critic-harness/test/seat-launcher.test.mts`;
+- `packages/critic-harness/test/judge-subscription-seat.test.mts`;
 - `packages/cli/test/corpus-launch-mux.test.mts`.
 
 The macOS job typechecks every package. It tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
