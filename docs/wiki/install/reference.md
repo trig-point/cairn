@@ -313,7 +313,7 @@ No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`
 ```
 
 The install prints one `yo adapter:` line when it registers the program or cannot. A problem with
-it never fails the install. It needs a login session, and its log is `yo-adapter.log` with Cairn's
+it never fails the install. It needs a login session, and its log sits with Cairn's
 other logs. If `yo` is signed out, the program restarts until you sign in, and an ask tells you to.
 
 To remove it, take `connector.yoAdapter` out of the config and run `cairn install member` again.
