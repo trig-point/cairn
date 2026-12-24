@@ -30,6 +30,7 @@ import { SETTINGS_USAGE, runSettingsCommand } from "./settings.ts";
 import { parseGatewayKinds } from "./gateway-kind-selection.ts";
 import { INSTALL_OPTIONS } from "./install-command.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
+import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
@@ -92,6 +93,7 @@ const USAGE = [
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
+  "  cairn model-gateway update [--yes]",
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn model-gateway endpoint add|change|key|on|off|remove|list",
@@ -313,10 +315,11 @@ async function runModelGatewayCli(argumentList: readonly string[], signal: Abort
   const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
   if (argumentList[1] === "endpoint") return runModelGatewayEndpointCli(argumentList.slice(2), adapter, signal);
   if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, signal);
+  const print = (line: string) => { process.stdout.write(`${line}\n`); };
+  if (argumentList[1] === "update") return runModelGatewayUpdateCommand(argumentList.slice(1), { environment: process.env, platform: process.platform, adapter, print });
   return runModelGatewayLoginCommand(argumentList.slice(1), {
-    environment: process.env, platform: process.platform, adapter,
+    environment: process.env, platform: process.platform, adapter, print,
     dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
-    print: (line) => { process.stdout.write(`${line}\n`); },
     warn: (line) => { process.stderr.write(`${line}\n`); },
   });
 }

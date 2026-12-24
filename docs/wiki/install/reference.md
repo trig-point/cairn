@@ -419,6 +419,8 @@ There is no local telemetry spool.
 
 ## Rollback
 
+If a host update left a Windows host broken, follow [Go back after a Windows host update](go-back.md).
+
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
