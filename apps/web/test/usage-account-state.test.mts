@@ -121,7 +121,7 @@ void test("a Settings row with no account to show says which case applies", () =
     return providerRows(settingsMarkup({ kind: "ready", providers: { claude: usage, codex: usage } }, undefined, client, accessSession)).slice(0, 2);
   };
   const lines = (row: string) => [...row.matchAll(/<(?:p|div) role="status"[^>]*>([^<]*)/gu)].map((match) => match[1]);
-  const empty = { status: "available", observedAt, accounts: [] } as const;
+  const empty: ProviderAccountsResult = { status: "available", observedAt, accounts: [] };
   for (const [usage, list, codexLines, claudeLines] of [
     [waiting, empty, ["No accounts"], ["No accounts"]],
     [unconfigured, { status: "unavailable", reason: "not-configured" },
