@@ -207,12 +207,12 @@ function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCod
 const projectName = (entry: RailEntry) => entry.project?.name ?? entry.words;
 
 /** The page's own lines, so a project that nobody can judge never reads as one with nothing waiting. */
-function waitsOf({status, readyWaits}: RailEntry): string[] {
+function waitsOf({status, readyWaits}: RailEntry, noneSeen: string): string[] {
 	if (readyWaits === undefined) return ["Cannot tell: the host gives no lanes"];
 	const {counts, machines} = readyWaitsLines(readyWaits, time => time);
 	if (counts.length > 0) return [...counts, ...machines];
 	const unread = status.word === "not-read-yet" ? "project not read yet" : status.word === "missing" ? status.reason : undefined;
-	return [unread === undefined ? "No ready ticket seen waiting" : `Cannot tell: ${unread}`];
+	return [unread === undefined ? noneSeen : `Cannot tell: ${unread}`];
 }
 
 function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: SummaryDetail) {
@@ -220,7 +220,8 @@ function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: Summary
 		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
 		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
 	});
-	return {project: projectName(entry), waits: keel === null ? [...waitsOf(entry), "Cairn has no plan for this project"] : waitsOf(entry),
+	const waits = waitsOf(entry, "No ready ticket seen waiting");
+	return {project: projectName(entry), waits: keel === null ? [...waits, "Cairn has no plan for this project"] : waits,
 		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
 }
 
@@ -229,7 +230,7 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
-	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry, "None seen, or its plan was not read")}))}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -332,7 +333,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
 			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
-			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
+			"then the tickets that cannot be judged, each with the reason. That call also tells whether Cairn has the project's plan. Times are in UTC.",
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name}) => readReady(options, name));

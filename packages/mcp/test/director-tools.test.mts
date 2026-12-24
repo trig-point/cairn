@@ -289,8 +289,8 @@ void test("the ready tickets read counts every project in one read, and one that
 	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
 		{project: "Sample tracker", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
 		{project: "Sample review-service", waits: ["Cannot tell if waiting: 2 tickets"]},
-		{project: "Sample installer", waits: ["No ready ticket seen waiting"]},
-		{project: "Sample antigravity", waits: ["No ready ticket seen waiting"]},
+		{project: "Sample installer", waits: ["None seen, or its plan was not read"]},
+		{project: "Sample antigravity", waits: ["None seen, or its plan was not read"]},
 		{project: "Sample project muse", waits: ["Cannot tell: project not read yet"]},
 	]});
 	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
@@ -308,6 +308,8 @@ void test("a named project gives its ready tickets in the host's order, those th
 		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
 		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]);
 	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
+	const none = await call(ready("Sample installer"));
+	assert.deepEqual((JSON.parse(none.text) as {projects: {waits: string[]}[]}).projects[0]?.waits, ["No ready ticket seen waiting", "Cairn has no plan for this project"]);
 });
 
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
