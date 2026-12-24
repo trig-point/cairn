@@ -12,3 +12,4 @@
 - 2026-12-24 | 12.9 | stalled | operator | Stopped by the operator on Dec 12. The board called it ready; the reason is now in waitsFor.
 - 2026-12-24 | 12.14 | stalled | other | The change is merged; what is left is a count after two real lanes on the Windows host.
 - 2026-12-24 | 12.22 | stalled | other | It starts only if the design check of 12.21 picks the macOS way.
+- 2026-12-24 | 12.11, 12.12 | stalled | operator | Checked on the M1 today: both need something only the operator can give, so they are not ready.
