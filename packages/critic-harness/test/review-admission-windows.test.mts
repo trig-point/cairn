@@ -207,7 +207,7 @@ void test("Windows names no holder while only the start spacing holds a panel ba
   await provisionReviewAdmission(nodeId, fixture.directory);
   const first = contender(context, fixture, "first", "run", 2);
   await first.next("granted");
-  const second = contender(context, fixture, "second", "launch", 2);
+  const second = contender(context, fixture, "second", "reserve", 2);
   await second.next("queued");
   assert.ok(Number.isNaN(await Promise.race([second.next("waiting"), second.next("granted")])));
   first.tool.send("finish");
