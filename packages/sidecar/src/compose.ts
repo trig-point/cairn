@@ -80,6 +80,7 @@ import {
   stampLaneTickets,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
+import { createProviderAccountsDispatch } from "./provider-accounts.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -1882,6 +1883,15 @@ async function composeStartedSidecar(
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerSettingsPaths: options.providerSettingsPaths,
+      providerAccounts: {
+        dispatch: createProviderAccountsDispatch({
+          relay: config.modelRelay,
+          usage: config.sidecar.providerUsage?.codex,
+          authority: () => machineAuthority,
+          uplink: () => uplink,
+        }),
+        onDiagnostic: diagnostics,
+      },
       railGroupsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),

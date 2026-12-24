@@ -11,6 +11,7 @@ import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
+import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
@@ -170,6 +171,18 @@ export function createTrustSeeder(
     }
     return outcome;
   };
+}
+
+/** Only the gateway machine of a codex-lb serves its accounts, and always on the port it installed. */
+export function providerAccountOptions(
+  config: CairnConfig, onDiagnostic: (message: string) => void, open: typeof createCodexLbAccounts = createCodexLbAccounts,
+) {
+  const gateway = config.connector?.modelGateway;
+  if (gateway?.mode !== "gateway" || gateway.codex === undefined) return {};
+  const usage = config.connector?.providerUsage?.codex;
+  return { providerAccounts: open({
+    installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic,
+  }) };
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
@@ -746,6 +759,7 @@ export async function buildConnector(
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...providerAccountOptions(config, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {
