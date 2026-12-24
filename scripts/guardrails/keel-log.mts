@@ -10,7 +10,7 @@ const KEEL_PATH = /^openspec\/changes\/(?!archive\/)[^/]+\/tasks\.md$/u;
 
 type Reader = (path: string) => string | null;
 
-export function checkKeelLogs(input: { changed: string[]; before: Reader; after: Reader; date: string }): string[] {
+function checkKeelLogs(input: { changed: string[]; before: Reader; after: Reader; date: string }): string[] {
   return input.changed.filter((path) => KEEL_PATH.test(path)).flatMap((path) => {
     const document = input.after(path);
     if (document === null) throw new Error(`Missing keel at the PR head: ${path}`);

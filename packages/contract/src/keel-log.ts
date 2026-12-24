@@ -9,7 +9,7 @@ const TASK_LIST = /^\d[0-9a-z.-]*(?:, \d[0-9a-z.-]*)*$/u;
 type Task = Extract<KeelRead, { status: "read" }>["tasks"][number];
 type Entry = Readonly<{ line: string; tasks: readonly string[]; what: string }>;
 
-export type MissingKeelLine = Readonly<{ task: string; what: "added" | "removed" | "renumbered" | "dependency" | "out-of-order"; formerTask?: string }>;
+type MissingKeelLine = Readonly<{ task: string; what: "added" | "removed" | "renumbered" | "dependency" | "out-of-order"; formerTask?: string }>;
 
 export type KeelLogResult =
   | Readonly<{ status: "passed" }>
