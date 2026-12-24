@@ -211,32 +211,46 @@ async function startFirstPrompt(sign: Readonly<{ kickoff?: true; agentName?: str
   return { run, writes, finish };
 }
 
-for (const [who, sign] of [["a setup check's", { agentName: SETUP_CHECK_NAME }], ["a lane's", { kickoff: true }]] as const) {
-  void test(`${who} first prompt to an agent already read as running is seen started by its text`, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
-    const { writes, finish } = await startFirstPrompt(sign, "submitted");
+async function assertStartedByText(sign: Readonly<{ kickoff?: true; agentName?: string }>): Promise<void> {
+  const { writes, finish } = await startFirstPrompt(sign, "submitted");
 
-    const final = await finish();
+  const final = await finish();
 
-    assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
-    assert.equal(writes.length, 1);
-  });
+  assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
+  assert.equal(writes.length, 1);
 }
 
-for (const [title, after, undrawn] of [
-  ["a first prompt whose screen is never recognised stays pending with the missing count", "submitted", Number.POSITIVE_INFINITY],
-  ["a first prompt that a busy agent never takes stays pending", "untouched", 1],
-  ["a first prompt left in the input box stays pending", "held", 1],
-] as const) {
-  void test(title, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
-    const { writes, finish } = await startFirstPrompt({ agentName: SETUP_CHECK_NAME }, after, undrawn);
+async function assertStillPending(after: "submitted" | "held" | "untouched", undrawn = 1): Promise<ServerMessage> {
+  const { writes, finish } = await startFirstPrompt({ agentName: SETUP_CHECK_NAME }, after, undrawn);
 
-    const final = await finish();
+  const final = await finish();
 
-    assert.equal(final.type, "prompt.pending");
-    if (undrawn !== 1) assert.match(final.type === "prompt.pending" ? final.deliveryNote ?? "" : "", /could not establish a prompt text baseline/u);
-    assert.equal(writes.length, 1);
-  });
+  assert.equal(final.type, "prompt.pending");
+  assert.equal(writes.length, 1);
+  return final;
 }
+
+void test("a setup check's first prompt to an agent already read as running is seen started by its text", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStartedByText({ agentName: SETUP_CHECK_NAME });
+});
+
+void test("a lane's first prompt to an agent already read as running is seen started by its text", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStartedByText({ kickoff: true });
+});
+
+void test("a first prompt whose screen is never recognised stays pending with the missing count", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const final = await assertStillPending("submitted", Number.POSITIVE_INFINITY);
+
+  assert.match(final.type === "prompt.pending" ? final.deliveryNote ?? "" : "", /could not establish a prompt text baseline/u);
+});
+
+void test("a first prompt that a busy agent never takes stays pending", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStillPending("untouched");
+});
+
+void test("a first prompt left in the input box stays pending", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStillPending("held");
+});
 
 void test("a reply to a running agent is written after one read of an unrecognised screen", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { run, writes, finish } = await startFirstPrompt({ agentName: "review-lane" }, "submitted");
