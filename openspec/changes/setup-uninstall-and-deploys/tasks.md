@@ -93,6 +93,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 5.8 CAI-4001 OPS (no PR): agents can use the desktop of the macOS test machine without a prompt
 - [ ] 5.9 CAI-6594 OPS (no PR): Codex's sandbox accounts are removed from the remaining places in a fleet machine's user folder
   - The places that mattered were cleaned on Dec 22.
+- [ ] 5.13 CAI-6900 A fleet machine whose disk is nearly full sends one phone alert and shows it on Fleet Health (depends on: 2.3)
 
 ## 6. Install tests that wait
 
@@ -190,7 +191,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
 - [ ] 10.7 CAI-6886 Setup and the host install ask for no Claude or Codex sign-in; the last line names Settings (depends on: 10.5, 10.6)
 - [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.7)
 - [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
-- [ ] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
+- [x] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
 
 ## Keel
 
@@ -238,6 +239,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "5.10", "ticket": "CAI-6869", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-6866", "noPr": null, "dependsOn": [], "waitsFor": "A real machine shows the wrong message, or a Mac member is uninstalled after a take-over.", "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-6873", "noPr": null, "dependsOn": [], "waitsFor": "The next machine that has to be adopted.", "complexity": "standard", "gate": "none" },
+    { "task": "5.13", "ticket": "CAI-6900", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The setup work of section 10 is done.", "complexity": "standard", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["5.2", "5.10"], "waitsFor": "The next fleet update, then a time from the operator.", "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-4832", "noPr": null, "dependsOn": [], "waitsFor": "A decision on how a key that several machines share is replaced on all of them.", "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-5757", "noPr": "OPS", "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
