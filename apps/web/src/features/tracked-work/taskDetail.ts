@@ -3,7 +3,7 @@ import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-pag
 
 import { formatEastern } from "../../shared/easternTime.ts";
 
-import { ROW_STATE_WORDS, UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
+import { issuesByLane, ROW_STATE_WORDS, UNKEELED_LABEL, type IssueRow, type TaskOpenRequest } from "./issues/issuesModel.ts";
 import { ownerName, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
 import { splitTaskText, type TaskTextPart } from "./taskText.ts";
 
@@ -27,6 +27,8 @@ export type TaskDetail = Readonly<{
   waitsFor: string | null;
   complexity: string | null;
   lane: string;
+  /** The Issues rows that open this panel, so it shows their state as they do. */
+  rows: readonly IssueRow[];
   prerequisites: readonly string[] | null;
   blocks: readonly string[] | null;
   ticket: Readonly<{ identifier: string; url: string }> | null;
@@ -53,6 +55,12 @@ function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumbe
     : assignments.filter((entry) => entry.issueRef !== null && sameRef(entry.issueRef, issueRef));
   if (matches.length === 0 && issueRef === null) return UNKNOWN;
   return matches.length > 0 ? matches.map((entry) => `${entry.lane.name} · ${ROW_STATE_WORDS[entry.rowState]}`).join(", ") : lanesSetUp ? "No lane" : "Lanes not set up";
+}
+
+function rowsOpening(detail: ProjectDetail, request: TaskOpenRequest): readonly IssueRow[] {
+  return issuesByLane(detail, null).flatMap((group) => group.rows).filter(({ request: opened }) => request.kind === "task"
+    ? opened?.kind === "task" && opened.task === request.task
+    : opened?.kind === "ticket" && sameRef(opened.issueRef, request.issueRef));
 }
 
 const WITHOUT_REASON = { none: "no reason recorded", "not-read": "reason not read", truncated: "too many comments to read the reason" } as const;
@@ -97,6 +105,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     waitsFor: task.waitsFor ?? null,
     complexity: task.complexity,
     lane: elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp),
+    rows: rowsOpening(detail, { kind: "task", task: task.task }),
     prerequisites: task.dependsOn,
     blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),
     ticket: ticket ? { identifier: ticket.identifier, url: ticket.url } : null,
@@ -123,6 +132,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     waitsFor: null,
     complexity: null,
     lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
+    rows: rowsOpening(detail, request),
     prerequisites: null,
     blocks: null,
     ticket: { identifier: ticket.identifier, url: ticket.url },

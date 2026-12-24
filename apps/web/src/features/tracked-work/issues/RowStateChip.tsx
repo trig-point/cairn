@@ -1,4 +1,4 @@
-import { ROW_STATE_WORDS, type ChipTarget, type IssueRowState } from "./issuesModel.ts";
+import { ROW_STATE_WORDS, type ChipTarget, type IssueRow, type IssueRowState } from "./issuesModel.ts";
 import { AskLink, ExternalLink, LaneLink } from "./links.tsx";
 
 function rowStateDot(rowState: IssueRowState): string {
@@ -30,4 +30,9 @@ export function RowStateChip({ rowState, target }: { readonly rowState: IssueRow
     case "external": return <ExternalLink className={linkClass} title={target.label} url={target.url}>{chip}</ExternalLink>;
     case "none": return chip;
   }
+}
+
+/** What a row says in its state column: its chip, or its Linear state when it has no row state. */
+export function RowState({ row }: { readonly row: IssueRow }): React.ReactNode {
+  return row.rowState === null ? row.member?.workflowStateName : <RowStateChip rowState={row.rowState} target={row.target} />;
 }

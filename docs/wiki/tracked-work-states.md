@@ -14,7 +14,7 @@ Web files named without a folder are under `apps/web/src/features/tracked-work/`
 
 ## Row states
 
-A row's state comes from an open ask or a lane claim first. Only a ticket with neither falls back to Linear, with one exception: an idle lane gives way to its started ticket's own state, CI failed, In CI or In review in that order, instead of Idle (`issuesModel.ts`), unless an open ask names the ticket, which reads Needs you.
+A row's state comes from an open ask or a lane claim first. Only a ticket with neither falls back to Linear, with one exception: an idle lane gives way to its started ticket's own state, CI failed, In CI or In review in that order, instead of Idle (`issuesModel.ts`), unless an open ask names the ticket, which reads Needs you. The opened task's panel shows the same word under "On board", with the same checks link (`RowState`, `RowStateChip.tsx`).
 
 | Value and label | The rule that sets it | Linear status | What an orchestrator does |
 |---|---|---|---|
