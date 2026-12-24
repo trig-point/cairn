@@ -48,7 +48,7 @@ export function directWait<Result>(options: DirectOptions, label: string, operat
   return installWait({ ...options, heartbeat: true }, label, installProgressClock, operation);
 }
 
-function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig>>["connector"]>,
+export function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig>>["connector"]>,
   kind: DirectStart["kind"], print: DirectOptions["print"]) {
   const { modelGateway } = connector;
   const table = new LaunchRouteTable(modelGateway === undefined ? connector.agentRoutes : undefined);
@@ -58,7 +58,8 @@ function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig
   } else if (kind !== "gemini") {
     throw new Error(`Gateway has no ${kind} route.`);
   }
-  return { table, route: { accepted: true as const, flags: [] } };
+  // The machine's config can default to the gateway, so a local login has to be named.
+  return { table, route: { accepted: true as const, flags: kind === "codex" ? ["-c", "model_provider='openai'"] : [] } };
 }
 
 async function resolveExecutable(command: string, configured: string | undefined, environment: NodeJS.ProcessEnv): Promise<string> {

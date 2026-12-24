@@ -6,6 +6,7 @@ import test from "node:test";
 import { readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
 import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runLaneDirectCommand } from "../src/lane-direct.ts";
+import { directRoute } from "../src/lane-direct-runtime.ts";
 
 const sessionId = "f6f2e92c-da31-4f0b-8f8b-e2826f65afde";
 const cwd = join(tmpdir(), "cairn-direct-test");
@@ -237,3 +238,8 @@ for (const [scenario, warning] of registerRefusals) {
     assert.deepEqual(await readAgentIdentities(storePath), before);
   });
 }
+
+void test("a direct local-login Codex lane names the openai provider over a machine gateway default", () => {
+  const connector = { modelGateway: { codex: { port: 1 } } } as unknown as Parameters<typeof directRoute>[0];
+  assert.deepEqual(directRoute(connector, "codex", () => undefined).route, { accepted: true, flags: ["-c", "model_provider='openai'"] });
+});

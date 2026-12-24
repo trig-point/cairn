@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
@@ -457,6 +458,30 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
     assert.equal(flags.some((flag) => flag.includes(MARKER) || flag.includes(paths.keyPath)), false, `${mode}: no launch argument names the key or its file`);
     assert.notEqual(codexPort(flags), 18455, `${mode}: the lane's port sits in front of the gateway port`);
   }
+});
+
+void test("the connector moves this member's Codex block to its live port at start, and no other member's", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const config = join(paths.root, "codex.toml");
+  const record = join(paths.root, "install-record.json");
+  await writeCodexDefault(config, { port: 1, node: "/node", launcher: "/cairn.mjs" });
+  const start = async (recordedNode: string) => {
+    writeFileSync(record, JSON.stringify({ member: { nodeId: recordedNode }, codexDefaultConfig: config }));
+    const gateway = new ModelGateway({
+      secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"), claudeHome: paths.root, installRecordPath: record,
+      onDiagnostic: () => undefined,
+      config: { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
+    });
+    context.after(() => gateway.stop());
+    await gateway.start();
+    const port = (await gateway.route.openCodexIngress()).port;
+    await gateway.stop();
+    return port;
+  };
+  await start("other-node");
+  assert.match(readFileSync(config, "utf8"), /127\.0\.0\.1:1\//u);
+  const port = await start("test-node");
+  assert.ok(readFileSync(config, "utf8").includes(`127.0.0.1:${String(port)}/`));
 });
 
 async function recordingUpstream(context: TestContext): Promise<Readonly<{ port: number; heads: string[] }>> {

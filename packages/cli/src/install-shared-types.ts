@@ -276,6 +276,8 @@ export type InstallRecord = {
   notificationRetry?: Readonly<{ operation: "application" | "retirement" }>;
   member?: MemberInstallMetadata;
   modelRegistry?: "pending" | "installed" | "skipped";
+  /** The Codex config a member install wrote its gateway block into. */
+  codexDefaultConfig?: string;
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;

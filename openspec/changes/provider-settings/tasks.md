@@ -158,13 +158,13 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 4.27 Later: each lane has a secret of its own for the local gateway ports (CAI-6610)
 
-  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes.
+  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. A Codex started by hand on a member calls the port with no secret (4.29), so it needs one too. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes.
 
 - [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
 
   The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead, and reads its number from the file of 4.49. Starts after 4.22 and 4.49.
 
-- [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
+- [x] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
 
   Starts after 4.22, which changes the same installer. Covers a Codex that Cairn did not start. Its approach gate of Dec 8, 2026 assumed a key command that CAI-5609 removed since, so it needs a new gate.
 

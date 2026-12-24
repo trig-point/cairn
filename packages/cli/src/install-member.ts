@@ -41,6 +41,7 @@ import { memberGatewayRerunCommand, memberStatusRerunCommand } from "./install-c
 import { probeMemberQualification } from "./member-handoff-readiness.ts";
 import { setupBrowserOrigin } from "./setup-answer-schema.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
+import { applyMemberCodexDefault } from "./member-codex-default.ts";
 import { outsideCommandLogReason, withOutsideCommands } from "./outside-command.ts";
 import { publicSetupFailureReason } from "./setup-types.ts";
 export type { MemberInstallRequest, MemberInstallContext } from "./member-install-types.ts";
@@ -102,6 +103,14 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
   if (refused !== undefined) return { status: "refused", reason: refused };
   await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "installed" }, writeOperations);
   return { ...written, modelRegistry: "installed" };
+}
+
+/** The last step of every member pass: the model registry, then Codex's gateway default. */
+async function finishMemberInstall(plan: MemberConfigPlan, context: RegistryInstallContext): Promise<InstallOutcome> {
+  const outcome = await applyMemberModelRegistry(plan, context);
+  if (outcome.status !== "written") return outcome;
+  const reason = await applyMemberCodexDefault(plan, context);
+  return reason === undefined ? outcome : { status: "refused", reason };
 }
 
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
@@ -225,7 +234,7 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const applied = followUp ? await installMemberUnderLock(request, context, herdr, copies, gateway, corpusNode, folders, settleFleetMode) : prepared;
   if (!("secret" in applied)) return afterFirstPass(applied, copies);
   context.print?.("admitted: the sidecar acknowledged this member; feed and spawn readiness are separate checks");
-  return applyMemberModelRegistry(applied.plan, context);
+  return finishMemberInstall(applied.plan, context);
 }
 
 /** Once the run holds a verified copy, a follow-up refusal says the first pass applied its config and services, which stay; a run without one keeps its reason. */
@@ -558,7 +567,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
   reportExternalHerdrRegistration(context, plan, services);
   winners.forEach((line) => context.print?.(line));
-  if (retainedAdmission) return applyMemberModelRegistry(plan, context);
+  if (retainedAdmission) return finishMemberInstall(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
 }
 
@@ -589,7 +598,7 @@ async function settledRetainedMember(plan: MemberConfigPlan, context: RegistryIn
   if (request.printAdmitLine === true) return conflicts(["Existing host admission is retained"]);
   if (!steady || plan.record.releaseRoot !== plan.releaseRoot || plan.record.receiptPath === undefined) return undefined;
   await confirm();
-  return applyMemberModelRegistry(plan, context);
+  return finishMemberInstall(plan, context);
 }
 
 function retainedHerdrReady(plan: MemberConfigPlan, config: ReturnType<typeof configSchema.parse>, context: ResolvedMemberContext): Promise<boolean> {

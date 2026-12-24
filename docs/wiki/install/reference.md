@@ -196,6 +196,13 @@ takes it. With that flag the install checks for Docker and runs the declared bal
 only Codex needs no Claude CA. You never type or copy a gateway client key, because each machine
 gets its own from the plane after admission.
 
+On a macOS or Windows member whose fleet shares Codex accounts, the member install also makes
+the gateway the default for a `codex` you start yourself. It adds a block between
+`# >>> cairn model gateway >>>` marks to `config.toml` in your Codex folder (`CODEX_HOME`, else
+`.codex` in your home folder). If that file already picks a model provider or a profile, the
+install leaves it alone and says so. Start a new conversation afterwards: one you began earlier
+keeps its old sign-in when you resume it. Uninstall removes the block.
+
 Gateway Claude agents don't need a local Claude login. Claude Code may ask you to choose a
 theme, read its security notes, set up the terminal, trust the project folder or approve its
 MCP servers. Answer those in the agent's pane. If the agent inherits `ANTHROPIC_API_KEY` from

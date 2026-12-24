@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./codex-gateway-check": {
+      "types": "./dist/model-gateway/codex-gateway-check.d.ts",
+      "import": "./dist/model-gateway/codex-gateway-check.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"
