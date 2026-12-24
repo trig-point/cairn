@@ -385,12 +385,14 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     return { exitCode: 0, stdout: inspectedValues };
   }
 
+  private readCodexAccounts(script: string): DockerCommandResult {
+    if (this.codexAccountStatuses !== undefined) return runAccountQuery(script, this.codexAccountStatuses);
+    if (this.codexPresence instanceof Error) throw this.codexPresence;
+    return this.codexPresence;
+  }
+
   private runExec(argumentsList: readonly string[]): DockerCommandResult {
-    if (argumentsList.includes("python3")) {
-      if (this.codexAccountStatuses !== undefined) return runAccountQuery(argumentsList.at(-1)!, this.codexAccountStatuses);
-      if (this.codexPresence instanceof Error) throw this.codexPresence;
-      return this.codexPresence;
-    }
+    if (argumentsList.includes("python3")) return this.readCodexAccounts(argumentsList.at(-1)!);
     if (argumentsList.includes("login")) {
       if (this.loginResult instanceof Error) throw this.loginResult;
       if (this.loginResult.exitCode === 0) { this.accountFileExists = true; this.accountConfig = TEAMCLAUDE_CONFIG_FIXTURE; this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS; }
