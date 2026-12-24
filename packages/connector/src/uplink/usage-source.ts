@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
 import { request, type IncomingHttpHeaders } from "node:http";
-import type { ProviderUsageAccount } from "@cairn/contract/fleet";
 import type { readPrivateClientKey } from "../model-gateway/client-key.ts";
 
 const USAGE_REQUEST_DEADLINE_MS = 10_000;
@@ -24,7 +23,7 @@ export function usageDisplayLabel(
     && lower.includes(identity.trim().toLowerCase())) ? null : label;
 }
 
-export function sortByDisplayLabel(accounts: ProviderUsageAccount[]): void {
+export function sortByDisplayLabel(accounts: { displayLabel: string | null }[]): void {
   accounts.sort((left, right) => {
     if (left.displayLabel === right.displayLabel) return 0;
     if (left.displayLabel === null) return 1;

@@ -479,6 +479,43 @@ void test("a disabled, stopped member Herdr with no pending restart is started, 
   assert.equal(windows.scheduler.disabled.has("cairn.herdr") || windows.scheduler.stopped.has("cairn.herdr"), false);
 }));
 
+/** Leaves the Herdr config as an install that stopped mid-restart does, and returns what recovery puts back. */
+async function interruptedHerdrRestore(herdr: string) {
+  const config = join(herdr, "config.toml");
+  const backup = join(herdr, "config.toml.cairn-member-restore.json");
+  const disabled = nativeRestoreConfig.replace("= true", "= false");
+  await mkdir(herdr, { recursive: true });
+  await writeFile(config, disabled, { mode: 0o600 });
+  await writeFile(backup, JSON.stringify({ original: nativeRestoreConfig, disabled, mode: 0o600 }), { mode: 0o600 });
+  return async () => {
+    assert.equal(await readFile(config, "utf8"), nativeRestoreConfig);
+    await assert.rejects(readFile(backup), { code: "ENOENT" });
+  };
+}
+
+void test("a host install refused at the Herdr question leaves an interrupted Herdr restore pending, and a yes recovers it", () => hostSandbox(async fixture => {
+  await installGatewayHost(fixture);
+  const recovered = await interruptedHerdrRestore(resolveHostInstallPaths(fixture.context.environment, request.nodeId).herdr);
+  await editRecord(fixture.recordPath, record => { record.pendingRestarts.push(fixture.herdr); });
+  const context: InstallContext = { ...fixture.context, host: { ...fixture.context.host,
+    herdrRead: method => Promise.resolve(method === "agent.list" ? { type: "agent_list", agents: [] } : { type: "pane_list", panes: [] }) } };
+  assert.equal(await refusedWithoutWrites(fixture.root, fixture.scheduler.operations, () => runInstall(rerun, context)), "pending-restart");
+  written(await runInstall({ ...rerun, restartHerdr: true }, context));
+  await recovered();
+}));
+
+void test("a member install refused at the Herdr question leaves an interrupted Herdr restore pending, and a yes recovers it", () => memberSandbox(async (fixture, windows) => {
+  const recovered = await interruptedHerdrRestore(fixture.paths.herdr);
+  await editRecord(fixture.paths.recordPath, record => { record.pendingRestarts.push(MEMBER_HERDR); });
+  const member = windows.context.member!;
+  const context = { ...windows.context, member: { ...member,
+    herdrRead: () => Promise.resolve({ type: "agent_list", agents: [], panes: [] }) } };
+  const rerunMember = { role: "member", overwrite: false } as const;
+  assert.equal(await refusedWithoutWrites(fixture.root, windows.scheduler.operations, () => runMemberInstall(rerunMember, context)), "pending-restart");
+  written(await runMemberInstall({ ...rerunMember, restartHerdr: true }, context));
+  await recovered();
+}));
+
 async function resumeRelay(connector: NonNullable<ReturnType<typeof parseExistingConfig>["connector"]>, resumed: (name: string) => void) {
   await mkdir(connector.paths.stateRoot, { mode: 0o700, recursive: true });
   const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);

@@ -1,5 +1,6 @@
 import { CODEX_ROUTE_STOPPED } from "@cairn/connector";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
+import { namesHoldingRun } from "@cairn/critic-harness";
 
 // Only these texts of our own are repeated; any other error text may carry a path, an address or an account.
 const repeatable = new Set([
@@ -30,7 +31,7 @@ class RoundStop extends DOMException {
 
 export function roundStop(kind: string, from: { seat?: string | undefined; error?: unknown; refused?: true } = {}): Error {
   const { seat, error, refused = false } = from;
-  const detail = error instanceof Error && repeatable.has(error.message) ? `: ${error.message}` : "";
+  const detail = error instanceof Error && (repeatable.has(error.message) || namesHoldingRun(error.message)) ? `: ${error.message}` : "";
   return new RoundStop(`${kind}${seat === undefined ? "" : ` for seat ${seat}`}${detail}`, seat, refused, error);
 }
 
