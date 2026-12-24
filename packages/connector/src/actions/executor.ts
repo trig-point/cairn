@@ -4578,14 +4578,7 @@ export class ActionExecutor {
     let cause = "Could not identify a supported lane shell.";
     try {
       const waiting = await this.waitingLaneShellSetup(entry, paneId, terminal, setup);
-      if (waiting !== undefined) {
-        directory = waiting.directory;
-        cause = "GitHub lane shell did not confirm setup.";
-        awaitingMarker = true;
-        awaitingMarker = !await this.laneShellConfirmed(join(directory, "ready"), deadline);
-        if (!awaitingMarker) return;
-        throw new ActionRefusalError("daemon-refused", cause, cause);
-      }
+      if (waiting !== undefined) return await this.awaitEarlierLaneShellSetup(waiting, deadline);
       const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
       cause = "Could not prepare GitHub lane shell setup.";
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
@@ -4624,6 +4617,15 @@ export class ActionExecutor {
     const remaining = entry.deadline.remainingMs();
     const spare = this.localResumes.has(entry.request.requestId) ? remaining - RESUME_AFTER_SHELL_RESERVE_MS : 0;
     return Deadline.after(Math.min(remaining, Math.max(GITHUB_LANE_SHELL_CEILING_MS, spare)), this.clock);
+  }
+
+  private async awaitEarlierLaneShellSetup(waiting: WaitingLaneShellSetup, deadline: Deadline): Promise<void> {
+    if (!await this.laneShellConfirmed(join(waiting.directory, "ready"), deadline)) {
+      const cause = "GitHub lane shell did not confirm setup.";
+      throw new ActionRefusalError("daemon-refused", cause, cause);
+    }
+    this.forgetConfirmedLaneShell(waiting.directory);
+    await this.removeLaneShellFolder(waiting.directory);
   }
 
   private async laneShellConfirmed(ready: string, deadline: Deadline): Promise<boolean> {
