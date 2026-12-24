@@ -43,7 +43,7 @@ function codeLines(markdown: string): CodeLine[] {
 
 // The bootstrap keeps its Node off the Windows PATH, so a bare node, pnpm or npx in the checkout
 // resolves to whatever else the machine has (CAI-3233), and install refuses any Node but the pinned one.
-function guideCommandFindings(markdown: string, pinned: string): Finding[] {
+function guideCommandFindings(markdown: string, pinned: string, goingBack = false): Finding[] {
   const findings: Finding[] = [];
   for (const { line, text } of codeLines(markdown)) {
     const command = text.trim();
@@ -53,7 +53,9 @@ function guideCommandFindings(markdown: string, pinned: string): Finding[] {
     if (/^(?:install|uninstall|revoke|admit|setup)\s+--/u.test(command)) {
       findings.push({ line, command, reason: "a Cairn command starts with cairn" });
     }
-    if (/packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
+    // Going back runs the old release's own install; the launcher runs the release that is installed now.
+    const oldRelease = goingBack && command.startsWith("& $node packages\\cli\\dist\\bin.js install ");
+    if (!oldRelease && /packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
       findings.push({ line, command, reason: "the CLI runs through the cairn launcher" });
     }
     for (const match of command.matchAll(/node-v(\d+\.\d+\.\d+)/gu)) {
@@ -70,7 +72,7 @@ void test("every command the install guide shows runs on a machine whose only No
   for (const page of guidePages) {
     const markdown = readFileSync(page, "utf8");
     commands += codeLines(markdown).length;
-    for (const { line, command, reason } of guideCommandFindings(markdown, pinnedNode)) {
+    for (const { line, command, reason } of guideCommandFindings(markdown, pinnedNode, page.endsWith("go-back.md"))) {
       findings.push(`${relative(repositoryRoot, page)}:${line}: ${command} (${reason})`);
     }
   }
