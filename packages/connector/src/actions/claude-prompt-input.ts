@@ -34,7 +34,8 @@ const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to s
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
-const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
+/** Claude counts pastes up in one session, so only the first one can be the first brief. */
+const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1(?: \+(\d+) lines?)?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 

@@ -152,11 +152,17 @@ function pastedBrief(name: string): readonly [visible: string, brief: string] {
 }
 
 void test("a placeholder with the brief's count of new lines is a held first brief", () => {
-  const readings = ["placeholder-12-lines", "placeholder-11-lines", "placeholder-3-lines"].map((name) => {
+  const [visible, brief] = pastedBrief("placeholder-12-lines");
+  assert.equal(holdsFirstBrief(visible, brief), "held");
+  assert.equal(holdsFirstBrief(visible, `${brief}\r\n`), "held");
+});
+
+void test("a later paste of the session is unclear, even with this brief's own text", () => {
+  for (const name of ["placeholder-11-lines", "placeholder-3-lines"]) {
     const [visible, brief] = pastedBrief(name);
-    return [holdsFirstBrief(visible, brief), holdsFirstBrief(visible, `${brief}\r\n`)];
-  });
-  assert.deepEqual(readings, [["held", "held"], ["held", "held"], ["held", "held"]]);
+    assert.equal(holdsFirstBrief(visible, brief), "unclear", name);
+    assert.equal(holdsFirstBrief(visible.replace(/#\d+/u, "#1"), brief), "held", `${name} as the first paste`);
+  }
 });
 
 void test("a placeholder without a line count holds only a brief of one line", () => {
@@ -173,7 +179,7 @@ void test("a placeholder that is not exactly this brief's is unclear", () => {
   const [visible, brief] = pastedBrief("placeholder-12-lines");
   const box = "[Pasted text #1 +12 lines]";
   const changed = [
-    pastedBrief("placeholder-11-lines")[0],
+    visible.replace(box, "[Pasted text #1 +11 lines]"),
     visible.replace(box, `${box} and more`),
     visible.replace(box, `note ${box}`),
     visible.replace(box, `${box}[Pasted text #2 +12 lines]`),
