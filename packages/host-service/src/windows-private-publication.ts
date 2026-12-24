@@ -83,7 +83,7 @@ const defaultRunner: WindowsPrivatePublicationProcess = (argumentsList, input, s
 
 /**
  * Runs in the open shared session when the runner is the default, else in its own process. `$privateInput` holds `input`:
- * inline in a session, whose host has no standard input, else from standard input so it never lands in the script file.
+ * sent with the request in a session, whose host has no standard input, else read from standard input.
  */
 async function runPrivateScript(operation: string, script: string, runner: WindowsPrivatePublicationProcess, input?: string, drain?: boolean): Promise<WindowsPrivatePublicationRun> {
   return withServiceCommandIdentity([operation], () => runNamedPrivateScript(operation, script, runner, input, drain), result => {
@@ -101,12 +101,13 @@ async function runPrivateScript(operation: string, script: string, runner: Windo
 async function runNamedPrivateScript(operation: string, script: string, runner: WindowsPrivatePublicationProcess, input?: string, drain?: boolean): Promise<WindowsPrivatePublicationRun> {
   const signal = currentWindowsScriptSignal();
   if (signal?.aborted) return cancelledBeforeDispatch;
-  const inline = input === undefined ? "" : `$ErrorActionPreference = 'Stop'\n$privateInput = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(input, "utf8").toString("base64")}'))\n`;
-  let shared = runner === defaultRunner ? runInSharedPowerShell(operation, inline + script, drain) : undefined;
+  // PowerShell records the text of a script it runs, so the input travels beside the script, never inside it.
+  const sessionScript = input === undefined ? script : `$ErrorActionPreference = 'Stop'\n${script}`;
+  let shared = runner === defaultRunner ? runInSharedPowerShell(operation, sessionScript, drain, input) : undefined;
   if (shared === undefined && runner === defaultRunner && signal !== undefined && serviceCommandPolicy() !== undefined && process.platform === "win32") {
     // The policy's session takes cancellation at dispatch. Its capture API cannot cancel a child.
     shared = withSharedPowerShell(() => {
-      const request = runInSharedPowerShell(operation, inline + script, drain);
+      const request = runInSharedPowerShell(operation, sessionScript, drain, input);
       return request ?? Promise.resolve({ failure: { step: operation, message: "Cancellable PowerShell session unavailable" }, beforeDispatch: true });
     });
   }
