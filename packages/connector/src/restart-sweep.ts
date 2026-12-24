@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
-import { shellCommandLine } from "@cairn/host-service";
+import { shellCommandLine, type RunLock } from "@cairn/host-service";
 
 import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
@@ -22,8 +22,8 @@ export type RestartLists = Readonly<{ generation: number; panes: readonly Listed
 
 export type RestartSweepOptions = Readonly<{
   gate: Pick<HerdrRestoreGate, "generationChanged" | "verify" | "detail">;
-  /** True while an install holds Herdr; checked right before each start. */
-  upgradeHeld(): Promise<boolean>;
+  /** The lock an install takes before it stops Herdr; undefined while one holds it. */
+  takeUpgradeLock(): Promise<RunLock | undefined>;
   herdrSession: string;
   read(): Promise<AgentIdentityStoreRead>;
   /** Queues the decision behind the list's own writes; `idle` settles once it is on disk or dropped. */
@@ -94,6 +94,10 @@ export class RestartSweep {
   private running: Promise<void> | undefined;
   private again = false;
   private inFlight = 0;
+  /** Held while any start runs. */
+  private upgradeLock: RunLock | undefined;
+  /** What the list was worked out from when the host link dropped, while Herdr stays the same. */
+  private kept: RestartLists | undefined;
   private readonly attempts = new Map<string, Attempt>();
   private readonly pauses = new Map<string, number>();
   private readonly starts = new Map<Promise<void>, string>();
@@ -106,10 +110,10 @@ export class RestartSweep {
     this.options = options;
   }
 
-  public entries(): readonly RestartEntry[] {
+  public entries(lists: RestartLists | undefined = this.lists): readonly RestartEntry[] {
     const { run } = this.options;
     return [...run.missing ?? []].flatMap(([cairnAgentId, { reason }]) =>
-      reason === undefined ? [] : [{ cairnAgentId, paneId: run.pane(cairnAgentId, this.lists?.panes ?? [])?.paneId, reason }]);
+      reason === undefined ? [] : [{ cairnAgentId, paneId: run.pane(cairnAgentId, lists?.panes ?? [])?.paneId, reason }]);
   }
 
   /** The list as `cairn lane not-back` shows it, after dropping the dismissed entry. */
@@ -121,7 +125,18 @@ export class RestartSweep {
     const { lists } = this;
     // The connection can change during the read.
     if (!this.worked || lists === undefined) return { state: "waiting", ...words };
-    const entries = this.entries().flatMap(({ cairnAgentId, paneId, reason }): AgentNotBack[] => {
+    return { ...this.listOf(records, lists), ...words };
+  }
+
+  /** `answer` for this machine's own caller, which also gets the last list after the host link dropped. */
+  public async lastAnswer(): Promise<AgentRestartsResult> {
+    const { kept } = this;
+    if (this.worked || kept === undefined) return await this.answer();
+    return this.listOf(await this.records(), kept);
+  }
+
+  private listOf(records: readonly AgentIdentityRecord[], lists: RestartLists): AgentRestartsResult {
+    const entries = this.entries(lists).flatMap(({ cairnAgentId, paneId, reason }): AgentNotBack[] => {
       const record = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
       if (record === undefined) return [];
       const command = resumeCommand(record, records, reason, this.options.run, lists, this.options.platform);
@@ -131,7 +146,7 @@ export class RestartSweep {
         working: record.attached?.working === true, ...(command === undefined ? {} : { command }),
       }];
     });
-    return { state: "listed", since: this.options.run.since, entries, ...words };
+    return { state: "listed", since: this.options.run.since, entries };
   }
 
   private async records(): Promise<readonly AgentIdentityRecord[]> {
@@ -184,8 +199,16 @@ export class RestartSweep {
     return undefined;
   }
 
+  /** The host link dropped with Herdr unchanged: starts stop, and what is listed stays readable here. */
+  public linkLost(): void {
+    const kept = this.worked ? this.lists : this.kept;
+    this.reset();
+    this.kept = kept;
+  }
+
   /** A new connection to Herdr, or none: what it did about starts no longer holds. */
   public reset(): void {
+    this.kept = undefined;
     // Whether a start in flight worked is no longer watched.
     const { missing } = this.options.run;
     for (const [cairnAgentId, entry] of missing ?? []) {
@@ -208,6 +231,7 @@ export class RestartSweep {
   public listed(lists: RestartLists): void {
     if (this.lists !== undefined && this.lists.generation !== lists.generation) this.reset();
     this.lists = lists;
+    this.kept = undefined;
     this.run();
   }
 
@@ -359,13 +383,17 @@ export class RestartSweep {
       if (shell === "not proved empty") this.attempts.set(cairnAgentId, this.pause(cairnAgentId, terminalId));
       return entry("waiting");
     }
-    if (await this.upgradeHeld() || epoch !== this.epoch) return entry("waiting");
+    if ((this.upgradeLock === undefined && !await this.takeUpgradeLock()) || epoch !== this.epoch) {
+      this.freeUpgradeLock();
+      return entry("waiting");
+    }
     this.attempts.set(cairnAgentId, { terminalId, phase: "starting" });
     this.inFlight += 1;
     const started: Promise<void> = this.start(record, pane)
       .catch((error: unknown) => this.options.log("restart sweep: start failed", error))
       .finally(() => {
         this.inFlight -= 1;
+        this.freeUpgradeLock();
         this.starts.delete(started);
         this.run();
       });
@@ -445,12 +473,16 @@ export class RestartSweep {
     }
   }
 
-  private async upgradeHeld(): Promise<boolean> {
-    try { return await this.options.upgradeHeld(); }
-    catch (error) {
-      this.logOnce("restart sweep: upgrade lock unread", error);
-      return true;
-    }
+  private async takeUpgradeLock(): Promise<boolean> {
+    try { this.upgradeLock = await this.options.takeUpgradeLock(); }
+    catch (error) { this.logOnce("restart sweep: upgrade lock unread", error); }
+    return this.upgradeLock !== undefined;
+  }
+
+  private freeUpgradeLock(): void {
+    if (this.inFlight > 0) return;
+    this.upgradeLock?.release();
+    this.upgradeLock = undefined;
   }
 
   private async start(record: AgentIdentityRecord, pane: ListedPane): Promise<void> {

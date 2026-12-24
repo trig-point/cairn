@@ -94,7 +94,7 @@ import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
-import { herdrUpgradeHeld } from "./herdr-upgrade-lock.ts";
+import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
@@ -1054,7 +1054,7 @@ export class FleetConnector {
     const nodeId = this.options.credential.nodeId;
     return new RestartSweep({
       gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)),
-      upgradeHeld: async () => await herdrUpgradeHeld(lockRoot),
+      takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
@@ -1090,9 +1090,12 @@ export class FleetConnector {
     return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
   }
 
-  /** The not-back list for a caller on this machine, which needs no host. */
+  /**
+   * The not-back list for a caller on this machine. After a dropped host link it is the last one known;
+   * a connector that has not reached the host since it started has none and answers waiting.
+   */
   public async agentRestarts(): Promise<AgentRestartsResult> {
-    return await this.restartSweep?.answer() ?? { state: "off" };
+    return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
   public resumeReady(): boolean {
@@ -2072,7 +2075,7 @@ export class FleetConnector {
     this.latestAgentList = undefined;
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
-    this.restartSweep?.reset();
+    this.restartSweep?.linkLost();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {

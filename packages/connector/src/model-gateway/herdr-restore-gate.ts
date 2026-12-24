@@ -98,6 +98,8 @@ export class HerdrRestoreGate {
   }
 
   public generationChanged(generation: number | undefined): void {
+    // Every agent list repeats the generation; only a new one can mean another server.
+    if (generation === this.generation) return;
     this.generation = generation;
     this.cached = undefined;
     this.located = undefined;
@@ -160,7 +162,7 @@ export class HerdrRestoreGate {
       const { configPath, installConfigDirectory } = binding;
       const before = identity(configPath);
       if (before === undefined || !noOpenBackup(installConfigDirectory)) {
-        this.detail = "an upgrade left the Herdr config backup open";
+        this.detail = before === undefined ? "the Herdr config is not a regular file under 1 MiB" : "an upgrade left the Herdr config backup open";
         this.cached = undefined;
         return { reason };
       }

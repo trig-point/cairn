@@ -2002,7 +2002,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   const sweep = new RestartSweep({
     gate: { detail: "", generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
     run,
-    upgradeHeld: () => Promise.resolve(false),
+    takeUpgradeLock: () => Promise.resolve({ release: () => undefined }),
     claudeSessions: () => Promise.resolve(new Map()),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),

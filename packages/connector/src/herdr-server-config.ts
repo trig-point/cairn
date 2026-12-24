@@ -84,11 +84,20 @@ export function daemonHerdrConfigLocator(client: DaemonRequests, nodeId: string,
     environmentOf: async (pid) => await readProcessEnvironment(pid, 2_000),
     shellPid: async () => {
       const { panes } = await client.request(nodeId, "pane.list", {}, "pane_list");
-      const paneId = Array.isArray(panes) ? (panes[0] as { pane_id?: unknown } | undefined)?.pane_id : undefined;
-      if (typeof paneId !== "string") return undefined;
-      const info = await client.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info");
-      const shell = (info.process_info as { shell_pid?: unknown } | undefined)?.shell_pid;
-      return typeof shell === "number" ? shell : undefined;
+      let failed: unknown;
+      // A pane can have closed since the list, or hold no shell, so the next one is asked.
+      for (const pane of Array.isArray(panes) ? panes as { pane_id?: unknown }[] : []) {
+        if (typeof pane?.pane_id !== "string") continue;
+        try {
+          const info = await client.request(nodeId, "pane.process_info", { pane_id: pane.pane_id }, "pane_process_info");
+          const shell = (info.process_info as { shell_pid?: unknown } | undefined)?.shell_pid;
+          if (typeof shell === "number") return shell;
+        } catch (error) {
+          failed = error;
+        }
+      }
+      if (failed !== undefined) throw failed as Error;
+      return undefined;
     },
   });
 }

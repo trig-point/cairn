@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkHerdrConfig, HerdrRestoreGate, HERDR_CHECK_RETRY_MS } from "../src/model-gateway/herdr-restore-gate.ts";
-import { herdrConfigFromEnvironment, herdrConfigLocator } from "../src/herdr-server-config.ts";
+import { daemonHerdrConfigLocator, herdrConfigFromEnvironment, herdrConfigLocator } from "../src/herdr-server-config.ts";
 
 const disabled = "[session]\nresume_agents_on_restore = false\n";
 const unsafe = "herdr-native-restore-unverified";
@@ -142,6 +142,27 @@ void test("the running Herdr's config wins over the installed path", async conte
   await checked.promise;
 });
 
+void test("a generation reported ten times is located and checked once", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-restore-repeat-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const configPath = join(root, "config.toml");
+  writeFileSync(configPath, disabled);
+  let located = 0;
+  let checked = 0;
+  const gate = new HerdrRestoreGate(() => ({ configPath, installConfigDirectory: root, executable: process.execPath }),
+    (path) => { located++; return Promise.resolve({ path }); }, () => { checked++; return Promise.resolve(true); });
+  for (let list = 0; list < 10; list++) {
+    gate.generationChanged(1);
+    assert.equal(await gate.verify(), undefined);
+  }
+  assert.deepEqual([located, checked], [1, 1]);
+  const linked = join(root, "linked.toml");
+  symlinkSync(configPath, linked);
+  const through = new HerdrRestoreGate(() => ({ configPath: linked, installConfigDirectory: root, executable: process.execPath }), installed);
+  through.generationChanged(1);
+  assert.deepEqual([await through.verify(), through.detail], [unsafe, "the Herdr config is not a regular file under 1 MiB"]);
+});
+
 void test("an unknown answer of config check starts nothing and unknown keys alone pass", async () => {
   const binding = { configPath: "/c/config.toml", installConfigDirectory: "/c", executable: process.execPath };
   const keys = "unknown config section [nope]; ignoring section\nunknown config key session.other; ignoring key\n";
@@ -176,4 +197,11 @@ void test("the server's environment names one config, or nothing is proved", asy
   assert.deepEqual(await locate("darwin", "/opt/herdr"), { path: join("/u", ".config", "herdr", "config.toml") });
   assert.ok("problem" in await locate("darwin", "/bin/zsh"));
   assert.deepEqual(await locate("win32", "anything"), { path: "/installed.toml" });
+  const asked: unknown[] = [];
+  await daemonHerdrConfigLocator({ request: (_node, method, params) => {
+    if (method === "pane.list") return Promise.resolve({ panes: [{ pane_id: "gone" }, { pane_id: "no-shell" }, { pane_id: "next" }] });
+    asked.push(params.pane_id);
+    return params.pane_id === "gone" ? Promise.reject(new Error("pane_not_found")) : Promise.resolve({ process_info: {} });
+  } }, "node", "darwin")("/installed.toml");
+  assert.deepEqual(asked, ["gone", "no-shell", "next"]);
 });
