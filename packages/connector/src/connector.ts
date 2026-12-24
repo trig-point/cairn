@@ -1,3 +1,4 @@
+import type { ProviderAccountsPort } from "./uplink/codex-lb-accounts.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
@@ -379,6 +380,7 @@ export type FleetConnectorOptions = Readonly<{
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
+  providerAccounts?: ProviderAccountsPort;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
@@ -478,8 +480,11 @@ function processTableOptions(
   };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys"> {
-  return options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys };
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts"> {
+  return {
+    ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
+    ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
+  };
 }
 
 function transcriptOptions(

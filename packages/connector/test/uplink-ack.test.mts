@@ -92,6 +92,7 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 // (CAI-3396).
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 const NOT_OFFERED_HERE: readonly string[] = [
+  "balancer.accounts",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
