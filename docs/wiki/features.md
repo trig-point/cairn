@@ -275,6 +275,13 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
+After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
+each with its reason and, where one can be given, the command that resumes it on that machine. Add
+`--machine <node>` for another machine or `--all` for every machine.
+`cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
+stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
+unless it is set to resume agents after a Herdr restart.
+
 ## Corpus and agent documents
 
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens

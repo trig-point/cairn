@@ -292,6 +292,8 @@ const memberSchema = zod.object({
   }).strict()),
   /** Absent when the issue has no class change and no unreadable reclassification comment. */
   classChanges: classChangesSchema.optional(),
+  /** The open earlier tasks that hold this ticket in the plan, with their ticket's key when they have one. Absent when there are none. */
+  earlierTasks: zod.array(zod.object({ task: taskNumber, ticket: label(200).optional() }).strict()).min(1).optional(),
   /** Set when a different project's keel names this open member. */
   inAnotherKeel: zod.literal(true).optional(),
 }).strict();

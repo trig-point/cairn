@@ -289,7 +289,7 @@ const ATTACHED_GONE_MS = 60_000;
 export type AttachmentView = Readonly<{
   panes: readonly ListedPane[];
   /** Absent where nothing is restarted after a Herdr restart. */
-  run: Pick<HerdrRun, "closed" | "missing"> | undefined;
+  run: Pick<HerdrRun, "closed" | "missing" | "dismissed"> | undefined;
   counts: GoneCounts;
   nowMs: number;
 }>;
@@ -318,7 +318,7 @@ function attachmentUpdates(
     const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      updates.push(...boundMark(record, agent));
+      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent));
       continue;
     }
     if (attached === undefined) continue;

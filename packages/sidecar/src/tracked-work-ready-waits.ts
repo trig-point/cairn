@@ -6,7 +6,7 @@ import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-t
 import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, placeTickets, planTaskStates } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
-import { keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { ReadyWaitRow, TrackedWorkStore, WaitCover } from "./tracked-work-store.ts";
 
 /** A ready ticket's links are checked every half hour, so adding half as much again leaves room for a late read. */
@@ -266,7 +266,7 @@ export class ReadyWaits {
       const known = holders.get(holder.itemId);
       if (known !== undefined) return known;
       const read = loaded === undefined ? store.readObservation(holder.projectRef, { role: "membership" }) : loaded(holder).membership[0];
-      const current = read !== undefined && "latest" in read && read.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(read.latest.readAt) <= staleAfterMs);
+      const current = isCurrentRead(read, now, staleAfterMs);
       holders.set(holder.itemId, current);
       return current;
     };
