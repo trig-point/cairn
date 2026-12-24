@@ -30,13 +30,13 @@ import {
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import { readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { closedSinceReader, projectStatus, type ClosedSince, type StatusInput } from "./tracked-work-status.ts";
+import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -99,7 +99,7 @@ export type PageInput = Readonly<{
 export type PageAsk = Readonly<{ askId: string; title: string; issueRef: ExternalRef; createdAt: string }>;
 
 /** `asks` are the project's own, oldest first. */
-type Derived = Readonly<{ item: TrackedItem; evidence: ItemEvidence; result: DerivedResult; attention: Attention; asks: readonly PageAsk[]; status: RailEntry["status"] }>;
+type Derived = Readonly<{ item: TrackedItem; evidence: ItemEvidence; result: DerivedResult; attention: Attention; asks: readonly PageAsk[]; status: RailEntry["status"]; planned: PlanHolds["tickets"] }>;
 type PresentMember = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type KeelEvidence = Pick<ItemEvidence, "project" | "membership" | "keel">;
 type KeelItem = Readonly<{ item: TrackedItem; evidence: KeelEvidence }>;
@@ -244,21 +244,25 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const { request, evaluatedAt } = input;
   const joined = [...input.asks ?? []].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareText(left.askId, right.askId));
   const closedSince = closedSinceReader(input.items, input.outsideTickets);
+  const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
+  const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
     const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
     const base = { item, evidence, evaluatedAt, policy: derive };
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
+    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems), closedSince);
+    // The one set of blocked tickets: an open link, or a confirmed open earlier task in the plan.
+    const blocked = new Set([...(attention.work?.blocked ?? []).map(({ issueRef }) => refKey(issueRef)), ...plan.tickets.keys()]).size;
     const status = projectStatus({
-      item, evidence, result, assignments: attention.assignments, blocked: attention.work?.blocked.length ?? 0, needYou, now: evaluatedAt, staleAfterMs, policy: derive, closedSince,
+      item, evidence, result, assignments: attention.assignments, blocked, plan, needYou, now: evaluatedAt, staleAfterMs, policy: derive, closedSince,
       asked: new Set(asked.asks.map(({ issueRef }) => refKey(issueRef))), fleet: input.fleet, hostStarting: input.hostStarting === true, lostAttempts: input.lostAttempts, pullRequestsOf: input.pullRequestsOf,
     });
-    return { item, evidence, result, ...asked, status };
+    return { item, evidence, result, ...asked, status, planned: plan.tickets };
   });
   const tiers = tierOrder(derived.map(({ item }) => item.tier));
   const ordered = railOrder(derived);
-  const resolveKeelTickets = buildKeelTicketResolver(ordered, evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
   // No item records a director until directors are assigned, so a named director has none and every item is unassigned.
   const inScope = request.directors.scope === "director" ? [] : ordered;
   const selected = request.project === null ? inScope[0] : inScope.find(({ item }) => item.itemId === request.project);
@@ -284,6 +288,17 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     },
     selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), closedSince),
   };
+}
+
+const answersFor = ({ outsideTickets, evaluatedAt, policyFor }: PageInput, connectionId: string): Categories =>
+  outsideCategories(outsideTickets?.(connectionId) ?? new Map(), evaluatedAt, policyFor(connectionId).staleAfterMs);
+
+function planReading(item: TrackedItem, evidence: ItemEvidence, input: PageInput, tickets: KeelTickets, currentItems: ReadonlySet<string>): PlanReading | null {
+  const snapshot = keelSnapshot(item, evidence);
+  if (snapshot === null) return null;
+  const present = confirmedMembers(evidence);
+  const placed = placeTickets(snapshot, present, tickets);
+  return { snapshot, tracked: placed.tracked, isCurrent: ({ itemId }) => currentItems.has(itemId), ...planTaskStates(snapshot, present, placed, answersFor(input, item.projectRef.connectionId)) };
 }
 
 function railOrder<Entry extends Readonly<{ item: TrackedItem }>>(entries: readonly Entry[]): Entry[] {
@@ -428,7 +443,7 @@ const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean =
 
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, closedSince: ClosedSince): Selected {
   const { connectionId } = derived.item.projectRef;
-  const answered = outsideCategories(input.outsideTickets?.(connectionId) ?? new Map(), input.evaluatedAt, input.policyFor(connectionId).staleAfterMs);
+  const answered = answersFor(input, connectionId);
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answered);
   const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready: readyTicketRows(input.readyWaits?.get(derived.item.itemId), selection.keel, heldMembers),
@@ -624,7 +639,8 @@ function projectDetail(selected: Selected): ProjectDetail {
 
 function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"]): PageMember {
   const pullRequests = selected.startedPrRows.get(refKey(member.issueRef));
-  const row = { ...pageMember(member, stage, selected.byRef), ...pullRequests?.length ? { pullRequests } : {} };
+  const earlier = selected.derived.planned.get(refKey(member.issueRef))?.map(({ task, ticket }) => ({ task, ...(ticket === null ? {} : { ticket }) }));
+  const row = { ...pageMember(member, stage, selected.byRef), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
   return selected.keel !== null && isOpen(member.category) && selected.namedElsewhere.has(member.identifier.toUpperCase())
     ? { ...row, inAnotherKeel: true }
     : row;

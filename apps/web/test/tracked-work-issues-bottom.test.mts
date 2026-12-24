@@ -75,6 +75,21 @@ void test("CAI-5554: Blocked tickets lists every open ticket with an open blocke
   assert.match(unlaned, /Blocked tickets 1 CAI-5411 waits for CAI-5126 Other project/u);
 });
 
+void test("Blocked tickets also lists a ticket that only the plan holds, with its open earlier tasks", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const [first] = tracker.members ?? [];
+  assert.ok(first);
+  const open = { ...first, category: "unstarted" as const, blockedBy: [] };
+  const shown = (earlierTasks?: NonNullable<ProjectDetail["members"]>[number]["earlierTasks"]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
+  assert.ok(shown([{ task: "4.1", ticket: "CAI-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for Task 4.1 · CAI-7 Task 4.12`));
+  assert.match(shown(), /Blocked tickets 0 No blocked tickets/u);
+  const [blocker] = tracker.members?.[1]?.blockedBy ?? [];
+  assert.ok(blocker);
+  const both = text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, blockedBy: [blocker], earlierTasks: [{ task: "4.1", ticket: blocker.identifier }, { task: "4.12" }] }] } });
+  assert.equal(both.split(blocker.identifier).length - 1, 1, both);
+  assert.match(both, / Task 4\.12/u);
+});
+
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
   assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
 });
@@ -239,11 +254,14 @@ void test("every ticket the project counts is on the page once with its key and 
   const taskIn = (state: string) => worst.keel!.tasks.find((task) => task.state === state)!.task;
   const outside = outsideKeel(worst).openUnassigned[0]!;
   const ticket = (identifier: string, task: string | null) => ({ issueRef: { connectionId: "linear", externalId: `internal-${identifier}` }, identifier, task, reason: "readiness-not-confirmed" as const });
-  const readyTickets = [ticket("AAA-1", taskIn("ready")), ticket("AAA-2", taskIn("waiting")), ticket("AAA-3", taskIn("in-flight")), ticket("AAA-4", taskIn("done")), ticket("AAA-5", null),
+  // Only a task whose ticket another project holds has a row under In flight.
+  const elsewhere = { ...worst.keel!.tasks[0]!, task: "99.1", state: "in-flight" as const, dependsOn: [],
+    ticket: { where: "tracked" as const, identifier: "AAA-7", itemId: "billing", projectName: "Billing", category: "started" as const, workflowStateName: "In Progress", url: worst.members![0]!.url } };
+  const readyTickets = [ticket("AAA-7", elsewhere.task), ticket("AAA-1", taskIn("ready")), ticket("AAA-2", taskIn("waiting")), ticket("AAA-3", taskIn("in-flight")), ticket("AAA-4", taskIn("done")), ticket("AAA-5", null),
     ticket("AAA-6", taskIn("ready")), { ...ticket(outside.identifier, null), issueRef: (outside as unknown as { issueRef: { connectionId: string; externalId: string } }).issueRef }];
-  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, readyTickets } }));
+  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, keel: { ...worst.keel!, tasks: [...worst.keel!.tasks, elsewhere] }, readyTickets } }));
   const rows = markup.split("<li>").filter((row) => row.includes("Cannot tell if waiting: plan or tickets not up to date"));
-  assert.deepEqual(readyTickets.map(({ identifier }) => rows.filter((row) => row.includes(`<code>${identifier}</code>`)).length), readyTickets.map(() => 1));
+  assert.deepEqual(readyTickets.map(({ identifier }) => rows.filter((row) => row.includes(`>${identifier}</code>`)).length), readyTickets.map(() => 1));
   assert.doesNotMatch(markup, /internal-/u);
   assert.equal(hasOtherOpen({ ...selected(trackedWorkSamplePage("muse")), readyTickets: [ticket("AAA-5", null)] }), true);
 });

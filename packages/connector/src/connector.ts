@@ -795,6 +795,8 @@ export class FleetConnector {
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+          agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
+            ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
@@ -1981,7 +1983,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -1997,6 +1999,7 @@ export class FleetConnector {
       ...terminals,
       ...agentParentSet,
       ...this.ticketHello(),
+      ...this.restartsHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2106,6 +2109,10 @@ export class FleetConnector {
     };
   }
 
+  private restartsHello(): Readonly<{ agentRestarts?: true }> {
+    return this.options.daemonClient === undefined ? {} : { agentRestarts: true };
+  }
+
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
     return this.options.daemonClient === undefined || this.laneIdentity() === undefined ? {} : { agentTicketSet: true };
   }
@@ -2161,7 +2168,7 @@ export class FleetConnector {
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
       run?.observe(generation, panes, store.kind !== "ok" ? undefined
-        : store.records.filter((record) => record.herdrSession === identities.port.herdrSession));
+        : store.records.filter((record) => record.herdrSession === identities.port.herdrSession), event.agents);
     }
     const stamped = stampFeedEvent(
       event,
