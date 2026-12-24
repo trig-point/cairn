@@ -42,12 +42,12 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 ## Tickets outside the plan
 
-When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:" and is one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
+When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:", and is sent as one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
 
 - **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour.
 - **What it names.** Up to 40 tickets, the first 10 with their titles. "and 5 more" counts the rest, which come in the next message. Tickets in triage are not named.
 - **What counts as told.** Only a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
-- **A new orchestrator.** When you name another orchestrator for the project, that one hears of every ticket again.
+- **A new orchestrator.** When you name another orchestrator for the project, the new one is told of every ticket again.
 - **How to end it.** Add the ticket to the plan, close it or move it to another project.
 
 ## Ready tickets with nobody on them

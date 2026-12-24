@@ -17,9 +17,9 @@ const HOUR_MS = 60 * 60_000;
 const KEEL_NOTICE_PROJECT_GAP_MS = HOUR_MS;
 /** How long a ticket may be outside the plan before its crew hears of it. */
 const KEEL_NOTICE_FIRST_AFTER_MS = 6 * HOUR_MS;
-/** How long after a notice that was, or may have been, typed the ticket is due again. */
+/** How long after a notice that was (or may have been) typed the ticket is due again. */
 const KEEL_NOTICE_AGAIN_AFTER_MS = 24 * HOUR_MS;
-/** How often one crew hears of one ticket. */
+/** The most times one crew hears of one ticket. */
 const KEEL_NOTICE_TIMES = 2;
 const TITLE_MAX = 80;
 const PROJECT_NAME_MAX = 120;
@@ -64,7 +64,7 @@ const newTo = (row: KeelNoticeRow, { crew, named }: Exclude<Audience, "director"
 
 /**
  * The tickets a notice to `audience` has to name at `now`; none within an hour of the project's last notice. The director
- * hears at once and once, and only of a ticket no crew was told of. Reads nothing and changes nothing.
+ * hears immediately and once, and only of a ticket no crew was told of. Reads nothing and changes nothing.
  */
 export function dueTickets(members: readonly OutsideKeelMember[], rows: readonly KeelNoticeRow[], audience: Audience, now: number): readonly OutsideKeelMember[] {
   const past = (at: string | null, wait: number): boolean => at === null || now - Date.parse(at) >= wait;
@@ -286,7 +286,7 @@ export class KeelNotices {
   #record(itemId: string, audience: Audience, named: readonly OutsideKeelMember[], typed: boolean): void {
     if (this.#stopped) return;
     const { store } = this.#options;
-    // Kept beside the stored time, which goes when the told tickets enter the keel.
+    // Kept beside the stored time, which is dropped when the told tickets enter the keel.
     this.#itemFloors.set(itemId, this.#now() + KEEL_NOTICE_PROJECT_GAP_MS);
     const at = new Date(this.#now()).toISOString();
     const issueIds = new Set(named.map(({ issueRef }) => issueRef.externalId));
