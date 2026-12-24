@@ -46,6 +46,7 @@ interface ChatProps {
   readonly paneId: string;
   readonly sessionId: string;
   readonly toolCalls: boolean;
+  readonly sentPrompts?: readonly Readonly<{ sendId: string; text: string; sentAt: string; images: readonly string[] }>[];
 }
 
 /** Prompts with images, keyed by the number of the message they replace. */
@@ -1225,3 +1226,108 @@ void test("a picture opens full size and its address is released only when its a
   await chat.change(page, { paneId: "other" });
   assert.deepEqual(await liveUrls(page), []);
 }));
+
+const SENT = { sendId: "send-1", text: "Look.", sentAt: "2026-01-01T00:00:00.000Z", images: [`data:image/png;base64,${PNG.toString("base64")}`, `data:image/png;base64,${PNG.toString("base64")}#2`] };
+const RECORD = { 400: { text: "Look.", images: [sentImage("one"), sentImage("two")] } };
+const copiesDrawn = (page: Page) => page.locator("img[src^='data:']").count();
+
+/** Sends the prompt, then brings its record with the next read. */
+async function echoed(page: Page, between: () => Promise<void> = async () => undefined): Promise<void> {
+  await chat.change(page, { sentPrompts: [SENT] });
+  await between();
+  await chat.advance(page, 60_000);
+  await chat.answer(page, 1);
+}
+
+void test("an echo shows the browser's pictures, and its record takes the boxes over without a move or a blank", () => withSentImages(RECORD, async (page, { asked, request }) => {
+  const places = () => page.locator("[data-chat-echo-image], [data-chat-sent-image]").evaluateAll((boxes) => boxes.map((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+  let before: Awaited<ReturnType<typeof places>> = [];
+  // Within a pixel: a log held at its end rounds its scroll position.
+  const unmoved = async (): Promise<void> => {
+    const now = await places();
+    assert.equal(now.length, before.length);
+    now.forEach((place, index) => {
+      for (const side of ["x", "y", "width", "height"] as const) assert.ok(Math.abs(place[side] - (before[index]?.[side] ?? Number.NaN)) <= 1, `box ${String(index)} moved in ${side}`);
+    });
+  };
+  await echoed(page, async () => {
+    before = await places();
+    assert.deepEqual(await page.locator("[data-chat-echo-image] img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))), SENT.images);
+    // Every frame from here on notes whether each box has a picture drawn in it.
+    await page.evaluate(() => {
+      const blank: number[] = [];
+      Object.assign(window, { blank });
+      const look = (): void => {
+        const boxes = Array.from(document.querySelectorAll("[data-chat-echo-image], [data-chat-sent-image]"));
+        const drawn = boxes.filter((node) => Array.from(node.querySelectorAll("img")).some((image) =>
+          image.complete && image.naturalWidth > 0 && image.checkVisibility({ visibilityProperty: true })));
+        if (boxes.length !== 2 || drawn.length !== 2) blank.push(boxes.length - drawn.length);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+  });
+  assert.equal(await page.locator("[data-chat-echo]").count(), 0);
+  await unmoved();
+  for (const id of ["one", "two"]) {
+    await (await request()).fulfill({ body: PNG });
+    await picture(page, id).waitFor();
+  }
+  await chat.reading(page);
+  assert.deepEqual(asked, ["one", "two"]);
+  await unmoved();
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { blank: number[] }).blank), []);
+  assert.equal(await copiesDrawn(page), 0);
+  // Released, not merely hidden: a chat mounted again has only the host's pictures.
+  await chat.change(page, { paneId: "other" });
+  await chat.change(page, { paneId: "pane" });
+  assert.equal(await copiesDrawn(page), 0);
+}));
+
+void test("a record's copies outlast an agent switch and go when the pane has another session", () => withSentImages(RECORD, async (page) => {
+  await echoed(page);
+  assert.equal(await copiesDrawn(page), 2);
+  await chat.change(page, { paneId: "other", sentPrompts: [] });
+  await chat.change(page, { paneId: "pane", sentPrompts: [SENT] });
+  assert.equal(await copiesDrawn(page), 2, "back on the agent, its boxes still have them");
+  // A new session repeats the item IDs, so a copy that was kept would show in its boxes.
+  await chat.change(page, { sessionId: "session-b" });
+  await chat.answer(page);
+  await chat.change(page, { paneId: "other", sentPrompts: [] });
+  await chat.change(page, { paneId: "pane", sentPrompts: [SENT] });
+  assert.equal(await copiesDrawn(page), 0);
+}));
+
+void test("a refused prompt has its images back in the composer, with previews that draw", async () => {
+  const context = await browser.newContext({ viewport: { width: 800, height: 800 } });
+  context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    const page = await context.newPage();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      harness.mountComposerDraftsFixture(host);
+    }, sharedWebTestServerUrl());
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "one.png", mimeType: "image/png", buffer: PNG });
+    const preview = page.getByRole("list", { name: "Attached images" }).getByRole("img");
+    await preview.waitFor();
+    await page.locator("textarea").fill("Look.");
+    await page.locator("textarea").press("Enter");
+    await preview.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Refuse A's send" }).click();
+    await preview.waitFor();
+    assert.ok(await preview.evaluate(async (image: HTMLImageElement) => {
+      await image.decode();
+      return image.naturalWidth > 0;
+    }));
+    assert.equal(await page.locator("textarea").inputValue(), "Look.");
+  } finally {
+    await context.close();
+  }
+});

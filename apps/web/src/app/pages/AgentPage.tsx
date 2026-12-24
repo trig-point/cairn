@@ -208,6 +208,8 @@ function chatForAgent(
   machineFeed: MachineFeed | undefined,
   sends: AgentSurfaceProps["sends"],
   sessionChanging = false,
+  /** Absent where no prompt can carry an image. */
+  sendTransport?: SendTransportContextValue,
 ): NonNullable<AgentSurfaceProps["terminal"]["chat"]> {
   const availability = chatAvailability(agent, machineFeed);
   if (availability.kind === "unavailable") {
@@ -234,7 +236,7 @@ function chatForAgent(
         nodeId={agent.machine}
         onShowTerminal={showTerminal}
         onShowToolCalls={showToolCalls}
-        sentPrompts={chatSentPrompts(sends ?? [])}
+        sentPrompts={chatSentPrompts(sends ?? [], (sendId) => sendTransport?.store.attachmentsFor(sendId))}
         sessionChanging={sessionChanging}
         sessionId={availability.sessionId}
         toolCalls={toolCalls}
@@ -287,7 +289,7 @@ function createAgentSurfaceProps({
       notConnected: terminalPane.notConnected,
       onRetry: terminalPane.retry,
       keyboardRefusalReason: stopControl.refusalReason,
-      chat: chatForAgent(agent, machineFeed, sends),
+      chat: chatForAgent(agent, machineFeed, sends, false, sendTransport),
     },
     keyboardOutcome: stopControl.outcome,
     keyboardPendingCount: stopControl.pendingCount,

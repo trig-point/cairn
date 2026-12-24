@@ -9,7 +9,7 @@ import type { ChatClock, ChatFooterStatus, ChatReadFailure, ChatSentPrompt, Chat
 import { FullOutputSlotContext } from "./FullOutputView.tsx";
 import { useGlossarySource } from "./GlossaryPopover.tsx";
 import { describePromptSender } from "./sender.ts";
-import { PromptContent } from "./sentImages.tsx";
+import { EchoContent, PromptContent } from "./sentImages.tsx";
 import { useTicketFactsSource } from "./TicketLink.tsx";
 
 export interface ChatSegmentView {
@@ -377,8 +377,8 @@ function EchoRow({ echo }: { echo: ChatSentPrompt }): React.JSX.Element {
           <span className="font-semibold text-ink" data-chat-sender-label>You</span>
           <time className="font-mono text-ink-2">{formatClockTime(echo.sentAt)}</time>
         </div>
-        <p className="m-0 whitespace-pre-wrap break-words text-step-0 text-ink">{echo.text}</p>
-        <span className="text-right text-step--1 text-ink-2" data-chat-echo-status>{echo.statusLabel ?? "sent, not yet received"}</span>
+        {/* The status stands above any pictures: the record has no such line, and in a log held at its end a line under them would move them. */}
+        <EchoContent images={echo.images} status={<span className="text-right text-step--1 text-ink-2" data-chat-echo-status>{echo.statusLabel ?? "sent, not yet received"}</span>} text={echo.text} />
       </div>
     </article>
   );
