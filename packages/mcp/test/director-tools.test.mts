@@ -5,7 +5,8 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
+import {CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
 import {withNativeFileHelper} from "@cairn/host-service";
@@ -24,7 +25,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "review_report_read"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -35,6 +36,10 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
+const ENDPOINTS = {name: "gateway_endpoints_read", arguments: {}};
+const REVISION = "r".repeat(43);
+const change = (op: string, extra: Record<string, string> = {}) => ({name: "gateway_endpoint_change", arguments: {op, name: "local", revision: REVISION, ...extra}});
+const gatewayReply = (answer: Record<string, unknown>) => ({type: "director.gateway.result", result: {kind: "answered", reply: JSON.stringify(answer)}});
 const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
 type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
 const stored = (value: unknown, isError?: boolean): StoreResult => ({outcome: "tool-result",
@@ -71,7 +76,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | ReturnType<typeof report>) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof ENDPOINTS | ReturnType<typeof change> | ReturnType<typeof report>) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -317,18 +322,18 @@ void test("an agent session lists the director tools, and the publisher child an
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 6], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, 8], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 6 ? DIRECTOR_TOOLS : []);
+		assert.deepEqual(marked, offered === 8 ? DIRECTOR_TOOLS : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
-		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 8 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 8 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 8 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === 8 ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });
@@ -377,3 +382,49 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	await writeFile(configPath, "{");
 	await refused("2026-12-22", /^\[config-error\] /u);
 }));
+
+void test("the endpoint tools read the list with no pane, send each change with its pane and say what the host answered", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const listed = [{name: "local", baseUrl: ADDRESS, models: ["small"], enabled: true, revision: REVISION}];
+	const target = {name: "local", revision: REVISION, paneId: PANE};
+	for (const [request, operation, reply, text, isError] of [
+		[ENDPOINTS, {op: "list"}, gatewayReply({status: "available", endpoints: listed}), JSON.stringify(listed), false],
+		[ENDPOINTS, {op: "list"}, gatewayReply({status: "unavailable", reason: "unreachable"}), "[unreachable] Gateway machine unreachable.", true],
+		[change("rename", {newName: "spare"}), {op: "rename", ...target, newName: "spare"}, gatewayReply({status: "done"}), "Renamed.", false],
+		[change("off"), {op: "off", ...target}, gatewayReply({status: "done"}), "Turned off.", false],
+		[change("on"), {op: "on", ...target}, gatewayReply({status: "changed"}), "[changed] Not saved; read the list again.", true],
+		[change("on"), {op: "on", ...target}, gatewayReply({status: "unconfirmed"}), "[change-unconfirmed] Not confirmed; read the list before trying again.", true],
+		[change("on"), {op: "on", ...target}, {type: "error", code: "internal", message: "detail"}, "[change-unconfirmed] Not confirmed; read the list before trying again.", true],
+		[change("on"), {op: "on", ...target}, {type: "director.gateway.result", result: {kind: "error", code: "not-the-director"}}, "[not-the-director] This session is not the named director.", true],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call(request), {text, isError});
+		const sent = sidecar.connections[0]?.frames.at(-1);
+		assert.equal(sent?.type, "director.gateway.request");
+		assert.deepEqual(sent.operation, operation);
+	}
+	const sidecar = await host(context, () => gatewayReply({status: "done"}));
+	const {call} = await machine(context, sidecar.port);
+	for (const bad of [change("remove"), change("rename"), change("off", {newName: "spare"})]) assert.equal((await call(bad)).isError, true);
+	assert.equal(sidecar.connections.length, 0);
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	assert.match((await (await machine(context, lost.port)).call(change("off"))).text, /^\[change-unconfirmed\] /u);
+});
+
+void test("a write that takes the host's whole deadline is not reported as failed", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const waits: {milliseconds: number; end: AbortController}[] = [];
+	context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+		const end = new AbortController();
+		waits.push({milliseconds, end});
+		return end.signal;
+	});
+	const sidecar = await host(context, () => {
+		// The host's deadline passes before it answers, after a connect that used its whole retry budget.
+		for (const wait of waits) if (wait.milliseconds <= CONNECT_RETRY_BUDGET_MILLISECONDS + PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS) wait.end.abort();
+		return gatewayReply({status: "done"});
+	});
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(change("off")), {text: "Turned off.", isError: false});
+});

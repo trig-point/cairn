@@ -1524,6 +1524,44 @@ export const wireMessageTable = {
       },
     },
   },
+  "director.gateway.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.gateway.request" },
+      requestId: usageRequestIdField,
+      // Only a change names its pane, and there is no remove here. The host holds the values to the endpoint path's own schema.
+      operation: {
+        kind: "union",
+        discriminator: "op",
+        variants: {
+          list: {},
+          rename: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" }, newName: { kind: "string" } },
+          on: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" } },
+          off: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" } },
+        },
+      },
+    },
+  },
+  "director.gateway.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.gateway.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          // The endpoint path's answer as JSON, so its shape has one schema.
+          answered: { reply: { kind: "string" } },
+          error: {
+            code: { kind: "enum", values: ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-change"] },
+          },
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",

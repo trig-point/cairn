@@ -2,6 +2,9 @@ import { z } from "zod";
 
 export const PROVIDER_ENDPOINTS_PATH = "/settings/provider-endpoints";
 
+/** The host's wait for the gateway, inside the connector's 60 s budget cap: a change is several Docker calls, and can be tried twice. */
+export const PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS = 55_000;
+
 const MAX_PROVIDER_ENDPOINTS = 50;
 const MAX_ENDPOINT_MODELS = 100;
 
@@ -38,6 +41,24 @@ export type ProviderEndpointsWrite = Exclude<ProviderEndpointsRequest, { op: "li
 export type ProviderEndpointsResult = z.infer<typeof providerEndpointsResultSchema>;
 export type ProviderEndpoint = z.infer<typeof endpoint>;
 export type ProviderEndpointsUnavailable = z.infer<typeof reason>;
+
+/** What Settings and the director's tool say for each reason. */
+export const PROVIDER_ENDPOINTS_REASON_TEXT: Readonly<Record<ProviderEndpointsUnavailable, string>> = {
+  "not-configured": "Not configured",
+  unreachable: "Gateway machine unreachable",
+  unsupported: "Gateway machine needs an update",
+  "read-failed": "Read failed",
+  "container-stopped": "Gateway is stopped",
+  "too-large": "Too many to show",
+  busy: "Busy",
+  conflict: "Gateway busy, nothing changed",
+  "name-invalid": "Use lowercase letters, digits, hyphens",
+  "name-reserved": "Name is reserved",
+  "name-taken": "Name is taken",
+  "name-is-model": "Name matches a model",
+  "write-refused": "Refused",
+  "not-saved": "Not saved",
+};
 
 /** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
 export async function requestProviderEndpoints(request: ProviderEndpointsRequest, signal?: AbortSignal): Promise<ProviderEndpointsResult> {

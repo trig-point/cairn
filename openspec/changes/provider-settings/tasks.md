@@ -448,9 +448,9 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Uses the operator action path of 7.28, and its rename and remove controls of 7.29. The path carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show.
 
-- [ ] 9.6 The director reads, renames, turns off and turns on these endpoints through an MCP tool (CAI-6867)
+- [x] 9.6 The director reads, renames, turns off and turns on these endpoints through an MCP tool (CAI-6867)
 
-  Every session that sees the account usage tool can read the list, and the host refuses lanes. Only the named director writes. The tool has no remove for now: it comes when 6.35 and 6.37 of `tracked-work-items` are proven.
+  Every session that sees the account usage tool can read the list; a lane is not offered it, and the host does not check the caller of the list. Only the named director writes, and the host refuses a change from anyone else. The tool has no remove for now: it comes when 6.35 and 6.37 of `tracked-work-items` are proven.
 
 ## Tasks that left the plan
 

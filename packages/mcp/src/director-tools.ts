@@ -5,12 +5,14 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {MAX_USAGE_REPLY_BYTES, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointsRequestSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+
+import {z} from "zod";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -18,7 +20,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "change-unconfirmed" | "invalid-change";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -29,6 +31,8 @@ const FOR_WHOM = "Only the director named on the Operator asks page can use this
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
+/** Past the host's own deadline for the gateway, so its answer to a slow write still arrives. */
+const ENDPOINTS_REPLY_MILLISECONDS = PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS + REPLY_MILLISECONDS;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	...CALLER_PANE_REFUSALS,
@@ -41,6 +45,8 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
 	"asks-unavailable": "The host could not read its asks.",
+	"change-unconfirmed": "Not confirmed; read the list before trying again.",
+	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
@@ -106,13 +112,13 @@ async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBy
 
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
-	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions) {
+	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
 	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
 	const shared = options.environment.MCPMUX_ENGINE === "1";
 	if (shared && !undoable) return failure("pane-proof-needed");
-	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS);
+	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
 		// Last before the send, because the pane can change hands while the connection opens.
@@ -188,6 +194,50 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
+
+const DONE: Readonly<Record<Exclude<ProviderEndpointsWrite["op"], "remove">, string>> = {rename: "Renamed", on: "Turned on", off: "Turned off"};
+
+function gatewayEditAnswer(op: "list" | keyof typeof DONE) {
+	const lost: LocalCode = op === "list" ? "no-answer" : "change-unconfirmed";
+	return (reply: ServerMessage) => {
+		if (reply.type === "error") {
+			if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+			return failure(reply.code === "internal" ? lost : "refused");
+		}
+		if (reply.type !== "director.gateway.result") return failure(lost);
+		if (reply.result.kind === "error") return failure(reply.result.code);
+		let value: unknown;
+		try { value = JSON.parse(reply.result.reply); }
+		catch (error) {
+			console.error("[cairn-mcp] endpoints reply not parsed:", error instanceof Error ? error.name : typeof error);
+			return failure(lost);
+		}
+		const answered = providerEndpointsResultSchema.safeParse(value);
+		if (!answered.success) return failure(lost);
+		const {data} = answered;
+		switch (data.status) {
+			case "available": return line(JSON.stringify(data.endpoints));
+			case "done": return op === "list" ? failure("invalid-reply") : line(`${DONE[op]}.`);
+			case "changed": return {...line("[changed] Not saved; read the list again."), isError: true as const};
+			case "unconfirmed": return failure("change-unconfirmed");
+			case "unavailable": return {...line(`[${data.reason}] ${PROVIDER_ENDPOINTS_REASON_TEXT[data.reason]}.`), isError: true as const};
+		}
+	};
+}
+
+// The list names no pane, as the usage read does not.
+const readGatewayList = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, ENDPOINTS_REPLY_MILLISECONDS,
+	{type: "director.gateway.request", requestId: randomUUID(), operation: {op: "list"}}, gatewayEditAnswer("list"));
+
+const [, renameRequest] = providerEndpointsRequestSchema.options;
+const endpointChange = renameRequest.omit({balancer: true}).extend({op: z.enum(["rename", "on", "off"]), newName: renameRequest.shape.newName.optional()});
+
+function changeEndpoint({op, name, revision, newName}: z.infer<typeof endpointChange>, options: SessionToolOptions) {
+	if ((op === "rename") !== (newName !== undefined)) return failure("invalid-change");
+	const operation = newName === undefined ? {op: op as "on" | "off", name, revision} : {op: "rename" as const, name, revision, newName};
+	return askAsSession(paneId => ({type: "director.gateway.request", requestId: randomUUID(), operation: {...operation, paneId}}),
+		gatewayEditAnswer(op), "change-unconfirmed", {undoable: true}, options, ENDPOINTS_REPLY_MILLISECONDS);
+}
 
 type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
 type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];
@@ -284,6 +334,19 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"An empty list means that no failure has lasted two minutes.",
 		annotations: {readOnlyHint: true},
 	}, () => readGatewayKeys(options));
+	registrar.registerTool("gateway_endpoints_read", {
+		roles: ROLES,
+		title: "Read the gateway's endpoints",
+		description: "Returns as JSON the gateway's OpenAI-compatible endpoints, each with its name, baseUrl, models, enabled and revision. It holds no key.",
+		annotations: {readOnlyHint: true},
+	}, () => readGatewayList(options));
+	registrar.registerTool("gateway_endpoint_change", {
+		roles: ROLES,
+		title: "Rename a gateway endpoint or turn it on or off",
+		description: `Renames a gateway endpoint, or turns it on or off. ${FOR_WHOM} ` +
+			"name and revision are the ones gateway_endpoints_read gave. newName goes with rename only.",
+		inputSchema: endpointChange,
+	}, change => changeEndpoint(change, options));
 	registrar.registerTool("startup_asks_read", {
 		roles: ROLES,
 		title: "Read the open start-up asks",

@@ -1,29 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import {
-  requestProviderEndpoints, type ProviderEndpoint, type ProviderEndpointsResult, type ProviderEndpointsUnavailable,
+  PROVIDER_ENDPOINTS_REASON_TEXT as reasonText, requestProviderEndpoints, type ProviderEndpoint, type ProviderEndpointsResult,
   type ProviderEndpointsWrite,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
-
-const reasonText: Record<ProviderEndpointsUnavailable, string> = {
-  "not-configured": "Not configured",
-  unreachable: "Gateway machine unreachable",
-  unsupported: "Gateway machine needs an update",
-  "read-failed": "Read failed",
-  "container-stopped": "Gateway is stopped",
-  "too-large": "Too many to show",
-  busy: "Busy",
-  conflict: "Gateway busy, nothing changed",
-  "name-invalid": "Use lowercase letters, digits, hyphens",
-  "name-reserved": "Name is reserved",
-  "name-taken": "Name is taken",
-  "name-is-model": "Name matches a model",
-  "write-refused": "Refused",
-  "not-saved": "Not saved",
-};
 
 const queryKey = ["settings", "provider-endpoints"];
 const doneText: Record<ProviderEndpointsWrite["op"], string> = { rename: "Renamed", on: "Turned on", off: "Turned off", remove: "Removed" };
