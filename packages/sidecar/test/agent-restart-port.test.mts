@@ -230,6 +230,6 @@ void test("only a complete list that lacks the conversation proves it is not hel
 
 void test("a machine that does not offer the settings read is sent none", async () => {
   const target = world({ capabilities: ["pane.input"] });
-  assert.equal(await target.port.readSettings("node-a", { kind: "claude", sessionId: "session" }), undefined);
+  assert.equal(await target.port.readSettings(NODE_ID, { kind: "claude", sessionId: SESSION_ID }), undefined);
   assert.equal(target.sentFrames.length, 0);
 });

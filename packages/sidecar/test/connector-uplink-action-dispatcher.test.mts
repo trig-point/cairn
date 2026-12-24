@@ -1134,3 +1134,21 @@ void test("a write unanswered for a minute reaches the age limit, and a start re
   await start;
   assert.match(lines.join("\n"), new RegExp(`agent\\.start refused late: stale-fence request=${sent.requestId}`, "u"));
 });
+
+void test("a hello's agentSettingsRead flag offers the settings read on that machine", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, memory }) => {
+      const socket = memory.dialRawLeg(CREDENTIAL.secret, "none");
+      assert.ok(socket !== undefined);
+      socket.send(serializeFrame({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf",
+        daemonProtocolVersion: 20, capabilities: ["pane.readiness"], agentSettingsRead: true }));
+      socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+      while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.deepEqual(server.offeredCapabilitiesFor(CREDENTIAL.nodeId), ["pane.readiness", "agent.settings.read"]);
+    },
+    "settings read flag offered",
+  );
+});
