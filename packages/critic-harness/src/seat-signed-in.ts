@@ -381,6 +381,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const contributorMode = pin.command === "muse" && input.museContributorMode === true;
     const loadSnapshot = () => createReviewSnapshot(repo, seatScratch, input.head, input.baseRef, gitEnv, deadline, signal,
       git, undefined, preparationGate);
+    step = "read the seat tools";
     const discovery = committedSeatDiscovery(pin.command, repo, input.tools);
     // Tools read the pinned commit instead of the working directory, so they agree with the prompt's evidence.
     step = "build the committed view";
