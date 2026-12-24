@@ -3881,12 +3881,11 @@ export class ActionExecutor {
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
     const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
-    // A member upgrade already sent all that applies; the record may describe an earlier launch.
-    // Of an upgrade's own settings only "auto" is not on the wire.
-    const saved = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId)?.settings : record?.launchSettings;
-    // A pinned session's flags are compared in full, so nothing may change them.
+    // A member upgrade saves its own settings: the record may describe an earlier launch.
     const upgrade = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId) : undefined;
+    const saved = start.local?.duringUpgrade === true ? upgrade?.settings : record?.launchSettings;
     const launchedAtMs = currentLaunchAtMs(upgrade, record);
+    // A pinned session's flags are compared in full, so nothing may change them.
     const changed = start.pinned?.launch.resumeFlags === undefined
       ? await this.sessionChange(entry, resume, launchedAtMs) : {};
     const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved,
@@ -3911,7 +3910,8 @@ export class ActionExecutor {
     const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
     const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
     try {
-      return await readSessionSettingsWithin(this.sessionSettings, { kind, sessionId, sinceMs }, signal);
+      return await readSessionSettingsWithin(this.sessionSettings, { kind, sessionId, sinceMs }, signal,
+        reason => this.onDiagnostic(`Session settings read cut off for ${kind} session ${sessionId}; using what it found.`, reason));
     } catch (error: unknown) {
       this.onDiagnostic(`Session settings unreadable for ${kind} session ${sessionId}.`, error);
       return {};

@@ -12,6 +12,8 @@ export type SessionSettingsTarget = Readonly<{
   /** The current launch's start; a change older than it is already in the launch's values. */
   sinceMs?: number | undefined;
   signal?: AbortSignal;
+  /** Called with everything found so far; newest first, so a part of the read is already right. */
+  onFound?: (found: SessionSettings) => void;
 }>;
 
 export type SessionSettingsReader = (target: SessionSettingsTarget) => Promise<SessionSettings>;
@@ -68,7 +70,7 @@ function olderThan(record: Readonly<Record<string, unknown>>, sinceMs: number | 
   return sinceMs !== undefined && typeof record.timestamp === "string" && Date.parse(record.timestamp) < sinceMs;
 }
 
-async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }: SessionSettingsTarget): Promise<SessionSettings> {
+async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal, onFound }: SessionSettingsTarget): Promise<SessionSettings> {
   let found: Change = {};
   const settled = new Set<"model" | "effort">();
   let laterModel: string | undefined;
@@ -100,6 +102,7 @@ async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }
         settled.add(setting);
         found = { ...found, ...commandChange(setting, argument, named, laterModel) };
       }
+      onFound?.(found);
       return settled.size === 2;
     });
   return found;
@@ -131,15 +134,20 @@ async function codexSettings(server: CodexAppServerClient, codexHome: string,
 /** The longest a read with no action deadline of its own may take. */
 export const SESSION_READ_LIMIT_MS = 5_000;
 
-/** A read that outlives its signal is left behind, so nothing waits on it. */
+/** A read that outlives its signal is left behind; what it had found by then is returned and reported. */
 export async function readSessionSettingsWithin(reader: SessionSettingsReader, target: SessionSettingsTarget,
-  signal: AbortSignal): Promise<SessionSettings> {
+  signal: AbortSignal, onCutOff: (reason: unknown) => void): Promise<SessionSettings> {
   signal.throwIfAborted();
+  let partial: SessionSettings = {};
   const aborted = Promise.withResolvers<never>();
   const abort = (): void => aborted.reject(signal.reason);
   signal.addEventListener("abort", abort, { once: true });
   try {
-    return await Promise.race([reader({ ...target, signal }), aborted.promise]);
+    return await Promise.race([reader({ ...target, signal, onFound: found => { partial = found; } }), aborted.promise]);
+  } catch (error: unknown) {
+    if (!signal.aborted || Object.keys(partial).length === 0) throw error;
+    onCutOff(error);
+    return partial;
   } finally {
     signal.removeEventListener("abort", abort);
   }

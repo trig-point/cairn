@@ -224,7 +224,8 @@ async function register(runtime: DirectRuntime, target: Target & { paneId: strin
   }
   const launchSettings = readLegacyLaunchSettings(target.kind, process, { paneId: pane.id, sessionId: value });
   const pid = agentProcessId(process);
-  const startedAtMs = pid === undefined ? undefined : await runtime.startedAtMs(pid);
+  const startedAtMs = pid === undefined ? undefined
+    : await directWait(options, "Reading process start time", () => runtime.startedAtMs(pid));
   const record = await runtime.register({
     cairnAgentId: randomUUID(), herdrSession: runtime.identities.herdrSession, agentKind: target.kind, tuple,
     launchPaneId: pane.id, launchTerminalId: pane.terminal,

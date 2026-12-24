@@ -88,7 +88,8 @@ async function withSessionChange(update: SessionRotation, { sessionSettings, tim
   const scheduled = timer.setTimeout(() => limit.abort(), SESSION_READ_LIMIT_MS);
   try {
     return { ...update, changed: await readSessionSettingsWithin(sessionSettings,
-      { kind: "claude", sessionId: fromTuple.value, sinceMs: launchProcess.startedAtMs }, limit.signal) };
+      { kind: "claude", sessionId: fromTuple.value, sinceMs: launchProcess.startedAtMs }, limit.signal,
+      reason => onDiagnostic(`Session settings read cut off for claude session ${fromTuple.value}; kept what it found.`, reason)) };
   } catch (error: unknown) {
     onDiagnostic(`Session settings unreadable for claude session ${fromTuple.value}.`, error);
     return update;

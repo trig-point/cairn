@@ -802,7 +802,7 @@ export class AgentRestartHandler {
 
   #startPayload(target: Switch): AgentStartActionPayload {
     const { message, record, snapshot, launch } = target;
-    // What the pane was read back with describes its first flags, so it speaks only for an unrecorded agent.
+    // A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
     const claude = target.kind === "claude";
     const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
     const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;

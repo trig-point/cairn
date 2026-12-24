@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { recordAgentIdentity, readAgentIdentities, registerAgentIdentity } from "../src/agent-identities.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
-import { createSessionSettingsReader, SUCCESS, type SessionSettingsReader } from "../src/session-settings.ts";
+import { createSessionSettingsReader, readSessionSettingsWithin, SUCCESS, type SessionSettingsReader } from "../src/session-settings.ts";
 
 const SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
 const NEXT_SESSION = "3297649e-199c-4330-a97f-f23d31c12bb0";
@@ -81,6 +81,17 @@ void test("the table of command outputs holds exactly the model, the effort and 
   });
 });
 
+void test("a read cut off after it found a change returns that change and reports the cut", async context => {
+  const { claude, reader } = await home(context);
+  await claude([command("effort", "max"), effortSet("max")]);
+  const limit = new AbortController();
+  const cut: unknown[] = [];
+  const found = await readSessionSettingsWithin(async target => await reader({ ...target,
+    onFound: settings => { target.onFound?.(settings); limit.abort(); } }),
+  { kind: "claude", sessionId: SESSION }, limit.signal, reason => cut.push(reason));
+  assert.deepEqual([found, cut.length], [{ effort: "max" }, 1]);
+});
+
 void test("a Codex session's model and effort come from the rollout's newest settings record", async context => {
   const { directory } = await home(context);
   const path = join(directory, "sessions", `rollout-${THREAD}.jsonl`);
@@ -107,12 +118,18 @@ void test("a record that moves to a new session takes the old session's changes 
   const next = { ...tuple, value: NEXT_SESSION };
   const saved = { model: "opus", effort: "low", permissionMode: "default" } as const;
   const stalled: SessionSettingsReader = () => new Promise(() => undefined);
+  const stalledAfterOne: SessionSettingsReader = target => {
+    target.onFound?.({ effort: "max" });
+    return new Promise(() => undefined);
+  };
   for (const row of [
     { name: "a change", command: [command("effort", "max"), effortSet("max")], sessionSettings: reader,
       moved: { model: "opus", effort: "max", permissionMode: "default" } },
     { name: "auto", command: [command("effort", "auto"), output("Effort set to auto for this session")], sessionSettings: reader,
       moved: { model: "opus", effortAuto: true, permissionMode: "default" } },
     { name: "a read that never settles", command: [], sessionSettings: stalled, moved: saved },
+    { name: "a read cut off after one change", command: [], sessionSettings: stalledAfterOne,
+      moved: { model: "opus", effort: "max", permissionMode: "default" } },
   ]) {
     await writeFile(join(project, `${SESSION}.jsonl`), lines(row.command));
     const path = join(directory, `${row.name}.json`);
@@ -126,14 +143,15 @@ void test("a record that moves to a new session takes the old session's changes 
       onDiagnostic: message => diagnostics.push(message) });
     const rotations = identities.processes!.rotations;
     rotations.write([{ cairnAgentId, fromTuple: tuple, tuple: next, launchProcess, launchTerminalId: "term-1", launchId: "launch-1" }]);
-    if (row.sessionSettings === stalled) (await scheduled.promise)();
+    const cutOff = row.sessionSettings !== reader;
+    if (cutOff) (await scheduled.promise)();
     await rotations.idle();
     const stored = async () => {
       const read = await readAgentIdentities(path);
       return read.kind === "ok" ? [read.records[0]?.tuple.value, read.records[0]?.launchSettings] : read.kind;
     };
     assert.deepEqual(await stored(), [NEXT_SESSION, row.moved], row.name);
-    assert.equal(diagnostics.length, row.sessionSettings === stalled ? 1 : 0, row.name);
+    assert.equal(diagnostics.length, cutOff ? 1 : 0, row.name);
     if (row.name !== "auto") continue;
     for (const [effort, kept] of [[undefined, row.moved], ["high", { model: "opus", effort: "high", permissionMode: "default" }]] as const) {
       await registerAgentIdentity(path, { cairnAgentId, herdrSession: "default", agentKind: "claude", tuple: next,
