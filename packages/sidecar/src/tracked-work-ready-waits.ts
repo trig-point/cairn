@@ -24,7 +24,7 @@ export type ReadyWaitsAnswer = Readonly<{
 }>;
 
 /** `ready` is null when a read it depends on is missing, failed or old. */
-type Readiness = Readonly<{ issueRef: ExternalRef; ready: boolean | null }>;
+type Readiness = Readonly<{ issueRef: ExternalRef; planKey: string; ready: boolean | null }>;
 
 export type ReadyWaitsInput = Readonly<{
   rows: readonly ReadyWaitRow[];
@@ -39,7 +39,7 @@ export type ReadyWaitsInput = Readonly<{
   startedAt: number;
 }>;
 
-type Assessed = Readonly<{ issueRef: ExternalRef; ready: boolean | null; row: ReadyWaitRow | undefined; cover: WaitCover | null; doubt: WaitDoubt | null }>;
+type Assessed = Readiness & Readonly<{ row: ReadyWaitRow | undefined; cover: WaitCover | null; doubt: WaitDoubt | null }>;
 
 /** The project's tickets that wait with nobody on them, and those it cannot judge. Pure: it reads no store and no clock. */
 function readyWaits(input: ReadyWaitsInput): ReadyWaitsAnswer {
@@ -54,11 +54,13 @@ function readyWaits(input: ReadyWaitsInput): ReadyWaitsAnswer {
 
 function assess(input: ReadyWaitsInput): Assessed[] {
   const rows = new Map(input.rows.map((row) => [refKey(row.issueRef), row]));
-  return input.readiness.map(({ issueRef, ready }) => {
+  return input.readiness.map((ticket) => {
+    const { issueRef, ready } = ticket;
     const row = rows.get(refKey(issueRef));
+    if (ready === false) return { ...ticket, row, cover: null, doubt: null };
     const pullRequests = pullRequestsOf(input.prReadsOf(issueRef), input.now);
     const cover = laneOn(issueRef, input) ?? pullRequests.cover;
-    return { issueRef, ready, row, cover, doubt: cover !== null ? null : ready === null ? "readiness-not-confirmed" : laneDoubt(issueRef, row, input) ?? pullRequests.doubt };
+    return { ...ticket, row, cover, doubt: cover !== null ? null : ready === null ? "readiness-not-confirmed" : laneDoubt(issueRef, row, input) ?? pullRequests.doubt };
   });
 }
 
@@ -107,15 +109,16 @@ function pullRequestsOf({ latest, confirmed }: TicketPrReads, now: number): Read
 }
 
 /** The row to store for a ticket, or its stored row when nothing confirmed changes it. */
-function nextRow({ issueRef, ready, row, cover, doubt }: Assessed, { fleet, now }: ReadyWaitsInput): ReadyWaitRow | undefined {
+function nextRow({ issueRef, planKey, ready, row, cover, doubt }: Assessed, { fleet, now }: ReadyWaitsInput): ReadyWaitRow | undefined {
   if (row === undefined && ready !== true) return undefined;
   if (cover !== null) {
     // A pull request does not prove that the lane on a silent machine ended.
     const laneUnseen = row?.cover?.kind === "lane" && cover.kind === "pull-request" && fleet?.stamping.has(row.cover.node) !== true;
-    return { issueRef, since: null, cover: laneUnseen ? row.cover : cover };
+    return { issueRef, since: null, cover: laneUnseen ? row.cover : cover, planKey };
   }
   const starts = ready === true && doubt === null && (row?.since ?? null) === null;
-  return { issueRef, since: starts ? new Date(now).toISOString() : row?.since ?? null, cover: row?.cover ?? null };
+  // A new wait forgets the last cover: its end was seen, so its machine going silent later raises no doubt.
+  return starts ? { issueRef, since: new Date(now).toISOString(), cover: null, planKey } : { issueRef, since: row?.since ?? null, cover: row?.cover ?? null, planKey };
 }
 
 type Board = Readonly<{ stamp: number; ticketsOf: ReturnType<typeof buildKeelTicketResolver>; issueOf: TicketIndex; keys: ReadonlyMap<string, string> }>;
@@ -132,10 +135,10 @@ function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonly Ready
     const latest = evidence.project[0]?.latest;
     const current = latest?.outcome === "read" && (staleAfterMs === null || now - Date.parse(latest.readAt) <= staleAfterMs);
     const confirmed = current && !keelLinkUnreadable(item, project) && keelSourceOf(item, project) === null;
-    return rows.map(({ issueRef }) => ({ issueRef, ready: confirmed ? false : null }));
+    return rows.map(({ issueRef, planKey }) => ({ issueRef, planKey, ready: confirmed ? false : null }));
   }
   const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
-  if (reads.kind !== "current") return rows.map(({ issueRef }) => ({ issueRef, ready: null }));
+  if (reads.kind !== "current") return rows.map(({ issueRef, planKey }) => ({ issueRef, planKey, ready: null }));
   const answered = outsideCategories(outside, now, staleAfterMs);
   const placed = placeTickets(reads.keel, reads.present, board.ticketsOf(item));
   const { planned, states } = planTaskStates(reads.keel, reads.present, placed, answered);
@@ -156,15 +159,11 @@ function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonly Ready
   };
   const inPlan = new Map(reads.keel.tasks.flatMap((task) => {
     const member = memberOf(task);
-    return member === undefined ? [] : [[refKey(member.issueRef), { issueRef: member.issueRef, ready: readyOf(task) }] as const];
+    return member === undefined ? [] : [[refKey(member.issueRef), { issueRef: member.issueRef, planKey: task.ticket!.toUpperCase(), ready: readyOf(task) }] as const];
   }));
-  const unresolved = reads.keel.tasks.some((task) => task.ticket !== null && memberOf(task) === undefined);
-  const named = new Set(reads.keel.tasks.map(({ ticket }) => ticket?.toUpperCase()));
-  const dropped = ({ issueRef }: ReadyWaitRow): boolean => {
-    const key = board.keys.get(refKey(issueRef));
-    return key === undefined ? !unresolved : !named.has(key);
-  };
-  return [...inPlan.values(), ...rows.filter(({ issueRef }) => !inPlan.has(refKey(issueRef))).map((row) => ({ issueRef: row.issueRef, ready: dropped(row) ? false : null }))];
+  const named = new Set(reads.keel.tasks.flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]));
+  const dropped = ({ issueRef, planKey }: ReadyWaitRow): boolean => !named.has(planKey) && !named.has(board.keys.get(refKey(issueRef)) ?? planKey);
+  return [...inPlan.values(), ...rows.filter(({ issueRef }) => !inPlan.has(refKey(issueRef))).map((row) => ({ issueRef: row.issueRef, planKey: row.planKey, ready: dropped(row) ? false : null }))];
 }
 
 type KeelTask = StoredSnapshot<"keel">["tasks"][number];
@@ -250,9 +249,15 @@ export class ReadyWaits {
     const now = this.#now();
     const board = this.#boardNow();
     const rows = store.readyWaits(item.itemId);
+    const holders = new Map<string, boolean>();
+    // A membership read can be half a megabyte, so each holder is read once for all the tickets it holds.
     const holderIsCurrent = (holder: TrackedItem): boolean => {
+      const known = holders.get(holder.itemId);
+      if (known !== undefined) return known;
       const read = store.readObservation(holder.projectRef, { role: "membership" });
-      return "latest" in read && read.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(read.latest.readAt) <= staleAfterMs);
+      const current = "latest" in read && read.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(read.latest.readAt) <= staleAfterMs);
+      holders.set(holder.itemId, current);
+      return current;
     };
     const readiness = readinessOf(item, evidenceOf(store, item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
     return { rows, readiness, fleet, issueOf: board.issueOf, keyOf: (issueRef) => board.keys.get(refKey(issueRef)), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
@@ -278,4 +283,4 @@ const evidenceOf = (store: TrackedWorkStore, { projectRef }: TrackedItem) => ({
 });
 
 const sameRow = (next: ReadyWaitRow, row: ReadyWaitRow | undefined): boolean =>
-  row !== undefined && next.since === row.since && JSON.stringify(next.cover) === JSON.stringify(row.cover);
+  row !== undefined && next.since === row.since && next.planKey === row.planKey && JSON.stringify(next.cover) === JSON.stringify(row.cover);

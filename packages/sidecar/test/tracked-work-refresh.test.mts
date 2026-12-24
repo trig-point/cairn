@@ -996,11 +996,11 @@ void test("a pull request that a link sweep finds on a ready ticket ends its wai
   planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
   await run.poll(0);
   const issueRef = { connectionId: "linear-work", externalId: "1" };
-  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: NOW.toISOString(), cover: null }]);
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: NOW.toISOString(), cover: null, planKey: "CAI-1" }]);
   run.members[0]!.prs.push(cairnPr(1));
   run.fireDue(30);
   await run.refresher.idle();
-  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: null, cover: { kind: "pull-request", id: cairnPr(1) } }]);
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: null, cover: { kind: "pull-request", id: cairnPr(1) }, planKey: "CAI-1" }]);
   await run.refresher.stop();
 });
 

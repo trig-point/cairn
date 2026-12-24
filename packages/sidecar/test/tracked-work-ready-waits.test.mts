@@ -53,10 +53,10 @@ function host(context: TestContext) {
     assert.equal(run.store.commitRefresh(begun.ticket, { readAt: at(state.now), sourceChangedAt: null, ...result } as never).kind, "accepted");
   };
   const project = (name: string): ExternalRef => ({ connectionId: "linear", externalId: name });
-  const membership = (name: string, members: Members) => {
+  const membership = (name: string, members: Members, renamed: Readonly<Record<string, string>> = {}) => {
     commit(project(name), { role: "project" }, { outcome: "read", snapshot: { name, url: `${LINEAR}/cai/project/${name}` } });
     commit(project(name), { role: "membership" }, { outcome: "read", snapshot: { members: Object.entries(members).map(([key, category]) => ({
-      issueRef: issue(key), presence: "present", identifier: key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category,
+      issueRef: issue(key), presence: "present", identifier: renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category,
       category, priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at(NOW), completedAt: category === "completed" ? at(NOW) : null })) } });
   };
   const keel = (name: string, tasks: readonly Task[]) => commit(project(name), { role: "keel", ...KEEL_SOURCE }, { outcome: "read", snapshot: { sections: [{ section: 1, title: "Build" }],
@@ -132,6 +132,64 @@ void test("each confirmed reason ends a wait, and the ticket gets a new time whe
   });
 });
 
+void test("a ticket that moves to another team keeps its time until the plan names neither its old key nor its new one", async (context) => {
+  const moved = (run: ReturnType<typeof waiting>) => run.membership("board", { "CAI-1": "unstarted" }, { "CAI-1": "WEB-4" });
+  await context.test("the plan is renamed after the move", (inner) => {
+    const run = waiting(inner);
+    run.later(5);
+    moved(run);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId).cannotTell, [["id-CAI-1", "readiness-not-confirmed"]]);
+    run.keel("board", [{ ticket: "WEB-4" }]);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW);
+    run.membership("board", { "CAI-1": "unstarted" }, { "CAI-1": "OPS-9" });
+    run.pass();
+    run.keel("board", [{ ticket: "OPS-9" }]);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW);
+  });
+  await context.test("the plan names the new key while two tickets have it", (inner) => {
+    const run = waiting(inner);
+    for (const [name, key] of [["other", "CAI-1"], ["twin", "CAI-9"]] as const) {
+      run.register(name, false);
+      run.membership(name, { [key]: "unstarted" }, { [key]: "WEB-4" });
+    }
+    run.membership("board", {});
+    run.keel("board", [{ ticket: "WEB-4" }]);
+    run.pass();
+    assert.equal(run.store.readyWaits(run.itemId)[0]?.since, at(NOW));
+  });
+  await context.test("the plan drops the ticket while another of its tickets is unknown", (inner) => {
+    const run = waiting(inner);
+    moved(run);
+    run.keel("board", [{ ticket: "CAI-404" }]);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(run.itemId), []);
+  });
+  await context.test("the ticket leaves the project and the plan while another of its tickets is unknown", (inner) => {
+    const run = waiting(inner);
+    run.membership("board", {});
+    run.keel("board", [{ ticket: "CAI-404" }]);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(run.itemId), []);
+  });
+});
+
+void test("a finished ticket's pull requests are not read", (context) => {
+  const run = waiting(context);
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "completed" });
+  run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]);
+  const asked: string[] = [];
+  const read = run.store.readObservation.bind(run.store);
+  run.store.readObservation = (subject: ExternalRef, scope: RefreshScope) => {
+    if (scope.role === "open-links") asked.push(subject.externalId);
+    return read(subject, scope as never);
+  };
+  run.pass();
+  assert.deepEqual(asked, ["id-CAI-1"]);
+});
+
 void test("a read that is missing, failed or old keeps the time, also when it is the other project that holds an earlier task", async (context) => {
   const rows: Readonly<Record<string, (run: ReturnType<typeof waiting>) => void>> = {
     "failed membership": (run) => run.commit(run.project("board"), { role: "membership" }, failed),
@@ -158,7 +216,7 @@ void test("a read that is missing, failed or old keeps the time, also when it is
     run.later(5);
     change(run);
     run.pass();
-    assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef: issue("CAI-1"), since: at(NOW), cover: null }]);
+    assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef: issue("CAI-1"), since: at(NOW), cover: null, planKey: "CAI-1" }]);
     assert.deepEqual(run.answer(run.itemId).cannotTell, [["id-CAI-1", "readiness-not-confirmed"]]);
   });
 });
@@ -179,6 +237,8 @@ void test("a lane ends the wait, and a new time starts only when its machine and
   run.links("CAI-1");
   run.pass();
   assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 6 * MINUTE)]]);
+  run.state.fleet = { ...fleetOf([], { [DEFAULT_NODE]: "offline" }), stamping: new Set(["other"]) };
+  assert.deepEqual(run.answer(run.itemId), { waits: [["id-CAI-1", at(NOW + 6 * MINUTE)]], cannotTell: [], switchedOff: [`${DEFAULT_NODE} machine`] });
 });
 
 void test("a running lane that names no ticket gives no doubt: the wait of a ready ticket beside it starts and is reported", (context) => {
@@ -203,7 +263,7 @@ void test("an open pull request ends the wait, and a new time starts once it is 
   run.links("CAI-1", [PR]);
   run.pullRequest("open");
   run.pass();
-  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef: issue("CAI-1"), since: null, cover: { kind: "pull-request", id: PR.externalId } }]);
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef: issue("CAI-1"), since: null, cover: { kind: "pull-request", id: PR.externalId }, planKey: "CAI-1" }]);
   run.later(5);
   run.pullRequest("merged");
   run.pass();
