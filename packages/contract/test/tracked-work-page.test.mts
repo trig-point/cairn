@@ -4,6 +4,7 @@ import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, t
 import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts";
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
+  KEEL_NOT_READ_WORDS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   READY_DOUBT_TEXT,
   TRACKED_WORK_NOT_REPORTING_REASONS,
@@ -44,6 +45,13 @@ const detailOf = (page: typeof sample) => {
 const linear = (identifier: string) => ({ connectionId: "linear-personal", externalId: identifier });
 const trackedTicket = { where: "tracked", identifier: "CAI-4295", itemId: "owner", projectName: "Review service",
   category: "completed", workflowStateName: "Done", url: "https://linear.app/cairn/issue/CAI-4295" } as const;
+
+void test("the not-read reasons are exactly these words", () => {
+  assert.deepEqual(KEEL_NOT_READ_WORDS, {
+    "never-read": "not read yet", "project-not-read": "project not read", "no-connection": "connection doesn't read this team",
+    "hourly-limit": "Linear's hourly limit reached", failed: "read failed", "too-old": "last answer too old",
+  });
+});
 
 void test("CAI-6187: keel tickets are optional and every location has a strict payload", () => {
   const full = detailOf(webV1WorstCasePage);
@@ -287,7 +295,7 @@ void test("CAI-5430: the page and the summary decode every keel note, and refuse
     { code: "task-without-ticket", task: "1.3" },
     { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
     { code: "task-state-disagrees", task: "1.2", subject: linear("CAI-2"), checked: true },
-    { code: "dependency-disagrees", task: "1.2", subject: linear("CAI-2"), blocker: "CAI-1", edgeIn: "linear" },
+    { code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: true },
   ];
   const full = detailOf(sample);
   const list = { rows: 0, revision: "A".repeat(22) };

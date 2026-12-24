@@ -80,6 +80,7 @@ export function TaskDetailBody({ view, onOpen, onOpenProjectTicket, renderTitle 
         <Field name="Wave">{view.wave}</Field>
         <Field name="State">{view.state}</Field>
         <Field name="Waits for">{view.waitsFor}</Field>
+        <Field name="Order">{view.afterUnread}</Field>
         <Field name="Complexity">{view.complexity}</Field>
         <Field name="Lane">{view.lane}</Field>
         <Field name="On board">{view.rows.length === 0 ? null : <span className="flex flex-wrap gap-2">{view.rows.map((row) => <RowState key={row.key} row={row} />)}</span>}</Field>

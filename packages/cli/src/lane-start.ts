@@ -15,7 +15,7 @@ import { emitCommandRun } from "./command-telemetry.ts";
 import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
@@ -567,7 +567,24 @@ type LaneStartOptions = ProgressContext & Readonly<{
   /** When this invocation began, in epoch milliseconds; a start settled since then is replayed, not repeated. */
   invokedAt?: number;
   environment: NodeJS.ProcessEnv; print(line: string): void; warn(line: string): void;
+  checkPane?: PaneCheck;
 }>;
+
+/** Reads, for each send, the pane that names the brief's sender. Without a proven pane the start still goes out. */
+function senderPaneReader(options: LaneStartOptions, endLine: () => void): () => Promise<{ senderPane?: string }> {
+  let warned = false;
+  return async () => {
+    const caller = callerPane(options.environment);
+    const refused = "refusal" in caller ? caller : await (options.checkPane ?? createPaneCheck(options.environment))(caller.paneId);
+    if (refused === undefined) return "paneId" in caller ? { senderPane: caller.paneId } : {};
+    if (!warned) {
+      endLine();
+      options.warn(`cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
+    }
+    warned = true;
+    return {};
+  };
+}
 
 /** Prints the lane checker's note on its own line, below any open progress line. */
 const checkNote = (options: LaneStartOptions, endLine: () => void) => (line: string): void => {
@@ -653,6 +670,7 @@ async function runGuardedLaneStart(
       let committedStart: PlacementRequest | undefined;
       setStage("spawn-relay-unavailable");
       let attempts = 0;
+      const readSenderPane = senderPaneReader(options, endLine);
       // The sidecar spends a start ID as soon as it creates a pane; a stale-fence retry takes a new ID and a fresh offer.
       const result = await retryStaleFence(() => {
         const attempt = attempts++ === 0 ? request : { ...request, placement: lanePlacement(nodeId) };
@@ -667,7 +685,7 @@ async function runGuardedLaneStart(
           endLine();
           options.print(`Launch route on ${offer.nodeId}: ${offer.route.label}`);
           setStage("spawn-relay-unavailable");
-          const reply = await confirmLanePlacement(committed, offer, send, resumeOfferProof);
+          const reply = await confirmLanePlacement({ ...committed, ...await readSenderPane() }, offer, send, resumeOfferProof);
           setStage("lane-start-state-unavailable");
           if ("agentId" in reply) committedStart = committed;
           else if (confirmedLaneReusable(committed, offer, reply)) journal.clear(marked.startId);
@@ -833,7 +851,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
         await checkLane(command, options.environment, options.signal, checkNote(options, endLine));
         stage = "request-invalid";
         const targetNode = nodeId ?? credential.nodeId;
-        const request = parseSpawnRelayRequest(JSON.stringify({ ...launch, relay: 1, firstPrompt, nodeId: targetNode,
+        const request = parsePromptSpawnRequest(JSON.stringify({ ...launch, relay: 1, firstPrompt, nodeId: targetNode,
           ...ownLoginProfile(launch.kind), ...(ticket === undefined ? {} : { ticket }),
           ...(parentName === undefined ? {} : { parentName }) }));
         stage = "parent-unconfirmed";
@@ -841,7 +859,8 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           : await observeManagedGrouping(connector.uplink, credential, { name: parentName, node: launch.parentNode }, targetNode, options.signal);
         try {
           stage = "spawn-relay-unavailable";
-          const result = await sendAfterStaleFence(socket, key, options, () => send(request));
+          const readSenderPane = senderPaneReader(options, endLine);
+          const result = await sendAfterStaleFence(socket, key, options, async () => send({ ...request, ...await readSenderPane() }));
           const reply = replayedLane(result);
           const observedParent = grouping === undefined || !("agentId" in reply) ? parentName
             : await grouping.confirm(reply, result !== reply).catch(() => undefined);

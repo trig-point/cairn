@@ -28,6 +28,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 3.3 CAI-5886: cairn ask get on a member machine finds an ask posted on the host, instead of "Ask not found"
 - [x] 3.4 CAI-6653: the operator sets an agent's role (director, orchestrator or lane) from its menu in the agent list. The first real post with such a role is shown in 3.1 (merged: #366)
 - [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
+- [ ] 3.6 CAI-6891: the operator picks on the asks page which orchestrators the director directs, and a listed name that no orchestrator has is shown as "Not found"
 
 ## 4. Management nodes
 
@@ -84,6 +85,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "3.3", "ticket": "CAI-5886", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.4", "ticket": "CAI-6653", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.5", "ticket": "CAI-6790", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-6891", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4927", "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },

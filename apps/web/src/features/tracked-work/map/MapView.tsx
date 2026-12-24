@@ -3,8 +3,9 @@ import { useCallback, useId, useMemo, useState } from "react";
 import { columnsPreset, Diagram } from "../../../shared/diagram/index.tsx";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 
-import { chooseView, mapKeel, mapViews, ticketState, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
+import { chooseView, mapKeel, mapViews, ticketState, unreadNotes, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
+import { useUiZoom } from "../../settings/index.ts";
 import { keelLine } from "../issues/issuesModel.ts";
 import "./MapView.css";
 
@@ -25,6 +26,19 @@ export const MAP_PRESET = {
     "elk.spacing.nodeNode": String(MAP_STYLE.spacing.betweenNodes),
   },
 };
+
+/** A folded box that counts both unread and missing tickets needs a second line of chips. */
+const TWO_CHIP_LINES_HEIGHT = 80;
+
+/** The type scales with the app's zoom setting, so the boxes do too. */
+export function mapPreset(twoChipLines: boolean, zoomPercent: number) {
+  const scale = zoomPercent / 100;
+  return {
+    ...MAP_PRESET,
+    nodeWidth: Math.round(MAP_PRESET.nodeWidth * scale),
+    nodeHeight: Math.round((twoChipLines ? TWO_CHIP_LINES_HEIGHT : MAP_PRESET.nodeHeight) * scale),
+  };
+}
 
 /** One string per view; the diagram is keyed by it so each view fits its own layout on mount. */
 export const viewKey = (view: KeelMapView): string => JSON.stringify(view);
@@ -55,6 +69,7 @@ function TrayTask({ task, onOpenTask }: { readonly task: MapTask; readonly onOpe
       {ticketState(task) === null ? null : <span className="tracked-map__state">{ticketState(task)}</span>}
       {task.warning === undefined ? null : <span className="tracked-map__state" data-tone={MAP_STYLE.stalled.tone} title={MAP_STYLE.stalledReason(task.warning)}>{MAP_STYLE.stalled.label}</span>}
       {task.waitsFor === undefined ? null : <span className="tracked-map__state">{MAP_STYLE.waitsFor(task.waitsFor)}</span>}
+      {unreadNotes(task).map((note) => <span key={note} className="tracked-map__state">{note}</span>)}
       {task.part === undefined ? null : <span className="tracked-map__state" data-part="">{MAP_STYLE.waveLabel(task.wave, task.part)}</span>}
     </li>
   );
@@ -70,6 +85,9 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
   const map = useMemo(() => mapKeel(input, choices[chosen]!.view), [input, choices, chosen]);
   const { nodes, edges } = useStable({ nodes: map.nodes, edges: map.edges });
   const { targets } = map;
+  const { percent } = useUiZoom();
+  const twoChipLines = nodes.some(({ kind, chips }) => kind === "group" && (chips?.length ?? 0) > 2);
+  const preset = useMemo(() => mapPreset(twoChipLines, percent), [twoChipLines, percent]);
   if (trayOpen && map.tray.length === 0) setTrayOpen(false);
   const open = useCallback((id: string) => {
     const target = targets.get(id);
@@ -109,7 +127,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div className="tracked-map__canvas">
-            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={MAP_PRESET} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
+            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
           </div>
         )}
     </div>

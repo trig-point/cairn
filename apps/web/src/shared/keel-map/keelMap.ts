@@ -1,5 +1,7 @@
+import type { KeelNotReadReason } from "@cairn/contract/tracked-work-page";
+
 import type { DiagramEdge, DiagramNode } from "../diagram/index.tsx";
-import { MAP_STYLE, type MapTaskState, type MapTaskWarning } from "./mapStyle.ts";
+import { MAP_STYLE, type MapTaskState, type MapTaskWarning, type UnreadTickets } from "./mapStyle.ts";
 
 type MapSection = Readonly<{ id: string; label: string }>;
 
@@ -24,6 +26,10 @@ export type MapTask = Readonly<{
   warning?: MapTaskWarning;
   /** The outside event the task waits for; never on a done task. */
   waitsFor?: string;
+  /** Present only on a task whose ticket was not read. */
+  notRead?: KeelNotReadReason;
+  /** The unread or missing tickets this task comes after. */
+  afterUnread?: UnreadTickets;
   section: MapSection;
 }>;
 
@@ -58,6 +64,10 @@ export type KeelMap = Readonly<{
 /** The ticket's own state, or null when unknown or already said by the task's state. */
 export const ticketState = ({ elsewhere, state }: MapTask): string | null =>
   (elsewhere === undefined || elsewhere.state === MAP_STYLE.states[state].label ? null : elsewhere.state);
+
+/** Why the ticket was not read, then the unread or missing tickets before it; empty for most tasks. */
+export const unreadNotes = ({ notRead, afterUnread }: MapTask): readonly string[] =>
+  [...(notRead === undefined ? [] : [MAP_STYLE.notReadReason(notRead)]), ...(afterUnread === undefined ? [] : [MAP_STYLE.afterUnread(afterUnread)])];
 
 type Link = Readonly<{ source: string; target: string; critical: boolean }>;
 
@@ -114,10 +124,15 @@ function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: R
     const [first] = members as [MapTask];
     const done = members.filter((member) => member.state === "done").length;
     const count = MAP_STYLE.foldCount(done, members.length);
+    const unread = (["not-read", "not-found"] as const).flatMap((state) => {
+      const { label, tone } = MAP_STYLE.states[state];
+      const tasksIn = members.filter((member) => member.state === state).length;
+      return tasksIn === 0 ? [] : [{ text: `${tasksIn} ${label.toLowerCase()}`, tone }];
+    });
     targets.set(id, { kind: "section", section: first.section.id });
     return {
-      id, label: first.section.label, ariaLabel: `${first.section.label}, ${MAP_STYLE.waveLabel(first.wave).toLowerCase()}, ${count}`, column: first.wave, kind: "group",
-      chips: [{ text: count, tone: done === members.length ? MAP_STYLE.states.done.tone : "neutral" }],
+      id, label: first.section.label, ariaLabel: `${first.section.label}, ${MAP_STYLE.waveLabel(first.wave).toLowerCase()}, ${[count, ...unread.map(({ text }) => text)].join(", ")}`, column: first.wave, kind: "group",
+      chips: [{ text: count, tone: done === members.length ? MAP_STYLE.states.done.tone : "neutral" }, ...unread],
     };
   });
   const edges = new Map<string, DiagramEdge>();
@@ -144,11 +159,12 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
     id: nodeId(task.task),
     label: label(task),
     ...(task.title === undefined ? {} : { title: label(task) }),
-    ariaLabel: `Task ${task.task}${task.title === undefined ? "" : `, ${task.title}, ${MAP_STYLE.noTicket.toLowerCase()}`}${task.ticket === null ? "" : `, ${task.ticket}`}${task.elsewhere === undefined ? "" : `, ${task.elsewhere.owner}`}, ${state(task).label.toLowerCase()}${ticketState(task) === null ? "" : `, ${ticketState(task)}`}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
+    ariaLabel: `Task ${task.task}${task.title === undefined ? "" : `, ${task.title}, ${MAP_STYLE.noTicket.toLowerCase()}`}${task.ticket === null ? "" : `, ${task.ticket}`}${task.elsewhere === undefined ? "" : `, ${task.elsewhere.owner}`}, ${state(task).label.toLowerCase()}${ticketState(task) === null ? "" : `, ${ticketState(task)}`}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}${unreadNotes(task).map((note) => `, ${note}`).join("")}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
     column: task.wave,
     kind: "card",
     chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
       ...[ticketState(task)].flatMap((text) => (text === null ? [] : [{ text, tone: "neutral" as const, title: text }])),
+      ...unreadNotes(task).map((note) => ({ text: note, tone: "neutral" as const, title: note })),
       // Titled, so the map cuts it before it cuts a chip the card had without it.
       ...(task.title === undefined ? [] : [{ text: MAP_STYLE.noTicket, tone: "neutral" as const, title: MAP_STYLE.noTicket }]),
       // Last, because the map cuts the last chip to the card's width; the full text is its title.

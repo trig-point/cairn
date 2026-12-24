@@ -100,6 +100,7 @@ function Row({ row, onOpenTask }: { readonly row: IssueRow; readonly onOpenTask:
         <RowState row={row} />
       </span>
       {row.keel.kind === "task" && row.keel.waitsFor !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.waitsFor(row.keel.waitsFor)}</span>}
+      {row.keel.kind === "task" && row.keel.afterUnread !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.afterUnread(row.keel.afterUnread)}</span>}
     </li>
   );
 }

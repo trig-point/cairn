@@ -57,6 +57,15 @@ void test("the wave view draws its tasks with their direct dependencies and depe
   assert.deepEqual([map.focus, mapKeel(mapFixture, { kind: "wave", wave: 3 }).tray.map((task) => task.task), mapKeel(mapFixture, { kind: "wave", wave: 1 }).tray], ["task:2.1", ["2.3"], []]);
 });
 
+void test("a folded box counts its tasks whose ticket was not read or not found, and a box without one says nothing of it", () => {
+  const states = new Map<string, MapInput["tasks"][number]["state"]>([["1.1", "not-read"], ["1.2", "not-found"], ["2.1", "not-read"]]);
+  const { nodes } = mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: states.get(task.task) ?? task.state })) }, { kind: "folded" });
+  assert.deepEqual(nodes.map((node) => node.chips?.map(({ text, tone }) => `${text} ${tone}`)), [
+    ["0 of 2 done neutral", "1 not read warning", "1 not found critical"], ["0 of 1 done neutral"], ["0 of 1 done neutral", "1 not read warning"], ["0 of 1 done neutral"],
+  ]);
+  assert.equal(nodes[0]?.ariaLabel, "Alpha, wave 1, 0 of 2 done, 1 not read, 1 not found");
+});
+
 void test("the section view keeps a task linked only to another section in its wave's column, and has no focus when the next critical step is elsewhere", () => {
   const map = mapKeel(mapFixture, { kind: "section", section: "alpha" });
   assert.deepEqual(drawn(map).map(([id, column]) => [id, column]), [["task:1.1", 1], ["task:1.2", 1], ["task:1.3", 2]]);
@@ -71,6 +80,7 @@ void test("the views are everything folded, then each section, then each wave", 
 void test("every keel state has its own label and tone", () => {
   assert.deepEqual(Object.entries(MAP_STYLE.states).map(([state, { label, tone }]) => [state, label, tone]), [
     ["done", "Done", "success"], ["in-flight", "In flight", "info"], ["ready", "Ready", "warning"], ["waiting", "Waiting", "neutral"],
+    ["not-read", "Not read", "warning"], ["not-found", "Not found", "critical"],
   ]);
 });
 

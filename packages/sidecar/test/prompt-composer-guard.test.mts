@@ -189,6 +189,22 @@ void test("a notice is typed during the parent's turn and only a lane's report r
   ]);
 });
 
+void test("a notice that is no longer wanted when its busy pane frees is not typed and settles as not-written", async () => {
+  const { reports, payloads, leases, logs } = noticeReportPath();
+  const held = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1");
+  assert.ok(held.type === "lease.granted");
+  let wanted = true;
+  const settled: string[] = [];
+  reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push("written"), settled: outcome => settled.push(outcome), wanted: () => wanted });
+  await drainMicrotasks();
+  assert.deepEqual([payloads, settled], [[], []]);
+  wanted = false;
+  leases.release({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, held.epoch, "claim-1");
+  await drainMicrotasks();
+  assert.deepEqual([payloads, settled, leases.heldLeases().length], [[], ["not-written"], 0]);
+  assert.match(logs.at(-1) ?? "", /^notice not sent: no longer wanted: /u);
+});
+
 void test("the report queue is not idle while a notice queued by a report's settlement is still being typed", async () => {
   const sender = laneState("lane");
   const { reports } = noticeReportPath("", false, true, () => [{ nodeId: laneNodeId, message: sender }]);

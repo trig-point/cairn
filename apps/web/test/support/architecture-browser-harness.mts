@@ -39,6 +39,7 @@ export function mountArchitecture(container: HTMLElement, feeds: MachineFeed[]):
 
 /** The Tracked Work map filling the window, inside one section so the line checks read it like an architecture section. */
 export function mountMap(container: HTMLElement, input: MapInput): void {
+  applyStoredUiZoom();
   const frame = createElement("section", { "data-section": "", style: { display: "flex", flexDirection: "column", height: "100vh" } },
     createElement(MapView, { input, notInKeel: 0, onOpenTask: () => undefined }));
   createRoot(container).render(frame);
