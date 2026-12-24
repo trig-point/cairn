@@ -982,10 +982,10 @@ void test("a state or class label created between two reads of one round gives t
   const team = String((issue("x").team as { id: string }).id);
   const history = [move("h1", "2026-12-04T00:00:00.000Z", "backlog", "started")];
   const rows = [
-    { name: "a new state", before: { teamStates: { [team]: ["state-backlog"] } }, after: { teamStates: { [team]: ["state-backlog", "state-started"] } }, ticket: issue("a", "started"), details: { a: { history } } },
-    { name: "a new class label", before: { labels: [] }, after: {}, ticket: issue("a", "backlog", { labelIds: [classLabel("judgment")] }), details: {} },
+    { name: "a new state", before: { teamStates: { [team]: ["state-backlog"] } }, after: { teamStates: { [team]: ["state-backlog", "state-started"] } }, ticket: issue("a", "started"), details: { a: { history } }, reread: 1 },
+    { name: "a new class label", before: { labels: [] }, after: {}, ticket: issue("a", "backlog", { labelIds: [classLabel("judgment")] }), details: {}, reread: 0 },
   ];
-  for (const { name, before, after, ticket, details } of rows) {
+  for (const { name, before, after, ticket, details, reread } of rows) {
     const full = await linear({ issues: [ticket], details, ...after }).read();
     let later = false;
     const source: Source = { issues: [ticket], details, respond: (call) => call.name === "ClassLabels" && !later && "labels" in before ? { data: { issueLabels: { nodes: [], pageInfo: { hasNextPage: false } } } }
@@ -994,9 +994,12 @@ void test("a state or class label created between two reads of one round gives t
     const close = driver.openRound();
     await driver.read(baselineOf(full));
     later = true;
+    const sent = driver.calls.length;
     const second = await driver.read(baselineOf(full));
     close();
     assert.deepEqual(members(second), members(full), name);
+    // A state the held list lacks costs a detail read, never a ticket read as before.
+    assert.equal(askedIds(driver.calls.slice(sent), "IssueDetails").length, reread, name);
   }
 });
 

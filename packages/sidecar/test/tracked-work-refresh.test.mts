@@ -31,7 +31,7 @@ import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-stor
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
 import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
-import { PROJECT_UUID, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
+import { PROJECT_UUID, classLabel, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
 const directory = mkdtempSync(join(tmpdir(), "tracked-work-refresh-"));
 const openedStores: TrackedWorkStore[] = [];
@@ -3329,7 +3329,8 @@ void test("a round over three projects with nothing changed reads the labels and
   await refresher.start();
   const asked = (name: string) => calls.filter((call) => call.name === name).length;
   assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
-  assert.ok(diagnostics.includes(`Tracked work: Linear used ${calls.length} requests and ${quota.used().points} points in the last hour.`), inspect(diagnostics));
+  // Three project pages at 442 points; the labels, the states and three blocker batches at 100.
+  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests and 1826 points in the last hour."), inspect(diagnostics));
 });
 
 void test("sixty finished tickets due for their links make three link requests", async () => {
@@ -3340,4 +3341,27 @@ void test("sixty finished tickets due for their links make three link requests",
   await refresher.refreshItem(itemId);
   assert.equal(calls.filter((call) => call.name === "IssueLinks").length, 3);
   assert.equal(askedIds(calls, "IssueLinks").length, 60);
+});
+
+void test("a class label created after a round is seen by the next one, after a pass that ends well or throws", async () => {
+  for (const throws of [false, true]) {
+    const store = openStore();
+    register(store);
+    // The label edit leaves updatedAt alone, so only a fresh label list shows it.
+    const ticket = issue("a", "backlog", { labelIds: [classLabel("judgment")], updatedAt: NOW.toISOString() });
+    let created = false;
+    const { refresher, diagnostics } = linearRefresher(store, () => ({ issues: [ticket], ...created ? {} : { labels: [] } }), undefined, undefined, new LinearQuota(() => NOW));
+    const push = diagnostics.push.bind(diagnostics);
+    diagnostics.push = (message) => {
+      if (throws && !created && String(message).includes("Linear used")) throw new Error("log failed");
+      return push(message);
+    };
+    await refresher.passConnection("linear-work");
+    // A pass that throws is logged rather than rejected to its caller.
+    assert.equal(diagnostics.some((message) => message instanceof Error && message.message === "log failed"), throws);
+    created = true;
+    await refresher.passConnection("linear-work");
+    const confirmed = stored(membershipOf(store)).confirmed;
+    assert.deepEqual(confirmed?.outcome === "read" && confirmed.snapshot.members.map((member) => member.presence === "present" && member.classLabels), [["judgment"]], `throws: ${throws}`);
+  }
 });
