@@ -32,6 +32,35 @@ Then open Settings, Providers, signed in through Cloudflare Access.
 
 The Codex row lists each account with its state and usage. When the live list cannot be read, the row says why and shows what the Usage page shows.
 
+With no account to show, a row can also read:
+
+- "No accounts": press Add account. The button is missing without a codex-lb login for Cairn, or unless you are signed in as the operator, and while the row says "Live list unavailable".
+- "Codex gateway not installed": see [below](#codex-gateway-not-installed).
+- "No codex-lb login for Cairn": do [Set it up](#set-it-up).
+- "Waiting for usage": usage has not been read yet.
+
+## "Codex gateway not installed"
+
+Run these on the host unless the step names another machine. If you installed with `cairn setup`, use the `cairn setup` steps: the `cairn install` gateway flags can stop your next upgrade.
+
+**The fleet has no model gateway.** See [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway).
+
+- Installed with `cairn setup`: run `cairn setup --add-gateway`.
+- Installed with `cairn install`: run the command below.
+
+**The gateway doesn't run Codex.** See [Member model routes](wiki/install/reference.md#member-model-routes) for what to rerun afterwards.
+
+- Installed with `cairn setup`: run `cairn setup`. Answer no to "Continue with host <node>?", yes to "Change the answers?", then yes to "Gateway for Codex?".
+- Installed with `cairn install`: run the command below.
+
+```text
+cairn install --role host --node-id <host node> --model-gateway-machine <gateway node> --relay-hostname <relay hostname> --model-gateway-kinds <kinds>
+```
+
+List every kind you want in `<kinds>`, separated by commas, for example `claude,codex`.
+
+**The gateway is a member that hasn't been rerun.** On that member, run `cairn setup --join <host address>` if you installed with `cairn setup`, else `cairn install --role member --node-id <gateway node> --model-gateway`.
+
 ## Rename or remove an account
 
 Use Rename or Remove on the account's row. Remove asks first.
