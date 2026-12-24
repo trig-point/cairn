@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import {
   requestProviderAccounts, type ProviderAccount, type ProviderAccountsResult, type ProviderAccountsUnavailable,
   type ProviderAccountsWrite, type UsageProviderState,
@@ -47,6 +47,7 @@ function AccountActions({ account, name, open, pending, onOpen, onWrite }: Reado
       event.preventDefault();
       const value = new FormData(event.currentTarget).get("label");
       const label = typeof value === "string" ? value.trim() : "";
+      if (label === account.displayLabel) return onOpen(undefined);
       if (label !== "") onWrite({ balancer: "codex", op: "rename", handle, label });
     };
     return (
@@ -67,13 +68,34 @@ function AccountActions({ account, name, open, pending, onOpen, onWrite }: Reado
   );
 }
 
-/** Rows that share a label, or have none, get a number, so each one can be told apart. */
-function labels(accounts: readonly ProviderAccount[]): readonly string[] {
-  return accounts.map((account, index) => {
-    const same = accounts.filter((other) => other.displayLabel === account.displayLabel).length;
-    const number = accounts.slice(0, index + 1).filter((other) => other.displayLabel === account.displayLabel).length;
-    if (account.displayLabel === null) return `Unnamed account ${number}`;
-    return same === 1 ? account.displayLabel : `${account.displayLabel} (${number})`;
+type Shown = Map<string, Readonly<{ name: string | null; text: string }>>;
+
+/**
+ * No two rows show the same text, and a row keeps its text while its handle and name last: an unnamed row, or one
+ * whose name another row holds, carries the start of its handle.
+ */
+function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly string[] {
+  const kept = accounts.map(({ handle, displayLabel }) => {
+    const before = shown.get(handle);
+    return before?.name === displayLabel ? before.text : undefined;
+  });
+  const taken = new Set(kept.filter((text) => text !== undefined));
+  let shortest = 4;
+  while (new Set(accounts.map(({ handle }) => handle.slice(0, shortest))).size < accounts.length) shortest += 1;
+  return accounts.map(({ handle, displayLabel }, index) => {
+    const before = kept[index];
+    if (before !== undefined) return before;
+    const marked = (length: number) => displayLabel === null
+      ? `Unnamed account ${handle.slice(0, length)}` : `${displayLabel} (${handle.slice(0, length)})`;
+    let text = displayLabel;
+    if (text === null || taken.has(text) || accounts.filter((other) => other.displayLabel === text).length > 1) {
+      let length = shortest;
+      while (taken.has(marked(length)) && length < handle.length) length += 1;
+      text = marked(length);
+    }
+    taken.add(text);
+    shown.set(handle, { name: displayLabel, text });
+    return text;
   });
 }
 
@@ -90,16 +112,27 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
   readonly operator: boolean;
 }): React.JSX.Element {
   const [open, setOpen] = useState<Open>();
+  const [shownLabels] = useState<Shown>(() => new Map());
+  // Set at the call, so a second click before the page redraws sends nothing.
+  const sending = useRef(false);
   const client = useQueryClient();
   const write = useMutation({
     mutationFn: (request: ProviderAccountsWrite) => requestProviderAccounts(request),
     retry: false,
+    // A change made offline fails now, and is not sent when the network returns.
+    networkMode: "always",
     // The list is read again whatever the change came to.
     onSettled: async () => {
       setOpen(undefined);
       await client.invalidateQueries({ queryKey });
+      sending.current = false;
     },
   });
+  const send = (request: ProviderAccountsWrite) => {
+    if (sending.current) return;
+    sending.current = true;
+    write.mutate(request);
+  };
   const told = write.variables === undefined || write.isPending ? null
     : <p role="status" className="m-0 text-step--1 text-ink-2">{notice(write.variables, write.data)}</p>;
   const live = useQuery({
@@ -113,7 +146,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
   const read = live.isError ? undefined : live.data;
   const now = Date.now();
   if (read?.status === "available") {
-    const names = labels(read.accounts);
+    const names = labels(read.accounts, shownLabels);
     return (
       <>
         {told}
@@ -125,7 +158,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
               }}>
                 <AccountActions account={account} name={names[index] ?? ""} open={open} pending={write.isPending}
-                  onOpen={setOpen} onWrite={write.mutate} />
+                  onOpen={setOpen} onWrite={send} />
               </AccountRow>
             ))}
           </ul>

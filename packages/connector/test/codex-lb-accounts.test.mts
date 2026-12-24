@@ -19,7 +19,7 @@ const cookie = "codex_lb_dashboard_session=sentinel-cookie";
 async function gateway(context: TestContext, {
   loginStatus = 200, role = "operator", accounts = [] as { accountId: string; alias?: unknown }[], onLogin = undefined as undefined | (() => Promise<void>),
   listHeld = false, session = undefined as object | undefined, writeReply = "ok",
-  onWrite = undefined as undefined | (() => Promise<void>),
+  onWrite = undefined as undefined | (() => Promise<void>), refusal = "read_only_access",
 } = {}) {
   const stored = [...accounts];
   let listsFail = false;
@@ -57,7 +57,7 @@ async function gateway(context: TestContext, {
         void (onWrite?.() ?? Promise.resolve()).then(() => {
           if (writeReply === "lost") return void response.destroy();
           if (writeReply === "refused") response.writeHead(403);
-          response.end(JSON.stringify(writeReply === "refused" ? { error: { code: "read_only_access", message: "sentinel-detail" } } : { status: "ok" }));
+          response.end(JSON.stringify(writeReply === "refused" ? { error: { code: refusal, message: "sentinel-detail" } } : { status: "ok" }));
         });
         return;
       }
@@ -338,4 +338,29 @@ void test("a second change while the first runs sends nothing", async (context) 
   release();
   assert.deepEqual(await first, { status: "done" });
   assert.equal(writes(requests).length, 1);
+});
+
+void test("a rename whose later read still shows the old name is not done", async (context) => {
+  const { open } = await gateway(context, { accounts: [row("acct_first", "Work")], writeReply: "ignored" });
+  const accounts = open();
+  assert.deepEqual(await accounts.write(rename(await handleOf(accounts, "Work"), "Office"), signal), { status: "unconfirmed" });
+});
+
+void test("a refusal code that is not listed reads as unconfirmed", async (context) => {
+  const { open } = await gateway(context, { accounts: [row("acct_first", "Work")], writeReply: "refused", refusal: "teapot" });
+  const accounts = open();
+  assert.deepEqual(await accounts.write(remove(await handleOf(accounts, "Work")), signal), { status: "unconfirmed" });
+});
+
+void test("a login file replaced before the send sends nothing", async (context) => {
+  const { requests, port } = await gateway(context, { accounts: [row("acct_first", "Work")] });
+  let reads = 0;
+  let replacedAt = Number.POSITIVE_INFINITY;
+  const accounts = createCodexLbAccounts({ installedPort: port, usagePort: undefined, adminLoginPath: "admin-login", onDiagnostic: () => undefined,
+    readKey: () => Promise.resolve({ kind: "read", key: JSON.stringify({ username, password }), identity: (reads += 1) < replacedAt ? "first" : "second" }) });
+  const handle = await handleOf(accounts, "Work");
+  // A change reads the file to open it, before its list and after it; the fourth read is the send's.
+  replacedAt = reads + 4;
+  assert.deepEqual(await accounts.write(remove(handle), signal), { status: "unavailable", reason: "read-failed" });
+  assert.deepEqual(writes(requests), []);
 });
