@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, OPERATOR_RULES_PATH, setViewDirectories } from "./approach-view.ts";
@@ -13,7 +13,7 @@ import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, Re
 import { discoverSeatTools, patchReceipt, trustedSeatPath, unofferedSeatTools, verifyPatchDelivery, type PatchDelivery, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
 import { processSignal } from "./review-admission/platform.ts";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
-import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
+import { committedToolSurface, prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 
 type SeatKind = "codex" | "sonnet" | "conventions" | "muse";
@@ -78,7 +78,7 @@ function toolNotice(toolSurface: readonly string[], discovery: SeatToolDiscovery
     ...(unoffered.length === 0 ? [] : [`Not available this round: ${unoffered.join(", ")}.`])];
 }
 
-function reviewPrompt(input: SignedInReviewSeatInput, snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>, notice: readonly string[],
+function reviewPrompt(input: Pick<SignedInReviewSeatInput, "kind" | "prompt" | "gateway">, snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>, notice: readonly string[],
   operatorRules: boolean, mode: EvidenceRequest["mode"], chunks: readonly PatchChunk[] = []) {
   const focus = input.kind === "conventions"
     ? [`Judge compliance with the written repository conventions in the evidence${operatorRules ? `, the operator's shared rules at ${OPERATOR_RULES_PATH},` : ""} and with patterns already used for the same job in the affected application.`,
@@ -326,6 +326,39 @@ async function runLocalSeat(launch: CliSeatCommand, signal: AbortSignal, capture
   const onProgress = () => idle.activity(() => { stalled = true; });
   const launched = await runSeatCli({ ...launch, onProgress }, idle.signal, capture, gate, check).finally(idle.dispose);
   return { ...launched, stalled, outcome: signedInOutcome(launched.outcome, stalled) };
+}
+
+export interface PatchFitRequest extends Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "tools" | "operatorRules"> {
+  readonly seats: readonly { readonly id: string; readonly kind: SignedInReviewSeatInput["kind"] }[];
+  readonly signal: AbortSignal;
+}
+
+/** The first of these seats whose prompt cannot hold the patch, measured as the seat itself will before any has started. */
+export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: string; reason: string } | undefined> {
+  const seats = input.seats.filter(seat => signedInReviewSeatPins[seat.kind].command !== "muse");
+  if (!seats.length) return undefined;
+  const repo = realpathSync.native(input.repo);
+  const paths = trustedSeatPath(repo, process.env.PATH);
+  const git = resolveReviewExecutable(repo, paths, "git");
+  if (!git) return undefined;
+  const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), "cairn-patch-fit-"));
+  try {
+    const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef,
+      snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) }), Date.now() + DEFAULT_TIMEOUT_MS, input.signal, git);
+    for (const { id, kind } of seats) {
+      const binary = signedInReviewSeatPins[kind].command;
+      const discovery = committedSeatDiscovery(binary, repo, input.tools, undefined);
+      const rulesOffered = input.operatorRules !== undefined;
+      try {
+        reviewPrompt({ kind, prompt: input.prompt }, snapshot, toolNotice(committedToolSurface(discovery), discovery, rulesOffered),
+          rulesOffered, evidenceMode(binary, false));
+      } catch (error) {
+        if (!(error instanceof ReviewContextOverflow)) throw error;
+        return { id, reason: error.message };
+      }
+    }
+    return undefined;
+  } finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
 }
 
 function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined {

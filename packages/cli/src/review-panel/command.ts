@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
+  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -361,6 +361,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     return {
       key: approach.key, fingerprint: () => approach.fingerprint,
       verifyReplay: (result: ReviewRequestResult) => verifyApproachReplay(result, root, options),
+      patchRefusal: undefined,
       run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
@@ -382,11 +383,29 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       return requestFingerprint(options, prompt, billing, routes, commits, login);
     },
     verifyReplay: undefined,
+    patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
         { login, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
+}
+
+async function patchRefusal(options: PanelOptions, prompt: string, commits: Commits | undefined, signal: AbortSignal) {
+  const seats = options.seats.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" ? [] : [{ id: seat.id, kind: seat.kind }]);
+  const { head, base } = commits ?? {};
+  if (!seats.length || !head || !base) return undefined;
+  try {
+    const repo = realpathSync.native(options.repo);
+    const { tools } = process.platform === "win32" ? { tools: undefined } : await defaultSeatTools(repo, true);
+    const { text } = readSharedRules(true);
+    return await findPatchRefusal({ repo, head, baseRef: base, prompt, seats, signal,
+      ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }) });
+  } catch (error) {
+    // Each seat still measures for itself, so a failed check only loses the early refusal.
+    process.stderr.write(`Review panel: patch size not checked (${error instanceof Error ? error.message : "unknown error"})\n`);
+    return undefined;
+  }
 }
 
 async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: ReviewRequestResult) => Promise<void>) {
@@ -430,6 +449,12 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
       const fingerprint = await start.fingerprint();
+      // Before admission, so a refused ID stays free. A recorded ID is replayed without measuring.
+      const refused = admission.lookup(runId, fingerprint) ? undefined : await start.patchRefusal?.(abort.signal);
+      if (refused) {
+        process.stderr.write(`Review panel: no seat started. ${refused.id}: ${refused.reason}\n`);
+        return 2;
+      }
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);

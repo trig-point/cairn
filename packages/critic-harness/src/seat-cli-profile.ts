@@ -17,6 +17,8 @@ export const committedServerName = "committed_view";
 export const committedToolPrefix = `mcp__${committedServerName}__`;
 const toolNames = (tools: readonly ToolSchema[]) => tools.map(tool => tool.function.name);
 const committedToolNames = (tools: readonly ToolSchema[]) => toolNames(tools).map(tool => `${committedToolPrefix}${tool}`);
+const offeredSeatTools = (discovery: SeatToolDiscovery | undefined) => discovery ? seatToolList(discovery, false) : repositoryTools;
+export const committedToolSurface = (discovery: SeatToolDiscovery | undefined) => committedToolNames(offeredSeatTools(discovery));
 export const viewProgram = fileURLToPath(import.meta.url.endsWith(".ts")
   ? new URL("./seat-tools-server.ts", import.meta.url) : new URL("./seat-tools-server.js", import.meta.url));
 
@@ -350,10 +352,10 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
       USERPROFILE: home, TEMP: scratch, TMP: scratch, NoDefaultCurrentDirectoryInExePath: "1" });
   }
-  const offered = discovery ? seatToolList(discovery, false) : repositoryTools;
+  const offered = offeredSeatTools(discovery);
   const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
   const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };
-  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolNames(offered) };
+  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolSurface(discovery) };
   if (binary === "codex") {
     const privateHome = join(scratch, "home");
     const config = join(scratch, "codex");

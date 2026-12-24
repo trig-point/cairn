@@ -286,6 +286,81 @@ void test("a run records each seat that finished a review, also one whose result
   assert.deepEqual(recorded, [["panel-kept", "reviewed", 1], ["panel-discarded", "config_error", 1], ["approach-kept", 0, 1]]);
 });
 
+void test("a patch too large for a signed-in seat starts no seat and leaves the request ID free", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = (message: string) => {
+    gitIn(repo, ["add", "-A"]);
+    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message]);
+  };
+  const lines = (count: number) => Array.from({ length: count }, (_, line) => `const line${line} = "0123456789012345678901234567890123456789";`).join("\n") + "\n";
+  gitIn(repo, ["init", "-q"]);
+  writeFileSync(join(repo, "removed.ts"), lines(1_500));
+  writeFileSync(join(repo, "large.ts"), lines(2_500));
+  commit("base");
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  // Stand-ins, so no seat can reach a signed-in CLI of this machine.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  for (const name of ["claude", "codex"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  // Deleting a file puts its bytes in the patch and leaves no post-image to drop.
+  rmSync(join(repo, "removed.ts"));
+  commit("remove");
+  let requests = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.method === "GET") return void response.writeHead(404).end();
+    requests += 1;
+    void text(request).then(() => response.writeHead(400).end());
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, file: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.file === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.file;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  const errors: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
+  const run = async (id: string, promptBytes: number) => {
+    writeFileSync(prompt, "x".repeat(promptBytes));
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+    errors.length = 0;
+    requests = 0;
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
+      "--include", "sonnet,qwen3.8"], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const sizes = /no seat started\. sonnet: Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
+    const seats = output[0] ? (JSON.parse(output[0]) as { seats: unknown[] }).seats.length : 0;
+    return { exitCode, sizes, seats, requests };
+  };
+  const far = 100_000;
+  const over = await run("patch-fit", far);
+  assert.ok(over.sizes, "the refusal names both sizes");
+  assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
+  // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
+  const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));
+  const byOne = await run("patch-fit", fitting + 1);
+  assert.equal(Number(byOne.sizes?.[1]) - Number(byOne.sizes?.[2]), 1);
+  assert.deepEqual([byOne.exitCode, byOne.seats, byOne.requests], [2, 0, 0]);
+  const fits = await run("patch-fit", fitting);
+  assert.deepEqual([fits.sizes, fits.seats], [null, 2]);
+  assert.ok(fits.requests > 0, "the gateway seat started");
+
+  writeFileSync(join(repo, "large.ts"), lines(2_500) + "const added = 1;\n");
+  commit("touch a large file");
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD~1"]);
+  const leftOut = await run("patch-left-out", 100);
+  assert.deepEqual([leftOut.sizes, leftOut.seats], [null, 2]);
+});
+
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-ended-panel-")));
   const profile = process.env.USERPROFILE;
