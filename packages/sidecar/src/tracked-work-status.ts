@@ -1,5 +1,5 @@
 import type { DerivePolicy, DerivedResult, ExternalRef, Observation, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
-import type { NotReportingReason, ProjectStatus } from "@cairn/contract/tracked-work-page";
+import type { ProjectDetail, NotReportingReason, ProjectStatus } from "@cairn/contract/tracked-work-page";
 import { confirmedMembers, type Attention } from "./tracked-work-attention.ts";
 import { keelObservation } from "./tracked-work-keel-notes.ts";
 import { requestKey } from "./tracked-work-keys.ts";
@@ -19,7 +19,30 @@ const NOT_CONNECTED: ReadonlySet<NotReportingReason> = new Set(["offline", "neve
 type Member = NonNullable<ReturnType<typeof confirmedMembers>>[number];
 type Blocker = Member["blockedBy"][number];
 /** Whether a read newer than `since` (epoch milliseconds) shows a ticket outside these members as closed. */
-export type ClosedSince = (blocker: Blocker, since: number) => boolean;
+export type ClosedSince = (blocker: Pick<Blocker, "issueRef" | "identifier">, since: number) => boolean;
+
+type Plan = StoredSnapshot<"keel">;
+/** A project's last accepted plan with the state of each task, as `planTaskStates` gives them. */
+export type PlanReading = Readonly<{
+  snapshot: Plan;
+  planned: ReadonlyMap<string, Readonly<{ state: "finished" | "open" | "unknown" }>>;
+  states: ReadonlyMap<string, NonNullable<ProjectDetail["keel"]>["tasks"][number]["state"]>;
+  /** The tickets another tracked project holds, by uppercase key. */
+  tracked: ReadonlyMap<string, Readonly<{ item: TrackedItem; member: Pick<Blocker, "issueRef" | "identifier"> }>>;
+  /** Whether a tracked project's last read of its tickets still counts. */
+  isCurrent: (item: TrackedItem) => boolean;
+}>;
+/** What a ticket or a task waits for. `key` is the `refKey` of a ticket, or the task's own key when it has no ticket. */
+type Wait = Readonly<{ key: string; name: string }>;
+type EarlierTask = Wait & Readonly<{ task: string; ticket: string | null }>;
+/** What the plan holds. An old plan holds nothing, but a task without a ticket that is ready there can still move. */
+export type PlanHolds = Readonly<{
+  readyTask: boolean;
+  /** The confirmed open earlier tasks of each ticket that is not started, by `refKey`. */
+  tickets: ReadonlyMap<string, readonly EarlierTask[]>;
+  /** The waiting tasks that have no ticket. */
+  tasks: readonly Readonly<{ key: string; earlier: readonly EarlierTask[]; event: string | undefined }>[];
+}>;
 
 export type StatusInput = Readonly<{
   item: TrackedItem;
@@ -40,7 +63,9 @@ export type StatusInput = Readonly<{
   lostAttempts: ReadonlyMap<string, LostAttempt> | undefined;
   pullRequestsOf: ((issueRef: ExternalRef) => ReturnType<StartedPrReads["get"]>) | undefined;
   closedSince: ClosedSince;
+  plan: PlanHolds;
 }>;
+type FreshInput = Pick<StatusInput, "item" | "evidence" | "now" | "staleAfterMs" | "lostAttempts">;
 
 /** The project's status for the page, the summary and the command line. Review is a row state, so it reads In progress. */
 export function projectStatus(input: StatusInput): ProjectStatus {
@@ -98,10 +123,51 @@ function finishedTried({ evidence, now, policy }: StatusInput): boolean {
 }
 
 /** Confirmed, within the connection's stale limit, with no later attempt that failed or was lost to a busy store. */
-function isFresh({ item, now, staleAfterMs, lostAttempts }: StatusInput, read: Observation<"membership" | "keel"> | undefined): boolean {
+function isFresh({ item, now, staleAfterMs, lostAttempts }: FreshInput, read: Observation<"membership" | "keel"> | undefined): boolean {
   if (read === undefined || !("latest" in read) || read.latest.outcome === "failed" || read.confirmed?.outcome !== "read") return false;
   if (lostAttempts?.has(requestKey({ role: read.scope.role, subject: item.projectRef, scope: read.scope })) === true) return false;
   return staleAfterMs === null || now - Date.parse(read.confirmed.readAt) <= staleAfterMs;
+}
+
+function freshPlan(input: FreshInput): Plan | null {
+  const plan = keelObservation(input.item, input.evidence);
+  return plan !== undefined && "latest" in plan && isFresh(input, plan) ? plan.confirmed?.snapshot ?? null : null;
+}
+
+const TASK_TITLE_SHOWN = 200;
+const taskKey = (task: string): string => `task:${task}`;
+
+/** The plan's holds, from the given task states. An earlier task in an unknown state holds nothing. */
+export function planHolds(input: FreshInput, reading: PlanReading | null, closedSince: ClosedSince): PlanHolds {
+  if (reading === null) return { readyTask: false, tickets: new Map(), tasks: [] };
+  const { snapshot, planned, states, tracked, isCurrent } = reading;
+  const readyTask = snapshot.tasks.some(({ task, ticket }) => ticket === null && states.get(task) === "ready");
+  if (freshPlan(input) === null) return { readyTask, tickets: new Map(), tasks: [] };
+  const members = new Map((confirmedMembers(input.evidence) ?? []).map((member) => [member.identifier.toUpperCase(), member]));
+  const byTask = new Map(snapshot.tasks.map((entry) => [entry.task, entry]));
+  const earlierOf = ({ task, ticket, title }: Plan["tasks"][number]): EarlierTask[] => {
+    if (ticket === null) return [{ task, ticket, key: taskKey(task), name: `task ${task} (${Array.from(title).slice(0, TASK_TITLE_SHOWN).join("")})` }];
+    const key = ticket.toUpperCase();
+    const holder = members.has(key) ? undefined : tracked.get(key);
+    if (holder !== undefined && (!isCurrent(holder.item) || closedSince(holder.member, -Infinity))) return [];
+    const issueRef = (members.get(key) ?? holder?.member)?.issueRef;
+    return [{ task, ticket, key: issueRef === undefined ? key : refKey(issueRef), name: ticket }];
+  };
+  // A finished task that itself waits for an open one leaves later tasks waiting too, so the open task behind it is the one to name.
+  const openBefore = (from: Plan["tasks"][number]): EarlierTask[] => {
+    const queue = new Set(from.dependsOn);
+    for (const task of queue) if (planned.get(task)?.state === "finished") for (const before of byTask.get(task)!.dependsOn) queue.add(before);
+    return [...queue].filter((task) => planned.get(task)?.state === "open").flatMap((task) => earlierOf(byTask.get(task)!));
+  };
+  const waiting = snapshot.tasks.filter(({ task }) => states.get(task) === "waiting").map((entry) => ({ entry, earlier: openBefore(entry) }));
+  return {
+    readyTask,
+    tickets: new Map(waiting.flatMap(({ entry: { ticket }, earlier }) => {
+      const member = ticket === null ? undefined : members.get(ticket.toUpperCase());
+      return member === undefined || earlier.length === 0 ? [] : [[refKey(member.issueRef), earlier] as const];
+    })),
+    tasks: waiting.flatMap(({ entry: { task, ticket, waitsFor }, earlier }) => (ticket === null ? [{ key: taskKey(task), earlier, event: waitsFor }] : [])),
+  };
 }
 
 /** The names of the machines that are not connected; null while a machine may run a lane this read cannot see. */
@@ -112,9 +178,13 @@ function silentMachines({ fleet, hostStarting }: StatusInput): string[] | null {
   return silent.map(({ machine }) => machine).sort();
 }
 
-type Hold = Readonly<{ kind: "ask" }> | Readonly<{ kind: "blockers"; blockers: readonly Blocker[] }> | Readonly<{ kind: "event"; event: string }>;
+type Hold = Readonly<{ kind: "ask" }> | Readonly<{ kind: "blockers"; blockers: readonly Wait[] }> | Readonly<{ kind: "event"; event: string }>;
 
-/** What holds the project when no open ticket can move, or null when one can. */
+/** Blockers hold a ticket or a task first, then its outside event; with neither it can move. */
+const holdFrom = (blockers: readonly Wait[], event: string | undefined): Hold | null =>
+  blockers.length > 0 ? { kind: "blockers", blockers } : event === undefined ? null : { kind: "event", event };
+
+/** What holds the project when no open ticket and no task without a ticket can move, or null when one can. */
 function blockedReason(input: StatusInput): string | null {
   const open = new Map((confirmedMembers(input.evidence) ?? []).filter(({ category }) => isOpen(category)).sort(byKey).map((member) => [refKey(member.issueRef), member]));
   const holdOf = holdReader(input);
@@ -124,9 +194,14 @@ function blockedReason(input: StatusInput): string | null {
     if (hold === null) return null;
     holds.set(key, hold);
   }
-  if (holds.size === 0) return null;
+  if (holds.size === 0 || input.plan.readyTask) return null;
+  for (const { key, earlier, event } of input.plan.tasks) {
+    const hold = holdFrom(earlier, event);
+    if (hold === null) return null;
+    holds.set(key, hold);
+  }
   const all = [...holds.values()];
-  const blocker = decidingBlocker(holds)?.identifier;
+  const blocker = decidingBlocker(holds)?.name;
   const event = all.find((hold) => hold.kind === "event")?.event;
   if (all.some(({ kind }) => kind === "ask")) {
     return blocker !== undefined ? `Waiting on you, and on ${blocker}` : event !== undefined ? "Waiting on you and an outside event" : "Waiting on you";
@@ -136,13 +211,11 @@ function blockedReason(input: StatusInput): string | null {
 
 /** What holds one open ticket, or null when it can move. A lane's question does neither: its orchestrator may answer it. */
 function holdReader(input: StatusInput): (member: Member) => Hold | null {
-  const { item, evidence, assignments, asked, now, policy, pullRequestsOf, closedSince } = input;
+  const { evidence, assignments, asked, now, plan, policy, pullRequestsOf, closedSince } = input;
   const moving = new Set(assignments.filter(({ claim: { rowState } }) => rowState === "working" || rowState === "waiting-on-run" || rowState === "unknown").map(({ issueRef }) => refKey(issueRef)));
   const members = new Map((confirmedMembers(evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const readAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
-  const plan = keelObservation(item, evidence);
-  const tasks: StoredSnapshot<"keel">["tasks"] = plan !== undefined && "latest" in plan && isFresh(input, plan) ? plan.confirmed?.snapshot?.tasks ?? [] : [];
-  const events = new Map(tasks.flatMap(({ ticket, waitsFor }) => (ticket === null || waitsFor === undefined ? [] : [[ticket.toUpperCase(), waitsFor] as const])));
+  const events = new Map((freshPlan(input)?.tasks ?? []).flatMap(({ ticket, waitsFor }) => (ticket === null || waitsFor === undefined ? [] : [[ticket.toUpperCase(), waitsFor] as const])));
   // Only a started ticket's pull requests are always read, so there an old answer means a failing read, not a forgotten one.
   const counts = ({ category }: Member, status: ReturnType<typeof confirmedPrStatus>) =>
     status?.snapshot.state === "open" && (category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS);
@@ -152,13 +225,12 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
     if (asked.has(key)) return { kind: "ask" };
     if (isReviewState(policy, member.teamId, member.workflowStateId, member.workflowStateName)) return null;
     if (pullRequestsOf?.(member.issueRef)?.some(({ row }) => counts(member, confirmedPrStatus(row))) === true) return null;
-    const blockers = member.blockedBy.filter((blocker) => {
+    const linked = member.blockedBy.filter((blocker) => {
       const here = members.get(refKey(blocker.issueRef));
       return here !== undefined ? isOpen(here.category) : isOpen(blocker.category) && !closedSince(blocker, readAt);
     });
-    if (blockers.length > 0) return { kind: "blockers", blockers };
-    const event = member.category === "started" ? undefined : events.get(member.identifier.toUpperCase());
-    return event === undefined ? null : { kind: "event", event };
+    const blockers = [...linked.map(({ issueRef, identifier }) => ({ key: refKey(issueRef), name: identifier })), ...plan.tickets.get(key) ?? []];
+    return holdFrom(blockers, member.category === "started" ? undefined : events.get(member.identifier.toUpperCase()));
   };
 }
 
@@ -166,18 +238,19 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
  * The blocker at the end of the chains: one outside the project, else one in a circle. A chain that ends at an ask or
  * an event has none, since that ticket's own hold is the answer.
  */
-function decidingBlocker(holds: ReadonlyMap<string, Hold>): Blocker | undefined {
+function decidingBlocker(holds: ReadonlyMap<string, Hold>): Wait | undefined {
   const chains = [...holds].flatMap(([key, hold]) => (hold.kind === "blockers" ? [{ key, blockers: hold.blockers }] : []));
-  const outside = chains.flatMap(({ blockers }) => blockers.filter(({ issueRef }) => !holds.has(refKey(issueRef))));
-  if (outside.length > 0) return outside.sort(byKey)[0];
+  const outside = chains.flatMap(({ blockers }) => blockers.filter(({ key }) => !holds.has(key)));
+  if (outside.length > 0) return outside.sort(byName)[0];
   const explained = new Set([...holds].filter(([, { kind }]) => kind !== "blockers").map(([key]) => key));
-  const reaches = ({ key, blockers }: (typeof chains)[number]) => !explained.has(key) && blockers.some(({ issueRef }) => explained.has(refKey(issueRef)));
+  const reaches = ({ key, blockers }: (typeof chains)[number]) => !explained.has(key) && blockers.some((blocker) => explained.has(blocker.key));
   for (let next = chains.find(reaches); next !== undefined; next = chains.find(reaches)) explained.add(next.key);
-  return chains.filter(({ key }) => !explained.has(key)).flatMap(({ blockers }) => blockers).sort(byKey)[0];
+  return chains.filter(({ key }) => !explained.has(key)).flatMap(({ blockers }) => blockers).sort(byName)[0];
 }
 
 const keyOrder = new Intl.Collator("en", { numeric: true });
-const byKey = (left: Pick<Member, "identifier">, right: Pick<Member, "identifier">): number => keyOrder.compare(left.identifier, right.identifier);
+const byKey = (left: Member, right: Member): number => keyOrder.compare(left.identifier, right.identifier);
+const byName = (left: Wait, right: Wait): number => keyOrder.compare(left.name, right.name);
 
 /** Looks a blocker up in every tracked project's members, the newest read deciding, then in the host's reads of outside tickets. */
 export function closedSinceReader(items: readonly Readonly<{ evidence: ItemEvidence }>[], outsideTickets: ((connectionId: string) => OutsideEntries) | undefined): ClosedSince {
