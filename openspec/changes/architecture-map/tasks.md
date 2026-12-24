@@ -139,8 +139,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
     { "task": "4.8e", "ticket": "CAI-6565", "noPr": null, "dependsOn": ["4.8c", "4.8d", "4.8f"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7", "4.8b", "4.8e"], "complexity": "judgment", "gate": "none" },
     { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" },
-    { "task": "4.10", "ticket": "CAI-6664", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" },
-    { "task": "4.11", "ticket": "CAI-6679", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" }
+    { "task": "4.10", "ticket": "CAI-6664", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "CAI-6720: the host is first proven to know which session asks.", "complexity": "standard", "gate": "none" },
+    { "task": "4.11", "ticket": "CAI-6679", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "The next change to RepositoryList.tsx, or a red timing case of \"Allow a new start\" without a cause.", "complexity": "standard", "gate": "none" }
   ]
 }
 ```

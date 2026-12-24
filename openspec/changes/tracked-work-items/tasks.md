@@ -185,7 +185,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
 - [x] 7.7 The tracked work page marks a project or its links stale from when each read was last accepted and when the next is due, including when quota or a retry delays it (CAI-5528) (merged: #2865)
 - [x] 7.8 A tracked-work read lost to a busy store shows on the page as a failed attempt, instead of the older read staying current (CAI-5691) (merged: #2877)
 - [x] 7.9 Linear connections, part 2: the Settings route adds, replaces and removes a verified Linear connection, and the tracker picks up each change without a restart (CAI-5821) (merged: #2888)
-- [ ] 7.10 Linear webhook, part 2: Settings creates a workspace's Linear webhook with a write-ahead secret, and removing the connection deletes it (CAI-5840)
+- [x] 7.10 Linear webhook, part 2: Settings creates a workspace's Linear webhook with a write-ahead secret, and removing the connection deletes it (CAI-5840) (merged: #501)
 - [ ] 7.11 OPS (no PR): create the personal workspace's Linear webhook from Settings on the Windows host, and read its secret back from the Windows vault (CAI-5841)
 - [x] 7.12 After a Linear connection's removal fails ambiguously and recovers, the tracked work page stops showing that connection as connected without a restart (CAI-5846) (merged: #3106)
 
@@ -244,7 +244,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.27", "ticket": "CAI-6641", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.28", "ticket": "CAI-6644", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" },
-    { "task": "3.29", "ticket": "CAI-6668", "noPr": null, "dependsOn": ["3.27"], "complexity": "standard", "gate": "none" },
+    { "task": "3.29", "ticket": "CAI-6668", "noPr": null, "dependsOn": ["3.27"], "waitsFor": "A saved key is revoked on a host, or the next change to GitHub keys in Settings.", "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
@@ -287,7 +287,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.33"], "complexity": "judgment", "gate": "none" },
     { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33", "6.36"], "complexity": "standard", "gate": "none" },
     { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.33", "6.34"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.37", "ticket": "CAI-6735", "noPr": null, "dependsOn": ["6.36"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.37", "ticket": "CAI-6735", "noPr": null, "dependsOn": ["6.36"], "waitsFor": "A Mac is Cairn's host.", "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
