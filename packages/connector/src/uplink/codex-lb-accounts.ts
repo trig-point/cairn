@@ -20,7 +20,8 @@ function adminLogin(text: string): CodexLbLogin | undefined {
 }
 
 function currentIdentity(path: string): string | undefined {
-  try { return fileIdentity(lstatSync(path, { bigint: true })); } catch { return undefined; }
+  const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats === undefined ? undefined : fileIdentity(stats);
 }
 
 /** The private-file check starts PowerShell on Windows, so it runs again only when the file has changed. */
