@@ -527,7 +527,7 @@ async function signInRig(context: test.TestContext, accounts: Stored[]) {
       if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${host.container} true image\n` };
       if (argumentsList[0] === "exec") {
         const op = (JSON.parse(script!.split("\n")[0]!.slice("const INPUT = ".length, -1)) as { op?: string }).op ?? "read";
-        host.ran.push([op, cap!]);
+        host.ran.push([op, cap]);
         host.elapsed += host.takes[op] ?? 0;
       }
       return await inner(argumentsList, script, cap, signal);
