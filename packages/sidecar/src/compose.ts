@@ -1884,7 +1884,7 @@ async function composeStartedSidecar(
       providerAccounts: {
         dispatch: createProviderAccountsDispatch({
           gatewayNodeId: config.modelRelay?.gatewayNodeId,
-          usageNodeId: config.sidecar.providerUsage?.codex?.mode === "explicit" ? config.sidecar.providerUsage.codex.nodeId : undefined,
+          usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,
         }),

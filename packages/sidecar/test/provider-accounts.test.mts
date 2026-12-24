@@ -56,7 +56,7 @@ void test("a bearer token is refused on a host without an Access verifier", asyn
 void test("nothing is sent for another machine, an older connector or an ended session", async () => {
   const sent: string[] = [];
   const dispatch = (usageNodeId: string | undefined, capabilities: readonly string[]) => createProviderAccountsDispatch({
-    gatewayNodeId: "gateway-node", usageNodeId,
+    gatewayNodeId: "gateway-node", usage: usageNodeId === undefined ? undefined : { mode: "explicit", nodeId: usageNodeId },
     authority: () => ({ dispatch: (nodeId: string) => { sent.push(nodeId); throw new Error("unexpected send"); } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
