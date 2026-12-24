@@ -1,28 +1,26 @@
-import type { RowState } from "@cairn/contract/tracked-work-page";
-
-import type { ChipTarget } from "./issuesModel.ts";
+import { ROW_STATE_WORDS, type ChipTarget, type IssueRowState } from "./issuesModel.ts";
 import { AskLink, ExternalLink, LaneLink } from "./links.tsx";
 
-/** The row state's word and dot. Only these seven words appear. */
-function rowStateLook(rowState: RowState): { readonly word: string; readonly dot: string } {
+function rowStateDot(rowState: IssueRowState): string {
   switch (rowState) {
-    case "needs-you": return { word: "Needs you", dot: "overview-dot overview-dot--needs-you" };
-    case "blocked": return { word: "Blocked", dot: "overview-dot tracked-issues__dot--blocked" };
-    case "unknown": return { word: "Unknown", dot: "overview-dot overview-dot--unknown" };
-    case "in-review": return { word: "In review", dot: "overview-dot tracked-issues__dot--in-review" };
-    case "working": return { word: "Working", dot: "overview-dot overview-dot--working" };
-    case "waiting-on-run": return { word: "Waiting on run", dot: "overview-dot overview-dot--working" };
-    case "idle": return { word: "Idle", dot: "overview-dot overview-dot--idle" };
+    case "needs-you": return "overview-dot overview-dot--needs-you";
+    case "blocked": return "overview-dot tracked-issues__dot--blocked";
+    case "unknown": return "overview-dot overview-dot--unknown";
+    case "ci-failed": return "overview-dot tracked-issues__dot--ci-failed";
+    case "in-ci": return "overview-dot tracked-issues__dot--in-ci";
+    case "in-review": return "overview-dot tracked-issues__dot--in-review";
+    case "working": return "overview-dot overview-dot--working";
+    case "waiting-on-run": return "overview-dot overview-dot--working";
+    case "idle": return "overview-dot overview-dot--idle";
   }
 }
 
-/** A ticket's row state, linked to its ask, blocker, review or lane when the input names one. */
-export function RowStateChip({ rowState, target }: { readonly rowState: RowState; readonly target: ChipTarget }): React.JSX.Element {
-  const look = rowStateLook(rowState);
+/** A ticket's row state, linked to its ask, blocker, checks, review or lane when the input names one. */
+export function RowStateChip({ rowState, target }: { readonly rowState: IssueRowState; readonly target: ChipTarget }): React.JSX.Element {
   const chip = (
     <span className="tracked-issues__chip" data-row-state={rowState}>
-      <span aria-hidden="true" className={look.dot} />
-      {look.word}
+      <span aria-hidden="true" className={rowStateDot(rowState)} />
+      {ROW_STATE_WORDS[rowState]}
     </span>
   );
   const linkClass = "tracked-issues__chip-link";

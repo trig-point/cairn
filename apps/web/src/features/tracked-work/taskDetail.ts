@@ -3,7 +3,7 @@ import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-pag
 
 import { formatEastern } from "../../shared/easternTime.ts";
 
-import { UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
+import { ROW_STATE_WORDS, UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
 import { ownerName, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
 import { splitTaskText, type TaskTextPart } from "./taskText.ts";
 
@@ -52,7 +52,7 @@ function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumbe
     ? onTask
     : assignments.filter((entry) => entry.issueRef !== null && sameRef(entry.issueRef, issueRef));
   if (matches.length === 0 && issueRef === null) return UNKNOWN;
-  return matches.length > 0 ? matches.map((entry) => `${entry.lane.name} · ${spoken(entry.rowState)}`).join(", ") : lanesSetUp ? "No lane" : "Lanes not set up";
+  return matches.length > 0 ? matches.map((entry) => `${entry.lane.name} · ${ROW_STATE_WORDS[entry.rowState]}`).join(", ") : lanesSetUp ? "No lane" : "Lanes not set up";
 }
 
 const WITHOUT_REASON = { none: "no reason recorded", "not-read": "reason not read", truncated: "too many comments to read the reason" } as const;

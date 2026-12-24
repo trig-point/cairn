@@ -3,13 +3,15 @@ import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Page } from "playwright";
-import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
 import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { pageFromSummary } from "../src/features/tracked-work/summaryPage.ts";
 import { ceiling, withBrowser } from "./layout-range-browser-helpers.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { summaryPage } from "./support/tracked-work-summary.mts";
 
 let IssuesView: typeof IssuesViewComponent;
 let ProjectView: typeof ProjectViewComponent;
@@ -184,6 +186,75 @@ void test("CAI-5714: an ask on a started ticket opens the oldest ask over its bl
   const member = unclaimed.members?.find((entry) => entry.identifier === "CAI-1925") ?? assert.fail("the worst case has CAI-1925");
   const eligible = (["started", "unstarted", "backlog", "triage", "completed", "canceled"] as const).map((category) => askOn([ask("ask_OLD")], { ...member, category })?.askId ?? null);
   assert.deepEqual(eligible, ["ask_OLD", "ask_OLD", "ask_OLD", "ask_OLD", null, null], "a closed ticket's ask gives no chip, as the sidecar's rule");
+});
+
+type MemberPullRequest = NonNullable<PageMember["pullRequests"]>[number];
+const ready = (number: number, checks: MemberPullRequest["checks"], fields: Partial<MemberPullRequest> = {}): MemberPullRequest => ({
+  prRef: { connectionId: "github", externalId: `trig-point/cairn#${number}` }, name: `trig-point/cairn#${number}`,
+  url: `https://github.com/trig-point/cairn/pull/${number}`, state: "open", draft: false, checks, ...fields,
+});
+const checksOf = (number: number) => `https://github.com/trig-point/cairn/pull/${number}/checks`;
+
+/** The chip and its link for the sample's CAI-5410, read from a decoded summary; `lane` is its lane's state, or null for no lane. */
+function decodedChip(lane: RowState | null, fields: Partial<PageMember>, asked = false): readonly [string | undefined, string | undefined] {
+  const summary = summaryPage("tracker");
+  const { detail } = summary.selection;
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-5410" };
+  const [claim] = detail.assignments.filter((assignment) => assignment.issueRef?.externalId === "CAI-5410");
+  const changed = {
+    ...detail,
+    members: detail.members!.map((member) => (member.identifier === "CAI-5410" ? { ...member, ...fields } : member)),
+    assignments: lane === null ? [] : [{ ...claim!, rowState: lane }],
+    asks: asked ? [{ askId: "ask_CI", title: "Merge it?", issueRef, createdAt: summary.readAt }] : [],
+  };
+  const decoded = decodeTrackedWorkSummary(JSON.stringify({ ...summary, selection: { kind: "project", detail: changed } }));
+  const found = chip(row(render(selected(pageFromSummary(decoded).page)), "CAI-5410"));
+  return [found?.[2], found?.[1]];
+}
+
+void test("CAI-6286: checks of a ready pull request rank below an ask, a blocker and a busy lane, and above In review and an idle lane", () => {
+  const blockedBy = [{ issueRef: { connectionId: "linear-personal", externalId: "CAI-5126" }, identifier: "CAI-5126", category: "started", title: null, projectName: null, url: null }] satisfies PageMember["blockedBy"];
+  const inReview = { workflowStateName: "In Review" };
+  const running = { pullRequests: [ready(12, "pending")] };
+  const failed = { pullRequests: [ready(12, "failed")] };
+  const cases: readonly [string, Parameters<typeof decodedChip>, ReturnType<typeof decodedChip>][] = [
+    ["no lane, asked", [null, { ...inReview, ...failed, blockedBy }, true], ["needs-you", "/operator-asks/ask_CI"]],
+    ["no lane, blocked", [null, { ...inReview, ...failed, blockedBy }], ["blocked", undefined]],
+    ["no lane, failed", [null, { ...inReview, ...failed }], ["ci-failed", checksOf(12)]],
+    ["no lane, running", [null, { ...inReview, ...running }], ["in-ci", checksOf(12)]],
+    ["no lane, In Review only", [null, inReview], ["in-review", undefined]],
+    ["no lane, no pull request", [null, {}], [undefined, undefined]],
+    ["idle lane, failed", ["idle", { ...inReview, ...failed }], ["ci-failed", checksOf(12)]],
+    ["idle lane, running", ["idle", { ...inReview, ...running }], ["in-ci", checksOf(12)]],
+    ["idle lane, In Review only", ["idle", inReview], ["in-review", undefined]],
+    ["idle lane, no pull request", ["idle", {}], ["idle", undefined]],
+    ...(["needs-you", "unknown", "working", "waiting-on-run"] as const).map((lane): (typeof cases)[number] => [`${lane} lane, failed`, [lane, { ...inReview, ...failed }], [lane, undefined]]),
+  ];
+  for (const [name, input, expected] of cases) assert.deepEqual(decodedChip(...input), expected, name);
+});
+
+void test("CAI-6286: of several pull requests a failed one wins over a running one, then the lowest, and only an open, ready one of a started ticket counts", () => {
+  const cases: readonly [string, Partial<PageMember>, ReturnType<typeof decodedChip>][] = [
+    ["failed before a lower running one", { pullRequests: [ready(11, "pending"), ready(13, "failed"), ready(12, "failed")] }, ["ci-failed", checksOf(12)]],
+    ["the lowest running one", { pullRequests: [ready(10, "passed"), ready(13, "pending"), ready(12, "pending")] }, ["in-ci", checksOf(12)]],
+    ["a failed draft beside a running one", { pullRequests: [ready(11, "failed", { draft: true }), ready(12, "pending")] }, ["in-ci", checksOf(12)]],
+    ["a pull request without a link", { pullRequests: [ready(12, "failed", { url: null })] }, ["ci-failed", undefined]],
+    ["a draft", { pullRequests: [ready(12, "pending", { draft: true })] }, [undefined, undefined]],
+    ["closed and merged", { pullRequests: [ready(11, "failed", { state: "closed" }), ready(12, "pending", { state: "merged" })] }, [undefined, undefined]],
+    ["passed, none and unknown", { pullRequests: [ready(11, "passed"), ready(12, "none"), ready(13, "unknown")] }, [undefined, undefined]],
+  ];
+  for (const [name, fields, expected] of cases) assert.deepEqual(decodedChip(null, fields), expected, name);
+  assert.deepEqual(decodedChip("idle", { category: "unstarted", workflowStateName: "Todo", pullRequests: [ready(12, "failed")] }), ["idle", undefined], "a ticket not started");
+});
+
+void test("CAI-6286: the two CI chips read In CI and CI failed", () => {
+  const detail = selected(trackedWorkSamplePage());
+  const text = (checks: MemberPullRequest["checks"]) => {
+    const members = detail.members!.map((member) => (member.identifier === "CAI-5410" ? { ...member, pullRequests: [ready(12, checks)] } : member));
+    return /data-row-state="[^"]+"><span aria-hidden="true" class="([^"]+)"><\/span>([^<]*)</u.exec(row(render({ ...detail, assignments: [], members }), "CAI-5410"))?.slice(1);
+  };
+  assert.deepEqual(text("pending"), ["overview-dot tracked-issues__dot--in-ci", "In CI"]);
+  assert.deepEqual(text("failed"), ["overview-dot tracked-issues__dot--ci-failed", "CI failed"]);
 });
 
 void test("CAI-6644: a lane waiting on its run shows Waiting on run with the Working dot, also on a ticket In Review", () => {
