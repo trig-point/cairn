@@ -1,6 +1,6 @@
 /*
  * The director's tools, kept outside registerCorpusTools because they never touch the corpus. All but the
- * review report send one message to the host, which checks the caller; that read goes to this machine's connector.
+ * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
 
@@ -10,6 +10,7 @@ import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
+import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -18,7 +19,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "change-unconfirmed" | "invalid-change";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -49,6 +50,9 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
+	// Ten seconds is LANE_READ_WINDOW_MS in packages/sidecar/src/tracked-work-read.ts.
+	"too-many-reads": "The host has had too many Tracked work reads; try again in ten seconds.",
+	"project-too-large": "That project is too large to read.",
 	"pane-not-found": "The host does not see this session's pane.",
 	"not-the-director": "This session is not the named director.",
 	"no-director-named": "No director is named on the Operator asks page.",
@@ -164,13 +168,13 @@ function usageAnswer(reply: ServerMessage) {
 	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));
 }
 
-/** One read over its own connection, closed afterwards. It sends no pane ID. */
+/** One request over its own connection, closed after the answer; `answerWith` may send more over it. It sends no pane ID. */
 async function readHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number,
-	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>) {
+	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage, link: Link) => ReturnType<typeof line> | Promise<ReturnType<typeof line>>) {
 	const link = await connectHost(options, maxReplyBytes, replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
-		return answerWith(await sendAndWait(link.connection, request, link.signal));
+		return await answerWith(await sendAndWait(link.connection, request, link.signal), link);
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a read request:", request.type, error instanceof Error ? error.name : typeof error);
 		return failure("no-answer");
@@ -193,6 +197,58 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
+
+function boardRequest(project: string | null) {
+	const request = encodeTrackedWorkPageRequest({directors: {scope: "all"}, project});
+	if (!request.ok) throw new Error("the board request does not fit the contract");
+	return {type: "tracked-work.summary.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+}
+
+function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCode {
+	if (reply.type === "error") return reply.code === "too-soon" ? "too-many-reads" : reply.code === "internal" || reply.code === "not-configured" ? "unavailable" : "refused";
+	const summary = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined;
+	return summary?.ok === true ? summary.value : "invalid-reply";
+}
+
+const projectName = (entry: RailEntry) => entry.project?.name ?? entry.words;
+
+/** The page's own lines. The page shows nothing for a judged project without a waiting ticket or without a plan; here both are said. */
+function waitsOf({readyWaits}: RailEntry): string[] {
+	if (readyWaits === undefined) return ["Cannot tell: the host gives no lanes"];
+	const {counts, machines} = readyWaitsLines(readyWaits, time => time);
+	if (counts.length > 0) return [...counts, ...machines];
+	return [readyWaits.judged === "no-plan" ? "Cairn has no plan for this project" : "No ready ticket seen waiting"];
+}
+
+function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: SummaryDetail) {
+	const rows = readyTickets.map(ticket => {
+		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
+		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
+	});
+	return {project: projectName(entry), waits: waitsOf(entry), waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+}
+
+/** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
+async function readyAnswer(first: ServerMessage, {connection, signal}: Link, name: string | undefined) {
+	const board = boardOf(first);
+	if (typeof board === "string") return failure(board);
+	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
+	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
+	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
+	const projects: ReturnType<typeof ticketsOf>[] = [];
+	for (const {itemId} of named) {
+		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
+		if (typeof read === "string") return failure(read);
+		const entry = read.rail.find(candidate => candidate.itemId === itemId);
+		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
+		projects.push(ticketsOf(entry, read.selection.detail));
+	}
+	return line(JSON.stringify({sources, projects}));
+}
+
+const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
+	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
 
 const DONE: Readonly<Record<Exclude<ProviderEndpointsWrite["op"], "remove">, string>> = {rename: "Renamed", on: "Turned on", off: "Turned off"};
 
@@ -327,6 +383,16 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
 		inputSchema: setOrchestrator.omit({action: true}),
 	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options));
+	registrar.registerTool("tracked_work_ready_read", {
+		roles: ROLES,
+		title: "Read the ready tickets that nobody works on",
+		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
+			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
+			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
+			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
+		annotations: {readOnlyHint: true},
+	}, ({name}) => readReady(options, name));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",
