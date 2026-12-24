@@ -18,7 +18,7 @@ import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
-import { confirmFailure, loadStartedPrReads } from "../src/tracked-work-pr-status.ts";
+import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
@@ -501,7 +501,7 @@ function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; stat
   };
 }
 
-type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started"; prs: string[]; project: string };
+type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string };
 const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`,
   title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
@@ -863,17 +863,39 @@ function statusGithub(answer: (asked: readonly string[], sends: number) => Respo
   return { sent, status };
 }
 
+const planOf = (run: ReturnType<typeof mergeSetup>, rows: Parameters<typeof tasksFile>[0]) => { run.keel.reply = () => Response.json(keelReply(blob(tasksFile(rows)))); };
+
+/** Takes a sweep's requests from the shared Linear hour, each at 2,000 points, and fails once the hour refuses one. */
+function spendLinear(quota: LinearQuota, requests: number): void {
+  for (let request = 0; request < requests; request += 1) {
+    const admitted = quota.admit(true);
+    assert.ok("spend" in admitted, JSON.stringify(admitted));
+    quota.settle(admitted.spend, 2_000);
+  }
+}
+
 void test("thirteen projects of one owner keep their check status for an hour on at most sixty points, however their Linear answers arrive", async () => {
   const github = statusGithub();
-  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status, linkedKeel: KEEL_SOURCE });
   const items = [run.itemId, ...Array.from({ length: 12 }, (_, index) => run.addProject(`project-${index + 2}`))];
   for (const index of items.keys()) run.link(`t${index}`, [cairnPr(index + 1)], X, "started", `project-${index + 1}`);
+  // The ready tickets of the thirteen largest plans on Dec 23, each plan's first one with an open pull request.
+  const ready = [55, 24, 11, 9, 9, 8, 6, 5, 4, 2, 1, 1, 1].map((count, plan) => Array.from({ length: count }, (_, index) => String(1_000 * (plan + 1) + index)));
+  for (const [plan, ids] of ready.entries()) for (const id of ids) run.link(id, id === ids[0] ? [cairnPr(Number(id))] : [], X, "unstarted", `project-${plan + 1}`);
+  planOf(run, ready.flat().map((id, index) => ({ task: `1.${index + 1}`, ticket: `CAI-${id}` })));
   await run.poll(0);
+  const requests = run.linksAsked.length;
+  assert.equal(requests, 21, "one request per ten tickets of a project, the started one included");
+  // Three ready tickets stay for the hour, since every read is a disk write; each sweep still pays for all of them.
+  const kept = ready.slice(0, 3).map((ids) => ids[0]!);
+  for (const member of run.members) if (member.category === "unstarted" && !kept.includes(member.id)) member.category = "canceled";
+  await run.poll(1);
   const arrivals: (() => void)[] = [];
   run.linkWait.current = () => new Promise((resolve) => arrivals.push(resolve));
   for (let minute = 2; minute < 60; minute += 2) {
     // Every link sweep finds one new pull request, in another project each time.
     if (minute % 6 === 0) run.members[minute / 6]!.prs.push(cairnPr(100 + minute));
+    if (minute % 6 === 0) spendLinear(run.quota, requests);
     run.fireDue(minute);
     if (minute % 6 === 0) await until(() => arrivals.length === items.length);
     for (const arrive of arrivals.splice(0)) {
@@ -887,8 +909,74 @@ void test("thirteen projects of one owner keep their check status for an hour on
       return selection.kind === "project" ? (selection.detail.members ?? []).flatMap((member) => (member.pullRequests ?? []).map((pull) => pull.checks)) : [];
     });
     assert.deepEqual([checks.length, new Set(checks)], [13 + Math.floor(minute / 6), new Set(["passed"])], `minute ${minute}`);
+    assert.ok(kept.every((id) => Date.parse(stored(statusRow(run, cairnPr(Number(id)))).latest.readAt) >= NOW.getTime() + minute * MINUTE), `ready tickets at minute ${minute}`);
   }
   assert.ok(github.sent.length <= 60, `${github.sent.length} points`);
+  await run.refresher.stop();
+});
+
+void test("a project with only ready tickets is read on the started tickets' grid, a waiting ticket is not, and a ticket that stops being ready stops", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status, linkedKeel: KEEL_SOURCE });
+  run.link("1", [cairnPr(1)], X, "unstarted");
+  run.link("2", [cairnPr(2)], X, "unstarted");
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }]);
+  await run.poll(0);
+  for (const minute of [2, 4, 6]) {
+    run.fireDue(minute);
+    await run.refresher.idle();
+  }
+  assert.deepEqual([run.linksAsked, github.sent], [[["1"], ["1"]], [[cairnPr(1)], [cairnPr(1)], [cairnPr(1)]]]);
+  const { selection } = run.page();
+  assert.deepEqual(selection.kind === "project" && selection.detail.members?.map(({ pullRequests }) => pullRequests), [undefined, undefined], "the page does not show them yet");
+  planOf(run, [{ task: "1.1", ticket: "CAI-1", waitsFor: "The vendor answers." }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }]);
+  await run.poll(7);
+  assert.ok(!run.pending.some(({ delayMs }) => delayMs <= 2 * MINUTE), "no status timer is left");
+  assert.deepEqual([run.linksAsked.length, github.sent.length], [2, 3]);
+  await run.refresher.stop();
+});
+
+void test("a ready ticket that starts keeps its link and status reads on the same ticks, with none missed or repeated", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status, linkedKeel: KEEL_SOURCE });
+  run.link("1", [cairnPr(1)], X, "unstarted");
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  await run.poll(0);
+  const reads = [];
+  for (const minute of [2, 4, 6, 8, 10, 12]) {
+    run.fireDue(minute);
+    await run.refresher.idle();
+    reads.push([run.linksAsked.length, github.sent.length]);
+    if (minute !== 4) continue;
+    run.members[0]!.category = "started";
+    await run.poll(5);
+  }
+  assert.deepEqual(reads, [[1, 1], [1, 2], [2, 3], [2, 4], [2, 5], [3, 6]]);
+  await run.refresher.stop();
+});
+
+void test("a ready ticket's reads tell no pull request apart from unread, refused, failed and old", async () => {
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: statusGithub().status, linkedKeel: KEEL_SOURCE });
+  const at = (minute: number) => new Date(NOW.getTime() + minute * MINUTE).toISOString();
+  const answer = () => ticketPrReads(run.store, { connectionId: "linear-work", externalId: "1" });
+  run.link("1", [], X, "unstarted");
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  assert.deepEqual(answer(), { latest: "unread", confirmed: null });
+  run.quota.coolDown(60);
+  await run.poll(0);
+  assert.deepEqual([answer(), run.linksAsked], [{ latest: "refused", confirmed: null }, []]);
+  await run.poll(1.5);
+  assert.deepEqual([answer(), run.linksAsked], [{ latest: "read", confirmed: { readAt: at(1.5), pullRequests: [] } }, [["1"]]], "a refusal does not delay the next read");
+  run.fireDue(2);
+  await run.refresher.idle();
+  run.quota.coolDown(200);
+  run.fireDue(8);
+  await run.refresher.idle();
+  assert.deepEqual(answer(), { latest: "refused", confirmed: { readAt: at(1.5), pullRequests: [] } });
+  run.linkFailure.reason = "unreachable";
+  run.fireDue(10);
+  await run.refresher.idle();
+  assert.deepEqual(answer(), { latest: "failed", confirmed: { readAt: at(1.5), pullRequests: [] } });
   await run.refresher.stop();
 });
 

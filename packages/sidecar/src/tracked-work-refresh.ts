@@ -17,10 +17,10 @@ import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SE
 import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
-import { LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { LINK_SWEEP_MS, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
-import { confirmFailure, confirmedPrStatus, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
+import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
@@ -67,7 +67,6 @@ const LINK_BATCH = 10;
 type StatusAnswer = Awaited<ReturnType<MergePhase["readPrStatuses"]>>["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never;
 /** One shared status read to run: every pull request due at `tickAt`, or only those in `found` for the tick's follow-up. */
 type StatusRead = Readonly<{ tickAt: number; found?: ReadonlySet<string> }>;
-const OPEN_LINKS_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
 /** A GitHub refusal that says nothing about the PR is written to its scopes, but never counts as an attempt on it. */
 const RECORDED_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "points-budget", "rate-limited"]);
 // An item on a connection no longer configured is never read again, so its last reads are never called stale.
@@ -77,6 +76,9 @@ const NO_COST: ReadCost = { requests: 0, points: 0 };
 
 const addCost = (left: ReadCost, right: ReadCost): ReadCost =>
   ({ requests: left.requests + right.requests, points: left.points === null || right.points === null ? null : left.points + right.points });
+
+const refusedLinks = (ids: readonly string[], failure: string, readAt: string): LinkReads =>
+  Object.assign(new Map(ids.map((id): [string, RefreshResult<"links">] => [id, { outcome: "failed", failure, readAt }])), { cost: NO_COST });
 
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
 
@@ -140,6 +142,8 @@ export class TrackedWorkRefresher {
   /** Items whose link read for a tick has not ended; a later tick joins it. */
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
+  /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. */
+  #ready: Readonly<{ key: string; tickets: ReadonlySet<string> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
@@ -641,9 +645,9 @@ export class TrackedWorkRefresher {
   #coversNamed(projectRef: ExternalRef, named: ReadonlySet<string>, since: number): boolean {
     const asked = (row: Observation<"links" | "open-links">) => "latest" in row && Date.parse(row.latest.startedAt) >= since && !OPEN_LINKS_REFUSALS.has(row.latest.failure ?? "");
     const completed = [...this.#completedMembers(projectRef).values()].filter(({ issueRef }) => named.has(issueRef.externalId));
-    const started = this.#merges === undefined ? [] : this.#started(projectRef).filter(({ externalId }) => named.has(externalId));
+    const open = this.#merges === undefined ? [] : this.#ticketsToRead(projectRef).filter(({ externalId }) => named.has(externalId));
     return completed.every(({ issueRef, completion }) => asked(this.#store.readObservation(issueRef, { role: "links", completion })))
-      && started.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
+      && open.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
   }
 
   async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
@@ -779,7 +783,7 @@ export class TrackedWorkRefresher {
       const asked = tickets.map((ticket) => ticket.subject.externalId);
       const refusal = only?.refusal;
       const reads: LinkReads = refusal === undefined ? await driver.readLinks(asked, signal)
-        : Object.assign(new Map(asked.map((id): [string, RefreshResult<"links">] => [id, { outcome: "failed", failure: refusal, readAt: this.#now().toISOString() }])), { cost: NO_COST });
+        : refusedLinks(asked, refusal, this.#now().toISOString());
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
       for (const ticket of tickets) {
@@ -798,7 +802,9 @@ export class TrackedWorkRefresher {
     const begun = this.#begin(item.projectRef, { role: "keel", ...source }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return;
     const { result, record } = await reader.readKeelFile(source, signal);
-    if (!signal.aborted && record) this.#commit(begun.ticket, result);
+    if (signal.aborted || !record) return;
+    this.#commit(begun.ticket, result);
+    this.#ready = undefined;
   }
 
   /**
@@ -946,19 +952,33 @@ export class TrackedWorkRefresher {
     return completed;
   }
 
-  #started(projectRef: ExternalRef): ExternalRef[] {
-    return startedMembers(this.#store.readObservation(projectRef, { role: "membership" }));
+  /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
+  #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
+    return membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), this.#readyTickets());
   }
 
-  /** The one rule for the shared status read: the item is tracked, not held, has a driver and has a started ticket. */
+  #readyTickets(): ReadonlySet<string> {
+    const items = this.#store.listItems();
+    const key = JSON.stringify([this.#store.membershipStamp(), items]);
+    if (this.#ready?.key !== key) {
+      this.#ready = { key, tickets: readyTickets(items.map((item) => ({ item, evidence: {
+        project: this.#store.listObservations("project", item.projectRef),
+        membership: this.#store.listObservations("membership", item.projectRef),
+        keel: this.#store.listObservations("keel", item.projectRef),
+      } }))) };
+    }
+    return this.#ready.tickets;
+  }
+
+  /** The one rule for the shared status read: the item is tracked, not held, has a driver and has a started or ready ticket. */
   #isActive(item: TrackedItem): boolean {
     const { connectionId } = item.projectRef;
-    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.#started(item.projectRef).length > 0;
+    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.#ticketsToRead(item.projectRef).length > 0;
   }
 
-  /** Each pull request the given items' started tickets link, once, with one item that links it. */
+  /** Each pull request linked by the given items' started and ready tickets, once, with one item that links it. */
   #linkedPrs(items: readonly TrackedItem[]): Map<string, Readonly<{ ref: ExternalRef; itemId: string }>> {
-    return new Map(items.flatMap((item) => this.#started(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
+    return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
   #latestTick(): number {
@@ -1054,31 +1074,50 @@ export class TrackedWorkRefresher {
     return dueOnTick(at, last?.scheduledAt, Math.min(PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_INTERVAL_MS * 2 ** (last?.failures ?? 0)));
   }
 
-  /** Reads the started tickets' due links, or in a pass only those never read. The `named` ones are always due. */
+  /** Reads the due links of started and ready tickets, or in a pass only those never read. The `named` ones are always due. */
   async #readOpenLinks(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal, sweep = false, named?: ReadonlySet<string>): Promise<ReadCost> {
     let spent = NO_COST;
     if (this.#quota === undefined || this.#linksBlocked(item)) return spent;
+    let refusal: string | null = null;
     const tickAt = this.#latestTick();
-    const due = this.#started(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), OPEN_LINKS_INTERVAL_MS)
-      && (sweep || !("latest" in this.#store.readObservation(issue, { role: "open-links" })))));
+    const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), OPEN_LINKS_INTERVAL_MS)
+      && (sweep || this.#linksNeverRead(issue))));
     for (let index = 0; index < due.length; index += LINK_BATCH) {
-      if (signal.aborted || this.#quota.headroom() !== null) return spent;
+      if (signal.aborted) return spent;
       const batch = due.slice(index, index + LINK_BATCH);
       const startedAt = this.#now().toISOString();
-      const reads = await driver.readLinks(batch.map(({ externalId }) => externalId), signal, true);
+      const asked = batch.map(({ externalId }) => externalId);
+      refusal ??= this.#quota.headroom();
+      const reads = refusal === null ? await driver.readLinks(asked, signal, true) : await yieldToEventLoop(refusedLinks(asked, refusal, startedAt));
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
-      if (reads.cost.requests === 0) continue;
-      for (const issue of batch) {
-        const result = reads.get(issue.externalId);
-        if (result === undefined || (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure))) continue;
-        this.#linkTicks.set(refKey(issue), tickAt);
-        if (result.outcome === "failed") this.#diagnostics(`Tracked work: open links of ${issue.externalId}: ${result.failure}.`);
-        const begun = this.#begin(issue, { role: "open-links" }, startedAt, item.itemId);
-        if (begun.kind === "begun") this.#commit(begun.ticket, result);
-      }
+      for (const issue of batch) this.#storeOpenLinks(issue, reads.get(issue.externalId), { startedAt, itemId: item.itemId, tickAt, sent: reads.cost.requests > 0 });
     }
     return spent;
+  }
+
+  /**
+   * Only a sent answer advances the ticket's tick. A refusal is written once and never over a failed send, so a
+   * missing read can be told from "no pull request".
+   */
+  #storeOpenLinks(issue: ExternalRef, result: RefreshResult<"links"> | undefined, at: Readonly<{ startedAt: string; itemId: string; tickAt: number; sent: boolean }>): void {
+    if (result === undefined) return;
+    if (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure)) {
+      const row = this.#store.readObservation(issue, { role: "open-links" });
+      if ("latest" in row && row.latest.outcome === "failed") return;
+    } else {
+      if (!at.sent) return;
+      this.#linkTicks.set(refKey(issue), at.tickAt);
+      if (result.outcome === "failed") this.#diagnostics(`Tracked work: open links of ${issue.externalId}: ${result.failure}.`);
+    }
+    const begun = this.#begin(issue, { role: "open-links" }, at.startedAt, at.itemId);
+    if (begun.kind === "begun") this.#commit(begun.ticket, result);
+  }
+
+  /** A refusal alone does not count, since nothing was sent. */
+  #linksNeverRead(issue: ExternalRef): boolean {
+    const row = this.#store.readObservation(issue, { role: "open-links" });
+    return !("latest" in row) || (row.confirmed === null && OPEN_LINKS_REFUSALS.has(row.latest.failure ?? ""));
   }
 
   /** A pass asks again about its closed pull requests, since one can be reopened. */
