@@ -125,7 +125,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Nothing on the page changes. Today only the strict first line of the shown text is read.
 - [x] 5.24 OPS (no PR): capture how Codex, Antigravity and Claude Code record a message sent by Cairn, with and without pictures (CAI-6821)
   A program that loses the line sends 5.22 back to its approach review.
-- [ ] 5.25 On Windows, a lane brief left in Claude's input box is recognized also when Claude shows it as "[Pasted text]", and gets its one extra Enter (CAI-6849)
+- [x] 5.25 On Windows, a lane brief left in Claude's input box is recognized also when Claude shows it as "[Pasted text]", and gets its one extra Enter (CAI-6849)
   Split from 5.4, whose sender line makes each brief longer. A capture of Dec 24, 2026 showed that the check never recognizes a brief of 4 or more lines. Tests: the placeholder with the right number of lines counts as held; another number, other text beside it or two placeholders do not.
 
 ## Keel

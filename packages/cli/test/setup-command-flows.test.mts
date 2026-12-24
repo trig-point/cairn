@@ -490,3 +490,19 @@ await test("setup runs every later step when an agent is left out, then ends wit
   assert.deepEqual(ran, ["first", "later"]);
   assert.equal(lines.at(-1), "1 agent needs a manual resume.");
 }));
+
+await test("CAI-4909: --take-over-herdr with the adopt flags refuses before adopting", async context => {
+  const root = await adoptRoot(context, "setup-adopt-take-over-");
+  const lines: string[] = [];
+  let adopted = 0;
+  const exitCode = await runSetupCommand([...ADOPT_FLAGS, "--take-over-herdr"], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root,
+    steps: [], print: entry => lines.push(entry), isTTY: false, adopt: () => { adopted += 1; return Promise.resolve("adopted"); } });
+  assert.deepEqual([exitCode === 0, adopted], [false, 0], lines.join("\n"));
+  assert.ok(lines.includes("Adopt first, then rerun with --take-over-herdr."), lines.join("\n"));
+  await writeFile(join(root, "answers.json"), JSON.stringify({ confirmed: true, answers: adoptedMember }), { mode: 0o600 });
+  lines.length = 0;
+  const partCode = await runSetupCommand(["agents", "--take-over-herdr", "--answers", join(root, "answers.json")], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root,
+    steps: [], print: entry => lines.push(entry), isTTY: false });
+  assert.notEqual(partCode, 0);
+  assert.ok(lines.includes("--take-over-herdr goes with install or the full setup."), lines.join("\n"));
+});

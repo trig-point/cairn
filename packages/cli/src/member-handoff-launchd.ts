@@ -6,13 +6,87 @@ import { waitForHandoff } from "./member-handoff-readiness.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
+type RetiredJob = Readonly<{ label: string; plistPath: string; plistDigest: string; pid?: number | undefined; birth?: string | undefined }>;
+
+/** Whether `launchctl disable` holds this job; throws when launchctl gives no readable answer. */
+export async function launchdJobDisabled(run: (args: readonly string[]) => ReturnType<ToolRunner>, domain: string, label: string, title: string): Promise<boolean> {
+  const reading = await run(["print-disabled", domain]);
+  if (reading.exitCode !== 0 || reading.stderr !== "" || !reading.stdout.trimEnd().endsWith("}")) throw Error("Cannot read disabled jobs.");
+  const entries = reading.stdout.split("\n").filter(line => line.trimStart().startsWith(`"${label}"`));
+  const value = /^"[^"]+"\s*=>\s*(enabled|disabled|true|false)\s*$/u.exec(entries[0]?.trim() ?? "")?.[1];
+  if (entries.length === 1 && value === undefined) throw Error(`Cannot read ${title.toLowerCase()} job state.`);
+  if (entries.length > 1) throw Error(`Ambiguous ${title.toLowerCase()} job state.`);
+  return value === "disabled" || value === "true";
+}
+
+/** Disables and unloads one launch job, keeping its plist, so restore can put the same job back. */
+export function launchdJobRetirement(job: RetiredJob, domain: string, manager: ReturnType<typeof createLaunchdServiceManager>,
+  name: Readonly<{ title: string; noun: string }>, progress: ProgressContext, invoke: ToolRunner = (_program, args) => runDarwinLaunchctl(args),
+  processRunner?: ToolRunner, clock = admissionClock) {
+  const what = `${name.title.toLowerCase()} ${name.noun}`;
+  const recovering = { ...progress, signal: undefined };
+  const target = { kind: "launchd" as const, label: job.label };
+  const run = (args: readonly string[]) => invoke("/bin/launchctl", args);
+  const fence = () => { if (progress.signal?.aborted === true) throw Error("Handoff time limit reached."); };
+  const command = async (...args: string[]) => {
+    const result = await run(args);
+    if (result.exitCode !== 0) throw Error(`launchctl ${args[0]} failed.`);
+  };
+  const read = async () => {
+    const state = await manager.inspect(target);
+    if (state.status !== "present" || (await readFileIdentity(job.plistPath))?.identity.digest !== job.plistDigest) throw Error(`${name.title} job changed.`);
+    return state;
+  };
+  const disabled = () => launchdJobDisabled(run, domain, job.label, name.title);
+  const processGone = async () => job.pid === undefined || darwinProcessGone(job.pid, job.birth, processRunner);
+  const gone = async () => await disabled() && !(await read()).loaded && await processGone();
+  return {
+    disabled,
+    gone,
+    processGone,
+    async verifyRunning() {
+      const current = await read();
+      if (!current.running || current.pid !== job.pid || await processGone() || await disabled()) throw Error(`${name.title} job changed.`);
+    },
+    async stop() {
+      fence();
+      await command("disable", `${domain}/${job.label}`);
+      await installWait(progress, `Waiting for ${what} exit`, clock, async () => {
+        fence();
+        await manager.unload(job.label);
+        await waitForHandoff(gone, `Waiting for ${what} exit`, `The ${what} still runs.`, { signal: progress.signal }, clock);
+      });
+    },
+    async restore(checkFiles: () => Promise<void>, verifyRoute?: () => Promise<void>) {
+      const current = await read();
+      if (!current.loaded) {
+        await waitForHandoff(processGone, `Waiting for ${what} exit`, `The ${what} still runs.`, recovering, clock);
+        await checkFiles();
+        if (await disabled()) await command("enable", `${domain}/${job.label}`);
+        await checkFiles();
+        await command("bootstrap", domain, job.plistPath);
+      } else if (await disabled()) {
+        await checkFiles();
+        await command("enable", `${domain}/${job.label}`);
+      }
+      // A job without RunAtLoad loads idle; kickstart without -k leaves a running one alone.
+      await command("kickstart", `${domain}/${job.label}`);
+      await waitForHandoff(async () => {
+        const actual = await read();
+        return actual.running && actual.pid !== undefined && !await disabled();
+      }, `Restarting the ${what}`, `${name.title} ${name.noun} restart unconfirmed.`, recovering, clock);
+      await verifyRoute?.();
+      await checkFiles();
+    },
+  };
+}
+
 export function handoffLaunchd(saved: QualifiedDarwinConnector, managedLabel: string, manager: ReturnType<typeof createLaunchdServiceManager>,
   managedOwner: () => ReturnType<typeof readCurrentProcessRecord>,
   progress: ProgressContext, definitionDigest?: string, verifyRoute?: () => Promise<void>,
   invoke: ToolRunner = (_program, args) => runDarwinLaunchctl(args), processRunner?: ToolRunner, clock = admissionClock): Omit<HandoffServices, "ready" | "confirmManaged"> & { verifyLegacy(): Promise<void> } {
   const { connector, domain } = saved;
   const recovering = { ...progress, signal: undefined };
-  const legacyTarget = { kind: "launchd" as const, label: connector.label };
   const managedTarget = { kind: "launchd" as const, label: managedLabel };
   const run = (args: readonly string[]) => invoke("/bin/launchctl", args);
   const fence = () => { if (progress.signal?.aborted === true) throw Error("Handoff time limit reached."); };
@@ -20,39 +94,11 @@ export function handoffLaunchd(saved: QualifiedDarwinConnector, managedLabel: st
     const result = await run(args);
     if (result.exitCode !== 0) throw Error(`launchctl ${args[0]} failed.`);
   };
-  const legacy = async () => {
-    const state = await manager.inspect(legacyTarget);
-    if (state.status !== "present" || (await readFileIdentity(connector.plistPath))?.identity.digest !== connector.plistDigest) throw Error("Legacy job changed.");
-    return state;
-  };
-  const disabled = async () => {
-    const reading = await run(["print-disabled", domain]);
-    if (reading.exitCode !== 0 || reading.stderr !== "" || !reading.stdout.trimEnd().endsWith("}")) throw Error("Cannot read disabled jobs.");
-    const entries = reading.stdout.split("\n").filter(line => line.trimStart().startsWith(`"${connector.label}"`));
-    const value = /^"[^"]+"\s*=>\s*(enabled|disabled|true|false)\s*$/u.exec(entries[0]?.trim() ?? "")?.[1];
-    if (entries.length === 1 && value === undefined) throw Error("Cannot read legacy job state.");
-    if (entries.length > 1) throw Error("Ambiguous legacy job state.");
-    return value === "disabled" || value === "true";
-  };
-  const oldProcessGone = () => darwinProcessGone(connector.pid, connector.birth, processRunner);
-  const gone = async () => await disabled() && !(await legacy()).loaded && await oldProcessGone();
-  const verifyLegacy = async () => {
-    const current = await legacy();
-    if (!current.running || current.pid !== connector.pid || await oldProcessGone()
-      || await disabled()) throw Error("Legacy job changed.");
-  };
+  const legacy = launchdJobRetirement(connector, domain, manager, { title: "Legacy", noun: "connector" }, progress, invoke, processRunner, clock);
   return {
-    verifyLegacy,
-    async stopLegacy() {
-      fence();
-      await command("disable", `${domain}/${connector.label}`);
-      await installWait(progress, "Waiting for legacy connector exit", clock, async () => {
-        fence();
-        await manager.unload(connector.label);
-        await waitForHandoff(gone, "Waiting for legacy connector exit", "The legacy connector still runs.", { signal: progress.signal }, clock);
-      });
-    },
-    legacyGone: gone,
+    verifyLegacy: () => legacy.verifyRunning(),
+    stopLegacy: () => legacy.stop(),
+    legacyGone: () => legacy.gone(),
     async startManaged() {
       const current = await manager.inspect(managedTarget);
       if (current.status !== "present" || current.loaded || current.definitions.length !== 1
@@ -76,27 +122,7 @@ export function handoffLaunchd(saved: QualifiedDarwinConnector, managedLabel: st
         return true;
       }, "Confirming managed connector exit", "The managed connector still runs.", recovering, clock);
     },
-    async restoreLegacy(checkFiles) {
-      const current = await legacy();
-      if (!current.loaded) {
-        await waitForHandoff(oldProcessGone, "Waiting for legacy connector exit", "The legacy connector still runs.", recovering, clock);
-        await checkFiles();
-        if (await disabled()) await command("enable", `${domain}/${connector.label}`);
-        await checkFiles();
-        await command("bootstrap", domain, connector.plistPath);
-      } else if (await disabled()) {
-        await checkFiles();
-        await command("enable", `${domain}/${connector.label}`);
-      }
-      // A legacy job without RunAtLoad loads idle; kickstart without -k leaves a running one alone.
-      await command("kickstart", `${domain}/${connector.label}`);
-      await waitForHandoff(async () => {
-        const actual = await legacy();
-        return actual.running && actual.pid !== undefined && !await disabled();
-      }, "Restarting the legacy connector", "Legacy connector restart unconfirmed.", recovering, clock);
-      await verifyRoute?.();
-      await checkFiles();
-    },
+    restoreLegacy: checkFiles => legacy.restore(checkFiles, verifyRoute),
     verifyHerdr: (recovery = false) => verifyQualifiedHerdr(saved, manager, recovery, processRunner),
   };
 }
