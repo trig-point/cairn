@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { LocalReviewHistoryResult } from "@cairn/connector";
+import { admissionClock } from "./admission-probe.ts";
+import { installWait, type ProgressContext } from "./install-progress.ts";
 
 /** Under the 30 s at which the launcher's round check gives up on the command: STORE_TIMEOUT_MILLISECONDS in agent-config's codex/hooks/review-round-gate.mts. */
 const BUSY_BUDGET_MILLISECONDS = 20_000;
@@ -26,4 +28,14 @@ export async function askUntilFree<Reply extends Parameters<typeof isBusy>[0]>(a
     if (!isBusy(reply) || left <= 0) return reply;
     await clock.wait(Math.min(FIRST_PAUSES[retry] ?? LONGEST_PAUSE, left));
   }
+}
+
+const RETRIED_WHEN_BUSY: ReadonlySet<string> = new Set(["review_query", "review_record", "review_scorecard", "review_report"]);
+
+/** The command's wait for one history request. All tries sit under one progress line, so its seconds cover them. */
+export function waitForHistory<Reply extends Parameters<typeof isBusy>[0]>(name: string, ask: () => Promise<Reply>,
+  progress: ProgressContext["progress"],
+  clock: BusyClock & Parameters<typeof installWait>[2] = { ...admissionClock, ...busyClock }): Promise<Reply> {
+  return installWait({ progress, elapsed: true }, "Waiting for review history", clock,
+    () => RETRIED_WHEN_BUSY.has(name) ? askUntilFree(ask, clock) : ask());
 }

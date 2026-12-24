@@ -8,8 +8,8 @@ import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type 
 import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { bindInstallProgress, installWait, type ProgressContext } from "./install-progress.ts";
-import { askUntilFree, busyClock, type BusyClock } from "./review-busy.ts";
+import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { waitForHistory } from "./review-busy.ts";
 
 type ConfigError = { readonly kind: "config-error"; readonly reason: Exclude<ConfigFailure, "missing"> };
 type RequestReply = LocalReviewHistoryResult | ConfigError;
@@ -273,23 +273,6 @@ async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
   return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, unenrolledMember };
 }
 
-const RETRIED_WHEN_BUSY: ReadonlySet<string> = new Set(["review_query", "review_record", "review_scorecard", "review_report"]);
-
-/** The command's history route. The whole busy wait sits under one progress line, so its seconds cover every try. */
-export function historyDispatch(route: () => Promise<InstalledRoute>, progress: ProgressContext["progress"],
-  request: typeof requestLocalReviewHistory = requestLocalReviewHistory,
-  clock: BusyClock & Parameters<typeof installWait>[2] = { ...admissionClock, ...busyClock }): RequestIO["dispatch"] {
-  return async operation => {
-    const local = await route();
-    if ("kind" in local) {
-      return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
-    }
-    const ask = () => request(local, operation);
-    return installWait({ progress, elapsed: true }, "Waiting for review history", clock,
-      () => RETRIED_WHEN_BUSY.has(operation.name) ? askUntilFree(ask, clock) : ask());
-  };
-}
-
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -301,7 +284,13 @@ export async function runInstalledReviewRequest(args: readonly string[]): Promis
     exitCode = await runReviewRequest(args, {
       input: process.stdin, write: body => { process.stdout.write(body); },
       warn: line => progress.write(`${line}\n`),
-      dispatch: historyDispatch(paths, progress),
+      dispatch: async operation => {
+        const local = await paths();
+        if ("kind" in local) {
+          return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
+        }
+        return waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation), progress);
+      },
       judge: async request => {
         const local = await paths();
         if ("kind" in local) return local;

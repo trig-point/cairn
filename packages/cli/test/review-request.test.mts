@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
-import { historyDispatch, isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
+import { waitForHistory } from "../src/review-busy.ts";
+import { isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -513,7 +514,7 @@ void test("a review query names the fix for a too-large answer and says when lim
     warnings: ["More rounds match than `limit` returned."] });
 });
 
-/** The installed history route over scripted connector answers, on a clock that only its own pauses move. */
+/** The command's history wait over scripted connector answers, on a clock that only its own pauses move. */
 async function requestAgainst(operation: object, answer: (asked: number) => object) {
   let now = 0;
   const sent: { operationId?: string }[] = [], output: string[] = [], progress: string[] = [], warnings: string[] = [];
@@ -521,9 +522,9 @@ async function requestAgainst(operation: object, answer: (asked: number) => obje
   const exitCode = await runReviewRequest([], {
     input: Readable.from([JSON.stringify(operation)]), write: body => output.push(body), warn: line => warnings.push(line),
     judge: () => assert.fail("History request reached judge dispatch"), judgeUnenrolled: () => Promise.resolve(false),
-    dispatch: historyDispatch(() => Promise.resolve({ stateRoot: "/state", credentialPath: "/credential", unenrolledMember: false }),
-      { isTerminal: false, write: line => { progress.push(line); } },
-      ((_paths: unknown, received: { operationId?: string }) => { sent.push(received); return Promise.resolve(answer(sent.length)); }) as never, clock),
+    dispatch: operation => waitForHistory(operation.name,
+      () => { sent.push(operation as { operationId?: string }); return Promise.resolve(answer(sent.length) as never); },
+      { isTerminal: false, write: line => { progress.push(line); } }, clock),
   });
   return { exitCode, sent, output, progress, warnings, waited: now };
 }
