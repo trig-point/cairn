@@ -170,6 +170,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- In Issues, a ready ticket that nobody works on says since when. See
+  [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
