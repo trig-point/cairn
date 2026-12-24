@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
 import { costProposal, tokenReport } from "./report-tokens.ts";
-import { reportTimeZone, reportWindows, type Window } from "./report-window.ts";
+import { reportWindows, type Window } from "./report-window.ts";
+import { reportTimeZone } from "@cairn/contract/report-day";
 
 const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
 const unreviewedShare = 0.1;

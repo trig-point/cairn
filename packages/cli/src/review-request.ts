@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
+import * as zod from "zod";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
 import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/contract/config";
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
 import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type JudgeReportedCost, type ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
+import { easternDay, shiftDay } from "@cairn/contract/report-day";
 import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -269,35 +272,80 @@ async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
   return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, unenrolledMember };
 }
 
+function installedRequestIO(input: RequestIO["input"], write: RequestIO["write"]): RequestIO {
+  const progress = bindInstallProgress();
+  let route: ReturnType<typeof loadInstalledReviewRoute> | undefined;
+  const paths = () => route ??= loadInstalledReviewRoute();
+  const wait = { progress, elapsed: true };
+  return {
+    input, write,
+    warn: line => progress.write(`${line}\n`),
+    dispatch: async operation => {
+      const local = await paths();
+      if ("kind" in local) {
+        return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
+      }
+      return installWait(wait, "Waiting for review history", admissionClock, () => requestLocalReviewHistory(local, operation));
+    },
+    judge: async request => {
+      const local = await paths();
+      if ("kind" in local) return local;
+      return installWait(wait, "Waiting for judge round", admissionClock, () => requestLocalReviewHistory(local, request));
+    },
+    judgeCredentialRef: process.env[JUDGE_HANDOFF_ENV],
+    judgeUnenrolled: async () => {
+      const local = await paths();
+      return !("kind" in local) && local.unenrolledMember;
+    },
+  };
+}
+
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
-    const progress = bindInstallProgress();
-    let route: ReturnType<typeof loadInstalledReviewRoute> | undefined;
-    const paths = () => route ??= loadInstalledReviewRoute();
-    const wait = { progress, elapsed: true };
-    exitCode = await runReviewRequest(args, {
-      input: process.stdin, write: body => { process.stdout.write(body); },
-      warn: line => progress.write(`${line}\n`),
-      dispatch: async operation => {
-        const local = await paths();
-        if ("kind" in local) {
-          return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
-        }
-        return installWait(wait, "Waiting for review history", admissionClock, () => requestLocalReviewHistory(local, operation));
-      },
-      judge: async request => {
-        const local = await paths();
-        if ("kind" in local) return local;
-        return installWait(wait, "Waiting for judge round", admissionClock, () => requestLocalReviewHistory(local, request));
-      },
-      judgeCredentialRef: process.env[JUDGE_HANDOFF_ENV],
-      judgeUnenrolled: async () => {
-        const local = await paths();
-        return !("kind" in local) && local.unenrolledMember;
-      },
-    });
+    exitCode = await runReviewRequest(args, installedRequestIO(process.stdin, body => { process.stdout.write(body); }));
     return exitCode;
   } finally { await emitCommandRun("review-request", started, exitCode, process.env); }
+}
+
+const reportReply = zod.object({ isError: zod.literal(true).optional(), content: zod.tuple([zod.object({ text: zod.string() })]) });
+const reportBody = zod.object({ date: zod.string(), markdown: zod.string() });
+
+/** The Markdown of a reply that holds this day's report; undefined when the reply is anything else. */
+function reportMarkdownFor(date: string, reply: string): string | undefined {
+  try {
+    const { isError, content } = reportReply.parse(JSON.parse(reply));
+    const report = reportBody.parse(JSON.parse(content[0].text));
+    return isError !== true && report.date === date ? report.markdown : undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof zod.ZodError) return undefined;
+    throw error;
+  }
+}
+
+/** `cairn review-report [date]`: one day's report as Markdown, yesterday's by default. */
+export async function runReviewReport(args: readonly string[], options: Readonly<{
+  io?: (input: RequestIO["input"], write: RequestIO["write"]) => RequestIO;
+  print?: (text: string) => void;
+  fail?: (text: string) => void;
+  now?: number;
+}> = {}): Promise<number> {
+  const print = options.print ?? (text => { process.stdout.write(text); });
+  const fail = options.fail ?? (text => { process.stderr.write(`${text}\n`); });
+  const date = args[0] ?? shiftDay(easternDay(options.now ?? Date.now()), -1);
+  if (args.length > 1 || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) {
+    fail("Usage: cairn review-report [YYYY-MM-DD]");
+    return 2;
+  }
+  let body = "";
+  const request = JSON.stringify({ name: "review_report", arguments: { date } });
+  const exitCode = await runReviewRequest([], (options.io ?? installedRequestIO)(Readable.from([request]), text => { body += text; }));
+  const markdown = exitCode === 0 ? reportMarkdownFor(date, body) : undefined;
+  if (markdown !== undefined) {
+    print(markdown);
+    return 0;
+  }
+  fail(`No review report for ${date}: ${body === "" ? "no reply" : body}`);
+  return exitCode === 0 ? 1 : exitCode;
 }

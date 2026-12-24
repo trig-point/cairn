@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
-import { isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -490,4 +490,29 @@ void test("a subscription seat refused before its claim prints its own text, and
   assert.deepEqual(await run(null, "caller-id"), printed({ costUsd: null, costStatus: "unknown" }));
   assert.deepEqual(await run(null, undefined), printed({ costUsd: 0, costStatus: "known" }));
   assert.deepEqual(await run("run", undefined), { exitCode: 3, printed: [] });
+});
+
+void test("review-report prints yesterday's Markdown and fails when there is no report", async () => {
+  const run = async (args: readonly string[], report: object, isError?: true) => {
+    const printed: string[] = [], failed: string[] = [], asked: unknown[] = [];
+    const code = await runReviewReport(args, {
+      now: Date.parse("2026-12-24T12:00:00.000Z"), print: line => printed.push(line), fail: line => failed.push(line),
+      io: (input, write) => ({
+        input, write, warn: assert.fail, judge: () => assert.fail("judge"), judgeUnenrolled: () => assert.fail("enrollment"),
+        dispatch: operation => {
+          asked.push(operation);
+          return Promise.resolve({ kind: "fleet", result: { outcome: "tool-result",
+            result: { content: [{ type: "text", text: JSON.stringify(report) }], ...(isError === undefined ? {} : { isError }) } } });
+        },
+      }),
+    });
+    return { code, printed, failed: failed.length, asked };
+  };
+  const report = { date: "2026-12-23", markdown: "# Review report" };
+  const asked = [{ name: "review_report", arguments: { date: "2026-12-23" } }];
+  assert.deepEqual(await run([], report), { code: 0, printed: ["# Review report"], failed: 0, asked });
+  assert.deepEqual(await run([], report, true), { code: 1, printed: [], failed: 1, asked });
+  assert.deepEqual(await run(["2026-12-22"], report), { code: 1, printed: [], failed: 1,
+    asked: [{ name: "review_report", arguments: { date: "2026-12-22" } }] });
+  assert.deepEqual(await run(["yesterday"], report), { code: 2, printed: [], failed: 1, asked: [] });
 });

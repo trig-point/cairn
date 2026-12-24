@@ -205,6 +205,20 @@ committed, so commit the map and the files it points at first.
 It prints one line when the map passes. Otherwise it prints one line per problem and exits non-zero.
 A symlink, a binary file, or files too large or too many also fail.
 
+## Daily review report
+
+From 6:00 AM Eastern, the director gets one notice about the day before: panel rounds, seats with no
+review, and tokens. It says when no panel rounds were recorded, or why the report could not be made.
+Days not yet reported come together in one line. The notice needs a named director and a review data
+host (`reviewHistory.dataHostNodeId`).
+
+To read a day's report yourself:
+
+```sh
+cairn review-report              # yesterday
+cairn review-report 2026-12-23
+```
+
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties

@@ -94,6 +94,7 @@ const USAGE = [
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn review-request < request.json",
+  "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
   "  cairn --version",
@@ -337,6 +338,10 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "review-report": {
+      const { runReviewReport } = await import("./review-request.ts");
+      return runReviewReport(argumentList.slice(1));
+    }
     case "review-request": {
       const { runInstalledReviewRequest } = await import("./review-request.ts");
       return runInstalledReviewRequest(argumentList.slice(1));

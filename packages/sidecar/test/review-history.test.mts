@@ -120,9 +120,23 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
     }
   };
   const unavailableHost = createReviewHistoryHost({ ...config, reviewHistory: { dataHostNodeId: host.nodeId } }, configPath, configPath);
-  return { directory, connect, openHost, configuredHost, openMember, selectedHost, adapterHost, unavailableHost, port, register, rounds, databasePath, config,
+  return { server, directory, connect, openHost, configuredHost, openMember, selectedHost, adapterHost, unavailableHost, port, register, rounds, databasePath, config,
     drop: (callback: () => void) => { dropReply = () => { dropReply = undefined; callback(); }; } };
 }
+
+void test("the host reads a report from the data host, and names a data host that is not connected", async () => {
+  await withBoundedUplinkFixture(historyWorld, async (world) => {
+    assert.deepEqual(await world.server.readReviewReport(member.nodeId, "2026-12-23"),
+      { outcome: "unavailable", reason: "data-host-unavailable" });
+    await world.openHost(world.adapterHost);
+    const reply = await world.server.readReviewReport(member.nodeId, "2026-12-23");
+    assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
+    const [content] = reply.result.content;
+    assert.ok(typeof content?.text === "string");
+    const report = JSON.parse(content.text) as { date: string; day: { rounds: number } };
+    assert.deepEqual([report.date, report.day.rounds], ["2026-12-23", 0]);
+  });
+});
 
 void test("records and reads by key over two control legs and retries a lost commit reply after restart", async () => {
   await withBoundedUplinkFixture(historyWorld, async (world) => {

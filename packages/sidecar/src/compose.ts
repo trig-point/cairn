@@ -39,6 +39,7 @@ import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
+import { dailyReviewLine } from "./daily-review-line.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -1938,6 +1939,12 @@ async function composeStartedSidecar(
     void hostPushChecks.refresh();
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
+  const reviewLine = uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined ? undefined : dailyReviewLine({
+    statePath: `${statePath}.review-line.json`,
+    read: date => uplink.readReviewReport(hostNodeId, date),
+    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    reports: reportPrompts, diagnostics,
+  });
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -1962,6 +1969,7 @@ async function composeStartedSidecar(
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
         laneFinishedNotices.close();
+        reviewLine?.close();
         startupAsks.current?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
