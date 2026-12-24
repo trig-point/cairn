@@ -35,6 +35,11 @@ void test("not-back asks this machine, a named one or all of them, and a dismiss
   assert.deepEqual((await run(["--help"])).printed, [LANE_NOT_BACK_USAGE]);
 });
 
+void test("a refused dismissal is printed and exits 1", async () => {
+  const refused = await run(["dismiss", "agent-1"], [{ nodeId: HERE, state: "waiting", refused: "still waiting for Herdr" }]);
+  assert.deepEqual([refused.code, refused.warned], [1, [`cairn: ${HERE}: not dismissed: still waiting for Herdr`]]);
+});
+
 void test("not-back says None only for an empty list, and exits 1 when a machine did not answer", async () => {
   const since = "2026-12-23T12:00:00.000Z";
   const answered = await run(["--all"], [{ nodeId: "a", state: "listed", since, entries: [ENTRY] }, { nodeId: "b", state: "listed", since, entries: [] },

@@ -444,6 +444,13 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, { list: [], panes: [] }, { wait: 59_999 }, { list: [], panes: [] }], marks: [FOLDER] },
   { name: "a pane closed for 60 seconds removes the mark",
     steps: [SEEN, { list: [], panes: [] }, { wait: 60_000 }, { list: [], panes: [] }], marks: [undefined] },
+  { name: "a pane Herdr did not bring back keeps the mark",
+    steps: [SEEN, { generation: 2 }, { list: [], panes: [paneOf("w9:p1", "term-9")] }, { wait: 60_000 },
+      { list: [], panes: [paneOf("w9:p1", "term-9")] }], marks: [FOLDER] },
+  { name: "a pane closed across a feed gap within one Herdr run removes the mark after 60 seconds",
+    steps: [SEEN, { list: [], panes: [paneOf(), paneOf("w9:p1", "term-9")] }, { generation: undefined }, { generation: 2 },
+      { list: [], panes: [paneOf("w9:p1", "term-9")] }, { wait: 60_000 }, { list: [], panes: [paneOf("w9:p1", "term-9")] }],
+    marks: [undefined] },
   { name: "another record bound on the pane takes the mark at once",
     steps: [SEEN, { list: [running("term-1", "w1:p1", OTHER_SESSION)] }], marks: [undefined, FOLDER] },
   { name: "an unproven record on the pane takes no mark away",
@@ -520,7 +527,7 @@ void test("a session change the record follows is not noted as another session",
   const followed = record(CLAUDE_ID, "claude", CLAUDE_SESSION, { ...marked, launchTerminalId: "term-1", launchProcess: process });
   const { attachments, sessionRotations: rotations } = stampFeedEvent({ event: "agent.list", agents: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] },
     { kind: "ok", records: [followed] }, "default", () => ({ process, listedSession: UNFOLLOWED_SESSION }),
-    { panes: [paneOf()], counts: { since: new Map() }, nowMs: 0 });
+    { panes: [paneOf()], runPanes: new Set(), counts: { since: new Map() }, nowMs: 0 });
   assert.equal(rotations.length, 1);
   assert.deepEqual(attachments, []);
 });
@@ -640,6 +647,6 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
   });
   const unread = { ...agent("term-1", "w1:p1", "claude", CLAUDE_SESSION), agent_status: "unknown" as const, cwd: "/work/two" };
   const stamped = stampFeedEvent({ event: "agent.list", agents: [unread] }, { kind: "ok", records: [marked] }, "default",
-    () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], counts: { since: new Map() }, nowMs: 0 });
+    () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], runPanes: new Set(), counts: { since: new Map() }, nowMs: 0 });
   assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
 });

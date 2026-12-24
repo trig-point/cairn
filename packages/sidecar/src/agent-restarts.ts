@@ -17,6 +17,12 @@ export type AgentRestartsOptions = Readonly<{
 
 type MachineRestarts = AgentRestartsResultMessage["machines"][number];
 
+/** A refusal is a code, or an object that carries one. */
+function refusalWords(reason: unknown): string {
+  const code = typeof reason === "object" && reason !== null && "code" in reason ? reason.code : reason;
+  return String(code).replaceAll("-", " ");
+}
+
 // The read holds no lease, so the caller carries no owner and never raises the fence.
 function restartsCaller(nodeId: string): AuthorityCaller {
   return { sessionKey: { nodeId, sessionId: "agent.restarts" }, ownerId: "agent.restarts", epoch: 0 };
@@ -29,13 +35,14 @@ async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss
   const outcome = options.authority.dispatch(nodeId, restartsCaller(nodeId), "agent.restarts",
     dismiss === undefined ? {} : { dismiss },
     { deadline: Deadline.after(options.callDeadlineMs, options.clock ?? monotonicNowMs), mutation: false });
-  if (outcome.kind === "refused") return silent(String(outcome.reason));
+  if (outcome.kind === "refused") return silent(refusalWords(outcome.reason));
   const { settlement } = await outcome.settled;
   if (settlement.outcome === "unknown") return silent(settlement.cause);
-  if (settlement.outcome !== "ok") return silent(settlement.outcome === "unsupported" ? "unsupported" : String(settlement.reason));
+  if (settlement.outcome !== "ok") return silent(settlement.outcome === "unsupported" ? "unsupported" : refusalWords(settlement.reason));
   const { result } = settlement;
-  if (result.state !== "listed") return { nodeId, state: result.state };
-  return { nodeId, state: result.state, since: result.since, entries: result.entries.map((entry) => ({ ...entry })) };
+  const words = result.refused === undefined ? {} : { refused: result.refused };
+  if (result.state !== "listed") return { nodeId, state: result.state, ...words };
+  return { nodeId, state: result.state, since: result.since, entries: result.entries.map((entry) => ({ ...entry })), ...words };
 }
 
 /** Asks one machine or all of them at once; one that does not answer is named, never left out. */

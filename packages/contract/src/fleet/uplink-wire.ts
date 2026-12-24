@@ -1134,10 +1134,13 @@ export type AgentNotBack = Readonly<{
   command?: string;
 }>;
 
-/** "off": this machine restarts nothing. "waiting": no list worked out from this Herdr yet. */
-export type AgentRestartsResult =
+/**
+ * "off": this machine restarts nothing. "waiting": no list worked out from this Herdr yet.
+ * `refused` says why a dismissal took nothing away.
+ */
+export type AgentRestartsResult = Readonly<{ refused?: string }> & (
   | Readonly<{ state: "off" | "waiting" }>
-  | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>;
+  | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
 
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
@@ -3075,7 +3078,8 @@ function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
   const context = "Uplink agent.restarts result";
   const result = asRecord(value, context);
   const state = oneOf(result, "state", ["off", "waiting", "listed"] as const, context);
-  if (state !== "listed") return { state };
+  const words = result.refused === undefined ? {} : { refused: requiredString(result, "refused") };
+  if (state !== "listed") return { state, ...words };
   if (!Array.isArray(result.entries)) throw new UplinkWireError(`${context} field entries must be an array`);
   const entries = result.entries.map((entryValue) => {
     const entry = asRecord(entryValue, `${context} entry`);
@@ -3084,7 +3088,7 @@ function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
     return { cairnAgentId: requiredString(entry, "cairnAgentId"), ...optional("name"), kind: requiredString(entry, "kind"),
       ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command") };
   });
-  return { state, since: requiredString(result, "since"), entries };
+  return { state, since: requiredString(result, "since"), entries, ...words };
 }
 
 function parseCancelPayload(value: unknown): CancelActionPayload {

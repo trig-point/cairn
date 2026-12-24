@@ -29,6 +29,7 @@ import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
+import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
 import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
@@ -1977,7 +1978,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     ? Promise.reject(new HerdrDaemonResponseError("agent_pane_busy", "busy")) : Promise.resolve();
   const sweep = new RestartSweep({
     gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
-    wallClock: () => new Date(0),
+    run: new HerdrRun(),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },

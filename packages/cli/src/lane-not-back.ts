@@ -65,7 +65,11 @@ async function ask(command: Command, runtime: LaneCommandRuntime): Promise<numbe
       return LANE_EXIT.refused;
     }
     for (const line of reply.machines.flatMap(describeMachine)) runtime.print(line);
-    return reply.machines.some(machine => machine.state === "no-answer") ? LANE_EXIT.refused : LANE_EXIT.done;
+    for (const { nodeId, refused } of reply.machines) {
+      if (refused !== undefined) runtime.warn(`cairn: ${nodeId}: not dismissed: ${refused}`);
+    }
+    return reply.machines.some(machine => machine.state === "no-answer" || machine.refused !== undefined)
+      ? LANE_EXIT.refused : LANE_EXIT.done;
   } finally { plane.close(); }
 }
 

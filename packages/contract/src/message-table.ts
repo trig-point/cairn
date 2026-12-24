@@ -2864,6 +2864,8 @@ export const wireMessageTable = {
             state: { kind: "enum", values: ["off", "waiting", "listed", "no-answer"] },
             since: { ...utcMillisecondTimestampField, optional: true },
             reason: { ...nonEmptyStringField, optional: true },
+            /** Why a dismissal took nothing away. */
+            refused: { ...nonEmptyStringField, optional: true },
             entries: {
               kind: "array",
               optional: true,

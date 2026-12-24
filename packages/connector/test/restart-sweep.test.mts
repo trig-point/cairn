@@ -14,6 +14,8 @@ import {
   type IdentityDecision,
 } from "../src/agent-identities.ts";
 import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
+import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
+import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
@@ -82,6 +84,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     now: 0, ready: true, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
+    wallClock: FIRST_SEEN,
   };
   const sweep = new RestartSweep({
     gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), check),
@@ -104,7 +107,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     allowBypass: true,
     platform: "darwin",
     now: () => state.now,
-    wallClock: () => new Date(FIRST_SEEN),
+    run: new HerdrRun(() => new Date(state.wallClock)),
     log: (message) => state.lines.push(message),
     ...changes,
   });
@@ -599,6 +602,8 @@ type Text = Readonly<{
   panes?: readonly ListedPane[];
   options?: Partial<RestartSweepOptions>;
   answer?: () => Promise<unknown>;
+  config?: string;
+  agents?: readonly RawAgentSnapshot[];
   kind?: string;
   name?: string | null;
   paneId?: string | null;
@@ -606,29 +611,33 @@ type Text = Readonly<{
 }>;
 
 const TEXTS: readonly Text[] = [
-  { reason: "restarting", answer: () => new Promise(() => undefined), command: true },
+  { reason: "restarting", answer: () => new Promise(() => undefined), command: false },
   { reason: "waiting", options: { ready: () => false }, command: true },
   { reason: "no pane", panes: [], paneId: null, command: false },
-  { reason: "folder gone", options: { folderExists: () => Promise.resolve(false) }, command: true },
-  { reason: "another folder", panes: [pane(1, { cwd: "/work/two" })], command: true },
-  { reason: "another session", panes: [pane(1, { agent: "claude" })], command: true },
-  { reason: "held by two panes", panes: [pane(1), pane(2, { session: tupleOf(1) })], command: true },
+  { reason: "folder gone", options: { folderExists: () => Promise.resolve(false) }, command: false },
+  { reason: "another folder", panes: [pane(1, { cwd: "/work/two" })], command: false },
+  { reason: "another session", panes: [pane(1, { agent: "claude" })], command: false },
+  { reason: "held by two panes", panes: [pane(1), pane(2, { session: tupleOf(1) })], command: false },
   { reason: "no name or settings recorded", records: [without("lastName")], name: null, command: false },
-  { reason: "bypass not allowed", answer: refusal("bypass-not-allowed"), command: true },
-  { reason: "no login route", answer: refusal("claude-signed-out"), command: true },
-  { reason: "pinned profile", options: { checkProfile: () => Promise.reject(new Error("pinned")) }, command: true },
+  { reason: "bypass not allowed", answer: refusal("bypass-not-allowed"), command: false },
+  { reason: "no login route", answer: refusal("claude-signed-out"), command: false },
+  { reason: "pinned profile", options: { checkProfile: () => Promise.reject(new Error("pinned")) }, command: false },
   { reason: "started but not seen", answer: () => Promise.reject(new Error("unconfirmed")), command: true },
   { reason: "not supported yet", records: [record(1, { agentKind: "codex" })], kind: "codex", command: true },
-  { reason: "not supported yet", records: [record(1, { agentKind: "muse" })], kind: "muse", command: false },
-  { reason: "no saved conversation", answer: refusal("session-not-found"), command: true },
+  { reason: "no name or settings recorded", records: [without("launchSettings")], command: true },
+  { reason: "another session", records: [record(1, { attached: { cwd: FOLDER, working: true, otherSession: true } })], command: false },
+  { reason: "waiting", records: [record(1, { attached: { cwd: FOLDER, working: true, otherSession: true } })], config: "", command: false },
+  { reason: "waiting", config: "", command: true },
+  { reason: "waiting", config: "", agents: [agent(1)], command: false },
+  { reason: "no saved conversation", answer: refusal("session-not-found"), command: false },
   { reason: "start refused", answer: refusal("name-taken"), command: true },
 ];
 
 for (const row of TEXTS) {
-  void test(`the not-back list gives the reason and the command: ${row.reason}${row.kind === undefined ? "" : ` (${row.kind})`}`, async (context) => {
-    const made = await rig(context, row.records ?? [record(1)], row.options);
+  void test(`the not-back list gives the reason and the command: ${row.reason}${row.kind === undefined ? "" : ` (${row.kind})`}${row.command ? "" : ", no command"}${row.config === undefined ? "" : " (restore on)"}`, async (context) => {
+    const made = await rig(context, row.records ?? [record(1)], row.options, row.config);
     if (row.answer !== undefined) made.state.answer = row.answer;
-    made.sweep.listed({ generation: 1, panes: row.panes ?? [pane(1)], agents: [] });
+    made.sweep.listed({ generation: 1, panes: row.panes ?? [pane(1)], agents: row.agents ?? [] });
     await made.sweep.idle();
     // A start that has already answered is only named by the pass after it.
     if (row.reason !== "restarting") await made.sweep.settled();
@@ -645,8 +654,33 @@ void test("waiting for Herdr and an empty list are different answers, and the fi
   assert.deepEqual(await made.sweep.answer(), { state: "waiting" });
   await made.list([pane(1, { terminalId: "old-1", agent: "claude" })], [agent(1, "old-1")]);
   assert.deepEqual(await made.sweep.answer(), { state: "listed", since: FIRST_SEEN, entries: [] });
+  made.state.ready = false;
+  await made.list([pane(1)], [], 2);
+  const before = await made.sweep.answer();
   made.sweep.reset();
   assert.deepEqual(await made.sweep.answer(), { state: "waiting" });
+  // The old session is listed on the new terminal and the record followed it; nothing proves it back.
+  await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" }]);
+  made.state.wallClock = "2026-12-23T13:00:00.000Z";
+  await made.list([pane(1)], [], 3);
+  assert.deepEqual(await made.sweep.answer(), before);
+  assert.equal(before.state === "listed" && before.since === FIRST_SEEN && before.entries.length === 1, true);
+  await made.list([pane(1, { terminalId: "later-1" })], [], 4);
+  const later = await made.sweep.answer();
+  assert.equal(later.state === "listed" && later.since, "2026-12-23T13:00:00.000Z");
+});
+
+void test("the list keeps a missing agent through a lost host link while Herdr's restore check refuses", async (context) => {
+  let refuses = false;
+  const made = await rig(context, [record(1)], {}, undefined, () => Promise.resolve(!refuses));
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  made.sweep.reset();
+  await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" }]);
+  refuses = true;
+  made.state.now += 60_000;
+  await made.list([pane(1)], [], 2);
+  assert.deepEqual((await listed(made)).map((entry) => entry.reason), ["waiting"]);
 });
 
 void test("a missing agent is listed as waiting while Herdr may still restore agents, and can be dismissed", async (context) => {
@@ -654,7 +688,30 @@ void test("a missing agent is listed as waiting while Herdr may still restore ag
   await made.list([pane(1)]);
   assert.deepEqual((await listed(made)).map((entry) => entry.reason), ["waiting"]);
   assert.deepEqual(await listed(made, idOf(1)), []);
+  assert.equal(await refusedWords(made, idOf(1)), "not in the list");
   assert.equal(await marked(made, 1), false);
+});
+
+const refusedWords = async (made: Rig, dismiss: string) => (await made.sweep.answer(dismiss)).refused;
+
+void test("a dismissal that takes no mark away says why: waiting for Herdr, restarting, or not listed", async (context) => {
+  const made = await rig(context, [record(1)]);
+  assert.deepEqual(await made.sweep.answer(idOf(1)), { state: "waiting", refused: "still waiting for Herdr" });
+  made.state.answer = () => new Promise(() => undefined);
+  made.sweep.listed({ generation: 1, panes: [pane(1)], agents: [] });
+  await made.sweep.idle();
+  assert.equal(await refusedWords(made, idOf(1)), "the agent is restarting");
+  assert.equal(await refusedWords(made, idOf(9)), "not in the list");
+  assert.equal(await marked(made, 1), true);
+});
+
+void test("a dismissal the caller has given up on takes no mark away", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  await assert.rejects(made.sweep.answer(idOf(1), () => { throw new Error("action budget expired"); }), /budget expired/u);
+  await made.sweep.idle();
+  assert.equal(await marked(made, 1), true);
 });
 
 void test("a dismissal removes the listed agent's mark, and a second one or an unknown ID changes nothing", async (context) => {
@@ -676,7 +733,7 @@ void test("dismissing an agent that has come back keeps its mark, before and aft
   await made.list([pane(1)], [agent(1)]);
   await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" }]);
   made.state.processes.set("w1:p1", resumed(sessionOf(1)));
-  await made.sweep.answer(idOf(1));
+  assert.equal(await refusedWords(made, idOf(1)), "the agent is back");
   assert.equal(await marked(made, 1), true);
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(await listed(made, idOf(1)), []);
@@ -703,6 +760,18 @@ void test("a dismissal the store does not keep, and an unreadable store, are err
   await assert.rejects(made.sweep.answer(), /agents unread/u);
 });
 
+void test("a PowerShell resume command doubles every kind of single quote and quotes a comma or an at sign", async (context) => {
+  for (const [cwd, quoted] of [
+    ["C:\\a\u2018b\u2019c\u201Ad\u201Be", "'C:\\a\u2018\u2018b\u2019\u2019c\u201A\u201Ad\u201B\u201Be'"],
+    ["C:\\one,two", "'C:\\one,two'"],
+    ["C:\\@work", "'C:\\@work'"],
+  ] as const) {
+    const made = await rig(context, [record(1, { attached: { cwd } })], { platform: "win32", ready: () => false });
+    await made.list([pane(1, { cwd })]);
+    assert.deepEqual((await listed(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
+  }
+});
+
 void test("the resume command quotes a folder with a space and a quote for the machine's own shell", async (context) => {
   for (const [platform, cwd, quoted] of [
     ["darwin", "/work/it's here", "'/work/it'\\''s here'"],
@@ -712,4 +781,23 @@ void test("the resume command quotes a folder with a space and a quote for the m
     await made.list([pane(1, { cwd })]);
     assert.deepEqual((await listed(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
   }
+});
+
+void test("the action hands the list a check that throws once its deadline has passed", async () => {
+  let now = 0;
+  const outcome = Promise.withResolvers<string>();
+  const executor = new ActionExecutor({
+    nodeId: "node-a", client: { request: () => Promise.reject(new Error("no daemon call")) },
+    maxBudgetMilliseconds: 5_000, maxOutstandingActions: 4, isCurrentLink: () => true, clock: () => now,
+    agentRestarts: (_dismiss, assertWanted) => {
+      now = 5_000;
+      try { assertWanted(); outcome.resolve("still wanted"); }
+      catch (error) { outcome.resolve((error as Error).message); }
+      return Promise.resolve({ state: "off" });
+    },
+  });
+  const link: ActionControlLink = { send: () => undefined };
+  executor.receive({ type: "connector.action.request", requestId: "restarts-1", nodeId: "node-a", budgetMs: 5_000, fence: 1,
+    daemonGeneration: 1, action: "agent.restarts", payload: { dismiss: idOf(1) } }, link);
+  assert.equal(await outcome.promise, "action budget expired before execution");
 });

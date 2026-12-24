@@ -2181,6 +2181,7 @@ export type AgentRestartsResultMessage = {
     state: "off" | "waiting" | "listed" | "no-answer";
     since?: string | undefined;
     reason?: string | undefined;
+    refused?: string | undefined;
     entries?: Array<{
       cairnAgentId: string;
       name?: string | undefined;

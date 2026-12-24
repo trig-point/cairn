@@ -2361,6 +2361,7 @@ export const agentRestartsResultSchema = zod.object({
     "state": zod.enum(["off", "waiting", "listed", "no-answer"]),
     "since": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "reason": zod.string().min(1).optional(),
+    "refused": zod.string().min(1).optional(),
     "entries": zod.array(zod.object({
       "cairnAgentId": zod.string().min(1),
       "name": zod.string().optional(),

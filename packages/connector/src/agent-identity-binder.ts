@@ -285,7 +285,13 @@ export type GoneCounts = { since: GoneSince };
 const ATTACHED_GONE_MS = 60_000;
 
 /** What the connector knows about one fresh complete list beyond its agents. */
-export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; counts: GoneCounts; nowMs: number }>;
+export type AttachmentView = Readonly<{
+  panes: readonly ListedPane[];
+  /** Every pane ID this Herdr run has listed. */
+  runPanes: ReadonlySet<string>;
+  counts: GoneCounts;
+  nowMs: number;
+}>;
 
 /**
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
@@ -321,7 +327,7 @@ function attachmentUpdates(
       continue;
     }
     updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating));
-    if (hasLeft(record, agents, view.panes)) {
+    if (hasLeft(record, agents, view)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
       goneSince.set(cairnAgentId, since);
@@ -368,13 +374,13 @@ function listsAnotherSession(record: AgentIdentityRecord, agents: readonly RawAg
 }
 
 /**
- * Its pane is closed, or its terminal holds no agent of its kind. A pane with a new terminal is
- * neither. A pane moved to another workspace gets a new ID, so the terminal is looked for first.
+ * Its pane was closed, or its terminal holds no agent of its kind. A pane with a new terminal is
+ * neither, nor is one this Herdr run never listed. A moved pane gets a new ID, so the terminal is looked for first.
  */
-function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], panes: readonly ListedPane[]): boolean {
+function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], { panes, runPanes }: AttachmentView): boolean {
   const { lastBoundTerminalId, lastBoundPaneId } = record;
   if (!panes.some((pane) => pane.terminalId === lastBoundTerminalId)) {
-    return !panes.some((pane) => pane.paneId === lastBoundPaneId);
+    return lastBoundPaneId !== undefined && runPanes.has(lastBoundPaneId) && !panes.some((pane) => pane.paneId === lastBoundPaneId);
   }
   return !agents.some((agent) => agent.terminal_id === lastBoundTerminalId
     && supportedAgentKindFor(agent.agent) === record.agentKind);

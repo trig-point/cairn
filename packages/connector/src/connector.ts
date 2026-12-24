@@ -95,6 +95,7 @@ import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
+import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -589,6 +590,7 @@ export class FleetConnector {
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
+  private readonly herdrRun = new HerdrRun();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
   private readonly unroutedGemini: UnroutedGemini | undefined;
@@ -779,7 +781,8 @@ export class FleetConnector {
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
-          agentRestarts: async (dismiss) => await this.restartSweep?.answer(dismiss) ?? { state: "off" },
+          agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
+            ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           ...processTableOptions(options),
@@ -1060,7 +1063,7 @@ export class FleetConnector {
       allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,
-      wallClock: () => new Date(),
+      run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
   }
@@ -2107,7 +2110,7 @@ export class FleetConnector {
   }
 
   private restartsHello(): Readonly<{ agentRestarts?: true }> {
-    return this.actionExecutor === undefined ? {} : { agentRestarts: true };
+    return this.options.daemonClient === undefined ? {} : { agentRestarts: true };
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
@@ -2161,12 +2164,13 @@ export class FleetConnector {
     const store = identities.cache.current();
     const processes = identities.processes;
     processes?.reader.observe(event, store, identities.port.herdrSession);
+    if (panes !== undefined && this.daemonGeneration !== undefined) this.herdrRun.observe(this.daemonGeneration, panes);
     const stamped = stampFeedEvent(
       event,
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, runPanes: this.herdrRun.panes, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     const queue = identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0;

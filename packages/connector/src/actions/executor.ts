@@ -414,7 +414,7 @@ export type ActionExecutorOptions = Readonly<{
    */
   sessionLister?: SessionLister;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
-  agentRestarts?: (dismiss: string | undefined) => Promise<AgentRestartsResult>;
+  agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -1405,7 +1405,7 @@ export class ActionExecutor {
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
-        return await this.agentRestarts(entry.request.payload.dismiss);
+        return await this.agentRestarts(entry.request.payload.dismiss, () => this.assertRunnable(entry));
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
