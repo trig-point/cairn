@@ -96,18 +96,20 @@ async function answer({ store, github }: MayStartOptions, key: string, { scope, 
   if (typeof own === "object") {
     const [readPlan] = await github.readPlansNow([own], signal);
     const plan = meter(readPlan!);
-    if (plan.outcome !== "read") return mayStartNotRead(planFailure(own, plan));
+    if (plan.outcome !== "read") return mayStartNotRead(planFailure(read.ticket.project ?? "", own, plan));
     const judged = judge(plan.snapshot);
     if (judged !== undefined) return judged;
   }
-  const sources = others.filter((source) => source !== "unknown");
-  let unread = sources.length < others.length ? "Another project's plan is not known yet" : undefined;
-  const plans = sources.length === 0 ? [] : await github.readPlansNow(sources, signal);
+  const placed = others.flatMap(({ project, plan }) => (plan === "unknown" ? [] : [{ project, plan }]));
+  const unplaced = others.find(({ plan }) => plan === "unknown");
+  // The reason names the plan to repair: while it is unread, no ticket on this connection can be told it is in no plan.
+  let unread = unplaced === undefined ? undefined : `Plan of ${unplaced.project}: its Keel link is not read or names no plan`;
+  const plans = placed.length === 0 ? [] : await github.readPlansNow(placed.map(({ plan }) => plan), signal);
   for (const [index, readPlan] of plans.entries()) {
     // Parsing a plan holds the event loop, so each one gets a turn of its own.
     await yieldToEventLoop();
     const plan = meter(readPlan);
-    if (plan.outcome !== "read") unread ??= planFailure(sources[index]!, plan);
+    if (plan.outcome !== "read") unread ??= planFailure(placed[index]!.project, placed[index]!.plan, plan);
     const judged = plan.outcome === "read" ? judge(plan.snapshot) : undefined;
     if (judged !== undefined) return judged;
   }
@@ -117,11 +119,12 @@ async function answer({ store, github }: MayStartOptions, key: string, { scope, 
   return { kind: read.project === null ? "no-project" : "project-not-on-board" };
 }
 
-const planFailure = (source: KeelSource, plan: RefreshResult<"keel">): string =>
-  `Plan ${source.repository} ${source.changeId}: ${plan.outcome === "failed" ? plan.failure : plan.outcome}`;
+const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"keel">): string =>
+  `Plan of ${project}, ${source.repository} ${keelFilePath(source)}: ${plan.outcome === "failed" ? plan.failure : plan.outcome}`;
 
 /** `none` is a project without a plan; `unknown` is one whose Keel link was not read or names no plan. */
 type Address = KeelSource | "none" | "unknown";
+type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> }>;
 
 function addressOf(item: TrackedItem, link: KeelLink | null): Address {
   if (item.keelSource != null) return item.keelSource;
@@ -133,25 +136,26 @@ function addressOf(item: TrackedItem, link: KeelLink | null): Address {
  * Where the ticket's own project and every other project of the connection keep their plans. The own link comes with
  * the ticket; the others' come from their last project read. An abandoned project's plan holds no ticket, as on the board.
  */
-function boardOf(store: TrackedWorkStore | undefined, connectionId: string, project: TicketProject | null): Readonly<{ own: Address | "not-on-board"; others: readonly Exclude<Address, "none">[] }> | undefined {
+function boardOf(store: TrackedWorkStore | undefined, connectionId: string, project: TicketProject | null): Readonly<{ own: Address | "not-on-board"; others: readonly OtherPlan[] }> | undefined {
   if (store === undefined) return undefined;
   const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId);
   const isOwn = ({ canonicalProjectId, projectRef: { externalId } }: TrackedItem) => project !== null
     && ((canonicalProjectId ?? linearUuid(externalId)) === linearUuid(project.id) || externalId === project.slugId);
   const ownItem = items.find(isOwn);
   const own = ownItem === undefined ? "not-on-board" : addressOf(ownItem, project!.link);
-  const others = new Map<string, Exclude<Address, "none">>();
+  const others = new Map<string, OtherPlan>();
   for (const item of items) {
     if (isOwn(item) || item.abandonment !== null) continue;
     const stored = newestConfirmed(store.listObservations("project", item.projectRef));
     const address = stored?.outcome === "absent" ? "none" : addressOf(item, stored?.snapshot ?? null);
-    if (address !== "none") others.set(idOf(address), address);
+    if (address === "none") continue;
+    others.set(address === "unknown" ? item.itemId : idOf(address), { project: stored?.snapshot?.name ?? item.words, plan: address });
   }
   if (typeof own === "object") others.delete(idOf(own));
   return { own, others: [...others.values()] };
 }
 
-const idOf = (address: KeelSource | "unknown"): string => (address === "unknown" ? address : scopeKey({ role: "keel", ...address }));
+const idOf = (source: KeelSource): string => scopeKey({ role: "keel", ...source });
 
 /** Asks Linear for every earlier ticket, finished ones too, since one may have been reopened. */
 async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, reader: OutsideTicketReader, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {

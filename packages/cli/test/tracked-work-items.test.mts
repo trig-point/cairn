@@ -4,7 +4,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage } from "@cairn/contract";
+import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
@@ -14,7 +14,7 @@ import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/s
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import type { InstallProgress } from "../src/install-progress.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
-import { ORCHESTRATOR_STATES } from "../src/tracked-work-items.ts";
+import { MAY_START_NOT_READ_EXIT, ORCHESTRATOR_STATES, runTrackedWorkItems } from "../src/tracked-work-items.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 
@@ -33,12 +33,12 @@ async function member(context: TestContext, uplinkUrl: string, secret: string, p
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
-  return async (...args: string[]) => {
+  return Object.assign(async (...args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
     const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
     return { code, out, err };
-  };
+  }, { environment });
 }
 
 /** A real host with one tracked item; its Linear key file is missing, so no read leaves the machine. */
@@ -116,6 +116,64 @@ void test("tracked-work prints one line for a too-soon reply and for a host with
   capabilities.length = 0;
   assert.deepEqual(await cairn("show", "item"), { code: 1, out: [], err: ["cairn tracked-work: Host does not support tracked work reads"] });
   assert.equal(plane.received.filter(message => message.type.startsWith("tracked-work.")).length, 1, "no read on an unsupported host");
+});
+
+type MayStartClock = NonNullable<Parameters<typeof runTrackedWorkItems>[2]>;
+
+/** Runs may-start against a fake host that gives these replies in turn, on a clock the test owns. */
+async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], clock: Partial<MayStartClock> = {}) {
+  const secret = randomBytes(32).toString("base64url");
+  const left = [...replies];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
+    trackedWorkReplies: (message: ClientMessage) => { const reply = left.shift(); return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage]; } });
+  context.after(plane.close);
+  const { environment } = await member(context, plane.endpoint.url, secret);
+  const out: string[] = [];
+  const waits: number[] = [];
+  const code = await runTrackedWorkItems(["may-start", "cai-1", ...args], { environment, progress: undefined, print: line => out.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); }, ...clock });
+  return { code, out, waits, asked: plane.received.flatMap(message => (message.type === "tracked-work.may-start.get" ? [message.key] : [])) };
+}
+const answered = (answer: object) => ({ type: "tracked-work.may-start.result", answer });
+
+// Purpose: each kind has its own words, exits 0 and reaches a script unchanged; only not-read has the other exit code.
+void test("tracked-work may-start prints each answer in words and as JSON, and only not-read exits with its own code", SOCKET, async context => {
+  for (const [answer, words] of [
+    [{ kind: "ready" }, "ready"], [{ kind: "already-started" }, "already started"], [{ kind: "finished" }, "finished"],
+    [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
+    [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],
+    [{ kind: "waits-for-event", event: "a vendor reply" }, "waits for: a vendor reply"],
+    [{ kind: "not-in-plan", repository: "acme/app", ref: null, file: "openspec/changes/plan/tasks.md" }, "not in the plan: acme/app openspec/changes/plan/tasks.md on the default branch"],
+    [{ kind: "no-project" }, "has no project"], [{ kind: "project-not-on-board" }, "project is not on the board"], [{ kind: "project-has-no-plan" }, "project has no plan"],
+    [{ kind: "not-read", reason: "Host ran out of time" }, "not read: Host ran out of time"],
+  ] as const satisfies readonly (readonly [MayStartAnswer, string])[]) {
+    const code = answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
+    const plain = await mayStart(context, [answered(answer)]);
+    assert.deepEqual([plain.code, plain.out, plain.asked], [code, [`CAI-1  ${words}`], ["CAI-1"]]);
+    const json = await mayStart(context, [answered(answer)], ["--json"]);
+    assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [code, { key: "CAI-1", ...answer }]);
+  }
+});
+
+// Purpose: a host that cannot answer never gives a kind a script would refuse on, and too-soon gets exactly one more try.
+void test("tracked-work may-start asks again once after too-soon, and an older host, an unknown kind and a second too-soon are not read", SOCKET, async context => {
+  const tooSoon = () => ({ type: "error", code: "too-soon", message: "Too many reads" });
+  const kindOf = (run: Awaited<ReturnType<typeof mayStart>>) => [run.code, (JSON.parse(run.out[0]!) as { kind: string }).kind, run.asked.length, run.waits.length];
+  assert.deepEqual(kindOf(await mayStart(context, [tooSoon(), answered({ kind: "ready" })], ["--json"])), [0, "ready", 2, 1]);
+  assert.deepEqual(kindOf(await mayStart(context, [tooSoon(), tooSoon(), answered({ kind: "ready" })], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 2, 1]);
+  assert.deepEqual(kindOf(await mayStart(context, [{ type: "error", code: "unknown-message-type", message: "Unknown message type" }], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
+  // The deadline passes once the host has sent the kind this command does not know.
+  const deadline = new AbortController();
+  const unknown = { type: "tracked-work.may-start.result", get answer() { setImmediate(() => deadline.abort()); return { kind: "added-later" }; } };
+  assert.deepEqual(kindOf(await mayStart(context, [unknown], ["--json"], { deadline: () => deadline.signal })), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
+});
+
+// Purpose: a member's question crosses the real lane uplink and router to the host's handler.
+void test("tracked-work may-start reaches a real host over the lane uplink, and refuses a word that is no ticket key", SOCKET, async context => {
+  const { cairn } = await hostWithItem(context);
+  const asked = await cairn("may-start", "CAI-1", "--json");
+  assert.deepEqual([asked.code, asked.out], [MAY_START_NOT_READ_EXIT, ['{"key":"CAI-1","kind":"not-read","reason":"Linear teams are not read yet"}']], asked.err.join("\n"));
+  assert.equal((await cairn("may-start", "not a key")).code, 64);
 });
 
 const HOSTILE = "\u001b[2J\u009b31m\u202e\u{e0041}\u2028end";

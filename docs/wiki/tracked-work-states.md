@@ -38,6 +38,25 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
 
+## Whether a lane may start
+
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket. The host reads the plan from GitHub and the tickets from Linear when you ask, so the answer can be newer than the page. It changes nothing. Directors and orchestrators have the same answer as the tool `tracked_work_may_start` (`packages/sidecar/src/tracked-work-may-start.ts`).
+
+| `kind` with `--json` | Meaning |
+|---|---|
+| `ready` | Every earlier task is finished. |
+| `already-started`, `finished` | The ticket's own Linear status. The plan is not read. |
+| `waits-for-task` | The first open earlier task in plan order: `task`, `title`, and `ticket`, which is null when the task has none. |
+| `waits-for-event` | Every earlier task that could be read is finished, and the task waits for an outside `event`. |
+| `not-in-plan` | No plan on the board names the ticket. `repository`, `ref` and `file` say where to add it; a null `ref` is the default branch. |
+| `no-project`, `project-not-on-board`, `project-has-no-plan` | No plan on the board names the ticket, and its own project has none to add it to. |
+| `not-read` | The host could not tell, and `reason` says why. It says nothing about the ticket. |
+
+- **Which plan.** The ticket's own project's plan first, then every other plan on the same Linear connection.
+- **A broken plan.** While one plan cannot be read, a ticket that no other plan names reads `not-read` instead of `not-in-plan`. The reason names that plan's project and file; repair it there.
+- **Exit code.** 75 for `not-read`, which includes an older host, a host that cannot be reached and an answer this version does not know. 0 for every other kind.
+- **Time.** The host gives up after 10 seconds, and the command after 15.
+
 ## Where Needs you comes from
 
 - **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.

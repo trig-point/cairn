@@ -833,7 +833,7 @@ void test("a ticket read asks for no description or comment and carries the key 
   const { calls, ticket } = linear({ issues: [], respond: ticketReply() });
   assert.deepEqual(await ticket("CAI-1"), { kind: "read", ticket: {
     key: "OPS-7", title: "Moved", status: { name: "Duplicate", category: "canceled" }, project: null, updatedAt: "2026-12-05T11:00:00.000Z",
-  } });
+  }, project: null });
   assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
 });
 

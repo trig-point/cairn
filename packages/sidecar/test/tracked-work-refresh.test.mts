@@ -3091,7 +3091,7 @@ function linearWithHeldTickets() {
     counts.tickets += 1;
     sent.resolve();
     await answer.promise;
-    return Response.json({ data: { issue: { identifier: "CAI-1", title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { name: "Board" } } } });
+    return Response.json({ data: { issue: { identifier: "CAI-1", title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { id: PROJECT_UUID, slugId: "project-1", name: "Board" } } } });
   }) as typeof fetch;
   return { fetchRequest, answer, sent: sent.promise, counts };
 }
@@ -3131,6 +3131,25 @@ void test("removing a connection or replacing its key during a ticket read relea
     // The read was aborted, so a connection that is listed again still shows nothing of it.
     assert.deepEqual([during, after, writtenEarly, written, linear.counts.tickets],
       [refusals("not-ready"), refusals(name === "removed" ? "not-connected" : "failed"), false, true, 1], name);
+  }
+});
+
+void test("removing a connection or stopping lookups ends a running may-start question at once", async () => {
+  for (const [name, end, reason] of [
+    ["removed", (run: Awaited<ReturnType<typeof startWith>>, row: ReturnType<typeof settingsRow>) => run.started.linear!.change([row], [], () => Promise.resolve()), "Host stopped the read"],
+    ["stopped", (run: Awaited<ReturnType<typeof startWith>>) => Promise.resolve(run.started.stopLookups()), "Host stopped the read"],
+  ] as const) {
+    const linear = linearWithHeldTickets();
+    const row = settingsRow("first", "lin_api_a");
+    const run = await startWith(`may-start-${name}`, rowsVault([row]), { fetchRequest: linear.fetchRequest, configWork: false });
+    await listedOnce(run, ({ incomplete }) => incomplete === null);
+    const asked = run.access.mayStart!("CAI-1", (work) => work());
+    await linear.sent;
+    const ended = end(run, row);
+    assert.deepEqual(await asked, { kind: "not-read", reason }, name);
+    linear.answer.resolve();
+    await ended;
+    await run.started.stop();
   }
 });
 
