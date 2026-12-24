@@ -847,6 +847,25 @@ function readerBodyText(
 	return bodyKey === undefined ? undefined : bodies.get(bodyKey);
 }
 
+/** The line shown with no document; Escape and Backspace leave it as they leave one. */
+function UnlistedMessage({text, onBack, onClose}: {text: string; onBack: () => void; onClose: () => void}) {
+	useEffect(() => {
+		function onKey(event: KeyboardEvent) {
+			if (event.key !== "Escape" && event.key !== "Backspace") return;
+			event.preventDefault();
+			if (event.key === "Escape") onClose();
+			else onBack();
+		}
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [onBack, onClose]);
+	return (
+		<p role="status" data-walk="corpus-reader-unlisted" className="px-5 py-4 text-sm text-muted-foreground">
+			{text}
+		</p>
+	);
+}
+
 /** The reader pane: the document and its marks, or the one line saying why there is none. */
 function ReaderContent({
 	linked,
@@ -861,11 +880,7 @@ function ReaderContent({
 	onEditMetadata: (path: string) => void;
 }) {
 	if (doc === null) {
-		return (
-			<p role="status" data-walk="corpus-reader-unlisted" className="px-5 py-4 text-sm text-muted-foreground">
-				{linked?.kind === "message" ? linked.text : null}
-			</p>
-		);
+		return <UnlistedMessage text={linked?.kind === "message" ? linked.text : ""} onBack={reader.onBack} onClose={reader.onClose} />;
 	}
 	const shown = linked?.kind === "shown" ? linked : null;
 	return (

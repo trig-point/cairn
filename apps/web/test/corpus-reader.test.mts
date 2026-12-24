@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { chromium } from "playwright";
 
 import type {
   CorpusStateStore as CorpusStateStoreType,
@@ -15,6 +16,7 @@ import type {
 import type * as LinkedDocumentModule from "../src/features/corpus/linked-document.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
 interface CorpusListingFixture {
   readonly relativePath: string;
@@ -223,7 +225,11 @@ void test("a linked waiting document shows its text, marked, and stays out of th
 
 void test("a live document wins over a waiting one with the same address", () => {
   const waiting = [waitingEntry("docs/architecture.md", { op: "update" })];
-  const listed = renderBrowser(listing, { path: "docs/architecture.md", waiting });
+  const listed = renderBrowser(listing, {
+    path: "docs/architecture.md",
+    prepare: prepareRead("docs/architecture.md", null),
+    waiting,
+  });
   assert.doesNotMatch(listed, /Text that waits|Waiting for approval/u);
   const unlisted = resolveLinkedDocument(
     waitingPath,
@@ -243,7 +249,7 @@ void test("a live document wins over a waiting one with the same address", () =>
 void test("a link says Not found only after the live folder and the waiting documents both answered", () => {
   const asking = new inboxModule.CorpusInboxStore();
   asking.beginListing("inbox-asking", nodeId);
-  const answered = listedInbox([waitingEntry("notes/new-topic.md", { op: "create-topic" })]).getSnapshot();
+  const answered = listedInbox([waitingEntry("_topics/new-topic.md", { op: "create-topic" })]).getSnapshot();
   const text = (path: string, live: Parameters<typeof resolveLinkedDocument>[1], inbox = answered): string | null => {
     const view = resolveLinkedDocument(path, live, inbox, machine);
     return view.kind === "message" ? view.text : null;
@@ -252,7 +258,8 @@ void test("a link says Not found only after the live folder and the waiting docu
   assert.equal(text(waitingPath, { kind: "pending", requestId: "read" }), "Opening new-choice");
   assert.equal(text(waitingPath, notFound, asking.getSnapshot()), "Opening new-choice");
   assert.equal(text(waitingPath, notFound), "Not found: new-choice");
-  assert.equal(text("notes/new-topic.md", notFound), "Not found: new-topic");
+  const topic = resolveLinkedDocument("_topics/new-topic.md", notFound, answered, machine);
+  assert.equal(topic.kind === "shown" && topic.waiting, true);
 });
 
 void test("a link that could not be read or looked for is not called missing", () => {
@@ -274,3 +281,86 @@ void test("a link that could not be read or looked for is not called missing", (
     assert.equal(view.kind === "message" && view.text, "Couldn't open new-choice");
   }
 });
+
+interface LinkedHarness {
+  readonly act: (callback: () => void) => void;
+  readonly createElement: (type: unknown, props: unknown, ...children: unknown[]) => unknown;
+  readonly createRoot: (container: Element) => { render(element: unknown): void };
+  readonly CorpusProvider: unknown;
+  readonly CorpusInboxProvider: unknown;
+  readonly CorpusStateStore: new () => CorpusStateStoreType;
+  readonly CorpusInboxStore: new () => CorpusInboxStoreType;
+  readonly useLinkedDocument: typeof LinkedDocumentModule.useLinkedDocument;
+}
+
+void test("an open link asks for each answer it lacks, once, and keeps its text while asking", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`);
+    const steps = await page.evaluate(async ({ origin, entry }) => {
+      const harness = await import(`${origin}/linked-document-browser-harness.js`) as unknown as LinkedHarness;
+      const store = new harness.CorpusStateStore();
+      const inboxStore = new harness.CorpusInboxStore();
+      const sent: string[] = [];
+      let readId = "";
+      let inboxId = "";
+      let count = 0;
+      const transport = {
+        store, hostNodeId: "node-a", ready: true, requestStatus: () => null,
+        readDocument: (node: string, path: string) => {
+          sent.push("read");
+          readId = `read-${String(count += 1)}`;
+          store.beginDocument(readId, node, path);
+          return readId;
+        },
+      };
+      const inbox = {
+        store: inboxStore, ready: true,
+        requestInbox: (node: string) => {
+          sent.push("inbox");
+          inboxId = `inbox-${String(count += 1)}`;
+          inboxStore.beginListing(inboxId, node);
+          return inboxId;
+        },
+      };
+      const container = document.createElement("div");
+      const machine = { nodeId: "node-a", known: true };
+      const Probe = (): unknown => {
+        const view = harness.useLinkedDocument(entry.promotesTo, true, machine);
+        return view?.kind === "shown" ? view.body : view?.text;
+      };
+      const seen: string[] = [];
+      const step = (change: () => void): void => {
+        harness.act(change);
+        seen.push(`${sent.splice(0).join("+")}: ${container.textContent ?? ""}`);
+      };
+      const notFound = (): void => {
+        store.receive({ type: "error", requestId: readId, code: "not-found", message: "no" });
+      };
+      const listed = (): void => {
+        inboxStore.receive({ type: "corpus.inbox.listing", requestId: inboxId, entries: [entry] });
+      };
+      const root = harness.createRoot(container);
+      step(() => root.render(harness.createElement(harness.CorpusProvider, { value: transport },
+        harness.createElement(harness.CorpusInboxProvider, { value: inbox }, harness.createElement(Probe, {})))));
+      step(notFound);
+      step(listed);
+      step(() => store.invalidate());
+      step(notFound);
+      step(listed);
+      return seen;
+    }, { origin: sharedWebTestServerUrl(), entry: waitingEntry(waitingPath) });
+    assert.deepEqual(steps, [
+      "read: Opening new-choice",
+      "inbox: Opening new-choice",
+      ": Text that waits.",
+      "read: Text that waits.",
+      "inbox: Text that waits.",
+      ": Text that waits.",
+    ]);
+  } finally {
+    await browser.close();
+  }
+}, { timeout: WEB_TEST_HANG_CEILING_MS });

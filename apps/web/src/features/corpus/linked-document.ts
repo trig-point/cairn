@@ -46,7 +46,7 @@ export function resolveLinkedDocument(
   if (inbox.session === "token" || (machine.known && machine.nodeId === undefined)) return failed;
   if (inbox.listing.kind === "refused" || inbox.listing.kind === "unknown") return failed;
   if (inbox.listing.kind !== "listed") return opening;
-  const entry = inbox.entries.find((waiting) => waiting.promotesTo === path && waiting.op !== "create-topic");
+  const entry = inbox.entries.find((waiting) => waiting.promotesTo === path);
   if (entry === undefined) return { kind: "message", name, text: `Not found: ${name}` };
   if (entry.stagedBody === null) return failed;
   return {
@@ -71,30 +71,45 @@ export function useLinkedDocument(
   const live = useCorpusDocument(nodeId, path ?? undefined);
   const readFor = useRef<string | null>(null);
   const askedFor = useRef<string | null>(null);
+  const kept = useRef<Readonly<{ key: string; view: LinkedDocument }> | null>(null);
   const { readDocument, ready } = corpus;
   const { requestInbox, ready: inboxReady } = inboxTransport;
   const wanted = path !== null && listingReady && ready === true && nodeId !== undefined;
   const absent = wanted && isNotFound(live);
 
+  const unasked = live === undefined;
+
   // Layout effects, so an answer kept from an earlier visit is asked again before it is painted.
+  // A dropped answer (`unasked`) is read again, with the waiting documents after it.
   useLayoutEffect(() => {
     if (!wanted) {
       readFor.current = null;
       return;
     }
-    if (readFor.current === path) return;
-    readFor.current = path;
+    const read = `${nodeId}\u0000${path}`;
+    if (readFor.current === read && !unasked) return;
+    readFor.current = read;
     askedFor.current = null;
     readDocument(nodeId, path);
-  }, [wanted, path, nodeId, readDocument]);
+  }, [wanted, unasked, path, nodeId, readDocument]);
 
   useLayoutEffect(() => {
     if (!absent || !inboxReady || machine.nodeId === undefined) return;
-    if (askedFor.current === path || inboxTransport.store.getSnapshot().session === "token") return;
-    askedFor.current = path;
+    // The render's answer may be the earlier visit's, which the effect above has just asked again.
+    if (!isNotFound(corpus.store.getDocument(nodeId, path))) return;
+    const asked = `${machine.nodeId}\u0000${path}`;
+    if (askedFor.current === asked || inboxTransport.store.getSnapshot().session === "token") return;
+    askedFor.current = asked;
     requestInbox(machine.nodeId);
-  }, [absent, path, inboxReady, machine.nodeId, requestInbox, inboxTransport.store]);
+  }, [absent, path, nodeId, corpus.store, inboxReady, machine.nodeId, requestInbox, inboxTransport.store]);
 
   if (path === null) return null;
-  return resolveLinkedDocument(path, listingReady ? live : undefined, inbox, machine);
+  const view = resolveLinkedDocument(path, listingReady ? live : undefined, inbox, machine);
+  // Text on screen stays while it is being read again or the connection is down; a clear drops it.
+  const key = `${path}\u0000${corpus.store.clears}`;
+  if (view.kind === "shown") kept.current = { key, view };
+  else if (kept.current?.key === key && (view.text.startsWith("Opening ") || live?.kind === "unknown")) {
+    return kept.current.view;
+  }
+  return view;
 }

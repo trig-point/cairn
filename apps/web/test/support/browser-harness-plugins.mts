@@ -234,6 +234,18 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
     ].join("\n"),
   },
   {
+    pluginName: "linked-document-browser-harness",
+    publicId: "/linked-document-browser-harness.js",
+    virtualId: "\0linked-document-browser-harness",
+    source: [
+      'export { act, createElement } from "react";',
+      'export { createRoot } from "react-dom/client";',
+      'export { CorpusProvider, CorpusStateStore } from "/src/features/corpus/state.ts";',
+      'export { CorpusInboxProvider, CorpusInboxStore } from "/src/features/corpus/inbox-state.ts";',
+      'export { useLinkedDocument } from "/src/features/corpus/linked-document.ts";',
+    ].join("\n"),
+  },
+  {
     pluginName: "spawn-name-browser-harness",
     publicId: "/spawn-name-browser-harness.js",
     virtualId: "\0spawn-name-browser-harness",
