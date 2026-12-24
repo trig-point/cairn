@@ -12,6 +12,8 @@ import { overSsh, showBrowserPage, type DashboardBrowser } from "./dashboard-bro
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
 
 export interface SetupHandoffs {
+  /** A run from saved answers, which asks a person nothing. */
+  readonly unattended?: boolean;
   confirm?(instruction: string): Promise<boolean>;
   notice?(line: string): void;
   human(instruction: string, check: () => Promise<SetupCheck>, page?: string): Promise<void>;
@@ -151,6 +153,7 @@ export function createSetupHandoffs(options: HandoffOptions): SetupHandoffs {
     try { return await operation(); } finally { release?.(); }
   };
   return {
+    unattended: options.mode === "answers",
     notice(line) { options.print(line); },
     waitOnPerson,
     async confirm(instruction) {

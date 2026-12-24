@@ -3752,6 +3752,15 @@ for (const [label, confirmed, restart, accounts] of [["never confirmed", false, 
   }));
 }
 
+void test("an unattended run saves a Codex sign-in that reads ready without asking", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, record } = earlierCodex(t, directory, false);
+  adapter.codexPresence = { exitCode: 0, stdout: "1\n" };
+  adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+  const refuse = () => Promise.reject(new Error("an unattended run asked for a sign-in"));
+  assert.equal(await memberRerun(adapter, record, directory, { acceptLiveCodexSignIn: true, confirmExistingCodexLogin: refuse, confirmCodexLogin: refuse }), undefined);
+  assert.equal(record.modelGateway?.codexOnboarding?.confirmed, true);
+}));
+
 void test("a stopped codex-lb on its owner's image is started whatever pin its record names", async (t) => withTemporaryDirectory(async (directory) => {
   const { adapter, server, record } = earlierCodex(t, directory, true);
   Object.assign(server, { image: OWN_CODEX_IMAGE, imageId: OWN_CODEX_IMAGE, running: false, command: ["serve"], entrypoint: ["/app/own-entrypoint.sh"] });

@@ -13,7 +13,7 @@ export interface SetupHostRuntime {
   check(request: HostInstallRequest, signal: AbortSignal, phases?: InstallPhases): Promise<SetupCheck>;
   prepare?(request: HostInstallRequest, signal: AbortSignal, phases?: InstallPhases): Promise<void>;
   checkConfig?(request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
-  install(request: HostInstallRequest, ready: () => void, signal: AbortSignal, phases?: InstallPhases): Promise<void>;
+  install(request: HostInstallRequest, ready: () => void, signal: AbortSignal, phases?: InstallPhases, unattended?: boolean): Promise<void>;
   reachable(answers: SetupAnswers, request: HostInstallRequest, signal: AbortSignal): Promise<HostReachabilityCheck>;
   namesResolve?(answers: SetupAnswers, signal: AbortSignal): Promise<boolean>;
 }

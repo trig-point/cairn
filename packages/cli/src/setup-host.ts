@@ -104,10 +104,12 @@ function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): S
       signal.throwIfAborted();
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
       let exit = "error";
-      const install = () => host.install(selected, () => { signal.throwIfAborted(); }, signal, phases);
+      const install = (unattended?: boolean) => host.install(selected, () => { signal.throwIfAborted(); }, signal, phases, unattended);
       try {
-        if (selected.modelGatewayMachine === selected.nodeId) await terminal(handoffs, install);
-        else await install();
+        if (selected.modelGatewayMachine !== selected.nodeId) await install();
+        // Saved answers cannot sign anyone in, so only a live reading of every selected balancer replaces the terminal.
+        else if (handoffs.unattended === true && (await host.gateway?.check(selected, signal))?.state === "done-and-ours") await install(true);
+        else await terminal(handoffs, () => install());
         exit = "0";
       } finally { phases?.end(exit); }
     },

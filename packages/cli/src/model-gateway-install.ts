@@ -83,6 +83,8 @@ type ModelGatewayResourceInputs = Readonly<{
   confirmTeamClaudeLogin?: () => Promise<boolean>;
   confirmTeamClaudeCompany?: () => Promise<boolean>;
   confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  /** A sign-in that reads ready now counts without a person's saved confirmation. */
+  acceptLiveCodexSignIn?: true;
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   onLoginIncomplete?: () => void;
@@ -378,6 +380,8 @@ export async function installModelGateway(inputs: Readonly<{
   confirmTeamClaudeLogin?: () => Promise<boolean>;
   confirmTeamClaudeCompany?: () => Promise<boolean>;
   confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  /** A sign-in that reads ready now counts without a person's saved confirmation. */
+  acceptLiveCodexSignIn?: true;
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   onLoginIncomplete?: () => void;
@@ -2568,8 +2572,11 @@ function canConfirmCodexLogin(outcome: CodexOutcome["kind"]): boolean {
 async function confirmedCodexLoginReady(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome["kind"],
   dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
   const onboarding = inputs.record.modelGateway?.codexOnboarding;
-  if (outcome !== "configured" || onboarding?.confirmed !== true || onboarding.containerId !== containerId) return "not-ready";
-  return installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
+  const confirmed = onboarding?.confirmed === true && onboarding.containerId === containerId;
+  if (outcome !== "configured" || !confirmed && inputs.acceptLiveCodexSignIn !== true) return "not-ready";
+  const readiness = await installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
+  if (readiness === "ready" && !confirmed) await saveCodexConfirmation(inputs, containerId, signal);
+  return readiness;
 }
 
 async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
