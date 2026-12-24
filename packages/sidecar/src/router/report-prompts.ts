@@ -174,7 +174,8 @@ export class ReportPrompts {
     }
     const deadline = receivedAt + REPORT_HOLD_MS;
     if (deadline <= now) { turnedAway(refusal(message.requestId, "no-lease", "Report wait expired"), sendId); return false; }
-    if (this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
+    // Not every sender repeats a refused notice, so a notice waits for the link; a lane can retry its own report.
+    if (!notice && this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
       turnedAway(refusal(message.requestId, "machine-not-connected", "Report target is offline"), sendId);
       return false;
     }

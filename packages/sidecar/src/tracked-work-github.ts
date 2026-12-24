@@ -176,9 +176,25 @@ export class GitHubMergeReader {
 
   async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
     const [owner, name] = source.repository.toLowerCase().split("/") as [string, string];
-    const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: `${source.ref ?? "HEAD"}:${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md` } }, signal);
+    const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: keelExpression(source) } }, signal);
     if ("failure" in reply) return { result: failed(reply.failure, this.#now()), record: reply.record };
     return { result: interpretKeel(source, reply.data.repository, reply.errors, reply.readAt), record: true };
+  }
+
+  /**
+   * Several plans as they are now, in one call per repository owner that waits for no queued read. Each answer is
+   * parsed when it is called, so the caller can time that work.
+   */
+  async readPlansNow(sources: readonly KeelSource[], signal: AbortSignal): Promise<readonly (() => RefreshResult<"keel">)[]> {
+    const plans = new Map<KeelSource, () => RefreshResult<"keel">>();
+    await Promise.all([...Map.groupBy(sources, ({ repository }) => repository.toLowerCase().split("/")[0]!)].map(async ([owner, asked]) => {
+      const reply = await this.sendCall(owner, plansCall(owner, asked), signal);
+      for (const [index, source] of asked.entries()) {
+        plans.set(source, () => "failure" in reply ? failed(reply.failure, this.#now())
+          : interpretKeel(source, reply.data[`plan${index}`], reply.errors.filter((error) => Array.isArray(error.path) && error.path[0] === `plan${index}`), reply.readAt));
+      }
+    }));
+    return sources.map((source) => plans.get(source)!);
   }
 
   /**
@@ -565,6 +581,22 @@ const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression:
       object(expression: $expression) { ... on Blob { text isTruncated } }
     }
   }`;
+
+export const keelFilePath = (source: KeelSource): string => `${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md`;
+const keelExpression = (source: KeelSource): string => `${source.ref ?? "HEAD"}:${keelFilePath(source)}`;
+
+function plansCall(owner: string, sources: readonly KeelSource[]): SingleCall {
+  const parameters = sources.map((_source, index) => `, $name${index}: String!, $expression${index}: String!`);
+  const aliases = sources.map((_source, index) => `plan${index}: repository(owner: $owner, name: $name${index}) {
+      nameWithOwner
+      object(expression: $expression${index}) { ... on Blob { text isTruncated } }
+    }`);
+  const variables = sources.flatMap((source, index) => [[`name${index}`, source.repository.toLowerCase().split("/")[1]], [`expression${index}`, keelExpression(source)]]);
+  return { query: `query KeelPlans($owner: String!${parameters.join("")}) {
+    rateLimit { cost limit remaining resetAt }
+    ${aliases.join("\n    ")}
+  }`, variables: { owner, ...Object.fromEntries(variables) as Fields } };
+}
 
 function variablesFor(queryOwner: string, chunk: readonly Target[]): Fields {
   const variables: Fields = { owner: queryOwner };

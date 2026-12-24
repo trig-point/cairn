@@ -78,6 +78,9 @@ function scoped(options: SignInOptions) {
   };
 }
 
+/** A member install's gateway default, and nothing but Cairn's own keys between its marks. */
+const gatewayBlock = /# >>> cairn model gateway >>>\r?\n(?:(?:model_provider='cairn-gateway-default'|model_providers\.cairn-gateway-default\.(?:name|base_url|wire_api|supports_websockets|auth\.command|auth\.args)=.*)\r?\n)+# <<< cairn model gateway <<<\r?\n/u;
+
 async function assertRealFiles(options: SignInOptions, paths: ReturnType<typeof scoped>, files: readonly (Buffer | null)[]) {
   const texts = files.map(bytes => bytes?.toString("utf8") ?? "");
   if (texts.some(text => standInResidue.test(text))) refuse("stand-in-residue");
@@ -85,7 +88,7 @@ async function assertRealFiles(options: SignInOptions, paths: ReturnType<typeof 
     const settings: unknown = texts[1] ? JSON.parse(texts[1]) : {};
     if (!record(settings) || (settings.env !== undefined && (!record(settings.env) || Object.keys(settings.env).some(name => envOverride.test(name))))) refuse("claude-provider-override");
     if (options.agent === "codex") {
-      const config = parseToml(texts[4] ?? "");
+      const config = parseToml((texts[4] ?? "").replace(gatewayBlock, ""));
       if (config.cli_auth_credentials_store !== "file" || config.model_provider !== undefined && config.model_provider !== "openai"
         || config.model_providers !== undefined || config.profile !== undefined || config.profiles !== undefined) refuse("codex-provider-override");
     }

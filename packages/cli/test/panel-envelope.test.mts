@@ -110,6 +110,7 @@ void test("an observer seat cannot give the panel a reviewed majority", () => {
   const envelope = buildPanelEnvelope(seats, input);
   assert.equal(envelope.panelStatus, "failed");
   assert.equal(envelope.seats[2]?.outcome.status, "reviewed");
+  assert.deepEqual(envelope.seats.map(seat => seat.voteWeight), [undefined, undefined, 0]);
 });
 
 void test("Terra neither passes a round without Sol nor raises what a round without Terra needs", () => {

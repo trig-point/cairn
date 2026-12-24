@@ -57,8 +57,8 @@ export type SeatProcessGate = (<TResult>(
   readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(): void };
 };
 
-export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal, unverifiedDrain?: () => void) {
-  return gate && { signal, gate, ...(unverifiedDrain && { unverifiedDrain }) };
+export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal) {
+  return gate && { signal, gate };
 }
 
 export interface ReviewPreparation {
@@ -70,7 +70,7 @@ export interface ReviewPreparation {
   readonly limit: number;
   readonly stderrFallback?: true;
   readonly rejectStderr?: true;
-  readonly seatExit?: (code: number | null, diagnostic: string) => void;
+  readonly seatExit?: (code: number | null) => void;
   readonly unverifiedDrain?: (() => void) | undefined;
   readonly windowsDeadline?: number;
   readonly checkLaunch?: (() => void) | undefined;
@@ -111,30 +111,7 @@ export function seatFailureReason(detail: number | string | null): string {
   return `CLI seat reported a failure (${named})`;
 }
 
-export async function runGatewayReview(launch: CliSeatCommand, signal: AbortSignal, gate: SeatProcessGate,
-  capture: CliSeatCapture): Promise<SignedInReviewResult & { canRemoveScratch: boolean }> {
-  let canRemoveScratch = true;
-  let code: number | null = null;
-  let diagnostic = "";
-  try {
-    const output = await runReviewPreparation({ ...launch, limit: STREAM_LIMIT,
-      seatExit: (status, stderr) => { code = status; diagnostic = stderr; },
-      unverifiedDrain: () => { canRemoveScratch = false; } }, signal, gate, "seat");
-    const reader = lineReader(capture);
-    reader.push(output);
-    return { outcome: capture.finish({ code, diagnostic, droppedRow: reader.finish() }), timedOut: false, canRemoveScratch };
-  } catch (error) {
-    const timedOut = signal.reason instanceof DOMException && signal.reason.name === "TimeoutError";
-    const outcome: SeatOutcome = (error as NodeJS.ErrnoException).code === "ENOBUFS"
-      ? { status: "truncated", reason: "CLI output exceeded the stream limit", usage: null }
-      : signal.aborted ? { status: "no_output", reason: "CLI seat stopped", usage: null }
-        : { status: "harness_error", reason: seatFailureReason(code ?? "the run threw an exception") };
-    return { outcome, timedOut, canRemoveScratch };
-  }
-}
-
-function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate,
-  role: NonNullable<Parameters<SeatProcessGate>[1]>): Promise<Buffer> {
+function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate): Promise<Buffer> {
   const preparation = gate.windowsPreparation;
   return gate(async record => {
     if (!preparation) {
@@ -152,7 +129,7 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
           else fail(Object.assign(new Error("Review preparation output exceeded its limit"), { code: "ENOBUFS" }));
         };
         streams.stdout.on("data", receive(stdout));
-        if (options.stderrFallback || options.rejectStderr || options.seatExit) streams.stderr.on("data", receive(stderr));
+        if (options.stderrFallback || options.rejectStderr) streams.stderr.on("data", receive(stderr));
         else streams.stderr.resume();
       },
     }, signal);
@@ -168,14 +145,13 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
       throw Object.assign(new Error("Review preparation failed", { cause: signal.reason }), { code: job.code });
     }
     if (options.rejectStderr && stderr.length) throw new Error("Review preparation emitted a warning");
-    options.seatExit?.(job.code, Buffer.concat(stderr).subarray(-DIAGNOSTIC_LIMIT).toString("utf8"));
+    options.seatExit?.(job.code);
     return Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout);
-  }, role);
+  }, "preparation");
 }
 
-export function runReviewPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate,
-  role: NonNullable<Parameters<SeatProcessGate>[1]> = "preparation"): Promise<Buffer> {
-  if (process.platform === "win32") return runWindowsPreparation(options, signal, gate, role);
+export function runReviewPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate): Promise<Buffer> {
+  if (process.platform === "win32") return runWindowsPreparation(options, signal, gate);
   return gate(record => new Promise<Buffer>((resolve, reject) => {
     if (signal.aborted) { recordNoLaunch(record); signal.throwIfAborted(); }
     let bind: ReturnType<typeof paidLaunchBinding>;
@@ -188,7 +164,6 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let size = 0;
-    let diagnostic = "";
     let failure: Error | undefined;
     let drainTimer: NodeJS.Timeout | undefined;
     let drainPoll: NodeJS.Timeout | undefined;
@@ -225,10 +200,7 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
       else failed(Object.assign(new Error("Review preparation output exceeded its limit"), { code: "ENOBUFS" }));
     };
     child.stdout.on("data", receive(stdout));
-    if (options.seatExit) child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      diagnostic = (diagnostic + chunk).slice(-DIAGNOSTIC_LIMIT);
-    });
-    else if (options.stderrFallback || options.rejectStderr) child.stderr.on("data", receive(stderr));
+    if (options.stderrFallback || options.rejectStderr) child.stderr.on("data", receive(stderr));
     else child.stderr.resume();
     child.stdin.on("error", error => { if ((error as NodeJS.ErrnoException).code !== "EPIPE") failed(error); });
     child.once("error", failed);
@@ -241,12 +213,9 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
       signal.removeEventListener("abort", stop);
       clearTimeout(drainTimer);
       cancelEscalation?.();
-      if (failure || signal.aborted || (code !== 0 && !options.seatExit)) reject(failure ?? Object.assign(new Error("Review preparation failed", { cause: signal.reason }), { code }));
+      if (failure || signal.aborted || code !== 0) reject(failure ?? Object.assign(new Error("Review preparation failed", { cause: signal.reason }), { code }));
       else if (options.rejectStderr && stderr.length) reject(new Error("Review preparation emitted a warning"));
-      else {
-        options.seatExit?.(code, diagnostic);
-        resolve(Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout));
-      }
+      else resolve(Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout));
     }
     child.once("close", finish);
     if (options.unverifiedDrain) child.once("exit", () => {
@@ -261,15 +230,13 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     catch (error) { failed(error); }
     if (signal.aborted) stop();
     child.stdin.end(options.input);
-  }), role);
+  }), "preparation");
 }
 
 export interface SignedInReviewResult {
   outcome: SeatOutcome;
   timedOut: boolean;
   unverifiedDrain?: true;
-  gateway?: { model: string; effort: string; cliVersion: string | undefined; pool: import("@cairn/contract/review-panel").ReviewPool;
-    metered: boolean; patchDigest?: string; chunkCount?: number; everyChunkDelivered?: true };
 }
 
 function lineReader(capture: CliSeatCapture) {

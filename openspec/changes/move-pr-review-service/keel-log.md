@@ -15,3 +15,10 @@
 - 2026-12-24 | 10.92 | added | bug | Two machines had never set up review admission, and the refusal did not say so.
 - 2026-12-24 | 10.93 | added | bug | The bot sweep on one machine made two review starts there fail with "busy".
 - 2026-12-24 | 10.46 | out-of-order | other | The code of 10.77 is merged and only its live proof is open. 10.46 needed the code.
+- 2026-12-24 | 10.94 | added | missed | The review launcher and the vote do not know the Neon seat of 10.89.
+- 2026-12-24 | 10.95 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
+- 2026-12-24 | 10.96 | added | split | The approach gate of 10.29 cut it at the store and the claim, which change stored data.
+- 2026-12-24 | 10.97 | added | split | The judge helper in agent-config knows only the Sonnet setting.
+- 2026-12-24 | 10.98 | added | bug | The macOS job cut the test file at its time limit twice on one pull request.
+- 2026-12-24 | 10.29 | dependency | other | It no longer waits for the live Sonnet judge of 10.28; it needs 10.96 and 10.97.
+- 2026-12-24 | 10.28 | stalled | other | The judge's sign-in is at its weekly limit. The reason is now in waitsFor.

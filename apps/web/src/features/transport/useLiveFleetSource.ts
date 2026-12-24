@@ -49,6 +49,7 @@ import {
   createClientHelloExchange,
   createClientRequestId,
   createOpaquePreHelloGate,
+  createPromptRequestId,
   decodeServerMessageFrame,
   parseDecodedServerMessageFrame,
   isOpaqueTransportFailure,
@@ -758,6 +759,7 @@ export function createLiveFleetSocketBridge(
       if (corpusMessageReceived || inboxStore.receive(message)) {
         return;
       }
+      if (message.type === "transcript.page") sendStore.receivePage(message);
       if (receiveRequestReply(message)) {
         return;
       }
@@ -957,7 +959,7 @@ export function createLiveFleetSocketBridge(
       return false;
     }
 
-    const requestId = createClientRequestId(kind);
+    const requestId = kind === "prompt" ? createPromptRequestId() : createClientRequestId(kind);
     const target = targetOccurrenceField(key.targetOccurrenceId);
     if (!sendStore.begin({
       requestId,

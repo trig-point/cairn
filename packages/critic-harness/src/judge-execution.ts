@@ -1,5 +1,5 @@
 import { JudgeSeatFailure, judgeSeatFailureFor } from "./judge-seat-supervisor.ts";
-import { withNativeSubscriptionSeat, withSubscriptionFixture, type NativeJudgeLauncher } from "./judge-subscription-seat.ts";
+import { nativeJudgeIdentity, withNativeSubscriptionSeat, withSubscriptionFixture, type NativeJudgeLauncher } from "./judge-subscription-seat.ts";
 import type { PaidReviewPermit } from "./review-admission/paid-admission.ts";
 import { isAbsolute } from "node:path";
 import type { JudgeExecutionFailureCode, JudgeRecordedRound } from "@cairn/contract/judge-history";
@@ -156,6 +156,7 @@ type NativeWork = Omit<Parameters<typeof withNativeSubscriptionSeat>[0], "gate" 
 export type SubscriptionRound = (round: JudgeRecordedRound, repoRoot: string, now: () => string) => Promise<ExecutionResult>;
 
 export type { NativeJudgeLauncher };
+export { nativeJudgeIdentity };
 
 export function withQualifiedSubscriptionJudge<Result>(permit: PaidReviewPermit, work: NativeWork,
   launcher: NativeJudgeLauncher, findingCount: number, run: (execute: SubscriptionRound) => Promise<Result>): Promise<Result> {
@@ -181,7 +182,7 @@ async function scoreSubscriptionRound(round: JudgeRecordedRound, repoRoot: strin
   const evidence = await prepareEvidence(round, repoRoot, revision, { ...work, signal }, supervise, makeScratch);
   if (!evidence.ok) throw new JudgeSeatFailure(evidence.code, evidence.message);
   const plan = planSubscriptionFindings(round.findings.map(finding =>
-    ({ ...finding, reviewRevision: revision, claimPolarity: "other" })), evidence.records);
+    ({ ...finding, reviewRevision: revision, claimPolarity: "other" })), evidence.records, nativeJudgeIdentity.judgeVersion);
   checkScore(plan.scores);
   let scored = 0;
   const decision = await plan.execute(async prompt => {

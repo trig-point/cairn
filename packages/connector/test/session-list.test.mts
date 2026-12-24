@@ -257,7 +257,7 @@ void test("Codex conversations come from Codex's own index by last update, state
     unreadable: 0,
   });
   assert.deepEqual(calls[0]?.params, {
-    cwd: [CHOSEN], sortKey: "updated_at", sortDirection: "desc", limit: 20, useStateDbOnly: true,
+    cwd: [CHOSEN], sortKey: "updated_at", sortDirection: "desc", limit: 20, useStateDbOnly: true, modelProviders: [],
   });
 });
 

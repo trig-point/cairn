@@ -156,6 +156,9 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 ## Keel wave map
 
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
+earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
@@ -170,6 +173,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- In Issues, a ready ticket that nobody works on says since when. See
+  [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with

@@ -452,6 +452,11 @@ export function parseServerMessageFrame(data: unknown, version?: number): Sideca
   return parseDecodedServerMessageFrame(decodeServerMessageFrame(data), version);
 }
 
+/** A prompt's request ID is also its delivery ID, which the agent's record keeps, so no two tabs may share one. */
+export function createPromptRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function createClientRequestId(prefix: string): string {
   return nextRequestId(prefix);
 }

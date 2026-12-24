@@ -2,7 +2,7 @@ import type { EvidenceAcquisitionResult, EvidenceCheck, EvidenceRecord } from ".
 
 import { BLOCKER_BAR } from "./core/prompts.ts";
 import { RULESET_VERSION } from "./judge-identity.ts";
-import { hashJudgeIdentity, subscriptionJudgeIdentity } from "./judge-identity-node.ts";
+import { hashJudgeIdentity } from "./judge-identity-node.ts";
 
 export { RULESET_VERSION };
 
@@ -307,12 +307,13 @@ function planJudgeFindings(findings: readonly JudgeFinding[], evidenceRecords: r
   }));
 }
 
-export function planSubscriptionFindings(findings: readonly JudgeFinding[], evidenceRecords: readonly EvidenceRecord[]) {
+export function planSubscriptionFindings(findings: readonly JudgeFinding[], evidenceRecords: readonly EvidenceRecord[],
+  judgeVersion: string) {
   const plan = planJudgeFindings(findings, evidenceRecords);
   return {
     scores: plan.filter(item => !item.contradiction).length,
     execute: (score: (prompt: string) => Promise<{ content: string }>, now: () => string) =>
-      judgePreparedFindings(plan, score, subscriptionJudgeIdentity.judgeVersion, now),
+      judgePreparedFindings(plan, score, judgeVersion, now),
   };
 }
 

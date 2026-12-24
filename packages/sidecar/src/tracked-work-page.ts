@@ -27,7 +27,7 @@ import {
   type PageActor,
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
-import { findOrchestrator, type FleetReading } from "./tracked-work-owners.ts";
+import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
@@ -35,6 +35,7 @@ import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, projectStatus, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
@@ -65,6 +66,8 @@ export type PageInput = Readonly<{
   evaluatedAt: number;
   items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[];
   startedPrReads?: StartedPrReads;
+  /** Each project's ready tickets with nobody on them, by item ID; undefined when lanes were never set up. */
+  readyWaits?: ReadonlyMap<string, ReadyWaitsAnswer> | undefined;
   policyFor: (connectionId: string) => ConnectionPolicy;
   neglectWindowMs: ReadonlyMap<string, number>;
   claims: readonly AssignmentClaim[];
@@ -272,7 +275,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       readAt: new Date(evaluatedAt).toISOString(),
       sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]),
       tiers,
-      rail: inScope.map((entry) => railEntry(entry, input.fleet)),
+      rail: inScope.map((entry) => ({ ...railEntry(entry, input.fleet), ...readyWaitsCount(input.readyWaits?.get(entry.item.itemId)) })),
       selection: { kind: request.project === null ? "none" : "missing" },
       notSetUp: request.directors.scope === "director" ? [...waiting, "directors"] : waiting,
       ...(input.notReporting === undefined || input.notReporting.length === 0 ? {} : { notReporting: [...input.notReporting].sort((left, right) => compareText(left.machine, right.machine)) }),
@@ -382,7 +385,7 @@ type Selection = Readonly<{
   resolvedTickets: ReadonlyMap<string, TicketHolder>;
   keelLink: Pick<ProjectDetail, "keelLinkUnreadable">;
 }>;
-type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; namedElsewhere: ReadonlySet<string> }>;
+type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; namedElsewhere: ReadonlySet<string> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, tickets?: KeelTickets,
@@ -420,11 +423,15 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
   return waiting && item.keelSource ? { changeId: item.keelSource.changeId } : undefined;
 }
 
+/** "No lane" needs a machine that reports, and no connected machine whose list of lanes is missing or old. */
+const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean => fleetReporting === true && !notReporting.some(({ reason }) => ROSTER_NOT_CURRENT.has(reason));
+
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets): Selected {
   const { connectionId } = derived.item.projectRef;
   const answered = outsideCategories(input.outsideTickets?.(connectionId) ?? new Map(), input.evaluatedAt, input.policyFor(connectionId).staleAfterMs);
-  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, input.fleetReporting === true ? derived.attention.assignments : null, tickets, input, answered);
-  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere,
+  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answered);
+  const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
+  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready: readyTicketRows(input.readyWaits?.get(derived.item.itemId), selection.keel, heldMembers),
     keelCheck: keelCheck(derived, input, new Set(selection.resolvedTickets.keys()), tickets.namedElsewhere), failedReads: failedReadsOf(selection, derived, input) };
 }
 
@@ -587,6 +594,7 @@ function sharedDetail(selected: Selected) {
       ({ issueRef, task: null, lane: claim.lane, ...(claim.orchestrator === null ? {} : { orchestrator: claim.orchestrator }), rowState: claim.rowState, since: null })),
     nextStep: next === null ? null : { issueRef: next.issueRef, identifier: next.identifier },
     keel: selected.keel,
+    ...selected.ready,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },
     notInKeel: selected.notInKeel,
     ...noAccessField(selected),

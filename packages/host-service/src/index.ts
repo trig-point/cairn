@@ -22,7 +22,7 @@ export type {
   ServiceTarget,
   VerifiedAntigravityPaths,
 } from "./service.ts";
-export { serviceName } from "./service.ts";
+export { serviceName, servicePathLead } from "./service.ts";
 export { AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY, definitionHasAntigravity, validAntigravityPaths } from "./antigravity-service.ts";
 export { parseWindowsTaskName, windowsTaskHostPath, windowsTaskLauncherPath, type WindowsTaskName } from "./windows-task-name.ts";
 export { releaseLinkLines } from "./windows-task-startup.ts";
@@ -37,7 +37,7 @@ export { darwinProcessProbeArguments, parseDarwinProcessProbe } from "./darwin-p
 export type { LaunchdServiceOptions, ToolRun, ToolRunner } from "./launchd.ts";
 export { createLaunchdServiceManager, launchdDaemonRestartInvocation, launchdServiceEnvironment, LAUNCHD_SYSTEM_PATH, SERVICE_ENVIRONMENT_KEYS } from "./launchd.ts";
 export { LAUNCH_DAEMONS_DIRECTORY } from "./launchd-daemon.ts";
-export { connectorAgentKinds, keepAgentWinners, launchdPriorAgents, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
+export { connectorAgentKinds, keepAgentWinners, launchdPathStillServes, launchdPriorAgents, launchdRecordedEnvironment, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
 export { launchdPlistDifferences, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
 export { resolveDarwinExecutable } from "./darwin-executable.ts";
 export { qualifyDarwinConnector, readDarwinJobArguments, verifyDarwinHerdrOwner, verifyDarwinStandalonePublisher, verifyQualifiedHerdr, darwinProcessGone, darwinOwnerAlive, runDarwinLaunchctl, type QualifiedDarwinConnector, type DarwinHerdrVerificationTools, type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type DarwinConnectorInspectionOptions } from "./darwin-connector-qualification.ts";

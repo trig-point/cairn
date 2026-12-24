@@ -7,7 +7,7 @@ import {
 } from "./tracked-work.ts";
 
 export type { KeelMember } from "./keel-plan.ts";
-export { splitWaves } from "./keel-plan.ts";
+export { earlierTasks, splitWaves } from "./keel-plan.ts";
 
 /** Plans tasks stored by an earlier read against the members known now, as `readKeel` plans a fresh read. */
 export function planKeelTasks(...args: Parameters<typeof planKeel>): KeelPlan {

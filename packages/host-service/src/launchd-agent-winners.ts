@@ -1,7 +1,8 @@
 import { posix } from "node:path";
 import { resolveServiceAgentCli, type AgentCliLookup, type AgentCliResolution } from "./agent-cli-lookup.ts";
 import { readLaunchdPlist } from "./launchd-plist.ts";
-import type { AgentWinner, ConnectorAgentKind } from "./service.ts";
+import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY } from "./antigravity-service.ts";
+import type { AgentWinner, ConnectorAgentKind, ServiceSpec } from "./service.ts";
 
 const AGENT_KINDS: readonly string[] = ["claude", "codex"];
 
@@ -35,6 +36,39 @@ export function launchdPriorAgents(text: string): PriorAgents | undefined {
 export function priorPathLookups(prior: PriorAgents, login: readonly AgentCliLookup[]): AgentCliResolution[] {
   return login.filter(lookup => prior.kinds.includes(lookup.command) && !(!lookup.found && lookup.deselected === true))
     .map(lookup => resolveServiceAgentCli(lookup.command, { PATH: prior.path }, { searchPath: prior.path.split(posix.delimiter), collectAlternates: true }));
+}
+
+/** What a launchd definition gave its job: the PATH and any Antigravity paths. */
+export function launchdRecordedEnvironment(text: string): NonNullable<ServiceSpec["recordedEnvironment"]> | undefined {
+  const path = launchdPriorAgents(text)?.path;
+  const variables = readLaunchdPlist(text)?.get("EnvironmentVariables");
+  if (path === undefined || variables?.kind !== "dict") return undefined;
+  const read = (key: string) => { const value = variables.entries.get(key); return value?.kind === "string" ? value.value : undefined; };
+  const binary = read(AGY_PATH_KEY);
+  const launcher = read(AGY_LAUNCHER_PATH_KEY);
+  if (binary === undefined) return launcher === undefined ? { path } : undefined;
+  return { path, antigravityPaths: launcher === undefined ? { binary } : { binary, launcher } };
+}
+
+/**
+ * Whether a job left on its recorded PATH loses nothing it had: it keeps the lead and system folders, lists no folder
+ * today's PATH dropped, and runs today's claude and codex. `earlier` is what the last install gave the connector: an agent
+ * it listed that neither PATH finds any more has moved, which is not an addition.
+ */
+export function launchdPathStillServes(recorded: string, today: string, required: readonly string[], earlier: PriorAgents | undefined): boolean {
+  const [kept, current] = [recorded.split(posix.delimiter), today.split(posix.delimiter)];
+  if (!required.every(directory => kept.includes(directory))) return false;
+  if (!kept.every(directory => required.includes(directory) || current.includes(directory))) return false;
+  return AGENT_KINDS.every(command => {
+    const now = resolveOn(command, current);
+    const had = resolveOn(command, kept);
+    if (had.found) return now.found && now.executable === had.executable;
+    if (!now.found) return true;
+    if (earlier === undefined) return false;
+    if (!earlier.kinds.includes(command)) return true;
+    const connector = resolveOn(command, earlier.path.split(posix.delimiter));
+    return connector.found && connector.executable === now.executable;
+  });
 }
 
 /**
