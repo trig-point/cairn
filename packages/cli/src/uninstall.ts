@@ -441,10 +441,11 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
 }
 
 /** Nothing to remove, or only things to remove by hand; 1 when an agent CLI could not be accounted for. */
-function printNothingLeft(plan: UninstallPlan, context: UninstallContext): number {
+function printNothingLeft(plan: UninstallPlan, context: UninstallContext, confirmed: boolean): number {
   if (plan.nothingToRemove) context.print("Nothing to remove.");
   plan.left.forEach(context.print);
-  plan.state.kept.forEach((kept) => context.print(keptLine(kept, context.platform)));
+  for (const kept of plan.state.kept) if (confirmed || kept.volume === undefined) context.print(keptLine(kept, context.platform));
+  if (!confirmed) previewHeld(plan.state, context.print);
   if (plan.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
   return [reportMcp(plan.mcp, context.print), reportHerdrSigning(plan.herdrSigning, context.print)].every(Boolean) ? 0 : 1;
 }
@@ -635,8 +636,8 @@ const usageValid = (argumentsList: readonly string[]) => argumentsList.every((ar
 
 /** Nothing for today's uninstall or the receipt to do: the idle preview or after-exit start, then the receipt's own lines. */
 async function idleWithoutReplay(initial: UninstallPlan, loaded: LoadedReceipt, preview: ReplayPlan, confirmed: boolean, removeAgentClis: boolean,
-  context: UninstallContext, removal: Removal = {}): Promise<number> {
-  const code = initial.state.afterExit === undefined ? printNothingLeft(initial, context) : await (confirmed ? onlyAfterExit(initial, confirmed, context, removal)
+  context: UninstallContext, removal: Removal): Promise<number> {
+  const code = initial.state.afterExit === undefined ? printNothingLeft(initial, context, removal.plan !== undefined) : await (confirmed ? onlyAfterExit(initial, confirmed, context, removal)
     : installWait(context, "Previewing uninstall", context.clock ?? admissionClock, () => onlyAfterExit(initial, confirmed, context, removal), code => code === 0));
   if (!confirmed) {
     [...previewReplay(preview, removeAgentClis), ...loaded.problems].forEach(context.print);
@@ -692,7 +693,7 @@ async function confirmUninstall({ initial, loaded, preview }: { initial: Uninsta
   confirmed: boolean, removeAgentClis: boolean): Promise<number | undefined> {
   const idle = (initial.nothingToRemove || initial.namedOnly) && !replayWork(preview);
   if (idle && (!confirmed || loaded.receipt === undefined && initial.state.afterExit === undefined)) {
-    return await idleWithoutReplay(initial, loaded, preview, false, removeAgentClis, context);
+    return await idleWithoutReplay(initial, loaded, preview, false, removeAgentClis, context, confirmed ? { plan: initial } : {});
   }
   if (!confirmed && !await askToUninstall(initial, preview, loaded, removeAgentClis, context)) return 1;
   if (!allowedUninstall(initial, context)) return 1;
@@ -723,7 +724,7 @@ async function takeMacUninstallLocks(context: UninstallContext): Promise<(() => 
 
 type UninstallLocks = { release?: (() => void) | undefined };
 
-/** Settles what a begun removal left while the locks are still held; `run` prints its own failure and returns the exit code. */
+/** Settles what a begun removal left before `run`'s own locks, taken only on macOS, are released; `run` prints its own failure and returns the exit code. */
 async function settled(context: UninstallContext, run: (removal: Removal, locks: UninstallLocks) => Promise<number>): Promise<number> {
   const removal: Removal = {}, locks: UninstallLocks = {};
   try {

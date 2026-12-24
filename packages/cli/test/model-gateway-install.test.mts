@@ -3977,9 +3977,9 @@ for (const [whose, arrange] of [
   assert.deepEqual([await gateway.passwords(), await gateway.held()], [[], []]);
 }));
 
-void test("a codex-lb on its owner's image or an earlier pin gets no login from Cairn", async (t) => {
+void test("a codex-lb on its owner's image or an earlier pin gets no login from Cairn", async (context) => {
   for (const image of ["owner", "earlier"] as const) await withTemporaryDirectory(async (directory) => {
-    const { adapter, server, record } = earlierCodex(t, directory, false);
+    const { adapter, server, record } = earlierCodex(context, directory, false);
     if (image === "owner") {
       Object.assign(server, { image: OWN_CODEX_IMAGE, imageId: OWN_CODEX_IMAGE });
       adapter.builtImages.set(OWN_CODEX_IMAGE, '["/app/scripts/docker-entrypoint.sh"]|null|[]');

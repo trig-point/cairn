@@ -117,6 +117,12 @@ for (const [why, arrange] of [
     if (process.platform !== "win32") assert.equal((await entryAt(files.saved))!.mode & 0o777, 0o600);
     assert.deepEqual(await Promise.all([files.operator, files.guest].map(entryAt)), [undefined, undefined]);
   }
+  // With nothing else left to do, only the run with --yes says what it did.
+  for (const [argumentsList, line] of [[[], `Would remove ${files.saved} once Docker volume codex-lb-data is gone.`], [["--yes"], kept]] as const) {
+    fixture.output.length = 0;
+    await runUninstallCommand(argumentsList, { ...uninstallContext(fixture), docker });
+    assert.deepEqual(fixture.output.filter((printed) => printed.includes(files.saved)), [line], fixture.output.join("\n"));
+  }
   fixture.output.length = 0;
   assert.equal(await uninstall(fixture, { docker: fakeDocker(new Map(), new Set(), new Set()) }), 0, fixture.output.join("\n"));
   assert.equal(await entryAt(dirname(files.saved)), undefined, fixture.output.join("\n"));
