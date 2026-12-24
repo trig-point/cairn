@@ -426,8 +426,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The launch settings are saved now. What is missing is a change made inside the session.
 - [x] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
-- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.39)
-  - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.6, 12.32, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
+- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.32, 12.39, 12.52)
+  - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.52, 12.32, 12.6, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
 - [x] 12.8 CAI-5310 A lane start with no reply settles as failed after its deadline, and one written rule decides when its slot is released
@@ -471,7 +471,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.29 CAI-6689 An agent resumed in its pane keeps its permission mode, model and effort, and starts on the login its machine uses
 - [x] 12.30 CAI-6690 The connector remembers which agents were attached when Herdr or the machine stopped
 - [x] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37, 12.38)
-- [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex and Gemini agents come back through the connector too (depends on: 12.6)
+- [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex and Gemini agents come back through the connector too (depends on: 12.52)
+  - Built switched off, before 12.6 turns the restart on, so an upgrade waits for every kind of agent by one rule.
 - [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.6, 12.39)
 - [ ] 12.34 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
   - Waits for its trigger: a stop is refused after a rename, or the next change to the rename.
@@ -503,6 +504,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
 - [x] 12.51 CAI-6858 The messages that list and dismiss agents that did not come back are in the wire contract
   - Split from 12.39 for size: the contract part, before its command.
+- [ ] 12.52 CAI-6878 After a Herdr restart the connector starts no agent while an upgrade runs or while it can't prove that Herdr's own restore is off, and says which agents are back
+  - Split from 12.6 for size: the connector's part, still switched off.
 
 ## Keel
 
@@ -676,7 +679,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.3", "ticket": "CAI-5289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-5336", "noPr": null, "dependsOn": ["12.3", "12.5"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-5318", "noPr": null, "dependsOn": ["12.3", "12.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.39"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.32", "12.39", "12.52"], "complexity": "judgment", "gate": "none" },
     { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "waitsFor": "The operator lifts his stop of Dec 12 on lanes that close themselves.", "complexity": "standard", "gate": "none" },
@@ -702,7 +705,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.29", "ticket": "CAI-6689", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.30", "ticket": "CAI-6690", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30", "12.37", "12.38"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.32", "ticket": "CAI-6692", "noPr": null, "dependsOn": ["12.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.32", "ticket": "CAI-6692", "noPr": null, "dependsOn": ["12.52"], "complexity": "judgment", "gate": "none" },
     { "task": "12.33", "ticket": "CAI-6693", "noPr": null, "dependsOn": ["12.6", "12.39"], "complexity": "standard", "gate": "none" },
     { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "waitsFor": "A stop is refused after a rename, or the rename changes.", "complexity": "standard", "gate": "none" },
     { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator misses such a finish, or the finished notice changes.", "complexity": "standard", "gate": "none" },
@@ -721,7 +724,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.48", "ticket": "CAI-6838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.50", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
-    { "task": "12.51", "ticket": "CAI-6858", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.51", "ticket": "CAI-6858", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.52", "ticket": "CAI-6878", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
