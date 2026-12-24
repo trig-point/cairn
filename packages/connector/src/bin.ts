@@ -90,7 +90,7 @@ import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-pr
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
 import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
-import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
@@ -405,7 +405,7 @@ export async function buildConnector(
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
   const claudeSettingsFiles = new ClaudeSettingsFiles({
-    routeDirectory: resolve(connectorConfig.paths.stateRoot, "claude-settings"),
+    routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
   });
   claudeSettingsFiles.recover();
@@ -774,6 +774,8 @@ export async function buildConnector(
       transcript: connectorConfig.transcript,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
+      spawnRoot: connectorConfig.paths.spawnRoot,
+      agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,

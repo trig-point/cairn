@@ -1036,6 +1036,20 @@ void test("a replacement in the same pane and name restarts without the previous
   assert.deepEqual([start?.payload.model, start?.payload.effort], [undefined, undefined]);
 });
 
+void test("a switch in the home folder is refused before anything is typed, and in a project folder it goes ahead", async () => {
+  const home = world({ snapshot: agent({ observed_launch: { source: "observed", homeFolder: true } }) });
+  assert.equal(resultOf(await home.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent)).outcome, "home-folder");
+  assert.deepEqual(home.port.calls, []);
+  const project = world({ snapshot: agent({ observed_launch: { source: "observed", otherFlags: [] } }) });
+  const pending = project.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(project.port, "keys"), "the exit");
+  departs(project);
+  await until(() => hasWrite(project.port, "start"), "the relaunch");
+  project.port.screen = BYPASS_BOX;
+  project.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+});
+
 void test("refusals that stop nothing", async (context) => {
   const cases: readonly Readonly<{ name: string; build: () => ReturnType<typeof world>; message?: Partial<AgentRestartMessage>; outcome: string }>[] = [
     { name: "already in bypass", build: () => world({ snapshot: agent({ permission_mode: "bypass" }) }), outcome: "same-mode" },
