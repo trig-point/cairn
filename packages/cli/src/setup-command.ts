@@ -517,6 +517,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
     requireSetup(values["take-over-herdr"] !== true || answers.role === "member", "--take-over-herdr requires a member.");
     requireSetup(part !== "connect" || answers.role === "host", CONNECT_ON_MEMBER);
+    requireSetup(values["take-over-herdr"] !== true || part === undefined || part === "install", "--take-over-herdr goes with install or the full setup.");
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
     await preflightLegacyCorpus(options, legacySetup);

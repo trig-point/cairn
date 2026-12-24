@@ -343,7 +343,7 @@ await test("CAI-4909: a cancelled step that undoes its own work is waited for be
   assert.deepEqual(order, ["undone", "returned"]);
 });
 await test("CAI-4909: a cancelled setup still prints that the old Herdr could not be restarted", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
-  const reason = "The old Herdr could not be restarted: Bootstrap failed. Rerun with --take-over-herdr.";
+  const reason = "Take-over failed: cancelled. The old Herdr could not be restarted: Bootstrap failed. Rerun with --take-over-herdr.";
   const lines: string[] = [];
   const controller = new AbortController();
   const gateway = createSetupGatewaySignIn({ interactive: true, print: line => lines.push(line), applies: () => true, check: () => Promise.resolve(absent),

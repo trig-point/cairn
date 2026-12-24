@@ -1071,6 +1071,8 @@ async function externalHerdrMember(context: test.TestContext) {
   await writeFile(fixture.paths.recordPath, JSON.stringify(record));
 
   const disabled = new Set<string>();
+  // A restarted job runs a new process, so the old PID reads as gone; `linger` delays that exit by some readings.
+  const oldProcess = { restartsAsNew: false, replaced: false, linger: 0 };
   const answer = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
   const runTool = async (tool: string, args: readonly string[]) => {
     const [verb, operand] = args;
@@ -1079,13 +1081,18 @@ async function externalHerdrMember(context: test.TestContext) {
     if (verb === "disable") { disabled.add(label); return answer(""); }
     if (verb === "enable") { disabled.delete(label); return answer(""); }
     if (verb === "kickstart") return answer("");
-    if (verb === "bootstrap") return fixture.launchctl.runTool(tool, args);
+    if (verb === "bootstrap") {
+      oldProcess.replaced = oldProcess.restartsAsNew && String(args[2]) === plistPath;
+      return fixture.launchctl.runTool(tool, args);
+    }
     // The socket-peer and process probes of the old job, which launchd reports as PID 22230.
     if (args.includes("-rsocket")) {
       const info = await stat(args.at(-1)!, { bigint: true });
       return answer(`22230 ${process.getuid!()} ${info.dev} ${info.ino}\n`);
     }
-    return answer(`${fixture.launchctl.loaded.has(oldHerdrLabel) ? "2" : "5"} 22230 ${process.getuid!()} 100 9\n${program}\n`);
+    const alive = oldProcess.linger > 0 || !oldProcess.replaced && fixture.launchctl.loaded.has(oldHerdrLabel);
+    if (oldProcess.linger > 0) oldProcess.linger -= 1;
+    return answer(`${alive ? "2" : "5"} 22230 ${process.getuid!()} 100 9\n${program}\n`);
   };
   const cwd = join(fixture.paths.home, "lane work");
   await mkdir(fixture.paths.herdr, { recursive: true });
@@ -1097,7 +1104,7 @@ async function externalHerdrMember(context: test.TestContext) {
     herdrRead: restoredHerdr([worker, shell]), runHerdrPlist: () => Promise.resolve(answer(JSON.stringify([program, "server"]))) } };
   fixture.launchctl.calls.length = 0;
   fixture.output.length = 0;
-  return { fixture, install, disabled, plistPath, record: () => readFile(fixture.paths.recordPath, "utf8") };
+  return { oldProcess, fixture, install, disabled, plistPath, record: () => readFile(fixture.paths.recordPath, "utf8") };
 }
 
 const takeOver = { ...rerun, takeOverHerdr: true };
@@ -1151,10 +1158,11 @@ void test("CAI-4909: a take-over records Herdr as managed, retires the old job a
 });
 
 void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr back and keeps the record", launchdOnly, async (context) => {
-  const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  const { fixture, install, disabled, record, oldProcess } = await externalHerdrMember(context);
   // The settled rerun first, so the bytes compared are the ones the take-over step starts from.
   assert.equal((await runMemberInstall(rerun, install)).status, "written");
   const before = await record();
+  oldProcess.restartsAsNew = true;
   // The first install already recorded this job, so only the take-over can put it back.
   const receipt = receiptPath(fixture.context.environment, "darwin")!;
   await writeFile(receipt, (await readFile(receipt, "utf8")).split("\n").filter(line => !line.includes("cairn.herdr")).join("\n"));
@@ -1170,9 +1178,10 @@ void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr
 });
 
 void test("CAI-4909: a cancel after the old Herdr stopped puts it back and resumes its agents", launchdOnly, async (context) => {
-  const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  const { fixture, install, disabled, record, oldProcess } = await externalHerdrMember(context);
   assert.equal((await runMemberInstall(rerun, install)).status, "written");
   const before = await record();
+  oldProcess.restartsAsNew = true;
   const controller = new AbortController();
   const plain = install.member!.runTool!;
   fixture.launchctl.control.afterBootstrap = name => { if (name === "cairn.herdr") controller.abort(); return Promise.resolve(); };
@@ -1186,6 +1195,18 @@ void test("CAI-4909: a cancel after the old Herdr stopped puts it back and resum
 });
 
 const interrupted = "An earlier Herdr take-over was interrupted. Rerun with --take-over-herdr.";
+
+void test("CAI-4909: an old Herdr that exits only during the put-back still has its agents resumed", launchdOnly, async (context) => {
+  const { fixture, install, oldProcess } = await externalHerdrMember(context);
+  assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  oldProcess.restartsAsNew = true;
+  const controller = new AbortController();
+  // The take-over is cancelled once the new job is in, while the old process is still on its way out.
+  fixture.launchctl.control.afterBootstrap = name => { if (name === "cairn.herdr") { oldProcess.linger = 1; controller.abort(); } return Promise.resolve(); };
+  const result = await runMemberInstall(takeOver, { ...install, member: { ...install.member, signal: controller.signal, recoveryTool: install.member!.runTool! } });
+  assert.match(refusalReason(result), /The old Herdr is running again/u);
+  assert.ok(fixture.output.includes("Resume sent to worker."), fixture.output.join("\n"));
+});
 
 void test("CAI-4909: a stopped old Herdr is named by rerun, and the flagged rerun restarts it with its own settings", launchdOnly, async (context) => {
   // A kill leaves the old job disabled; a failed bootstrap after the enable leaves it enabled.

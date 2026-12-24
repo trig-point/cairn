@@ -38,7 +38,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
       herdrResumeLines(result.herdrResume).forEach(options.print);
       context.herdrResume?.push(...result.herdrResume ?? []);
       // A cancel hides the step's result, and this one says Herdr is down.
-      if (signal.aborted && result.status === "refused" && result.reason.startsWith(OLD_HERDR_NOT_RESTARTED)) options.print(result.reason);
+      if (signal.aborted && result.status === "refused" && result.reason.includes(OLD_HERDR_NOT_RESTARTED)) options.print(result.reason);
       signal.throwIfAborted();
       completed = observed && result.status === "written";
       return result;

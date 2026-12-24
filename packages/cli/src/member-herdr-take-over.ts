@@ -211,8 +211,9 @@ async function putBack(reason: string, { context, external, restore, pid, record
   const calm = uncancelled(context);
   const old = retirement(calm, external, pid);
   try {
-    const stopped = await old.processGone();
     await restartOldHerdr(calm, external, old);
+    // Read after the restart, which waits for a slow exit.
+    const stopped = await old.processGone();
     const now = await readOptionalBytes(recordPath);
     if (!isDeepStrictEqual(now, before)) await writeConfigFileAtomically(recordPath, original, { replaceExisting: now !== undefined }, context.writeOperations);
     // An old Herdr that never exited still holds its agents, so there is nothing to resume.
