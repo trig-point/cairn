@@ -1494,10 +1494,10 @@ async function composeStartedSidecar(
   const bulkMoves = BulkMoves.forFleet(reservations?.bulkMoves, machineAuthority,
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
   // Built once the asks are, further down.
-  let failedSwitchAsks: FailedSwitchAsks | undefined;
+  const failedSwitchAsks: { current?: FailedSwitchAsks } = {};
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    onStartFailed: failed => failedSwitchAsks?.post(failed),
+    onStartFailed: failed => failedSwitchAsks.current?.post(failed),
     ...bulkMoves?.restartAdmission(leases),
     feed: consumer,
     leases,
@@ -1732,7 +1732,7 @@ async function composeStartedSidecar(
       || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     onError: error => diagnostics(error.message),
   });
-  failedSwitchAsks = new FailedSwitchAsks({ feed: consumer, asks, owner: currentAskOwner,
+  failedSwitchAsks.current = new FailedSwitchAsks({ feed: consumer, asks, owner: currentAskOwner,
     crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     onError: error => diagnostics(error.message) });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
@@ -2037,7 +2037,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         startupAsks.current?.close();
-        failedSwitchAsks?.close();
+        failedSwitchAsks.current?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
         router.closeConnections();
