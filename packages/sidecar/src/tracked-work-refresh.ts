@@ -724,17 +724,14 @@ export class TrackedWorkRefresher {
     const link = this.#keepKeelLink(ref, read.project);
     const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
     if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
+    // The row keeps only the latest attempt, so what it says about the content is remembered before this result replaces it.
+    const earlier = this.#store.readObservation(ref, { role: "membership" });
+    if ("latest" in earlier && earlier.latest.outcome === "failed" && !leavesContentUnquestioned(earlier.latest.failure)) this.#contentQuestioned.add(refKey(ref));
     const stored = this.#commit(membership.ticket, read.membership);
-    this.#markContent(ref, read.membership, stored);
+    if (stored === "accepted" && read.membership.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
-  }
-
-  /** The row keeps only the latest attempt, so a content failure is remembered here until a good read; a restart goes by the row. */
-  #markContent(ref: ExternalRef, result: RefreshResult<"membership">, stored: string): void {
-    if (stored === "snapshot-rejected" || (result.outcome === "failed" && !leavesContentUnquestioned(result.failure))) this.#contentQuestioned.add(refKey(ref));
-    else if (stored === "accepted" && result.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
   }
 
   #log(ref: ExternalRef, outcome: string, cost: ReadCost, cause = ""): void {

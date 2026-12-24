@@ -33,7 +33,7 @@ type StoredMember = Extract<MembershipBaseline["members"][number], { presence: "
 type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
-  | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
+  | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; bodyLate: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
 type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; keepReserve?: boolean };
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
@@ -742,7 +742,8 @@ export class LinearDriver implements TrackerDriver {
     }
     if (sent.limited) throw new ReadFailure("rate-limited");
     if (!sent.ok) throw new ReadFailure(`http-${sent.status}`, sent.status === 401 || sent.errors.some(isAuthenticationError));
-    if (sent.body === undefined) return malformed();
+    // A body cut off by the time limit is no answer; one that arrived and cannot be parsed is malformed.
+    if (sent.body === undefined) return sent.bodyLate ? Promise.reject(new ReadFailure("unreachable")) : malformed();
     return { data: sent.body.data === null || sent.body.data === undefined ? null : fields(sent.body.data), errors: sent.errors };
   }
 
@@ -776,7 +777,8 @@ export class LinearDriver implements TrackerDriver {
     } else if (errors !== null) {
       transport.quota.recovered();
     }
-    return { kind: "replied", status: response.status, ok: response.ok, cost, limited, body, errors };
+    const bodyLate = body === undefined && timeout.aborted;
+    return { kind: "replied", status: response.status, ok: response.ok, cost, limited, bodyLate, body, errors };
   }
 
   /** The mirror's only way out: the reads' token file and transport, behind the admission that keeps a follow-up read's reserve. */

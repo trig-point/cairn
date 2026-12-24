@@ -180,6 +180,39 @@ void test("polls the points budget refuses before any request leave the stored t
   }
 });
 
+void test("a refusal that overwrites a content failure still leaves the next read full", async (context) => {
+  const rows = [
+    { name: "a failed read, then a restart", rejected: false, restart: true },
+    { name: "a rejected snapshot", rejected: true, restart: false },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let failing = false;
+      let clock = NOW;
+      const quota = new LinearQuota(() => clock);
+      const source = (): Source => ({ issues: [issue("a"), issue("b"), failing && row.rejected ? issue("c", "completed", { completedAt: null }) : issue("c")],
+        respond: () => failing && !row.rejected ? { errors: [{ message: "boom" }], data: null } : undefined });
+      const start = () => linearRefresher(store, source, undefined, () => clock, quota);
+      const later = (minutes: number) => { clock = new Date(clock.getTime() + minutes * 60_000); };
+      let running = start();
+      await running.refresher.refreshItem(itemId);
+      failing = true;
+      await running.refresher.refreshItem(itemId);
+      failing = false;
+      if (row.restart) running = start();
+      later(61);
+      const admitted = quota.admit();
+      quota.settle("spend" in admitted ? admitted.spend : assert.fail(admitted.refusal), POINTS_BUDGET + 1);
+      await running.refresher.refreshItem(itemId);
+      assert.equal(stored(membershipOf(store)).latest.failure, "hourly-points-budget");
+      later(61);
+      assert.deepEqual(await detailsAfterPoll(running.refresher, running.calls, itemId), ["a", "b", "c"]);
+    });
+  }
+});
+
 void test("a snapshot the store rejects after a good read lands as failed on its own ticket", async () => {
   const store = openStore();
   const itemId = register(store);

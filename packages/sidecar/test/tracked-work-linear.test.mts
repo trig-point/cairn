@@ -216,6 +216,22 @@ void test("only budget, rate limit and no answer words leave the stored tickets 
   for (const [word, expected] of Object.entries(rows)) assert.equal(leavesContentUnquestioned(word), expected, word);
 });
 
+void test("a reply body cut off by the time limit is no answer, and one that arrived unreadable is malformed", async (context) => {
+  const rows = [{ name: "cut off", late: true, outcome: "unreachable" }, { name: "unreadable", late: false, outcome: "malformed-response" }];
+  for (const row of rows) {
+    await context.test(row.name, async (inner) => {
+      const limit = new AbortController();
+      inner.mock.method(AbortSignal, "timeout", () => limit.signal);
+      const respond = () => {
+        if (!row.late) return new Response("<html>");
+        limit.abort();
+        return new Response(new ReadableStream({ start: (stream) => stream.error(limit.signal.reason) }));
+      };
+      assert.equal(failure(await linear({ issues: [issue("a")], respond }).read()), row.outcome);
+    });
+  }
+});
+
 void test("review states are checked across every page of their team, and an empty mapping asks nothing", async () => {
   const teamStates = { "team-a": ["s1", "s2", "s3", "s4-review"], "team-b": ["b-review"] };
   const cases = [
