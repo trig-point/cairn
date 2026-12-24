@@ -193,7 +193,7 @@ left `main`. When a task was added, removed or renumbered, a dependency changed,
 while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
 An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
 words and moving rows need no line; write `stalled` lines yourself. A pull request gets the same
-check.
+check, and is also refused when a keel it changes has an invalid block.
 
 ## Checking a repository's map
 
