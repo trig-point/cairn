@@ -444,9 +444,13 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   With a command on the gateway machine, the only place where an endpoint's key is entered or replaced. The spec gets the rules first, then an approach gate. Every write carries `If-Match`, and a stored key never leaves the gateway machine. An endpoint needs at least one model in its list; without one the balancer answers 400. The rules also cover taking Gemini out of the gateway: it deletes the endpoints and their keys, and the warning before it names them.
 
-- [ ] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
+- [x] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
 
-  Uses the operator action path of 7.28, and its rename and remove controls of 7.29. The path carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show. The director gets the same through an MCP tool.
+  Uses the operator action path of 7.28, and its rename and remove controls of 7.29. The path carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show.
+
+- [ ] 9.6 The director reads, renames, turns off and turns on these endpoints through an MCP tool (CAI-6867)
+
+  Every session that sees the account usage tool can read the list, and the host refuses lanes. Only the named director writes. The tool has no remove for now: it comes when 6.35 and 6.37 of `tracked-work-items` are proven.
 
 ## Tasks that left the plan
 
@@ -573,7 +577,8 @@ Their numbers are not used again.
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "The operator decides how a Codex lane chooses a company endpoint.", "complexity": "judgment", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-6765", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.5", "ticket": "CAI-6766", "noPr": null, "dependsOn": ["7.29", "9.4"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.5", "ticket": "CAI-6766", "noPr": null, "dependsOn": ["7.29", "9.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-6867", "noPr": null, "dependsOn": ["9.5"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
