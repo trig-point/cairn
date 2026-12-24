@@ -334,9 +334,9 @@ void test("image tokens stay with their own prompt on the header's line, on thei
   }
 });
 
-void test("a CRLF turn splits and loses only the line break before each header", { timeout: ceiling }, async (context) => {
+void test("a CRLF turn splits and loses the line breaks before each header", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION });
-  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\r\none\r\n\r\n${stamp(SEND_TWO)}\r\ntwo`), [["one\r\n", OPERATOR], ["two", AUTOMATION]]);
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\r\none\r\n\r\n${stamp(SEND_TWO)}\r\ntwo`), [["one", OPERATOR], ["two", AUTOMATION]]);
 });
 
 void test("a clipped merged turn leaves the hidden bytes on the last piece only", { timeout: ceiling }, async (context) => {
@@ -448,4 +448,14 @@ void test("only a live operator's history page names a sent image", { timeout: c
   assert.deepEqual(await imagesFor({ operatorAuthenticated: true, inputOrigin: "operator" }), [["look", [{ id: `${SEND_ONE}-1`, type: "png", sizeBytes: 9, state: "kept" }]]]);
   assert.deepEqual(await imagesFor({ laneNodeId: "worker-a", inputOrigin: "automation" }), [["look", undefined]]);
   assert.deepEqual(await imagesFor({ operatorAccess: { expiresAt: 0 } as NonNullable<RouterHandlerContext["operatorAccess"]>, inputOrigin: "operator" }), [["look", undefined]]);
+});
+
+void test("pasted prompts after blank lines show their sender and text only, alone, merged and split", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: OPERATOR, [SEND_THREE]: AUTOMATION });
+  const pasted = (deliveryId: string, text: string) => `\n\n\n${stamp(deliveryId)}\n${text}\n`;
+  assert.deepEqual(annotate(store, pasted(SEND_ONE, "one")), [["one\n", OPERATOR]]);
+  assert.deepEqual(annotate(store, pasted(SEND_ONE, "one") + pasted(SEND_TWO, "two")), [["one\ntwo\n", OPERATOR]]);
+  assert.deepEqual(annotate(store, pasted(SEND_ONE, "one") + pasted(SEND_THREE, "three")), [["one", OPERATOR], ["three\n", AUTOMATION]]);
+  const unknown = pasted("eeeeeeeeeeeeeeee", "one");
+  assert.deepEqual(annotate(store, unknown), [[unknown, undefined]]);
 });

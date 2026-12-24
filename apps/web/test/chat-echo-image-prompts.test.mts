@@ -142,6 +142,18 @@ void test("two stamped prompts combined in one Claude record clear both echoes",
   assert.deepEqual([...matchEchoes(new Map(), sends, anchors, [annotated])], [["send-0", "combined"], ["send-1", "combined"]]);
 });
 
+void test("pasted prompts after blank lines clear their echoes, alone and in one record", () => {
+  const at = "2026-12-24T03:25:00Z";
+  const operator = { kind: "operator", via: "web" } as const;
+  const pasted = (deliveryId: string, text: string) => `\n\n\n[cairn-sender: operator id=${deliveryId}]\n${text}\n`;
+  const alone = pasted("0123456789abcdef", "First.");
+  assert.equal(pairAfterRecord(sentPrompt("First.", at), { ...youItem("alone", withoutSenderLines(alone).text, at), sender: operator }), "alone");
+  const sends = ["First.", "Second."].map((promptText, index) => ({ ...sentPrompt(promptText, at), sendId: `send-${index}` }));
+  const anchors = new Map(sends.map((send) => [send.sendId, echoAnchor([])]));
+  const merged = youItem("both", withoutSenderLines(alone + pasted("fedcba9876543210", "Second.")).text, at);
+  assert.deepEqual([...matchEchoes(new Map(), sends, anchors, [{ ...merged, sender: operator }])], [["send-0", "both"], ["send-1", "both"]]);
+});
+
 void test("a merged Claude record whose second send carried an image clears both echoes", () => {
   const at = "2026-12-12T22:40:02Z";
   const sends = ["First.", "Second."].map((promptText, index) => ({ ...sentPrompt(promptText, at), sendId: `send-${index}` }));
