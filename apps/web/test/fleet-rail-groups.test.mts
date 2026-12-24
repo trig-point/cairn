@@ -155,6 +155,25 @@ void test("a move is a transfer: the agent leaves every other group in the same 
   assert.deepEqual(removed, [group("g-a", "a", [ids.other]), group("g-b", "b", [ids.flake])]);
 });
 
+void test("reorder puts a member before a neighbour or at the end of the newest list, and hidden members keep their place", ceiling, () => {
+  const [one, two, hidden, three] = [ids.cairnOrch, ids.onboardingOrch, ids.other, ids.corpusOrch];
+  const stored = [group("g", "cg", [one, two, hidden, three]), group("h", "x", [ids.flake])];
+  const cases: readonly [name: string, groupId: string, memberId: string, before: string | null, expected: readonly string[] | null][] = [
+    ["up", "g", two, one, [two, one, hidden, three]],
+    ["down", "g", one, three, [two, hidden, one, three]],
+    ["first", "g", three, one, [three, one, two, hidden]],
+    ["last", "g", one, null, [two, hidden, three, one]],
+    ["before a neighbour, across a hidden member", "g", three, two, [one, three, two, hidden]],
+    ["the member left", "g", ids.flake, one, null],
+    ["the neighbour left", "g", one, ids.flake, null],
+    ["the group is gone", "gone", one, null, null],
+  ];
+  for (const [name, groupId, memberId, beforeMemberId, expected] of cases) {
+    const result = applyRailGroupsAction(stored, { kind: "reorder", groupId, memberId, beforeMemberId });
+    assert.deepEqual(result, expected === null ? null : [group("g", "cg", expected), stored[1]], name);
+  }
+});
+
 void test("a member that vanished renders nothing, stays stored, and comes back by the same id", ceiling, () => {
   const fleetWithout = acceptanceFleet.filter((row) => row.name !== "test-flake-ts");
   const placement = placeRailGroups(groupAgents(fleetWithout), acceptanceDocument);

@@ -352,6 +352,38 @@
   flex-direction: column;
 }
 
+/* The unit list carries the tree's column, so the wrappers change no layout. */
+.fleet-rail__unit-list,
+.fleet-rail__unit {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.fleet-rail__unit {
+  position: relative;
+}
+
+/* Where a dragged row will land. Drawn over the rows, whose backgrounds would hide a shadow. */
+.fleet-rail__unit[data-rail-drop]::after {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--color-accent);
+  content: "";
+  pointer-events: none;
+}
+
+.fleet-rail__unit[data-rail-drop="before"]::after {
+  top: -1px;
+}
+
+.fleet-rail__unit[data-rail-drop="after"]::after {
+  bottom: -1px;
+}
+
 .fleet-rail__lane-row {
   display: flex;
   width: 100%;

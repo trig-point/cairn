@@ -2,11 +2,13 @@ import { posix, win32 } from "node:path";
 
 const MACOS_PRIVATE_ROOTS = ["/tmp", "/var", "/etc"] as const;
 
-function withoutTrailingSeparator(path: string, platform: NodeJS.Platform): string {
+export function withoutTrailingSeparator(path: string, platform: NodeJS.Platform): string {
   const pathImplementation = platform === "win32" ? win32 : posix;
   const root = pathImplementation.parse(path).root;
+  // A backslash is part of a name outside Windows.
+  const separator = platform === "win32" ? /[\\/]$/u : /\/$/u;
   let trimmed = path;
-  while (trimmed.length > root.length && /[\\/]$/u.test(trimmed)) {
+  while (trimmed.length > root.length && separator.test(trimmed)) {
     trimmed = trimmed.slice(0, -1);
   }
   return trimmed;

@@ -633,3 +633,13 @@ for (const row of ROWS) {
     assertFirst(row, after.records[0], rewrites.count());
   });
 }
+
+void test("a status Herdr has not read yet keeps the last known turn and the restart attempt", () => {
+  const marked = record(CLAUDE_ID, "claude", CLAUDE_SESSION, {
+    lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1", attached: { cwd: "/work/one", working: true, tried: "term-1" },
+  });
+  const unread = { ...agent("term-1", "w1:p1", "claude", CLAUDE_SESSION), agent_status: "unknown" as const, cwd: "/work/two" };
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [unread] }, { kind: "ok", records: [marked] }, "default",
+    () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], counts: { since: new Map() }, nowMs: 0 });
+  assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
+});
