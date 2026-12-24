@@ -30,11 +30,12 @@ void test("CAI-5415: every read and note code has its own line, written out", ()
     noteText({ code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" }, name),
     noteText({ code: "task-state-disagrees", task: "1.2", subject: issue, checked: true }, name),
     noteText({ code: "task-state-disagrees", task: "1.2", subject: issue, checked: false }, name),
-    noteText({ code: "dependency-disagrees", task: "1.2", subject: issue, blocker: "CAI-2", edgeIn: "linear" }, name),
+    noteText({ code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: false }, name),
+    noteText({ code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: true }, name),
   ], [
     "Review state not set for CAI-1", "Keel check skipped: issue list out of date", "Keel check skipped: keel not read: keel-rejected:duplicate",
     "Task 1.3 has no ticket", "Task 1.4 names CAI-9, not a project issue", "Task 1.2 is ticked but CAI-1 is not done",
-    "Task 1.2 is not ticked but CAI-1 is closed", "Task 1.2: CAI-2 blocks CAI-1 only in Linear",
+    "Task 1.2 is not ticked but CAI-1 is closed", "CAI-1 blocks CAI-2 only in Linear", "CAI-1 blocks CAI-2 in Linear, the plan has the reverse",
   ]);
 });
 
