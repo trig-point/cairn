@@ -2256,6 +2256,30 @@ void test("a start that needs another setup types its own line into a shell stil
   assert.equal(harness.daemon.shellInputs.length, 2);
 });
 
+void test("once a later setup is confirmed, the earlier one is typed again when wanted", async context => {
+  const { harness, marker, resume, stepTo } = await slowShell(context, "githubLane");
+  const first = resume();
+  await stepTo(60_000, () => first.state.done);
+  await first.finished;
+  // The shell catches up: it reads the first line, then the second.
+  harness.daemon.runShellSetup = async () => {
+    await writeFile(marker(0), "");
+    await writeFile(marker(1), "");
+  };
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory, name: "other-orch" }), "start-other-setup");
+  await until(() => harness.frames.length > 0, "the second setup's answer");
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  harness.daemon.listed = [];
+  harness.daemon.runShellSetup = async () => { await writeFile(marker(2), ""); };
+
+  const again = resume();
+  await stepTo(harness.clock.now() + 2_000, () => again.state.done);
+  await again.finished;
+
+  assert.equal(again.state.error, undefined);
+  assert.equal(harness.daemon.shellInputs.length, 3, harness.diagnostics.join("\n"));
+});
+
 void test("the restart sweep's resume waits for a slow shell as the command line's does", async context => {
   const { harness, marker, stepTo } = await slowShell(context, "githubLane", directory => ({ lastBoundTerminalId: "term-gone", lastBoundPaneId: "w1:p1",
     lastName: "resume-claude", launchSettings: { permissionMode: "default" }, attached: { cwd: directory } }));

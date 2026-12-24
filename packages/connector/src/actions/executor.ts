@@ -4606,7 +4606,7 @@ export class ActionExecutor {
         this.onDiagnostic("GitHub lane shell setup unconfirmed; its temp folder was kept");
         await this.rememberWaitingLaneShell(entry, terminal, { paneId, setup, directory });
       } else if (directory !== undefined) {
-        this.forgetConfirmedLaneShell(directory);
+        await this.forgetWaitingLaneShells(paneId);
         await this.removeLaneShellFolder(directory);
       }
     }
@@ -4624,8 +4624,7 @@ export class ActionExecutor {
       const cause = "GitHub lane shell did not confirm setup.";
       throw new ActionRefusalError("daemon-refused", cause, cause);
     }
-    this.forgetConfirmedLaneShell(waiting.directory);
-    await this.removeLaneShellFolder(waiting.directory);
+    await this.forgetWaitingLaneShells(waiting.paneId);
   }
 
   private async laneShellConfirmed(ready: string, deadline: Deadline): Promise<boolean> {
@@ -4657,10 +4656,12 @@ export class ActionExecutor {
     }
   }
 
-  /** A shell reads in order, so a confirmed line also means any earlier one in that terminal was read. */
-  private forgetConfirmedLaneShell(directory: string): void {
+  /** A shell reads in order, so a confirmed line means it has read past whatever waited in that pane's terminal. */
+  private async forgetWaitingLaneShells(paneId: string): Promise<void> {
     for (const [terminal, waiting] of this.waitingLaneShells) {
-      if (waiting.directory === directory) this.waitingLaneShells.delete(terminal);
+      if (waiting.paneId !== paneId) continue;
+      this.waitingLaneShells.delete(terminal);
+      await this.removeLaneShellFolder(waiting.directory);
     }
   }
 
