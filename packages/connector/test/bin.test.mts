@@ -1309,29 +1309,6 @@ void test("rechecks process start time immediately before sending SIGTERM", asyn
   }
 });
 
-void test("the installed connector can check that an earlier judge reservation has ended", async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), "cairn-judge-settled-"));
-  const credentialPath = join(directory, "machine.json");
-  await writeFile(credentialPath, JSON.stringify({ nodeId: "judge-settled", secret: "judge-settled-secret-16" }));
-  const config = configSchema.parse(connectorConfigInput(0, credentialPath, 22, undefined, join(directory, "state")));
-  const asked: string[] = [];
-  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
-    undefined, undefined, { ...process.env, CAIRN_INSTALLED_AGENT_KINDS: "codex" }, undefined, undefined, {
-      // A service owned by another user settles nothing, which shows the answer comes from review admission.
-      reviewAdmissionService: nodeId => ({ directory, nodeId, get uid() { asked.push("uid"); return -1; } }),
-    });
-  context.after(async () => {
-    await connector.stop();
-    closeOperationStore(connector);
-    await rm(directory, { recursive: true, force: true });
-  });
-  const { judgeReservationSettled } = Reflect.get(connector, "options") as { judgeReservationSettled?: (id: string) => Promise<boolean> };
-  assert.ok(judgeReservationSettled, "a member with no judge would never settle an interrupted run");
-  const before = asked.length;
-  assert.equal(await judgeReservationSettled("run"), false);
-  assert.ok(asked.length > before);
-});
-
 void test("a configured canonical connector opens its durable store and recovers reservations before startup", async () => {
   const corpus = await canonicalCorpus();
   const stateRoot = join(corpus.scratch, "state");
@@ -1389,7 +1366,7 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
-async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error) {
+async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {
   const root = await mkdtemp(join(tmpdir(), "cairn-startup-probes-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const stateRoot = join(root, "state");
@@ -1425,6 +1402,9 @@ async function startupProbeFixture(context: TestContext, port = 0, presenceError
     return heldLock;
   }, undefined, { HOME: root, CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root }, undefined, undefined, {
     onDiagnostic: uplink.onDiagnostic,
+    // A service owned by another user settles nothing, so an answer that asks its owner came from review admission.
+    ...(admissionAsked && { reviewAdmissionService: (node: string) =>
+      ({ directory: join(root, "admission"), nodeId: node, get uid() { admissionAsked.push(node); return -1; } }) }),
     agentCli: {
       platform: "darwin",
       resolveCli: fixtureAgentResolution,
@@ -1496,11 +1476,12 @@ void test("buildConnector waits for both startup probes and sends the released c
 }, async (context) => {
   const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
   context.after(() => closeWebSocketServer(server));
+  const asked: string[] = [];
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   server.on("connection", (socket) => socket.once("message", (data) => hello.resolve(
     JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>,
   )));
-  const fixture = await startupProbeFixture(context, await listenWebSocketServer(server));
+  const fixture = await startupProbeFixture(context, await listenWebSocketServer(server), undefined, asked);
   try {
     await fixture.waitForOwner();
     await fixture.presenceStarted.promise;
@@ -1512,6 +1493,11 @@ void test("buildConnector waits for both startup probes and sends the released c
     const connector = await fixture.build;
     assert.deepEqual(await awaitWithDeadline(fixture.startupContinued, "GitHub lane setup"),
       { catalogReleased: true, presenceReleased: true });
+    const { judgeReservationSettled } = Reflect.get(connector, "options") as { judgeReservationSettled?: (id: string) => Promise<boolean> };
+    assert.ok(judgeReservationSettled, "a member with no judge would never settle an interrupted run");
+    const before = asked.length;
+    assert.equal(await judgeReservationSettled("run"), false);
+    assert.ok(asked.length > before);
     connector.start();
     const frame = await fixture.uplink.waitFor(hello.promise);
     assert.equal(frame.type, "connector.hello");
