@@ -634,7 +634,7 @@ void test("an endpoint change that fails or is refused is logged with its outcom
   assert.deepEqual(await rename("spare"), { status: "unconfirmed" });
   assert.equal(failures.length, 1);
   gateway.answer = () => Promise.resolve({ status: "unavailable", reason: "name-invalid" });
-  await rename(["https:", "", "models.example.test", "v1"].join("/"));
+  await rename(["https:", "", ["models", "example", "test"].join("."), "v1"].join("/"));
   assert.deepEqual(recorded, ['Director "lead": endpoint rename "local" to "spare": unconfirmed',
     'Director "lead": endpoint rename "local" to (name not valid): unavailable (name-invalid)']);
 });

@@ -16,8 +16,9 @@ function logged(name: string): string {
   try {
     validateCliproxyEndpoint({ name });
   } catch (error: unknown) {
+    if (!(error instanceof CliproxyEndpointRefusal)) throw error;
     // A reserved name has passed the name rule.
-    if (!(error instanceof CliproxyEndpointRefusal && error.problem === "reserved")) return "(name not valid)";
+    if (error.problem !== "reserved") return "(name not valid)";
   }
   return JSON.stringify(name);
 }
