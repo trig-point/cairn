@@ -114,7 +114,7 @@ async function prove(options: AgentCommandOptions, message: AgentCommandRequestM
   // A read holds no lease, so the caller carries no owner and never raises the fence.
   const caller: AuthorityCaller = { sessionKey: { nodeId, sessionId: "agent.command" }, ownerId: "agent.command", epoch: 0 };
   const outcome = options.authority.dispatch(nodeId, caller, "agent.command.proof",
-    { claudeSessionId: sessionId, command: message.command as AgentCommandName, from },
+    { claudeSessionId: sessionId, command: message.command, from },
     { deadline: Deadline.after(PROOF_DEADLINE_MILLISECONDS, options.clock ?? monotonicNowMs), mutation: false });
   if (outcome.kind !== "refused") {
     const { settlement } = await outcome.settled;

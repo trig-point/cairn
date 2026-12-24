@@ -59,7 +59,7 @@ async function host(context: test.TestContext, setup: Setup = {}) {
     input: { handleClientMessage: async (...args: unknown[]) => {
       const dispatch = args[9] as { canDispatch: () => boolean; expectedTerminalId: string; idleEmpty: { onMark(mark: number): void } };
       typed.push({ message: args[0], terminal: dispatch.expectedTerminalId });
-      const answer = await (setup.reply ?? (() => ({ type: "prompt.delivered", requestId: "r", sessionId: "s", epoch: 4 } as ServerMessage)))(dispatch.canDispatch);
+      const answer = await (setup.reply ?? (() => ({ type: "prompt.delivered", requestId: "r", sessionId: "s", epoch: 4 })))(dispatch.canDispatch);
       if (answer.type === "prompt.delivered") dispatch.idleEmpty.onMark(17);
       return answer;
     } },

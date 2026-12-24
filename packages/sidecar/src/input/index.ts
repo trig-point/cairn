@@ -857,6 +857,15 @@ function sendsAtOnce({ origin, occurrenceId, sender }: Readonly<{ origin?: Input
   return (origin === "automation" || sender?.via === "ask") && occurrenceId !== undefined;
 }
 
+/**
+ * What the machine checks before it types. Reports and answers (automation to a named occurrence) are typed at
+ * once like herdr agent prompt, busy or not; a command is typed only over an idle, empty composer.
+ */
+function screenCheck(admission: InputAdmission, requestId: string, idleEmpty: SessionPromptContext["idleEmpty"]) {
+  if (idleEmpty !== undefined) return { requireIdleEmpty: idleEmpty, requestId };
+  return sendsAtOnce(admission) ? { requestId } : { composerGuard: admission.origin !== "operator", requestId };
+}
+
 /** A refusal after earlier dispatches landed says so, so the caller never retypes what arrived. */
 function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalBatches: number): ErrorMessage {
   if (writtenBatches === 0) {
@@ -2033,10 +2042,7 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          // Reports and answers (automation to a named occurrence) are typed at once like herdr agent prompt, busy or not.
-          idleEmpty !== undefined ? { requireIdleEmpty: idleEmpty, requestId: message.requestId }
-            : sendsAtOnce(admission) ? { requestId: message.requestId }
-            : { composerGuard: admission.origin !== "operator", requestId: message.requestId },
+          screenCheck(admission, message.requestId, idleEmpty),
         );
       } catch (failure: unknown) {
         if (provesNothingTyped(failure)) {
