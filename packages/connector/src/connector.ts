@@ -536,6 +536,14 @@ export function allowsPaidJudgeOperation(operation: ReviewHistoryOperation): boo
   }
 }
 
+function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): void {
+  if (!tagged) {
+    throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
+  }
+  // The data host holds no subscription claim, and its own history client denies the receipt read.
+  if (link === null) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+}
+
 export class FleetConnector {
   private readonly checkedTerminals = new Map<string, string>();
   private readonly options: FleetConnectorOptions;
@@ -1285,11 +1293,7 @@ export class FleetConnector {
     const paid = window.paid;
     try {
       const scorer = !skip && !paid && link !== null ? this.options.subscriptionJudge : undefined;
-      if (!skip && !paid && !window.tagged) {
-        throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
-      }
-      // The data host holds no subscription claim, and its own history client denies the receipt read.
-      if (!skip && !paid && link === null) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+      if (!skip && !paid) refuseSubscriptionRequest(window.tagged, link);
       if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
         return {
           ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
