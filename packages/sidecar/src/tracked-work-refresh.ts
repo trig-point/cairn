@@ -565,7 +565,11 @@ export class TrackedWorkRefresher {
         this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    this.#notices?.tellUnreadable(judged, round);
+    try {
+      this.#notices?.tellUnreadable(judged, round);
+    } catch (error) {
+      this.#diagnostics(`Tracked work: notice about unreadable plans failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Derives the item from its stored rows and keeps the reads a repeat could answer, each with the time its wait ends. */

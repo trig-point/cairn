@@ -117,6 +117,7 @@ export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | nul
  * A ticket seen outside its project's plan or, with `kind`, one told of as ready with nobody on it: then `outsideSince`
  * is the start of that wait, which tells it from the ticket's next wait. `crew` is the orchestrator last sent a message about it, `toldTimes` how
  * often a typed one named it to that crew, and `lastNoticeAt` the last message that was, or may have been, typed.
+ * A `plan` row is about the project's unreadable plan: `issueId` is empty and `outsideSince` is the last good read.
  */
 export type KeelNoticeRow = Readonly<{ kind?: "ready" | "plan"; issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
 
@@ -458,7 +459,7 @@ export class TrackedWorkStore {
     });
   }
 
-  /** The project's tickets seen outside its plan, for which a row alone does not mean that anyone was told, and the ready ones told of. */
+  /** The project's tickets seen outside its plan, for which a row alone does not mean that anyone was told, the ready ones told of, and its plan row. */
   public keelNotices(itemId: string): readonly KeelNoticeRow[] {
     return this.#database.prepare("SELECT * FROM keel_notices WHERE item_id = ? ORDER BY issue_id").all(itemId).map(readNoticeRow);
   }

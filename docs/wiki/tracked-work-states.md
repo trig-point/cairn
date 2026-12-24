@@ -56,11 +56,11 @@ When a project has a plan, Cairn tells its orchestrator about open tickets that 
 
 While Cairn cannot read a project's plan, it sends no notice about the project's tickets. After a day it tells the director, with the project, the plan's repository and file when known, and the reason (`tellUnreadable`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
 
-- **When.** A read of the plan, of its link or of the tickets has failed, a day or more after the last good one. For a plan never read well, the day counts from when the project was tracked. An old read alone is no failure, so a host that was asleep reads again first.
+- **When.** A read of the project, of the plan, of its link or of the tickets has failed or found nothing, a day or more after the last good one. For a plan never read well, the day counts from the newest good read of any plan of the project, else from when it was tracked. The host must also have seen it fail for an hour, and starts that hour again after a restart. An old read alone is no failure, so a host that was asleep reads again first.
 - **Once.** The director hears once for each failure, also after a restart. After a good read the next failure is new. When Cairn cannot tell whether the message was typed, it sends it again a day later.
 - **One message.** Projects that are due together share one message, grouped by reason, at most one message an hour. It names up to 10 projects; the rest come later.
 - **Who.** Only projects of a crew the director directs, and not while the host has just started.
-- **Not a failure.** A project without a plan, a plan that is not merged yet, or an abandoned project.
+- **Not a failure.** A project that a good read shows without a plan, a plan that is not merged yet, or an abandoned project.
 
 ## Ready tickets with nobody on them
 
