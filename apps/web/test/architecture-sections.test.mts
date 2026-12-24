@@ -527,16 +527,17 @@ const skippingMap: MapInput = {
   }))),
 };
 
-async function openMap(page: Page, map: MapInput): Promise<void> {
+async function openMap(page: Page, map: MapInput, zoomPercent = 100): Promise<void> {
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/tracked-work`, { waitUntil: "load" });
-  await page.evaluate(async ([origin, input]) => {
+  await page.evaluate(async ([origin, input, zoom]) => {
+    localStorage.setItem("cairn.ui.zoom", zoom ?? "");
     const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
     harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as Parameters<typeof harness.mountMap>[1]);
-  }, [sharedWebTestServerUrl(), JSON.stringify(map)]);
+  }, [sharedWebTestServerUrl(), JSON.stringify(map), String(zoomPercent)]);
 }
 
-void test("a folded Tracked Work box shows both its not read and its not found count in full, two digits each", async () => {
+void test("a folded Tracked Work box shows both its not read and its not found count in full, two digits each, at every zoom", async () => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -545,15 +546,24 @@ void test("a folded Tracked Work box shows both its not read and its not found c
     const states: Task["state"][] = Array.from({ length: 275 }, (_, index) => (index < 99 ? "done" : index < 187 ? "not-read" : "not-found"));
     const section = { id: "1", label: "1. Board" };
     const first = states.map((state, index): Task => ({ task: `1.${index + 1}`, ticket: null, dependsOn: [], wave: 1, state, section }));
-    await openMap(page, { criticalPath: [], tasks: [...first, { task: "2.1", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] });
-    const drawn = page.locator('.react-flow__node[data-id="fold:1:1"] .diagram-chip');
-    await drawn.first().waitFor();
-    const chips = await drawn.evaluateAll((all) => all.map((chip) => {
-      const [bounds, card] = [chip.getBoundingClientRect(), chip.closest(".diagram-card")!.getBoundingClientRect()];
-      return { text: chip.textContent, whole: chip.scrollWidth <= chip.clientWidth && bounds.right <= card.right && bounds.bottom <= card.bottom };
-    }));
-    await capture(page, "tracked-work-map-unread-counts");
-    assert.deepEqual(chips, ["99 of 275 done", "88 not read", "88 not found"].map((text) => ({ text, whole: true })));
+    const map: MapInput = { criticalPath: [], tasks: [...first, { task: "2.1", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] };
+    const sizes = [[80, 176, 64], [90, 198, 72], [100, 220, 80], [110, 242, 88], [125, 275, 100], [150, 330, 120]] as const;
+    for (const [percent, width, height] of sizes) {
+      await openMap(page, map, percent);
+      const box = page.locator('.react-flow__node[data-id="fold:1:1"] .diagram-card');
+      await box.waitFor();
+      const drawn = await box.evaluate((card: HTMLElement) => {
+        const inside = card.getBoundingClientRect();
+        const chips = [...card.querySelectorAll(".diagram-chip")].map((chip) => {
+          const bounds = chip.getBoundingClientRect();
+          return { text: chip.textContent, whole: chip.scrollWidth <= chip.clientWidth && bounds.right <= inside.right && bounds.bottom <= inside.bottom };
+        });
+        return { size: [card.offsetWidth, card.offsetHeight], chips };
+      });
+      await capture(page, `tracked-work-map-unread-counts-${String(percent)}`);
+      const chips = ["99 of 275 done", "88 not read", "88 not found"].map((text) => ({ text, whole: true }));
+      assert.deepEqual(drawn, { size: [width, height], chips }, `at ${String(percent)} percent`);
+    }
   } finally {
     await context.close();
   }

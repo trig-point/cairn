@@ -5,6 +5,7 @@ import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 
 import { chooseView, mapKeel, mapViews, ticketState, unreadNotes, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
+import { useUiZoom } from "../../settings/index.ts";
 import { keelLine } from "../issues/issuesModel.ts";
 import "./MapView.css";
 
@@ -27,7 +28,17 @@ export const MAP_PRESET = {
 };
 
 /** A folded box that counts both unread and missing tickets needs a second line of chips. */
-const TALL_MAP_PRESET = { ...MAP_PRESET, nodeHeight: 80 };
+const TWO_CHIP_LINES_HEIGHT = 80;
+
+/** The type scales with the app's zoom setting, so the boxes do too. */
+function mapPreset(twoChipLines: boolean, zoomPercent: number) {
+  const scale = zoomPercent / 100;
+  return {
+    ...MAP_PRESET,
+    nodeWidth: Math.round(MAP_PRESET.nodeWidth * scale),
+    nodeHeight: Math.round((twoChipLines ? TWO_CHIP_LINES_HEIGHT : MAP_PRESET.nodeHeight) * scale),
+  };
+}
 
 /** One string per view; the diagram is keyed by it so each view fits its own layout on mount. */
 export const viewKey = (view: KeelMapView): string => JSON.stringify(view);
@@ -74,6 +85,9 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
   const map = useMemo(() => mapKeel(input, choices[chosen]!.view), [input, choices, chosen]);
   const { nodes, edges } = useStable({ nodes: map.nodes, edges: map.edges });
   const { targets } = map;
+  const { percent } = useUiZoom();
+  const twoChipLines = nodes.some(({ kind, chips }) => kind === "group" && (chips?.length ?? 0) > 2);
+  const preset = useMemo(() => mapPreset(twoChipLines, percent), [twoChipLines, percent]);
   if (trayOpen && map.tray.length === 0) setTrayOpen(false);
   const open = useCallback((id: string) => {
     const target = targets.get(id);
@@ -113,7 +127,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div className="tracked-map__canvas">
-            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={nodes.some(({ kind, chips }) => kind === "group" && (chips?.length ?? 0) > 2) ? TALL_MAP_PRESET : MAP_PRESET} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
+            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
           </div>
         )}
     </div>
