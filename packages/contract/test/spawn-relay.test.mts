@@ -61,7 +61,7 @@ void test("ordinary relay requests and frames enforce the lane ticket key", () =
 const identifier = fc.string({ minLength: 1, maxLength: 80 }), connectorSpawnType = "connector.agent.spawn";
 void test("startup reason codes survive both codecs and reject private or malformed values", () => {
   const facts = { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", occurrenceId: "new", paneId: "pane" };
-  for (const reasonCode of ["folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"]) {
+  for (const reasonCode of ["folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "codex-sign-in-expired", "startup-unrecognized", "pane-read-unavailable"]) {
     const reply = { ...facts, reasonCode };
     assert.deepEqual(parseSpawnRelayReply(JSON.stringify(reply)), reply);
     const frame = { type: "connector.agent.spawn.reply", requestId: "request", result: reply };

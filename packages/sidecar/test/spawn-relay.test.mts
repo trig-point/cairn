@@ -148,6 +148,44 @@ function publishedWorld(readSpawnProfile: ReadSpawnProfile, overrides: Partial<O
 }
 const published: ReadSpawnProfile = () => Promise.resolve(approvedProfile);
 
+const EXPIRED_SCREEN = "Error: account/read failed during TUI bootstrap: PRIVATE-ACCOUNT refresh token was revoked. Please log out and sign\nin again. (code -32603)\ndev@synthetic-mac workspace % ";
+async function failedStart(kind: "claude" | "codex", screen: string | undefined) {
+  const diagnostics: Error[] = [];
+  const reads: unknown[] = [];
+  const { relay, world } = publishedWorld(published, {
+    onDiagnostic: error => { diagnostics.push(error); },
+    observer: { readRecent: (...args) => {
+      reads.push(args);
+      return screen === undefined ? Promise.reject(new Error("PRIVATE-READ-ERROR")) : Promise.resolve(screen);
+    } },
+  });
+  const reply = await relay.relay("source", { ...frame, kind }, new AbortController().signal);
+  return { reply, reads, actions: world.dispatcher.actions, logged: inspect(diagnostics, { depth: null }) };
+}
+
+void test("a fresh Codex start that exited on a revoked sign-in names it and leaves its pane open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { reply, reads, actions, logged } = await failedStart("codex", EXPIRED_SCREEN);
+  assert.ok(reply.outcome === "refused");
+  assert.equal(reply.code, "codex-sign-in-expired");
+  assert.match(reply.message ?? "", /^Codex sign-in expired\. Sign in to Codex on that machine, then start again\. Pane pane-1 was left open\./u);
+  assert.equal(reads.length, 1);
+  assert.ok(actions.includes("agent.start") && !actions.includes("pane.close"));
+  assert.doesNotMatch(JSON.stringify(reply) + logged, /PRIVATE-ACCOUNT|refresh token/u);
+});
+
+void test("a failed start keeps today's answer unless its pane shows the expired Codex sign-in", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [name, kind, screen] of [
+    ["Codex still running", "codex", "Please log out and sign in again.\nworking"],
+    ["another failure", "codex", "Error: something else\ndev@synthetic-mac workspace % "],
+    ["unreadable pane", "codex", undefined],
+    ["Claude start", "claude", EXPIRED_SCREEN],
+  ] as const) {
+    const { reply } = await failedStart(kind, screen);
+    assert.notEqual("code" in reply ? reply.code : undefined, "codex-sign-in-expired", name);
+    assert.doesNotMatch(JSON.stringify(reply), /Codex sign-in expired/u, name);
+  }
+});
+
 void test("an unmanaged Claude or Codex relay start reaches workspace.create with a null profile and no exception on the wire", async () => {
   for (const kind of ["claude", "codex"] as const) {
     const { relay, create } = publishedWorld(published);
