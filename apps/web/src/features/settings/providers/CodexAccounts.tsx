@@ -44,7 +44,7 @@ export function CodexAccounts({ snapshot, listLabel }: {
     if (read.accounts.length === 0) return <p role="status" className="m-0 text-ink-2">No accounts</p>;
     return (
       <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
-        {read.accounts.map(({ handle, displayLabel: _label, fiveHour, weekly, accountState }, index) => (
+        {read.accounts.map(({ handle, fiveHour, weekly, accountState }, index) => (
           <AccountRow key={handle} account={{
             provider: "codex", observedAt: read.observedAt, accountState, displayLabel: names[index] ?? null,
             fiveHour: fiveHour.status === "available" ? { ...fiveHour, stale: false } : fiveHour,

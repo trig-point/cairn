@@ -40,7 +40,7 @@ export function createProviderAccountsDispatch({ gatewayNodeId, usageNodeId, aut
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
     const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? settlement.result as ProviderAccountsResult : unavailable("read-failed");
+    return settlement.outcome === "ok" ? settlement.result : unavailable("read-failed");
   };
 }
 

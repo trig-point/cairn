@@ -17,11 +17,12 @@ async function gateway(context: TestContext, { loginStatus = 200, accounts = [] 
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk: Buffer) => { body += chunk.toString(); });
-    request.on("end", () => {
+    request.on("end", (): void => {
       requests.push(`${request.method} ${request.url} ${body}`.trim());
       if (request.method === "POST") {
         response.writeHead(loginStatus, { "set-cookie": [`${cookie}; HttpOnly; Path=/`] });
-        return response.end(JSON.stringify({ authenticated: true, role: "operator" }));
+        response.end(JSON.stringify({ authenticated: true, role: "operator" }));
+        return;
       }
       response.end(JSON.stringify({ accounts }));
     });
@@ -45,7 +46,7 @@ async function gateway(context: TestContext, { loginStatus = 200, accounts = [] 
 const row = (accountId: string, alias: string | null, status = "active") =>
   ({ accountId, alias, status, email: `${accountId}@example.invalid` });
 
-test("the admin login lists each account under its own handle and leaks no identity", async (context) => {
+void test("the admin login lists each account under its own handle and leaks no identity", async (context) => {
   const { requests, messages, open } = await gateway(context, {
     accounts: [row("acct_first", "Work"), row("acct_second", "Work"), row("acct_third", null, "reauth_required")],
   });
@@ -53,20 +54,25 @@ test("the admin login lists each account under its own handle and leaks no ident
   const first = await accounts.list(signal);
   assert.deepEqual(providerAccountsResultSchema.parse(first), first);
   assert.ok(first.status === "available");
+  assert.deepEqual(requests, [`POST /api/dashboard-auth/password/login ${JSON.stringify({ username, password })}`, "GET /api/accounts"]);
   assert.deepEqual(first.accounts.map((account) => [account.displayLabel, account.accountState]),
     [["Work", "active"], ["Work", "active"], [null, "sign-in-required"]]);
   assert.equal(new Set(first.accounts.map((account) => account.handle)).size, 3);
+  // A new connector process makes new handles, so none is computed from the account id alone.
+  const restarted = await open().list(signal);
+  assert.ok(restarted.status === "available");
+  assert.equal(restarted.accounts.some((account) => first.accounts.some((before) => before.handle === account.handle)), false);
+  requests.length = 0;
   const second = await accounts.list(signal);
   assert.ok(second.status === "available");
   assert.deepEqual(second.accounts.map((account) => account.handle), first.accounts.map((account) => account.handle));
-  assert.deepEqual(requests, [`POST /api/dashboard-auth/password/login ${JSON.stringify({ username, password })}`,
-    "GET /api/accounts", "GET /api/accounts"]);
+  assert.deepEqual(requests, ["GET /api/accounts"], "the session cookie is kept");
   const visible = JSON.stringify([first, messages]);
   for (const secret of ["acct_", "example.invalid", username, password, "sentinel-cookie"]) assert.equal(visible.includes(secret), false, secret);
   assert.deepEqual(messages.slice(0, 2), ["provider accounts: codex list started", "provider accounts: codex list ended: ok"]);
 });
 
-test("a port mismatch, a missing login file or no admin login reads nothing", async (context) => {
+void test("a port mismatch, a missing login file or no admin login reads nothing", async (context) => {
   const { requests, open, port } = await gateway(context);
   for (const [overrides, reason] of [
     [{ usagePort: port + 1 }, "port-mismatch"],
@@ -78,7 +84,7 @@ test("a port mismatch, a missing login file or no admin login reads nothing", as
   assert.deepEqual(requests, []);
 });
 
-test("a refused admin login is not tried again during its cooldown", async (context) => {
+void test("a refused admin login is not tried again during its cooldown", async (context) => {
   const { requests, open } = await gateway(context, { loginStatus: 401 });
   const accounts = open();
   for (let attempt = 0; attempt < 2; attempt += 1) {

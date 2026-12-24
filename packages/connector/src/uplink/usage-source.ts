@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
 import { request, type IncomingHttpHeaders } from "node:http";
-import type { ProviderUsageAccount } from "@cairn/contract/fleet";
 import type { readPrivateClientKey } from "../model-gateway/client-key.ts";
 
 const USAGE_REQUEST_DEADLINE_MS = 10_000;
