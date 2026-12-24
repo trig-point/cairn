@@ -7,12 +7,14 @@ import { editCodexDefault, writeCodexDefault, type CodexDefault } from "@cairn/c
 import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 import { installWait } from "./install-progress.ts";
+import { publicSetupFailureReason } from "./setup-types.ts";
 import { bootstrapPaths } from "./uninstall-layout.ts";
 import type { MemberConfigPlan } from "./member-install-config.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 
-type CodexDefaultContext = Pick<ResolvedMemberContext, "environment" | "platform" | "print" | "progress" | "phases" |
-  "signal" | "clock" | "nodeProgram" | "writeOperations">;
+type OptionalFields = "print" | "progress" | "phases" | "signal" | "clock" | "nodeProgram" | "writeOperations";
+type CodexDefaultContext = Pick<ResolvedMemberContext, "environment" | "platform">
+  & { readonly [Field in OptionalFields]?: ResolvedMemberContext[Field] | undefined };
 
 const PORT_POLL_MILLISECONDS = 200;
 
@@ -27,11 +29,19 @@ function settings(plan: MemberConfigPlan, context: CodexDefaultContext) {
   };
 }
 
-const exists = (path: string) => access(path).then(() => true, () => false);
+/** A missing file answers `missing`; any other failure is the caller's to report. */
+function unlessMissing<Value>(missing: Value): (error: NodeJS.ErrnoException) => Value {
+  return (error) => {
+    if (error.code === "ENOENT") return missing;
+    throw error;
+  };
+}
+
+const exists = (path: string) => access(path).then(() => true, unlessMissing(false));
 
 /** The port the running connector serves: its ingress answers 403 outside the Codex path. */
 async function livePort(stateRoot: string): Promise<number | undefined> {
-  const saved = await readFile(join(stateRoot, "codex-ingress-port"), "utf8").catch(() => undefined);
+  const saved = await readFile(join(stateRoot, "codex-ingress-port"), "utf8").catch(unlessMissing(undefined));
   const port = Number(saved?.trim());
   if (!Number.isInteger(port) || port <= 0) return undefined;
   return await new Promise((settle) => {
@@ -46,7 +56,9 @@ async function livePort(stateRoot: string): Promise<number | undefined> {
 async function waitForPort(stateRoot: string, context: CodexDefaultContext): Promise<number | undefined> {
   const clock = context.clock ?? admissionClock;
   const signal = context.signal ?? new AbortController().signal;
-  return await installWait(context, "waiting for the Codex gateway port", clock, async () => {
+  const { progress, phases, print } = context;
+  const report = { progress, phases, signal, ...(print === undefined ? {} : { print }) };
+  return await installWait(report, "waiting for the Codex gateway port", clock, async () => {
     const deadline = clock.now() + MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS;
     let port = await livePort(stateRoot);
     while (port === undefined && !signal.aborted && clock.now() < deadline) {
@@ -87,8 +99,9 @@ export async function applyMemberCodexDefault(plan: MemberConfigPlan, context: C
   }
   // Recorded before the write, so uninstall knows the file even if this run stops here.
   if (value !== undefined) await saveConfigPath(plan, context, config);
-  const written = await writeCodexDefault(config, value).catch(() => undefined);
-  if (written === undefined) return `Cannot write ${config}; rerun the member install.`;
+  const written = await writeCodexDefault(config, value).catch((error: unknown) =>
+    ({ failed: publicSetupFailureReason(error, `Cannot write ${config}; rerun the member install.`) }));
+  if (typeof written === "object" && "failed" in written) return written.failed;
   if (typeof written === "object") {
     print(`Codex gateway default not changed: ${config}, ${written.skipped}.`);
     return undefined;
@@ -108,8 +121,8 @@ export async function memberCodexDefaultCurrent(plan: MemberConfigPlan, context:
     if (port === undefined) return false;
     value = { port, node: context.nodeProgram ?? process.execPath, launcher };
   }
-  const source = await readFile(config, "utf8").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "" : undefined);
-  if (source === undefined) return true;
+  const source = await readFile(config, "utf8").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "" : error);
+  if (typeof source !== "string") return true;
   const next = editCodexDefault(source, value);
   return "skipped" in next || next.text === source;
 }
@@ -118,6 +131,6 @@ export async function memberCodexDefaultCurrent(plan: MemberConfigPlan, context:
 export async function removeMemberCodexDefault(recordPath: string, print: (line: string) => void): Promise<void> {
   const path = (await readInstallRecord(recordPath, [])).codexDefaultConfig;
   if (path === undefined) return;
-  const removed = await writeCodexDefault(path, undefined).catch(() => undefined);
-  if (removed === undefined || typeof removed === "object") print(`Delete Cairn's block from ${path} by hand.`);
+  const removed = await writeCodexDefault(path, undefined).catch((error: unknown) => ({ skipped: publicSetupFailureReason(error, "it cannot be written") }));
+  if (typeof removed === "object") print(`Delete Cairn's block from ${path} by hand.`);
 }

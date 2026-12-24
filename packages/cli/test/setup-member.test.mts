@@ -6,7 +6,7 @@ import { access, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { test } from "node:test";
 import { fleetGatewayCaPath, fleetModeRecordPath } from "@cairn/sidecar/registry-install";
-import type { CairnConfigInput } from "@cairn/contract/config";
+import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
 import { runUninstallCommand } from "../src/uninstall.ts";
 import { memberFixture, memberUninstallContext, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { runMemberInstall } from "./support/isolated-install-commands.mts";
@@ -411,7 +411,7 @@ await test("a member install keeps Codex's gateway block while Codex has a gatew
   await assert.rejects(access(config), "no launcher, so no block");
   await mkdir(join(home, ".local", "bin"), { recursive: true });
   await writeFile(join(home, ".local", "bin", "cairn.mjs"), "");
-  const stateRoot = (JSON.parse(await readFile(input.paths.configPath, "utf8")) as CairnConfigInput).connector!.paths!.stateRoot!;
+  const stateRoot = configSchema.parse(JSON.parse(await readFile(input.paths.configPath, "utf8"))).connector!.paths.stateRoot;
   await mkdir(stateRoot, { recursive: true });
   await writeFile(join(stateRoot, "codex-ingress-port"), `${String(port)}\n`);
   assert.equal((await checkSetupMember(request, input.context, signal())).state, "absent");

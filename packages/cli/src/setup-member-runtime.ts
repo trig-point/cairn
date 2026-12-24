@@ -185,10 +185,6 @@ async function checkMemberServices(plan: MemberConfigPlan, context: ResolvedMemb
   return { state: "done-and-ours" };
 }
 
-async function checkMemberCodexDefault(plan: MemberConfigPlan, context: ResolvedMemberContext): Promise<SetupCheck> {
-  return { state: await memberCodexDefaultCurrent(plan, context) ? "done-and-ours" : "absent" };
-}
-
 async function checkMemberModelRegistry(plan: MemberConfigPlan): Promise<SetupCheck> {
   const { modelRegistry, member } = plan.record;
   if (modelRegistry === "pending") return { state: "absent" };
@@ -224,7 +220,9 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
     const registry = checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
-    return registry.state === "done-and-ours" ? await checkMemberCodexDefault(plan, context) : registry;
+    if (registry.state !== "done-and-ours") return registry;
+    const { environment, platform, nodeProgram } = context;
+    return { state: await memberCodexDefaultCurrent(plan, { environment, platform, nodeProgram }) ? "done-and-ours" : "absent" };
   } catch (error) { signal.throwIfAborted(); return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot check the member install.") }; }
 }
 

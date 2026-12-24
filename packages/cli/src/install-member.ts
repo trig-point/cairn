@@ -67,8 +67,12 @@ type RegistryInstallContext = Pick<ResolvedMemberContext, "environment" | "platf
 async function applyMemberModelRegistry(plan: MemberConfigPlan, context: RegistryInstallContext): Promise<InstallOutcome> {
   const { paths, record, nodeId } = plan;
   const { environment, platform, warn, print, progress, phases, signal, clock, runTool, nodeProgram, guidedSetup, writeOperations } = context;
-  const written = { status: "written", configPath: paths.configPath, role: "member", nodeId } as const;
-  if (guidedSetup === true && record.modelRegistry === "installed") return { ...written, modelRegistry: "installed" };
+  // Codex's gateway default goes with every successful end of this step, the early ones too.
+  const finished = async (modelRegistry: "installed" | "skipped"): Promise<InstallOutcome> => {
+    const reason = await applyMemberCodexDefault(plan, { environment, platform, print, progress, phases, signal, clock, nodeProgram, writeOperations });
+    return reason === undefined ? { status: "written", configPath: paths.configPath, role: "member", nodeId, modelRegistry } : { status: "refused", reason };
+  };
+  if (guidedSetup === true && record.modelRegistry === "installed") return await finished("installed");
   let helper: string | undefined;
   try {
     helper = await resolveMemberRegistryHelper(paths.home);
@@ -80,7 +84,7 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
       await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "skipped" }, writeOperations);
     }
     (warn ?? print)?.("Model registry not installed: agent-config helper is missing");
-    return { ...written, modelRegistry: "skipped" };
+    return await finished("skipped");
   }
   await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "pending" }, writeOperations);
   const program = nodeProgram ?? process.execPath;
@@ -102,15 +106,7 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
   }, { recordReceipt: false });
   if (refused !== undefined) return { status: "refused", reason: refused };
   await writeInstallRecord(paths.recordPath, { ...record, modelRegistry: "installed" }, writeOperations);
-  return { ...written, modelRegistry: "installed" };
-}
-
-/** The last step of every member pass: the model registry, then Codex's gateway default. */
-async function finishMemberInstall(plan: MemberConfigPlan, context: RegistryInstallContext): Promise<InstallOutcome> {
-  const outcome = await applyMemberModelRegistry(plan, context);
-  if (outcome.status !== "written") return outcome;
-  const reason = await applyMemberCodexDefault(plan, context);
-  return reason === undefined ? outcome : { status: "refused", reason };
+  return await finished("installed");
 }
 
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
@@ -234,7 +230,7 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const applied = followUp ? await installMemberUnderLock(request, context, herdr, copies, gateway, corpusNode, folders, settleFleetMode) : prepared;
   if (!("secret" in applied)) return afterFirstPass(applied, copies);
   context.print?.("admitted: the sidecar acknowledged this member; feed and spawn readiness are separate checks");
-  return finishMemberInstall(applied.plan, context);
+  return applyMemberModelRegistry(applied.plan, context);
 }
 
 /** Once the run holds a verified copy, a follow-up refusal says the first pass applied its config and services, which stay; a run without one keeps its reason. */
@@ -567,7 +563,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
   reportExternalHerdrRegistration(context, plan, services);
   winners.forEach((line) => context.print?.(line));
-  if (retainedAdmission) return finishMemberInstall(plan, context);
+  if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
 }
 
@@ -598,7 +594,7 @@ async function settledRetainedMember(plan: MemberConfigPlan, context: RegistryIn
   if (request.printAdmitLine === true) return conflicts(["Existing host admission is retained"]);
   if (!steady || plan.record.releaseRoot !== plan.releaseRoot || plan.record.receiptPath === undefined) return undefined;
   await confirm();
-  return finishMemberInstall(plan, context);
+  return applyMemberModelRegistry(plan, context);
 }
 
 function retainedHerdrReady(plan: MemberConfigPlan, config: ReturnType<typeof configSchema.parse>, context: ResolvedMemberContext): Promise<boolean> {

@@ -7,7 +7,7 @@ import { isMissingFileError, serializeByPath } from "../trust/shared.ts";
 import { CODEX_BASE_PATH } from "./lane-ingress.ts";
 
 /** The Codex provider id the gateway route defines. */
-export const GATEWAY_CODEX_PROVIDER = "cairn-gateway";
+const GATEWAY_CODEX_PROVIDER = "cairn-gateway";
 const PROVIDER = `model_providers.${GATEWAY_CODEX_PROVIDER}`;
 const BEGIN = "# >>> cairn model gateway >>>";
 const END = "# <<< cairn model gateway <<<";
@@ -46,8 +46,8 @@ function owned(line: string): boolean {
 
 export type CodexDefaultEdit = Readonly<{ text: string }> | Readonly<{ skipped: string }>;
 
-function document(text: string): Record<string, unknown> | undefined {
-  try { return parse(text); } catch { return undefined; }
+function document(text: string): Record<string, unknown> | Error {
+  try { return parse(text); } catch (error: unknown) { return error as Error; }
 }
 
 /** `parsed` without the provider Cairn defines, so two documents can be compared on everything else. */
@@ -75,7 +75,7 @@ export function editCodexDefault(source: string, value: CodexDefault | undefined
   const rest = `${before}${kept}${after}`;
   if (value === undefined) return { text: paired ? `${bom}${rest}` : source };
   const theirs = document(rest);
-  if (theirs === undefined) return { skipped: "it is not valid TOML" };
+  if (theirs instanceof Error) return { skipped: "it is not valid TOML" };
   const taken = ["model_provider", "profile"].find((key) => theirs[key] !== undefined)
     ?? ((theirs.model_providers as Record<string, unknown> | undefined)?.[GATEWAY_CODEX_PROVIDER] === undefined ? undefined : GATEWAY_CODEX_PROVIDER);
   if (taken !== undefined) return { skipped: `it already sets ${taken}` };
@@ -83,7 +83,7 @@ export function editCodexDefault(source: string, value: CodexDefault | undefined
   const block = [BEGIN, ...blockLines(value)].map((line) => `${line}${eol}`).join("");
   const text = `${bom}${before}${block}${kept}${END}${eol}${after}`;
   const written = document(text.slice(bom.length));
-  if (written === undefined || !isDeepStrictEqual(withoutOurs(written), withoutOurs(theirs))) return { skipped: "it cannot hold the block" };
+  if (written instanceof Error || !isDeepStrictEqual(withoutOurs(written), withoutOurs(theirs))) return { skipped: "it cannot hold the block" };
   return { text };
 }
 
@@ -99,7 +99,7 @@ async function rewrite(path: string, edit: (source: string) => CodexDefaultEdit)
       mode = found.mode & 0o777;
       source = await readFile(path, "utf8");
     } catch (error: unknown) {
-      if (!isMissingFileError(error)) return { skipped: "it cannot be read" };
+      if (!isMissingFileError(error)) return { skipped: `it cannot be read (${(error as NodeJS.ErrnoException).code ?? "unknown"})` };
     }
     const next = edit(source);
     if ("skipped" in next) return next;

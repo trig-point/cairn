@@ -9,7 +9,7 @@ import { parse } from "smol-toml";
 import { checkCodexGateway } from "../src/model-gateway/codex-gateway-check.ts";
 import { codexProviderSettings, editCodexDefault, repairCodexDefaultPort, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 
-const value = { port: 4545, node: "/opt/node/bin/node", launcher: "/home/o'neil/.local/bin/cairn.mjs" };
+const value = { port: 4545, node: "/opt/node/bin/node", launcher: "/srv/o'neil/bin/cairn.mjs" };
 const posix = { skip: process.platform === "win32" };
 
 function text(source: string, next: typeof value | "remove" = value): string {
@@ -108,5 +108,5 @@ void test("the check prints only for a gateway that answers, and names it otherw
     server.close();
     await once(server, "close");
   }
-  assert.deepEqual(await run(), { code: 1, printed: "", failed: `Cairn gateway down on 127.0.0.1:${port} (not reachable).\n` });
+  assert.deepEqual(await run(), { code: 1, printed: "", failed: `Cairn gateway down on 127.0.0.1:${port} (ECONNREFUSED).\n` });
 });

@@ -134,7 +134,7 @@ export class ModelGateway {
       const repaired = await repairCodexDefaultPort(record.codexDefaultConfig, port);
       if (typeof repaired === "object") onDiagnostic(`model gateway: Codex's gateway block was not repaired, ${repaired.skipped}`);
     } catch (error: unknown) {
-      if (!isMissingFileError(error)) onDiagnostic("model gateway: Codex's gateway block could not be checked");
+      if (!isMissingFileError(error)) onDiagnostic(`model gateway: Codex's gateway block could not be checked: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
