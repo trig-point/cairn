@@ -43,7 +43,12 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
     maxPendingActions: 8,
   });
   dispatcher.controlAdmitted(actionLeg, ["pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list"]);
+  const startsAsked: unknown[] = [];
   const authority = new MachineAuthorityRegistry({
+    managedStartRefusal: (_nodeId, start) => {
+      startsAsked.push([start.paneId, start.resumeSessionId]);
+      return undefined;
+    },
     dispatcher: dispatcher as unknown as AuthorityDispatcherPort,
     sendOnControlLeg: () => true,
   });
@@ -77,7 +82,7 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
       ...outcome,
     } as unknown as ConnectorActionReplyFrame);
   };
-  return { port, sentFrames, reply, acknowledgeFence, dispatcher, firstFrame: firstFrame.promise };
+  return { port, startsAsked, sentFrames, reply, acknowledgeFence, dispatcher, firstFrame: firstFrame.promise };
 }
 
 async function nextFrame(target: ReturnType<typeof world>, count: number): Promise<ConnectorActionRequestFrame> {
@@ -103,8 +108,12 @@ void test("the exit, Enter, the wrap-up and the relaunch go out as the lease hol
   target.reply(keysFrame, { outcome: "refused", reason: { code: "not-found" } });
   assert.deepEqual(await entered, { kind: "refused", code: "not-found" });
 
-  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [], resumeSessionId: SESSION_ID });
+  let sent = 0;
+  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [], resumeSessionId: SESSION_ID },
+    undefined, undefined, () => { sent += 1; });
   const startFrame = await nextFrame(target, 3);
+  assert.equal(sent, 1, "the port says when the start is sent");
+  assert.deepEqual(target.startsAsked, [[PANE, SESSION_ID]], "the host is asked about the pane and the conversation");
   assert.equal(startFrame.action, "agent.start");
   assert.ok(startFrame.budgetMs <= 300_000, `budget ${String(startFrame.budgetMs)} is within the connector's ceiling`);
   target.reply(startFrame, { outcome: "refused", reason: { code: "session-live" } });

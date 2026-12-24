@@ -215,7 +215,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    * acknowledgements; it refuses every dispatch by name rather than appearing to send one.
    */
   dispatcher?: AuthorityDispatcherPort;
-  managedStartRefusal?: (nodeId: string, action: string, paneId: string | undefined, effect: RestartEffect | undefined) => UplinkRefusalCode | undefined;
+  managedStartRefusal?: (nodeId: string, start: ManagedStart, effect: RestartEffect | undefined) => UplinkRefusalCode | undefined;
   /**
    * Sends one frame on the machine's current control leg, reporting whether the transport took it.
    * A raise nobody could be told about still stands: the fence has risen and nothing may dispatch.
@@ -334,6 +334,9 @@ function freshMachineState(): MachineState {
     rejectedAcks: 0,
   };
 }
+
+/** A start or a workspace create, as the host is asked about it. */
+export type ManagedStart = Readonly<{ action: string; paneId?: string; resumeSessionId?: string }>;
 
 function restartSendCheck(effect: RestartEffect | undefined, action: string, caller: AuthorityCaller,
   payload: Readonly<{ paneId?: string; resumeSessionId?: string }>, operatorCurrent: (() => boolean) | undefined,
@@ -679,8 +682,8 @@ export class MachineAuthorityRegistry {
       if (action === "agent.prompt") this.promptNotDispatched("stale-daemon-generation", 0, options.correlationId);
       return { kind: "refused", reason: "stale-daemon-generation" };
     }
-    const paneId = (payload as { paneId?: string }).paneId;
-    const startRefusal = this.refuseManagedStart(nodeId, action, paneId, options.restartEffect);
+    const startRefusal = this.refuseManagedStart(nodeId, { ...(payload as Omit<ManagedStart, "action">), action },
+      options.restartEffect);
     if (startRefusal !== undefined) return { kind: "refused", reason: startRefusal };
     const fence = state.fence;
     options.beforeDispatch?.();
@@ -732,10 +735,9 @@ export class MachineAuthorityRegistry {
     };
   }
 
-  private refuseManagedStart(nodeId: string, action: UplinkActionName, paneId: string | undefined,
-    effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
-    return action === "workspace.create" || action === "agent.start"
-      ? this.managedStartRefusal?.(nodeId, action, paneId, effect) : undefined;
+  private refuseManagedStart(nodeId: string, start: ManagedStart, effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
+    return start.action === "workspace.create" || start.action === "agent.start"
+      ? this.managedStartRefusal?.(nodeId, start, effect) : undefined;
   }
 
   /** The settlement line for an agent.prompt that ended before the dispatcher gave it an action id. */

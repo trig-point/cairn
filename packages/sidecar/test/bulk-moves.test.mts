@@ -78,8 +78,8 @@ void test("a running switch sends each write once, and an ended switch's write s
     assert.equal(first.effect("relaunch"), undefined, "no relaunch before the stop was seen");
     first.stopped();
     const relaunch = first.effect("relaunch")!;
-    assert.equal(managedStartRefusal("source", store, null, "agent.start", target.paneId), "source-held");
-    assert.equal(managedStartRefusal("source", store, null, "agent.start", target.paneId, relaunch), undefined);
+    assert.equal(managedStartRefusal("source", store, null, { action: "agent.start", paneId: target.paneId }), "source-held");
+    assert.equal(managedStartRefusal("source", store, null, { action: "agent.start", paneId: target.paneId }, relaunch), undefined);
     assert.equal(relaunch.admit(), true);
     assert.equal(relaunch.admit(), false);
     const escape = first.effect("escape")!;

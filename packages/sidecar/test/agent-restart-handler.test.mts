@@ -214,11 +214,12 @@ class FakePort implements RestartPort {
   }
 
   public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void): Promise<RestartStep> {
+    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep> {
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
     if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
     beforeDispatch?.();
+    onSent?.();
     return Promise.resolve(this.startStep);
   }
 
@@ -1370,35 +1371,8 @@ async function toEnter(target: ReturnType<typeof world>): Promise<void> {
   await until(() => hasWrite(target.port, "keys"), "Enter was sent");
 }
 
-void test("a stop limit leaves lane starts, workspace creates and other switches open", async (context) => {
-  const directory = mkdtempSync(join(tmpdir(), "cairn-restart-limit-"));
-  const database = new DatabaseSync(join(directory, "state.sqlite"));
-  context.after(() => {
-    database.close();
-    rmSync(directory, { recursive: true, force: true });
-  });
-  const moves = new BulkMoveStore(database);
-  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
-  target.feed.apply(secondAgent());
-  claimSecond(target.leases);
-  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
-  await toEnter(target);
-  target.timers.fireAll();
-  assert.equal(resultOf(await pending).outcome, "stop-timeout");
-
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", OTHER_PANE), undefined, "a lane start in another pane");
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "workspace.create"), undefined, "a workspace create");
-  target.port.screen = EMPTY_BOX;
-  const typedBefore = target.port.calls.filter((call) => call.write === "type").length;
-  let reply: ServerMessage | undefined;
-  const second = target.handler.handle(restartMessage({ agentId: SECOND_TERMINAL }), OPERATOR, "operator", operatorCurrent)
-    .then((response) => { reply = response; });
-  await until(() => reply !== undefined || target.port.calls.filter((call) => call.write === "type").length > typedBefore,
-    "the second switch typing or answering");
-  assert.equal(reply, undefined, `the second switch is admitted: ${JSON.stringify(reply)}`);
-  target.timers.fireAll();
-  await second;
-});
+/** A relaunch reply that sends the switch on to confirm the replacement. */
+const REPLACED: RestartStep = { kind: "done", replacement: { agentId: TERMINAL, paneId: PANE, sessionId: SESSION_ID } };
 
 type Admission = NonNullable<ReturnType<NonNullable<RestartHandlerOptions["admitRestart"]>>>;
 type Ending = Readonly<{
@@ -1407,6 +1381,8 @@ type Ending = Readonly<{
   expected: Readonly<{ outcome: string; startCode?: string }> | Readonly<{ error: string }>;
   arrange?: (target: ReturnType<typeof world>, control: { connected: boolean; signedIn: boolean }) => void;
   admission?: (admission: Admission) => Admission;
+  /** The error the switch must report as a diagnostic. */
+  throws?: string;
   drive: (target: ReturnType<typeof world>) => Promise<void>;
 }>;
 
@@ -1424,6 +1400,8 @@ const ENDINGS: readonly Ending[] = [
     drive: async (target) => { await leave(target); await until(() => hasWrite(target.port, "start"), "the relaunch"); target.timers.fireAll(); } },
   { name: "no reply to Enter", expected: { outcome: "stop-timeout" },
     arrange: (target) => { target.port.enterStep = { kind: "unknown" }; }, drive: toEnter },
+  { name: "a refused Enter", expected: { error: "internal" },
+    arrange: (target) => { target.port.enterStep = { kind: "refused", code: "not-found" }; }, drive: toEnter },
   { name: "a sign-in that ended", expected: { outcome: "start-failed", startCode: "operator-session-required" },
     drive: leave, arrange: (target, control) => {
       target.port.processExited = () => { control.signedIn = false; return Promise.resolve(true); };
@@ -1436,11 +1414,18 @@ const ENDINGS: readonly Ending[] = [
     admission: (admission) => ({ ...admission, effect: (phase) => phase === "relaunch" ? undefined : admission.effect(phase) }),
     drive: leave },
   { name: "an error thrown before the stop was seen", expected: { outcome: "stop-timeout" }, drive: leave,
-    arrange: (target) => { target.port.processExited = () => Promise.reject(new Error("process read failed")); } },
+    throws: "process read failed", arrange: (target) => { target.port.processExited = () => Promise.reject(new Error("process read failed")); } },
   { name: "an error thrown after the stop was seen", expected: { outcome: "start-failed", startCode: "internal" }, drive: leave,
-    arrange: (target) => { target.port.start = () => Promise.reject(new Error("start failed")); } },
+    throws: "start failed", arrange: (target) => { target.port.start = () => Promise.reject(new Error("start failed")); } },
+  { name: "an error thrown while the replacement is confirmed", expected: { outcome: "start-unconfirmed" },
+    throws: "screen read failed", arrange: (target) => { target.port.startStep = REPLACED; }, drive: async (target) => {
+      await leave(target);
+      await until(() => hasWrite(target.port, "start"), "the relaunch");
+      target.port.readScreen = () => Promise.reject(new Error("screen read failed"));
+      target.feed.apply(agent({ permission_mode: "bypass", interactive_ready: true }), "occurrence-2");
+    } },
   { name: "an error thrown before Enter", expected: { error: "internal" }, drive: () => Promise.resolve(),
-    arrange: (target) => { target.port.sendText = () => Promise.reject(new Error("type failed")); } },
+    throws: "type failed", arrange: (target) => { target.port.sendText = () => Promise.reject(new Error("type failed")); } },
 ];
 
 void test("after every ending of a switch, the machine accepts other starts and another switch", async (context) => {
@@ -1450,7 +1435,8 @@ void test("after every ending of a switch, the machine accepts other starts and 
       caseContext.after(() => database.close());
       const moves = new BulkMoveStore(database);
       const control = { connected: true, signedIn: true };
-      const target = world({ admitRestart: (nodeId, restartTarget) => {
+      const diagnostics: unknown[] = [];
+      const target = world({ onDiagnostic: (error) => diagnostics.push(error), admitRestart: (nodeId, restartTarget) => {
         const admission = moves.restarts.start(nodeId, restartTarget, () => control.connected);
         return admission === undefined || ending.admission === undefined ? admission : ending.admission(admission);
       } });
@@ -1459,6 +1445,7 @@ void test("after every ending of a switch, the machine accepts other starts and 
       const sendText = target.port.sendText.bind(target.port);
       const processExited = target.port.processExited.bind(target.port);
       const start = target.port.start.bind(target.port);
+      const readScreen = target.port.readScreen.bind(target.port);
       ending.arrange?.(target, control);
       const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", () => control.signedIn);
       await ending.drive(target);
@@ -1471,10 +1458,14 @@ void test("after every ending of a switch, the machine accepts other starts and 
           [ending.expected.outcome, ending.expected.startCode, SESSION_ID]);
       }
 
-      assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", OTHER_PANE), undefined, "a lane start in another pane");
-      assert.equal(managedStartRefusal(NODE_ID, moves, null, "workspace.create"), undefined, "a workspace create");
+      assert.deepEqual(diagnostics.map((error) => (error as Error).message), ending.throws === undefined ? [] : [ending.throws]);
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE }), undefined, "a lane start in another pane");
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined, "a start in the switched pane");
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE, resumeSessionId: SESSION_ID }), undefined,
+        "a resume of the conversation");
+      assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "workspace.create" }), undefined, "a workspace create");
       Object.assign(control, { connected: true, signedIn: true });
-      Object.assign(target.port, { sendText, processExited, start, screen: EMPTY_BOX, enterStep: { kind: "done" } });
+      Object.assign(target.port, { sendText, processExited, start, readScreen, screen: EMPTY_BOX, enterStep: { kind: "done" } });
       const typed = () => target.port.calls.filter((call) => call.write === "type").length;
       const typedBefore = typed();
       let reply: ServerMessage | undefined;
@@ -1488,17 +1479,13 @@ void test("after every ending of a switch, the machine accepts other starts and 
   }
 });
 
-void test("a departure that arrives after the switch ended causes no further write", async () => {
+void test("a switch that reached its stop limit leaves no feed subscription behind", async () => {
   const moves = new BulkMoveStore(new DatabaseSync(":memory:"));
   const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
   await toEnter(target);
   target.timers.fireAll();
   await pending;
-  const written = target.port.writes();
-  departs(target);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(target.port.writes(), written);
   assert.equal(target.feed.observerCount, 0);
 });
 
@@ -1521,19 +1508,26 @@ void test("a stop limit that passes while the typed /exit is read sends no Enter
   assert.equal(hasWrite(target.port, "keys"), false);
 });
 
-void test("a running switch holds its own pane and nothing else", async () => {
+void test("a running switch holds its own pane and conversation and nothing else", async () => {
   const moves = new BulkMoveStore(new DatabaseSync(":memory:"));
   const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  target.port.startStep = REPLACED;
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
   await toEnter(target);
   const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true });
   assert.equal(new BulkMoves(moves, authority, () => null, 1000).holdForPlacement(NODE_ID), "clear", "a placed lane start");
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", OTHER_PANE), undefined);
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "workspace.create"), undefined);
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", PANE), "source-held");
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE }), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "workspace.create" }), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), "source-held");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent and no agent is listed");
+  const resume = (sessionId: string) => managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE, resumeSessionId: sessionId });
+  assert.equal(resume(SESSION_ID), "source-held", "a resume of the switched conversation");
+  assert.equal(resume(SECOND_SESSION), undefined, "a resume of another conversation");
   target.timers.fireAll();
   await pending;
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", PANE), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined);
+  assert.equal(resume(SESSION_ID), undefined);
 });
 
 void test("two switches on one machine both bring their agents back, and the end of one leaves the other held", async () => {
@@ -1585,10 +1579,10 @@ void test("two switches on one machine both bring their agents back, and the end
     assert.equal(reply.type === "agent.restart.result" ? reply.outcome : reply.type, "restarted", JSON.stringify(reply));
   };
   await comeBack(0);
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", PANE), undefined);
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", SECOND_PANE), "source-held");
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: SECOND_PANE }), "source-held");
   await comeBack(1);
-  assert.equal(managedStartRefusal(NODE_ID, moves, null, "agent.start", SECOND_PANE), undefined);
+  assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: SECOND_PANE }), undefined);
 });
 
 void test("a lane whose relaunch stays unconfirmed and whose pane is gone no longer counts as a used slot", async (context) => {

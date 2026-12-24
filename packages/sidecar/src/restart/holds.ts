@@ -12,7 +12,7 @@ export type RestartAdmission = Readonly<{
   finish(): void;
 }>;
 
-type RunningSwitch = { effect?: RestartEffect; canWrite(): boolean };
+type RunningSwitch = { sessionId: string; effect?: RestartEffect; canWrite(): boolean };
 
 export function sameProcess(left: RestartProcess, right: RestartProcess): boolean {
   return left.pid === right.pid && left.startedAtMs === right.startedAtMs;
@@ -48,6 +48,13 @@ export class RestartHolds {
     return this.#nodes.get(nodeId)?.has(paneId) === true;
   }
 
+  /** A second agent on the conversation would corrupt it, so the session is held as the pane is. */
+  public refusesStart(nodeId: string, paneId: string | undefined, resumeSessionId: string | undefined,
+    effect: RestartEffect | undefined): boolean {
+    const held = [...this.#nodes.get(nodeId) ?? []].some(([pane, running]) => pane === paneId || running.sessionId === resumeSessionId);
+    return held && !this.permits(nodeId, "agent.start", paneId, effect);
+  }
+
   public permits(nodeId: string, action: string, paneId: string | undefined, effect: RestartEffect | undefined): boolean {
     if (effect === undefined || paneId === undefined || effect.paneId !== paneId || effect.action !== action) return false;
     const running = this.#nodes.get(nodeId)?.get(paneId);
@@ -60,7 +67,7 @@ export class RestartHolds {
   }): RestartAdmission | undefined {
     const { paneId, sessionId } = target;
     if (this.holds(nodeId, paneId)) return undefined;
-    const running: RunningSwitch = { canWrite };
+    const running: RunningSwitch = { sessionId, canWrite };
     const panes = this.#nodes.get(nodeId) ?? new Map<string, RunningSwitch>();
     this.#nodes.set(nodeId, panes.set(paneId, running));
     let stopSeen = false;

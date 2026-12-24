@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { BulkMoveHoldResult, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { performance } from "node:perf_hooks";
-import type { AuthorityCaller, MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { AuthorityCaller, MachineAuthorityRegistry, ManagedStart } from "./connector-uplink/machine-authority.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import { RestartHolds, type RestartEffect, type RestartPhase } from "./restart/holds.ts";
 
@@ -131,13 +131,13 @@ export class BulkMoveStore {
 }
 
 export function managedStartRefusal(nodeId: string, store: BulkMoveStore | undefined, connectorHold: string | null | undefined,
-  action?: string, paneId?: string, effect?: RestartEffect): UplinkRefusalCode | undefined {
+  start?: ManagedStart, effect?: RestartEffect): UplinkRefusalCode | undefined {
   if (typeof connectorHold === "string") return "source-held";
   try {
     if (store?.active(nodeId) !== undefined) return "source-held";
-    // A switch holds only its own pane, against every start but its relaunch.
-    if (action === "agent.start" && paneId !== undefined && store?.restarts.holds(nodeId, paneId) === true
-      && !store.restarts.permits(nodeId, action, paneId, effect)) return "source-held";
+    // A switch holds only its own pane and conversation, against every start but its relaunch.
+    if (start?.action === "agent.start"
+      && store?.restarts.refusesStart(nodeId, start.paneId, start.resumeSessionId, effect) === true) return "source-held";
     return undefined;
   } catch { return "internal"; }
 }

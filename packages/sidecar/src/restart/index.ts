@@ -66,7 +66,7 @@ export interface RestartPort {
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
   sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void): Promise<RestartStep>;
+    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -204,7 +204,7 @@ type Switch = Readonly<{
 }>;
 
 /** How far a switch got: once Enter is sent, its reply is all that is left to name the session. */
-type Progress = { enterSent: boolean; stopSeen: boolean };
+type Progress = { enterSent: boolean; stopSeen: boolean; relaunchSent: boolean };
 
 type PhaseEnd =
   | Readonly<{ kind: "continue" }>
@@ -302,7 +302,7 @@ export class AgentRestartHandler {
       return errorMessage(message.requestId, "spawn-failed", "Source admission unavailable");
     }
     this.#inFlight.add(flightKey);
-    const progress: Progress = { enterSent: false, stopSeen: false };
+    const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
       return await this.#run(target, admission, progress);
     } catch (error) {
@@ -315,6 +315,8 @@ export class AgentRestartHandler {
   }
 
   #interrupted({ message, sessionId }: Switch, progress: Progress): ServerMessage {
+    // A sent relaunch may be running, whatever failed afterwards.
+    if (progress.relaunchSent) return this.#result(message, "start-unconfirmed", { sessionId });
     if (progress.stopSeen) return this.#result(message, "start-failed", { sessionId, startCode: "internal" });
     if (progress.enterSent) return this.#result(message, "stop-timeout", { sessionId });
     return errorMessage(message.requestId, "internal", "Restart evidence unavailable");
@@ -428,7 +430,7 @@ export class AgentRestartHandler {
       } finally {
         watch.close();
       }
-      return await this.#relaunch(target, admission, prior);
+      return await this.#relaunch(target, admission, prior, progress);
     } finally {
       releaseHold?.();
     }
@@ -713,7 +715,8 @@ export class AgentRestartHandler {
       : !recognizeEmptyPrompt(screen.text, "gemini") && !recognizeGeminiDraft(screen.text, EXIT_COMMAND));
   }
 
-  async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<ServerMessage> {
+  async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
+    progress: Progress): Promise<ServerMessage> {
     const { message, record, sessionId } = target;
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
@@ -739,7 +742,7 @@ export class AgentRestartHandler {
       const payload = this.#startPayload(target);
       const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
         finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
-      });
+      }, () => { progress.relaunchSent = true; });
       const stopped = { sessionId };
       if (started.kind === "refused") {
         return this.#result(message, "start-failed", { ...stopped, startCode: started.code });
