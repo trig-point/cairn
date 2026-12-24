@@ -149,6 +149,7 @@ void test("uninstall removes a container the record never got an ID for before i
       if (args[0] === "info") return reply(0, "27.0.0\n");
       if (command === "container inspect") return state.container ? reply(0, `${id} ${label}\n`) : reply(1);
       if (command === "container rm") { removals.push(args.at(-1)!); state.container = false; return reply(0); }
+      if (command === "volume inspect") return reply(0, "1\n");
       // A foreign container holds its own volume, not Cairn's.
       if (command === "volume rm") { if (state.container && label !== "") return reply(1); state.volume = false; return reply(0); }
       if (command === "volume ls") return reply(0, state.volume ? "cliproxyapi-data\n" : "");
@@ -239,5 +240,41 @@ void test("the preview's removal command for an owner's volume uses the gateway'
   assert.deepEqual(await previewGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name: "codex-lb-data", created: false }] }, adapter),
     ["Left Docker volume codex-lb-data: it existed before the install. Remove it with: docker -H ssh://owner@gateway volume rm codex-lb-data"]);
 });
+
+/** A gateway host whose teamclaude-data answers `inspect` as given; previews, then uninstalls. */
+async function uninstallWithVolume(fixture: Fixture, inspect: Readonly<{ exitCode: number; stdout: string }>, present = true) {
+  const gateway = await gatewayHost(fixture);
+  if (!present) gateway.volumes.delete("teamclaude-data");
+  const context = uninstallContext(fixture);
+  await recordReceipt(context.environment, context.platform, "model-gateway", { kind: "docker", object: "volume", name: "teamclaude-data" }, "created");
+  const fake = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  const docker: ModelGatewayDockerAdapter = { ...fake, commandPrefix: "docker --host ssh://cairn@gateway",
+    run: (args, mode) => args[1] === "inspect" && args[0] === "volume" && args.at(-1) === "teamclaude-data" ? Promise.resolve(inspect) : fake.run(args, mode) };
+  await runUninstallCommand([], { ...uninstallContext(fixture), docker });
+  const preview = fixture.output.splice(0);
+  const code = await uninstall(fixture, { docker });
+  const about = (output: readonly string[]) => output.filter((line) => line.includes("teamclaude-data"));
+  return { code, gateway, preview: about(preview), run: about(fixture.output), output: fixture.output };
+}
+
+void test("CAI-6752: uninstall keeps a volume without Cairn's label, names it once, and removes the labelled one", async () => sandbox(async (fixture) => {
+  const { code, gateway, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 0, stdout: "\n" });
+  const line = "Left Docker volume teamclaude-data: it does not carry Cairn's label. Remove it with: docker --host ssh://cairn@gateway volume rm teamclaude-data";
+  assert.deepEqual([code, preview, run, [...gateway.volumes]], [0, [line], [line], ["teamclaude-data"]], output.join("\n"));
+  assert.ok(output.includes("Removed Docker volume codex-lb-data."), output.join("\n"));
+}));
+
+void test("CAI-6752: uninstall keeps a volume whose label cannot be read and does not exit 0", async () => sandbox(async (fixture) => {
+  const { code, gateway, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 1, stdout: "" });
+  const line = "Left Docker volume teamclaude-data: Docker could not read its label. Check it with: docker --host ssh://cairn@gateway volume inspect teamclaude-data";
+  assert.deepEqual([code, preview, run, [...gateway.volumes]], [1, [line], [line], ["teamclaude-data"]], output.join("\n"));
+  assert.ok(await readFile(fixture.paths.recordPath), "the record stays for a rerun");
+}));
+
+void test("CAI-6752: the preview and the run both call a volume that is gone already absent", async () => sandbox(async (fixture) => {
+  const { code, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 1, stdout: "" }, false);
+  const line = "Already absent: Docker volume teamclaude-data.";
+  assert.deepEqual([code, preview, run], [0, [line], [line]], output.join("\n"));
+}));
 
 await finishTests();

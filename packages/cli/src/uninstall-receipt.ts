@@ -21,7 +21,7 @@ import { applyState, planState, removalGuard, type RetainedOwnership, type KeptP
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
 import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
-import { dockerServerUnreachable, leftoverDockerLine } from "./uninstall-docker.ts";
+import { dockerServerUnreachable, leftoverDockerLine, foreignVolumeLine } from "./uninstall-docker.ts";
 import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
 import { sameUserValue, type UserEnvironment } from "./windows-user-environment.ts";
 
@@ -142,8 +142,9 @@ export async function planReplay(loaded: LoadedReceipt, base: ReplayBase, contex
 async function planDocker(entries: readonly ReceiptEntry[], base: ReplayBase, context: ReplayContext, { named, failures }: Notes): Promise<ReplayPlan["docker"]> {
   const docker: (Entry<"docker"> & Readonly<{ target: string }>)[] = [];
   const reported = new Set(context.reportedDockerLeftovers);
-  // Named by the balancer removal, which reads the same record.
-  const keptVolumes = new Set(base.recordedDocker?.flatMap((resource) => resource.kind === "container" && !resource.created ? [resource.volume] : []));
+  // Removed or named by the balancer removal, which reads the same record.
+  const keptVolumes = new Set(base.recordedDocker?.flatMap((resource) => resource.kind === "container"
+    ? resource.created ? [] : [resource.volume] : resource.created ? [resource.name] : []));
   const planned = created<Entry<"docker">>(entries, ["docker"]);
   // A container left here also keeps its volume, so containers go first.
   for (const entry of [...planned.filter(({ object }) => object === "container"), ...planned.filter(({ object }) => object !== "container")]) {
@@ -158,6 +159,7 @@ async function planDocker(entries: readonly ReceiptEntry[], base: ReplayBase, co
       // The balancer removal compares the ID as well and names this container.
       keptVolumes.add(recorded.volume);
     } else if (found === "cairn") docker.push({ ...entry, target });
+    else if (found === "theirs" && entry.object === "volume") named.push(foreignVolumeLine(entry.name, context.docker.commandPrefix));
     else if (found === "theirs") named.push(`Left Docker ${entry.object} ${entry.name}: it no longer carries Cairn's label, so it is not the one install created.`);
     else if (found === "unreachable") {
       named.push(leftover);
@@ -430,7 +432,7 @@ function imageKeptBecause(removed: Awaited<ReturnType<ReplayContext["docker"]["r
  */
 async function volumeStillCairn(entry: Entry<"docker">, adapter: ReplayContext["docker"], print: (line: string) => void, left: (line: string) => void): Promise<boolean> {
   const { found } = await dockerOwnership(adapter, entry);
-  if (found === "theirs") print(`Left Docker volume ${entry.name}: it no longer carries Cairn's label.`);
+  if (found === "theirs") print(foreignVolumeLine(entry.name, adapter.commandPrefix));
   if (found === "unchecked" || found === "unreachable") left(`Left Docker volume ${entry.name}: Docker could not check it.`);
   return found === "cairn";
 }
