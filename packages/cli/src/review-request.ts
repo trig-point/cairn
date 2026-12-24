@@ -239,9 +239,12 @@ export async function runReviewRequest(args: readonly string[], io: RequestIO): 
   }
   if (reply.kind !== "fleet") return refusal(io, reply, 1);
   if (reply.result.outcome !== "tool-result") {
-    return refusal(io, { ...reply.result, operationId: reviewHistoryOperationId(operation) }, 1);
+    const tooLarge = operation.name === "review_query" && "reason" in reply.result && reply.result.reason === "reply-too-large";
+    return refusal(io, { ...reply.result, operationId: reviewHistoryOperationId(operation),
+      ...(tooLarge && { message: "The answer is too large. Ask for a shorter period or a lower `limit`." }) }, 1);
   }
 
+  if (reply.result.result._meta?.moreRoundsMatch === true) io.warn("More rounds match than `limit` returned.");
   io.write(JSON.stringify(reply.result.result));
   return 0;
 }

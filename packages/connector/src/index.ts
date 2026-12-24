@@ -255,8 +255,6 @@ export { pushCheckSampler, readLocalPushChecks, type ReadPushChecks } from "./pu
 export { machineLoadSampler } from "./machine-load.ts";
 
 export { canonicalDocumentReader, configureReviewHistoryHost, createReviewHistoryHost } from "./review-history-host.ts";
-export { localReviewSeatPath, requestLocalReviewSeat, startLocalReviewSeat, type LocalReviewSeatRequest, type LocalReviewSeatResult } from "./local-review-seat.ts";
-export type { ReviewSeatWorker } from "./uplink/review-seat.ts";
 export type { ReviewHistoryRoute } from "./uplink/review-history.ts";
 export {
   requestLocalReviewHistory, startLocalReviewHistoryListener,

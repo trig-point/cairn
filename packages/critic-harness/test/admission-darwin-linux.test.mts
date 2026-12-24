@@ -18,7 +18,7 @@ import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admissi
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
-import { DRAIN_MS, preparationGroupGone, runSeatCli } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
@@ -1050,3 +1050,24 @@ for (const path of ["scorer transport", "unsupervised transport"] as const) {
     assert.deepEqual([connections, requests], [1, ["/probe"]]);
   });
 }
+
+void test("a review group that ignores SIGTERM is killed", { skip: process.platform === "win32", timeout: readTestTimeout() }, async context => {
+  const ready = Promise.withResolvers<number>();
+  const server = createServer(socket => socket.once("data", data => ready.resolve(Number(data.toString()))));
+  context.after(() => server.close());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const script = `process.on("SIGTERM", () => {}); require("node:net").connect(${(server.address() as AddressInfo).port}, "127.0.0.1").write(String(process.pid)); setInterval(() => {}, 60_000);`;
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const stop = new AbortController();
+  const run = runReviewPreparation({ command: process.execPath, args: ["-e", script], cwd: tmpdir(), env: process.env, limit: 1024,
+    unverifiedDrain: () => undefined }, stop.signal, gate);
+  const stopped = assert.rejects(run, { code: null });
+  const pid = await ready.promise;
+  context.after(() => { if (!preparationGroupGone(pid)) process.kill(-pid, "SIGKILL"); });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  stop.abort();
+  context.mock.timers.tick(DRAIN_MS / 3);
+  await stopped;
+  assert.equal(preparationGroupGone(pid), true);
+});
