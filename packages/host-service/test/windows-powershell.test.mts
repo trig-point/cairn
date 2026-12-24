@@ -217,7 +217,7 @@ void test("a script loads Get-Acl when another PowerShell's security module come
   mkdirSync(security);
   // Like PowerShell 7's copy, a manifest that Windows PowerShell 5.1 finds by name and cannot load.
   writeFileSync(join(security, "Microsoft.PowerShell.Security.psd1"),
-    "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0'; CmdletsToExport = @('Get-Acl') }");
+    "@{ ModuleVersion = '7.0'; PowerShellVersion = '7.0'; CmdletsToExport = @('Get-Acl') }");
   const inherited = Object.entries(process.env).find(([name]) => name.toUpperCase() === "PSMODULEPATH")?.[1] ?? "";
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
   const run = await powershell.withPowerShellScript("$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath $env:SystemRoot).GetType().Name",

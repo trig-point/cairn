@@ -336,7 +336,7 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/host-service/test/windows-powershell.test.mts": {
-    "count": 13,
+    "count": 14,
     "reason": "tests PowerShell starts, dead helpers and isolated sessions on purpose"
   },
   "packages/host-service/test/windows-release-link.test.mts": {
