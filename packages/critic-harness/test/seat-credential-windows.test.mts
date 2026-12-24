@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -154,6 +155,32 @@ void test("Windows transport requires admission and a validated job target befor
       /requires admission, a deadline and the system curl directory/u);
   }
   assert.throws(() => openSeatTransport({ ...route, kind: "gateway" }, endpoint, context.signal), /Windows gateway review seats require PR 2/u);
+});
+
+void test("Windows transport stops its job at the stream's [DONE]", windows, async context => {
+  const header = writeOwnerCredential(createCredentialDirectory(ownerFiles(context)), "direct", endpoint, token);
+  const body = "data: [DONE]\n\n";
+  const gate: SeatProcessGate = async <Result,>(action: (record: (pid: number | undefined) => void) => Result): Promise<Awaited<Result>> =>
+    await action(() => {});
+  const send = openSeatTransport({ kind: "direct", baseUrl, credentialHeaderFile: header }, endpoint, context.signal,
+    gate, () => assert.fail("undrained job"), false, undefined, {
+      cwd: windowsCurlDirectory(), deadline: Date.now() + 30_000,
+      start(options) {
+        const stdout = new PassThrough(), stderr = new PassThrough();
+        const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+        const resumed = Promise.resolve().then(async () => {
+          await options.beforeResume?.(identity, context.signal);
+          stdout.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + body);
+          return identity;
+        });
+        const exited = once(options.signal, "abort").then(() => {
+          stdout.end(); stderr.end();
+          return { workerExit: undefined, cleanup: true, failure: new Error("stopped"), receipt: undefined };
+        });
+        return { started: resumed, exited, stdout, stderr, stdin: new PassThrough(), channel: undefined, stop() {} };
+      },
+    });
+  assert.equal(await (await send(endpoint.href, { method: "POST", body: "{}" })).text(), body);
 });
 
 void test("Windows transport refuses a swapped header before job creation and before resume", windows, async context => {
