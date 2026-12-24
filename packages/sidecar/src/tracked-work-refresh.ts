@@ -159,6 +159,7 @@ export class TrackedWorkRefresher {
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
   #signals: Pick<WebhookStore, "pending" | "settle"> | undefined;
+  readonly #contentQuestioned = new Set<string>();
   /** The signal generation each project was last read early for; a served read or the project's poll clears it. */
   readonly #asked = new Map<string, number>();
   /** When the next signal's read may start, and Infinity while one runs. */
@@ -723,18 +724,17 @@ export class TrackedWorkRefresher {
     const link = this.#keepKeelLink(ref, read.project);
     const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
     if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
-    const stored = this.#commit(membership.ticket, this.#keepContentFailure(ref, read.membership));
+    const stored = this.#commit(membership.ticket, read.membership);
+    this.#markContent(ref, read.membership, stored);
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
   }
 
-  /** The store keeps only the latest attempt, so a content failure is written again over a later refusal, until a good read. */
-  #keepContentFailure(ref: ExternalRef, result: RefreshResult<"membership">): RefreshResult<"membership"> {
-    if (result.outcome !== "failed" || !leavesContentUnquestioned(result.failure)) return result;
-    const row = this.#store.readObservation(ref, { role: "membership" });
-    const held = "latest" in row && row.latest.outcome === "failed" ? row.latest.failure : null;
-    return held === null || leavesContentUnquestioned(held) ? result : { ...result, failure: held };
+  /** The row keeps only the latest attempt, so a content failure is remembered here until a good read; a restart goes by the row. */
+  #markContent(ref: ExternalRef, result: RefreshResult<"membership">, stored: string): void {
+    if (stored === "snapshot-rejected" || (result.outcome === "failed" && !leavesContentUnquestioned(result.failure))) this.#contentQuestioned.add(refKey(ref));
+    else if (stored === "accepted" && result.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
   }
 
   #log(ref: ExternalRef, outcome: string, cost: ReadCost, cause = ""): void {
@@ -771,7 +771,8 @@ export class TrackedWorkRefresher {
     const blockersDue = new Set(members.flatMap((member) => member.presence === "present" && member.completion !== null && member.blockedBy.length > 0
       && (named?.has(member.issueRef.externalId) ?? this.#linkDue(member.issueRef, member.completion, intervalMs)) ? [member.issueRef.externalId] : []));
     const { latest, confirmed } = observation;
-    return { members, reusable: latest.sequence === confirmed.sequence || leavesContentUnquestioned(latest.failure), blockersDue };
+    const reusable = !this.#contentQuestioned.has(refKey(ref)) && (latest.sequence === confirmed.sequence || leavesContentUnquestioned(latest.failure));
+    return { members, reusable, blockersDue };
   }
 
   /** A link scope is due when never read, when its last attempt failed, or on the hourly sweep. */

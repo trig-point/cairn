@@ -172,7 +172,7 @@ void test("polls the points budget refuses before any request leave the stored t
       later(15);
       await poll();
       assert.equal(calls.length, sent);
-      assert.equal(stored(membershipOf(store)).latest.failure, row.broken ? "source-error" : "hourly-points-budget");
+      assert.equal(stored(membershipOf(store)).latest.failure, "hourly-points-budget");
       assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.failure, "hourly-points-budget");
       later(61);
       assert.deepEqual([await poll(), await poll()], [row.next, []]);

@@ -580,7 +580,7 @@ export class LinearDriver implements TrackerDriver {
     session.budget = Math.min(REQUEST_BUDGET_CEILING, this.#requestBudget + Math.ceil((listed.size + unlisted.length) / DETAIL_BATCH));
     const reusable = baseline?.reusable === true;
     const classes = await this.#classLabels(session);
-    const states = await this.#workspaceStates(session, reusable);
+    const states = await this.#workspaceStates(session, reusable && issues.some((issue) => earlier.has(text(issue.id))));
     const reused = new Map<string, StoredMember>();
     for (const issue of issues) {
       const prior = earlier.get(text(issue.id));

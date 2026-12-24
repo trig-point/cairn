@@ -10,7 +10,7 @@ import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, POLL_RESERVE_REQUESTS, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, POLL_RESERVE_REQUESTS, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -202,6 +202,18 @@ void test("a stored member left off the list leaves when it is gone, trashed or 
       assert.equal(failure(await linear(after).read(baselineOf(read, reusable))), outcome, JSON.stringify([placement, reusable]));
     }
   }
+});
+
+void test("a read whose list holds no stored ticket asks for no workspace states", async () => {
+  const { read, calls } = linear({ issues: [] });
+  assert.equal(failure(await read({ members: [], reusable: true })), "read");
+  assert.equal(calls.some((call) => call.name === "WorkspaceStates"), false);
+});
+
+void test("only budget, rate limit and no answer words leave the stored tickets unquestioned", () => {
+  const rows = { "request-budget": true, "hourly-request-budget": true, "hourly-points-budget": true, "points-budget-123": true, "rate-limited": true,
+    unreachable: true, "source-error": false, "http-500": false, "malformed-response": false };
+  for (const [word, expected] of Object.entries(rows)) assert.equal(leavesContentUnquestioned(word), expected, word);
 });
 
 void test("review states are checked across every page of their team, and an empty mapping asks nothing", async () => {

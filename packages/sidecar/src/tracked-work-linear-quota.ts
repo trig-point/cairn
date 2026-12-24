@@ -16,7 +16,9 @@ const POLL_RESERVE_POINTS = POINTS_BUDGET * POLL_RESERVE_REQUESTS / HOURLY_REQUE
 /** The delay each request of a signal's read adds before the next read, which keeps signals under 240 requests an hour. */
 export const SIGNAL_REQUEST_PACE_MS = 15_000;
 
-const QUIET_FAILURES: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited", "unreachable"]);
+/** The limits this driver and its ledger refuse a send with; a read's own points cap adds its number as `points-budget-<n>`. */
+export const BUDGET_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
+const QUIET_FAILURES: ReadonlySet<string> = new Set([...BUDGET_REFUSALS, "unreachable"]);
 /** No budget, a rate limit or no answer from Linear: such a failure says nothing about the stored tickets. */
 export const leavesContentUnquestioned = (failure: string | null): boolean => failure !== null && (QUIET_FAILURES.has(failure) || /^points-budget-\d+$/u.test(failure));
 
