@@ -92,7 +92,7 @@ export class ReviewRequestTaken extends Error {}
 class AdmissionRefusal extends Error {}
 export class ReviewStartRefused extends Error { constructor() { super("Review start refused: no slot is free"); } }
 /** Thrown inside a reconcile so it rolls back before paid recovery runs. */
-class UnknownOwner extends Error { constructor() { super(unknownOwnership); } }
+class UnknownOwner extends Error {}
 type Step = Owner & { id: string; cutoff: number; slots: number; budget: number; spacing: number; expires: number; phase: string;
   lease: number; wall_expires: number; stamp: number | null; drained: number | null; recovery_ms: number; approval: string };
 type PaidLaunch = Omit<CalibrationLaunch, "role"> & { role: string };
@@ -101,6 +101,18 @@ const noPaidChild = (launch: PaidLaunch) => launch.role === "paid-permit" && lau
 const unreceipted = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === null && launch.birth === null;
 /** A judge's row, which takes no panel slot. */
 const judgeRow = (panel: Panel) => panel.id.startsWith("@paid:");
+// A restart releases panel and judge rows but not every calibration row. A judge's process is the connector, so it goes unnamed.
+function heldRefusal(holders: Iterable<Panel>, self?: string): string {
+  const others = [...holders].filter(holder => holder.id !== self);
+  const [first] = others;
+  if (!first || others.some(holder => holder.step !== null)) return unknownOwnership;
+  const owner = judgeRow(first) || first.pid <= 0 ? "" : ` (process ${first.pid})`;
+  return `Review held by run ${first.id.replace(/^@paid:/u, "")}${owner}; restart this machine to clear it`;
+}
+/** Whether a refusal names the run that holds it: no path or address fits this shape. */
+export function namesHoldingRun(message: string): boolean {
+  return /^Review held by run [\w.:-]+(?: \(process \d+\))?; restart this machine to clear it$/u.test(message);
+}
 const paidRecoveryCandidate = (panel: Panel) => judgeRow(panel) && panel.step === null && !panel.settled &&
   (panel.phase === "reserved" || panel.phase === "running" || panel.phase === "unresolved");
 function paidReceiptProblem(launch: PaidLaunch): string | undefined {
@@ -400,9 +412,9 @@ export class ReviewAdmission {
     if (profile.startsWith("@")) throw new Error("Invalid review profile");
     const remaining = () => checkPaidReviewTime(window, signal);
     const owner = this.owner(remaining);
-    this.reconcile(unknown => {
+    this.reconcile((unknown, unknownRuns) => {
       checkPaidReviewTime(window, signal);
-      if (unknown) throw new Error(unknownOwnership);
+      if (unknown) throw new Error(heldRefusal(unknownRuns.values()));
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
         .run(id, owner.boot, owner.pid, owner.birth, profile);
       if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
@@ -424,7 +436,8 @@ export class ReviewAdmission {
         const attempt = this.reconcile((unknown, unknownRuns) => {
           const panel = this.panel(id);
           if (panel.phase !== "reserved" && panel.phase !== "running") throw new Error(unknownOwnership);
-          if (panel.phase === "running" ? unknownRuns.has(id) : unknown) throw new Error(unknownOwnership);
+          if (panel.phase === "running" ? unknownRuns.has(id) : unknown)
+            throw new Error(panel.phase === "running" ? unknownOwnership : heldRefusal(unknownRuns.values(), id));
           checkPaidReviewTime(window, signal);
           // Other processes must see an overdue drain even if this owner cannot write again.
           const cutoff = this.host.now() + Math.floor(window.drainUntil - window.now());
@@ -549,11 +562,11 @@ export class ReviewAdmission {
       "SELECT 1 FROM launches WHERE run=? AND role='paid-permit' AND stamp<=? LIMIT 1").get(panel.id, this.host.now()) !== undefined;
   }
 
-  private reconcile<TResult>(operation: (unknown: boolean, unknownRuns: ReadonlySet<string>) => TResult, stopExpired = false,
+  private reconcile<TResult>(operation: (unknown: boolean, unknownRuns: ReadonlyMap<string, Panel>) => TResult, stopExpired = false,
     { candidates, step, stepEvidence } = this.observe()): TResult {
     return transaction(this.database, () => {
       this.authority();
-      const unknownRuns = new Set<string>();
+      const unknownRuns = new Map<string, Panel>();
       const currentStep = this.step();
       // A successor needs the launch records the stopped owner left behind.
       const preserve = currentStep?.phase === "stopped" &&
@@ -566,7 +579,7 @@ export class ReviewAdmission {
         const disposition = this.panelDisposition(panel, evidence);
         if (disposition === "reclaim") this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
         else if (disposition === "unknown") {
-          unknownRuns.add(panel.id);
+          unknownRuns.set(panel.id, panel);
           if (evidence === "dead") this.setPhase(panel.id, "unresolved");
         }
       }
@@ -685,7 +698,8 @@ export class ReviewAdmission {
         throw new Error("Review calibration stopped");
     } else if (step && (step.phase !== "pending" || panel.seq > step.cutoff)) return false;
     const others = this.panels().filter(other => other.id !== panel.id && (!other.settled || other.phase === "unresolved"));
-    if (others.some(other => other.phase === "unresolved")) throw new Error(unknownOwnership);
+    const unresolved = others.filter(other => other.phase === "unresolved");
+    if (unresolved.length > 0) throw new Error(heldRefusal(unresolved));
     if (judgeRow(panel)) return !others.some(other => judgeRow(other) && (other.phase === "reserved" || other.phase === "running"));
     const panels = others.filter(other => !judgeRow(other));
     if (panels.some(other => other.phase === "reserved" || other.phase === "burst" ||
@@ -721,8 +735,8 @@ export class ReviewAdmission {
     try {
       while (true) {
         signal.throwIfAborted();
-        const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile(unknown => {
-          if (unknown) throw new UnknownOwner();
+        const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile((unknown, unknownRuns) => {
+          if (unknown) throw new UnknownOwner(heldRefusal(unknownRuns.values(), id));
           if (this.host.wall() >= deadline) throw new Error(`No review slot came free in ${reviewSlotWaitMs / 60_000} minutes; no seat was started`);
           const panel = this.panel(id);
           if (!this.eligible(panel)) return false;
@@ -748,9 +762,11 @@ export class ReviewAdmission {
   }
 
   private recoveringUnknownOwner<TResult>(signal: AbortSignal, reported: Set<string>, attempt: () => TResult): TResult {
+    let refused: UnknownOwner;
     try { return attempt(); }
     catch (error) {
       if (!(error instanceof UnknownOwner) || platform.windows) throw error;
+      refused = error;
     }
     const deadline = performance.now() + recoveryProbeMs;
     try {
@@ -761,7 +777,7 @@ export class ReviewAdmission {
       }, reported, this.host.readRecoveryRows);
     } catch (cause) {
       signal.throwIfAborted();
-      throw new Error(unknownOwnership, { cause });
+      throw new Error(refused.message, { cause });
     }
     signal.throwIfAborted();
     return attempt();
@@ -934,7 +950,8 @@ export class ReviewAdmission {
           const panel = this.panel(id);
           // Another run's unknown row stops new starts, not a panel already under way.
           const underWay = !panel.step && (panel.phase === "burst" || panel.phase === "running");
-          if (underWay ? unknownRuns.has(id) : unknown) throw new Error(unknownOwnership);
+          if (underWay ? unknownRuns.has(id) : unknown)
+            throw new Error(underWay ? unknownOwnership : heldRefusal(unknownRuns.values(), id));
           this.checkStep(id, false);
           if (panel.settled) throw new Error(unknownOwnership);
           const preparing = role === "preparation" && panel.phase === "reserved";
@@ -1063,8 +1080,8 @@ export class ReviewAdmission {
     try {
       while (true) {
         signal.throwIfAborted();
-        if (this.reconcile(unknown => {
-          if (unknown) throw new Error(unknownOwnership);
+        if (this.reconcile((unknown, unknownRuns) => {
+          if (unknown) throw new Error(heldRefusal(unknownRuns.values()));
           const step = this.step();
           if (step?.id !== id || step.phase !== "pending" || this.host.wall() >= step.wall_expires) throw new Error("Review calibration stopped");
           if (this.panels().some(panel => panel.seq <= step.cutoff)) return false;
