@@ -5,12 +5,13 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_RESTARTS_REQUEST_MILLISECONDS, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {z} from "zod";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -18,7 +19,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -30,6 +31,8 @@ const FOR_WHOM = "Only the director named on the Operator asks page can use this
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
+/** The contract sets no limit on the not-back list, so its reply gets more room than the others. */
+const MAX_RESTARTS_REPLY_BYTES = 4 * 1024 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	...CALLER_PANE_REFUSALS,
@@ -42,6 +45,8 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
 	"asks-unavailable": "The host could not read its asks.",
+	"machine-not-found": "No machine has that ID.",
+	"dismissal-unconfirmed": "It is not known whether the dismissal was applied; read the list to see.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
@@ -160,16 +165,16 @@ function usageAnswer(reply: ServerMessage) {
 	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));
 }
 
-/** One read over its own connection, closed afterwards. It sends no pane ID. */
+/** One request over its own connection, closed afterwards. It sends no pane ID. */
 async function readHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number,
-	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>) {
+	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>, noAnswer: LocalCode = "no-answer") {
 	const link = await connectHost(options, maxReplyBytes, replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
 		return answerWith(await sendAndWait(link.connection, request, link.signal));
 	} catch (error) {
-		console.error("[cairn-mcp] no answer to a read request:", request.type, error instanceof Error ? error.name : typeof error);
-		return failure("no-answer");
+		console.error("[cairn-mcp] no answer to a host request:", request.type, error instanceof Error ? error.name : typeof error);
+		return failure(noAnswer);
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -189,6 +194,27 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
+
+/** `lost` names an answer that never said what happened, which differs for a read and a dismissal. */
+function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolean) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		if (reply.code === "not-found") return failure("machine-not-found");
+		return failure(reply.code === "internal" ? lost : "refused");
+	}
+	if (reply.type !== "agent.restarts.result") return failure("invalid-reply");
+	const listed = line(JSON.stringify(reply.machines));
+	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
+	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
+	return undone ? {...listed, isError: true as const} : listed;
+}
+
+function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string) {
+	const lost = dismiss === undefined ? "no-answer" : "dismissal-unconfirmed";
+	return readHost(options, MAX_RESTARTS_REPLY_BYTES, AGENT_RESTARTS_REQUEST_MILLISECONDS,
+		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...(dismiss === undefined ? {} : {dismiss})},
+		reply => notBackAnswer(reply, lost, dismiss !== undefined), lost);
+}
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
 async function readMayStart(options: DirectorToolOptions, key: string) {
@@ -304,6 +330,23 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
+	const {nodeId, dismiss} = agentRestartsRequestSchema.shape;
+	registrar.registerTool("agents_not_back_read", {
+		roles: ROLES,
+		title: "Read the agents that did not come back",
+		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
+			"machine is a machine ID; leave it out to ask every machine.",
+		inputSchema: z.object({machine: nodeId}),
+		annotations: {readOnlyHint: true},
+	}, ({machine}) => askNotBack(options, machine));
+	registrar.registerTool("agents_not_back_dismiss", {
+		roles: ROLES,
+		title: "Dismiss an agent that did not come back",
+		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
+			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId.",
+		inputSchema: z.object({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
+		annotations: {destructiveHint: true},
+	}, ({machine, agentId}) => askNotBack(options, machine, agentId));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",

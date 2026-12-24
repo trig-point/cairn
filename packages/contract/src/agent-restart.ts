@@ -34,3 +34,6 @@ export const OTHER_ARGUMENTS_ENTRY = "other arguments";
 export const DROPPED_FLAG_PATTERN = "^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$";
 export const DROPPED_FLAG_MAX_LENGTH = 64;
 export const DROPPED_FLAGS_MAX = 16;
+
+/** How long a caller waits for the not-back list. Longer than the host waits for a machine, so a silent one is still named. */
+export const AGENT_RESTARTS_REQUEST_MILLISECONDS = 30_000;

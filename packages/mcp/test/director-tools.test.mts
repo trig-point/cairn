@@ -24,7 +24,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "tracked_work_may_start"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -35,6 +35,12 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
+const notBack = (machine?: string) => ({name: "agents_not_back_read", arguments: machine === undefined ? {} : {machine}});
+const DISMISS = {name: "agents_not_back_dismiss", arguments: {machine: "alpha", agentId: "agent-1"}};
+const LISTED = {nodeId: "alpha", state: "listed", since: "2026-12-24T10:00:00.000Z",
+	entries: [{cairnAgentId: "agent-2", name: "lane-two", kind: "claude", paneId: "w1:p2", reason: "pane closed", working: false}]};
+const SILENT = {nodeId: "beta", state: "no-answer", reason: "not connected"};
+const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
 type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
@@ -72,7 +78,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | ReturnType<typeof report>) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -289,6 +295,61 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 	assert.doesNotMatch(answer.text, /may have been made/u);
 });
 
+void test("the not-back read sends the machine only when one is named, sends no pane ID and names a silent machine", async context => {
+	for (const [machineName, machines] of [[undefined, [LISTED, SILENT]], ["beta", [SILENT]]] as const) {
+		const sidecar = await host(context, () => restarts(...machines));
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(notBack(machineName)), {text: JSON.stringify(machines), isError: false});
+		const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+		assert.equal(typeof requestId, "string");
+		assert.deepEqual(request, {type: "agent.restarts.request", ...(machineName === undefined ? {} : {nodeId: machineName})});
+	}
+});
+
+void test("a not-back dismissal sends the machine and the agent ID and answers the list that is left", async context => {
+	const sidecar = await host(context, () => restarts(LISTED));
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call(DISMISS), {text: JSON.stringify([LISTED]), isError: false});
+	const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+	assert.equal(typeof requestId, "string");
+	assert.deepEqual(request, {type: "agent.restarts.request", nodeId: "alpha", dismiss: "agent-1"});
+});
+
+void test("a refused not-back dismissal is an error that says why", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const refused = {...LISTED, refused: "that agent is not listed"};
+	for (const [reply, text] of [
+		[restarts(refused), [refused]],
+		[{type: "error", code: "not-found", message: "Unknown machine alpha"}, "[machine-not-found] No machine has that ID."],
+		[{type: "error", code: "unauthorized", message: "detail"}, "[refused] The host refused the request."],
+		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, "[host-too-old] Update Cairn on the host to use this tool."],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port, {});
+		const answer = await call(DISMISS);
+		assert.equal(answer.isError, true);
+		// The reply's schema orders the keys, so the list is compared as data.
+		assert.deepEqual(answer.text.startsWith("[{") ? JSON.parse(answer.text) : answer.text, text);
+	}
+});
+
+void test("a not-back dismissal with no answer says it is not known whether it was applied, and a read says only that none came", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const unknown = "[dismissal-unconfirmed] It is not known whether the dismissal was applied; read the list to see.";
+	for (const [options, reply, text] of [
+		[{closeOnRequest: 1011}, {}, unknown],
+		[{}, {type: "error", code: "internal", message: "detail"}, unknown],
+		[{}, restarts({nodeId: "alpha", state: "no-answer", reason: "deadline"}), JSON.stringify([{nodeId: "alpha", state: "no-answer", reason: "deadline"}])],
+	] as [FakeOptions, Record<string, unknown>, string][]) {
+		const sidecar = await host(context, () => reply, options);
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(DISMISS), {text, isError: true});
+	}
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, lost.port, {});
+	assert.deepEqual(await call(notBack()), {text: "[no-answer] The host did not answer the request.", isError: true});
+});
+
 void test("only a session started as a lane hides the tools that do not name lanes", async context => {
 	for (const kind of ["lane", "orchestrator", "director", "Lane", "", undefined]) {
 		const server = new McpServer({name: "role-test", version: "1"});
@@ -351,6 +412,9 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "agents_not_back_dismiss")?.annotations?.destructiveHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "agents_not_back_dismiss")?.description ?? "", /cannot be undone/u);
 		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
