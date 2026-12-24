@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import { parseConnectorFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
 import {
@@ -937,6 +937,14 @@ void test("a moved agent is listed with its command under the pane's new ID, and
   await made.list(moved);
   assert.deepEqual((await answered(made)).map((entry) => [entry.paneId, entry.command]),
     [["w2:p1", commandFor("lane-1", "claude").replace("w1:p1", "w2:p1")]]);
+  // The host refuses a whole answer the wire's parser does not take, so both shapes go through it.
+  const listedAnswer = await made.sweep.answer();
+  const refusedAnswer = await made.sweep.answer(idOf(9));
+  assert.equal(refusedAnswer.refused, "not in the list");
+  for (const result of [listedAnswer, refusedAnswer]) {
+    const frame = JSON.stringify({ type: "connector.action.reply", requestId: "r", action: "agent.restarts", outcome: "ok", result });
+    assert.partialDeepStrictEqual(parseConnectorFrame(frame), { result });
+  }
   await answered(made, idOf(1));
   await made.list(moved, [], 2);
   assert.deepEqual([await answered(made), await marked(made, 1)], [[], false]);

@@ -5550,7 +5550,7 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
 
 void test("cancelling a balancer account list aborts the read", async () => {
   let signal: AbortSignal | undefined;
-  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { list: (given) => {
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { write: () => Promise.reject(new Error("unused")), list: (given) => {
     signal = given;
     return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
   } } } });

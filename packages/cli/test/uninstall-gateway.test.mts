@@ -149,6 +149,7 @@ void test("uninstall removes a container the record never got an ID for before i
       if (args[0] === "info") return reply(0, "27.0.0\n");
       if (command === "container inspect") return state.container ? reply(0, `${id} ${label}\n`) : reply(1);
       if (command === "container rm") { removals.push(args.at(-1)!); state.container = false; return reply(0); }
+      if (command === "volume inspect") return reply(0, "1\n");
       // A foreign container holds its own volume, not Cairn's.
       if (command === "volume rm") { if (state.container && label !== "") return reply(1); state.volume = false; return reply(0); }
       if (command === "volume ls") return reply(0, state.volume ? "cliproxyapi-data\n" : "");
@@ -236,7 +237,7 @@ void test("uninstall keeps a volume the record gives to its owner, whatever the 
 
 void test("uninstall names the endpoints in the preview and before removal, only for the Gemini volume", async () => {
   const gemini = (listed: string, config: string, exitCode = 0) => ({
-    run: (args: readonly string[]) => Promise.resolve({ exitCode: 0, stdout: args[0] === "info" ? "29.0.0" : args[1] === "ls" ? listed : "" }),
+    run: (args: readonly string[]) => Promise.resolve({ exitCode: 0, stdout: args[0] === "info" ? "29.0.0" : args[1] === "ls" ? listed : args[1] === "inspect" ? "1\n" : "" }),
     runWithInput: (_args: readonly string[], _input: unknown, _signal: unknown, output?: (chunk: string, stream: "stdout") => void) => {
       output?.(`\0${config}`, "stdout");
       return Promise.resolve({ exitCode });
@@ -263,6 +264,92 @@ void test("the preview's removal command for an owner's volume uses the gateway'
   const adapter = { commandPrefix: "docker -H ssh://owner@gateway", run: () => Promise.resolve({ exitCode: 1, stdout: "" }) } as unknown as ModelGatewayDockerAdapter;
   assert.deepEqual(await previewGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name: "codex-lb-data", created: false }] }, adapter),
     ["Left Docker volume codex-lb-data: it existed before the install. Remove it with: docker -H ssh://owner@gateway volume rm codex-lb-data"]);
+});
+
+/** A gateway host whose teamclaude-data answers `inspect` as given; previews, then uninstalls. */
+async function uninstallWithVolume(fixture: Fixture, inspect: Readonly<{ exitCode: number; stdout: string }>, present = true) {
+  const gateway = await gatewayHost(fixture);
+  if (!present) gateway.volumes.delete("teamclaude-data");
+  const context = uninstallContext(fixture);
+  await recordReceipt(context.environment, context.platform, "model-gateway", { kind: "docker", object: "volume", name: "teamclaude-data" }, "created");
+  const fake = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  const docker: ModelGatewayDockerAdapter = { ...fake, commandPrefix: "docker --host ssh://cairn@gateway",
+    run: (args, mode) => args[1] === "inspect" && args[0] === "volume" && args.at(-1) === "teamclaude-data" ? Promise.resolve(inspect) : fake.run(args, mode) };
+  await runUninstallCommand([], { ...uninstallContext(fixture), docker });
+  const preview = fixture.output.splice(0);
+  const code = await uninstall(fixture, { docker });
+  const about = (output: readonly string[]) => output.filter((line) => line.includes("teamclaude-data"));
+  return { code, gateway, preview: about(preview), run: about(fixture.output), output: fixture.output };
+}
+
+void test("CAI-6752: uninstall keeps a volume without Cairn's label, names it once, and removes the labelled one", async () => sandbox(async (fixture) => {
+  const { code, gateway, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 0, stdout: "\n" });
+  const line = "Left Docker volume teamclaude-data: it does not carry Cairn's label. Remove it with: docker --host ssh://cairn@gateway volume rm teamclaude-data";
+  assert.deepEqual([code, preview, run, [...gateway.volumes]], [0, [line], [line], ["teamclaude-data"]], output.join("\n"));
+  assert.ok(output.includes("Removed Docker volume codex-lb-data."), output.join("\n"));
+}));
+
+void test("CAI-6752: uninstall keeps a volume whose label cannot be read and does not exit 0", async () => sandbox(async (fixture) => {
+  const { code, gateway, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 1, stdout: "" });
+  const line = "Left Docker volume teamclaude-data: Docker could not read its label. Check it with: docker --host ssh://cairn@gateway volume inspect teamclaude-data";
+  assert.deepEqual([code, preview, run, [...gateway.volumes]], [1, [line], [line], ["teamclaude-data"]], output.join("\n"));
+  assert.ok(await readFile(fixture.paths.recordPath), "the record stays for a rerun");
+}));
+
+void test("CAI-6752: the preview and the run both call a volume that is gone already absent", async () => sandbox(async (fixture) => {
+  const { code, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 1, stdout: "" }, false);
+  const line = "Already absent: Docker volume teamclaude-data.";
+  assert.deepEqual([code, preview, run], [0, [line], [line]], output.join("\n"));
+}));
+
+void test("CAI-6752: every leftover command names the gateway's Docker", async () => scratchHome(async ({ root }) => {
+  const state = join(root, "state", "cairn");
+  await put(join(state, "model-gateway", "teamclaude-ca.pem"), "public CA\n");
+  const host = "docker --host ssh://cairn@gateway";
+  const image = `${TEAMCLAUDE_IMAGE.slice(0, TEAMCLAUDE_IMAGE.lastIndexOf(":"))}:1.0.0`;
+  type Answer = Readonly<{ exitCode: number; stdout: string }>;
+  const ok = (stdout = ""): Answer => ({ exitCode: 0, stdout });
+  const fails: Answer = { exitCode: 1, stdout: "" };
+  const table: readonly Readonly<{ answers: Readonly<Record<string, Answer>>; lines: readonly string[] }>[] = [
+    { answers: { "container ls": ok("id\n") }, lines: [
+      `Docker container teamclaude could not be inspected; check it with: ${host} container inspect teamclaude`,
+      `Left Docker volume teamclaude-data: a container uses it. Check with: ${host} container ls --all --filter volume=teamclaude-data`] },
+    { answers: { "container inspect": ok(`id other:1 teamclaude-data\n`) }, lines: [
+      `Left Docker container teamclaude: it runs other:1, not a Cairn balancer image. Remove it with: ${host} container rm --force teamclaude`] },
+    { answers: { "volume ls": fails }, lines: [`Docker volume teamclaude-data could not be listed; check it with: ${host} volume ls`] },
+    { answers: {}, lines: [
+      `Left Docker volume teamclaude-data: no container uses it. Remove it with: ${host} volume rm teamclaude-data`,
+      `Left Docker image ${image}: no container uses it. Remove it with: ${host} image rm ${image}`,
+      `Left Docker image ${TEAMCLAUDE_IMAGE}: Docker refused to remove it. Remove it with: ${host} image rm ${TEAMCLAUDE_IMAGE}`] },
+    { answers: { "container ls": fails }, lines: [
+      `Docker could not list the containers using teamclaude-data; check them with: ${host} container ls --all --filter volume=teamclaude-data`,
+      `Docker could not list the containers using ${image}; check them with: ${host} container ls --all --filter ancestor=${image}`] },
+  ];
+  for (const { answers, lines } of table) {
+    const docker: ModelGatewayDockerAdapter = { commandPrefix: host, hostPath: (path) => Promise.resolve(path), run: (args) => {
+      const command = `${args[0]} ${args[1]}`;
+      const name = args.find((argument) => argument.startsWith("name=^"))?.slice("name=^".length, -1);
+      const usual = command === "volume ls" ? ok(`${name}\n`) : command === "image ls" ? ok(args.at(-1) === image.slice(0, -":1.0.0".length) ? `${image}\n` : "")
+        : command === "container ls" ? ok() : args[0] === "info" ? ok("27") : fails;
+      return Promise.resolve(answers[command] ?? usual);
+    } };
+    const printed: string[] = [];
+    await discoverGateway(state, docker, printed, printed, printed, true);
+    await removeGateway({ publicCaPath: "/unused", resources: [{ kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], created: true }] },
+      docker, (line) => printed.push(line), []);
+    for (const line of lines) assert.ok(printed.includes(line), `${line}\n${printed.join("\n")}`);
+  }
+}));
+
+void test("CAI-6752: a Gemini volume that stays is not said to take its endpoints", async () => {
+  const printed: string[] = [];
+  const docker: ModelGatewayDockerAdapter = { hostPath: (path) => Promise.resolve(path), run: (args) => Promise.resolve(
+    args[0] === "info" ? { exitCode: 0, stdout: "27" } : args[0] === "volume" && args[1] === "ls" ? { exitCode: 0, stdout: "cliproxyapi-data\n" }
+      : args[0] === "volume" && args[1] === "inspect" ? { exitCode: 0, stdout: "\n" } : { exitCode: 1, stdout: "" }) };
+  const gateway = { publicCaPath: "/unused", resources: [{ kind: "volume" as const, name: "cliproxyapi-data", created: true }] };
+  printed.push(...await previewGateway(gateway, docker));
+  await removeGateway(gateway, docker, (line) => printed.push(line), []);
+  assert.ok(printed.length === 2 && printed.every((line) => line.startsWith("Left Docker volume cliproxyapi-data:")), printed.join("\n"));
 });
 
 await finishTests();

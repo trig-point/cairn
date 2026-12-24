@@ -270,6 +270,8 @@ export function fakeDocker(containers: Map<string, string>, volumes: Set<string>
     ["container ls", (filter) => reply(0, users(filter).map(() => "id\n").join(""))],
     ["image ls", (repository) => reply(0, [...images].filter((image) => image.startsWith(`${repository}:`)).map((image) => `${image}\n`).join(""))],
     ["container rm", (id) => reply(containers.delete([...containers.keys()].find((name) => fakeContainerId(name) === id) ?? id) ? 0 : 1)],
+    // Every volume here carries Cairn's label; a test that needs another answer wraps this adapter.
+    ["volume inspect", (name) => volumes.has(name) ? reply(0, "1\n") : reply(1)],
     ["volume rm", (name) => reply(volumes.delete(name) ? 0 : 1)],
     ["volume ls", (name) => reply(0, volumes.has(filtered(name)) ? `${filtered(name)}\n` : "")],
     ["image rm", (name) => reply(images.delete(name) ? 0 : 1)],

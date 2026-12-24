@@ -1296,6 +1296,7 @@ export type AgentSpawnPlacementMessage = {
   } | undefined;
   nodeId?: string | undefined;
   message?: string | undefined;
+  reason?: string | undefined;
 };
 
 export type DirectoryListMessage = {
@@ -2523,6 +2524,8 @@ export type AgentSpawnStuckListedMessage = {
     createdAt?: string | undefined;
     liveAt?: string | undefined;
     held?: boolean | undefined;
+    reason?: string | undefined;
+    settled?: boolean | undefined;
   }>;
 };
 

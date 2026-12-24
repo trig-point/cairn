@@ -35,6 +35,7 @@ export const INSTALL_OPTIONS = {
   "relay-port": { type: "string" },
   overwrite: { type: "boolean", default: false },
   "restart-herdr": { type: "boolean" },
+  "take-over-herdr": { type: "boolean" },
   "launch-daemon": { type: "boolean" },
 } as const;
 

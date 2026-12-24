@@ -217,6 +217,27 @@ void test("CAI-6069: tracked-work show prints one escaped line for each waiting 
   assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.includes("Waits for")), ["Task 1.1  Waits for: three green nights", `Task 1.4  Waits for: ${HOSTILE_ESCAPED}`]);
 });
 
+// Purpose: list and show say why nothing moves, whom it needs and which machines were not seen, on one escaped line.
+void test("tracked-work prints a Blocked project's reason, its need-you count and the machines not connected, and a count on Not started", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  let status: RailEntry["status"] = { word: "not-started" };
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({ status }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const cases: readonly [RailEntry["status"], string][] = [
+    [{ word: "blocked", reason: "Waits for CAI-50" }, "blocked: Waits for CAI-50"],
+    [{ word: "blocked", reason: "Waiting on you, and on CAI-50", needYou: 1, notConnected: ["laptop", HOSTILE] }, `blocked: Waiting on you, and on CAI-50 (1 need you, laptop, ${HOSTILE_ESCAPED} not connected)`],
+    [{ word: "not-started", needYou: 2 }, "not started (2 need you)"],
+    [{ word: "not-started" }, "not started"],
+  ];
+  for (const [next, expected] of cases) {
+    status = next;
+    assert.equal((await cairn("show", "tracker")).out[0], `tracker  ${expected}`);
+    assert.equal((await cairn("list")).out[0], `tracker  ${HOSTILE_ESCAPED}  ${expected}  ${HOSTILE_ESCAPED}`);
+  }
+});
+
 // Purpose: a state added later cannot print without its own words.
 void test("CAI-5428: the orchestrator state table holds exactly these words", () => {
   assert.deepEqual(ORCHESTRATOR_STATES, { ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running" });

@@ -1266,6 +1266,7 @@ export const agentSpawnPlacementSchema = zod.object({
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
+  "reason": zod.string().min(1).optional(),
 }).strip();
 export const directoryListSchema = zod.object({
   "type": zod.literal("directory.list"),
@@ -2364,7 +2365,7 @@ export const agentRestartsResultSchema = zod.object({
     "refused": zod.string().min(1).optional(),
     "entries": zod.array(zod.object({
       "cairnAgentId": zod.string().min(1),
-      "name": zod.string().optional(),
+      "name": zod.string().min(1).optional(),
       "kind": zod.string().min(1),
       "paneId": zod.string().min(1).optional(),
       "reason": zod.string().min(1),
@@ -2841,6 +2842,8 @@ export const agentSpawnStuckListedSchema = zod.object({
     "createdAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "liveAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "held": zod.boolean().optional(),
+    "reason": zod.string().min(1).optional(),
+    "settled": zod.boolean().optional(),
   }).strip()),
 }).strip();
 const directoryListingValidator = zod.object({
