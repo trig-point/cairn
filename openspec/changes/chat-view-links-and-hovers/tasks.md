@@ -147,7 +147,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6698: a Codex session on a Mac has its own process, so its pane can be proven.", "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The operator asks for the button, or still copies commands from the chat.", "complexity": "judgment", "gate": "none" },
