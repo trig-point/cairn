@@ -4,6 +4,8 @@ import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config
 export const CAIRN_CREATED_LABEL = "cairn.created=1";
 /** Its value is the ID of the container that the new one replaces. */
 export const GATEWAY_MOVE_LABEL = "cairn.move";
+/** The old container's name while the new one has its name. */
+export const previousGatewayName = (name: string) => `${name}-previous`;
 export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
 /** Setup reads these two lines from the install's output. */
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
@@ -56,7 +58,7 @@ const GATEWAY_MOVE_STEPS = ["draining", "stopping", "renaming", "creating", "sta
 
 export type GatewayMoveAccount = Readonly<{ name: string; state: string; disabled: boolean }>;
 
-/** A TeamClaude being replaced. Account names are saved to compare them, and are never printed. */
+/** A TeamClaude being replaced. An account's name can be an address, so only its SHA-256 is saved. */
 export type GatewayMove = Readonly<{
   step: (typeof GATEWAY_MOVE_STEPS)[number];
   oldId: string;
@@ -66,6 +68,8 @@ export type GatewayMove = Readonly<{
   newImage: string;
   newDigest: string;
   accounts: readonly GatewayMoveAccount[];
+  /** The old server refused a wrong key, so the one kept must too. */
+  keyRequired: boolean;
 }>;
 
 /** The move until its new container is accepted; until then nothing else may touch TeamClaude. */
@@ -113,8 +117,8 @@ function validGatewayMove(move: unknown): boolean {
   const ids = [move.oldId, ...(move.newId === undefined ? [] : [move.newId])];
   return ids.every((id) => typeof id === "string" && validContainerId(id))
     && [move.oldImage, move.oldDigest, move.newImage, move.newDigest].every((image) => typeof image === "string" && validImage(image))
-    && Array.isArray(move.accounts) && move.accounts.length > 0 && move.accounts.every((account: unknown) => isRecord(account)
-      && typeof account.name === "string" && typeof account.state === "string" && typeof account.disabled === "boolean");
+    && typeof move.keyRequired === "boolean" && Array.isArray(move.accounts) && move.accounts.length > 0 && move.accounts.every((account: unknown) => isRecord(account)
+      && typeof account.name === "string" && /^[0-9a-f]{64}$/u.test(account.name) && typeof account.state === "string" && typeof account.disabled === "boolean");
 }
 
 function validCodexOnboarding(onboarding: unknown, resources: readonly unknown[]): boolean {

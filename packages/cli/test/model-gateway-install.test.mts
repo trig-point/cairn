@@ -11,7 +11,7 @@ import { runInNewContext } from "node:vm";
 import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
-import { removeGateway } from "../src/uninstall-gateway.ts";
+import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { isGatewayPartlyCheckedLine, validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.ts";
@@ -3664,10 +3664,10 @@ void test("a gateway record under an earlier pin loads, with and without a confi
 
 void test("a gateway record with a malformed TeamClaude update is refused", () => {
   const move = { step: "starting", oldId: fakeContainerId("teamclaude", 9), newId: fakeContainerId("teamclaude"), oldImage: "old:1", oldDigest: "old@sha256:1",
-    newImage: "new:2", newDigest: "new@sha256:2", accounts: [{ name: "fixture", state: "active", disabled: false }] };
+    newImage: "new:2", newDigest: "new@sha256:2", accounts: [{ name: "a".repeat(64), state: "active", disabled: false }], keyRequired: true };
   const record = { publicCaPath: "/state/ca.pem", resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
   assert.equal(validModelGatewayRecord({ ...record, move }), true);
-  for (const change of [{ step: "done" }, { oldId: "teamclaude" }, { newId: "" }, { newImage: undefined }, { accounts: [] }, { accounts: [{ name: "fixture" }] }]) {
+  for (const change of [{ step: "done" }, { oldId: "teamclaude" }, { newId: "" }, { newImage: undefined }, { accounts: [] }, { accounts: [{ name: "a".repeat(64) }] }, { accounts: [{ name: "person@host", state: "active", disabled: false }] }, { keyRequired: undefined }]) {
     assert.equal(validModelGatewayRecord({ ...record, move: { ...move, ...change } }), false, JSON.stringify(change));
   }
 });
@@ -3964,7 +3964,7 @@ async function movable(t: TestContext) {
   const context: GatewayUpdateContext = { environment, platform: "darwin", adapter, print: (line) => output.push(line), stdinIsTerminal: false,
     progress: { write: () => undefined, isTerminal: false },
     clock: { now: () => now, wait: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); }, schedule: () => () => undefined },
-    requestWithKey: (_port, key) => Promise.resolve(key === "fixture-key" ? 200 : 401) };
+    probeKey: (_port, key) => Promise.resolve(key === "fixture-key" ? "accepted" : "rejected") };
   await mkdir(dirname(clientKeyPath(paths.cairnState)), { recursive: true });
   await writeFile(clientKeyPath(paths.cairnState), "fixture-key\n");
   const saved = async () => (await readInstallRecord(paths.recordPath, [])).modelGateway!;
@@ -3994,13 +3994,14 @@ void test("update moves TeamClaude to the current pin and never prints an accoun
   assert.ok(verbs.indexOf("container stop") < verbs.findIndex((verb) => verb.startsWith("create")), verbs.join(", "));
 });
 
-const untouched: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void>, string[], RegExp][] = [
+const untouched: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void | Partial<GatewayUpdateContext>>, string[], RegExp][] = [
   ["an image that cannot be pulled", ({ adapter }) => { adapter.missingImages.add(current()); adapter.pullFailure = new Error("registry unreachable"); }, ["update", "--yes"], /could not pull/u],
   ["an empty account list", ({ adapter }) => { adapter.accountsOf = () => []; }, ["update", "--yes"], /accounts could not be read/u],
   ["no terminal and no --yes", () => undefined, ["update"], /Add --yes/u],
   ["an answer of Enter", () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), ["update"], /Nothing changed/u],
   ["an unfinished setup", async ({ paths, record }) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["claude"] }; await writeInstallRecord(paths.recordPath, record); }, ["update", "--yes"], /setup is not finished/u],
-  ["a key the running server already refuses", () => ({ requestWithKey: () => Promise.resolve(401) }), ["update", "--yes"], /refused this machine's key/u],
+  ["a key the running server already refuses", () => ({ probeKey: () => Promise.resolve("rejected") }), ["update", "--yes"], /refused this machine's key/u],
+  ["a port that never answers a CONNECT", async ({ paths }) => { await rm(clientKeyPath(paths.cairnState)); return { probeKey: () => Promise.resolve("unknown") }; }, ["update", "--yes"], /did not answer on its port/u],
   ["an image its owner chose", ({ server }) => { server.image = "own-teamclaude:1"; }, ["update", "--yes"], /image you chose/u],
 ];
 
@@ -4018,12 +4019,16 @@ for (const [label, arrange, args, message] of untouched) {
   });
 }
 
-const failures: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void, RegExp][] = [
+const failures: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void | Partial<GatewayUpdateContext>>, RegExp][] = [
   ["the new server never gets healthy", ({ adapter }) => { adapter.healthOf = (id) => id === newServerId ? "starting" : undefined; }, /did not become healthy/u],
   ["the new server lost an account", ({ adapter }) => { adapter.accountsOf = (id) => id === newServerId ? MOVE_ACCOUNTS.slice(1) : MOVE_ACCOUNTS; }, /missing or changed/u],
   ["an account newly fails", ({ adapter }) => { adapter.accountsOf = (id) => id === newServerId ? [{ name: "private-account-one", status: "error" }, MOVE_ACCOUNTS[1]!] : MOVE_ACCOUNTS; }, /newly fails/u],
   ["the certificate changed", ({ adapter }) => { adapter.healthOf = (id) => { adapter.caContentsAtNodeRead = id === newServerId ? `${PUBLIC_CA_FIXTURE}${PUBLIC_CA_FIXTURE}` : PUBLIC_CA_FIXTURE; return undefined; }; }, /certificate changed/u],
-  ["this machine's key is refused once", () => { let asked = 0; return { requestWithKey: () => Promise.resolve(asked++ === 1 ? 401 : 200) }; }, /refused this machine's key/u],
+  ["this machine's key is refused once", () => { let asked = 0; return { probeKey: (_port, key) => Promise.resolve(key === "fixture-key" && asked++ !== 1 ? "accepted" : "rejected") }; }, /refused this machine's key/u],
+  ["the new server lets a wrong key in, with no key on this machine", async ({ adapter, paths }) => {
+    await rm(clientKeyPath(paths.cairnState));
+    return { probeKey: () => Promise.resolve(adapter.containers.get("teamclaude")?.containerId === newServerId ? "accepted" : "rejected") };
+  }, /did not refuse a wrong key/u],
   ["Ctrl+C ends the create and a later call on the way back", ({ adapter }) => {
     const run = adapter.run.bind(adapter);
     const interrupted = new Set<string>();
@@ -4040,7 +4045,7 @@ const failures: readonly [string, (gateway: Movable) => Partial<GatewayUpdateCon
 for (const [label, arrange, message] of failures) {
   void test(`update puts the old TeamClaude back when ${label}`, async (t) => {
     const gateway = await movable(t);
-    const changes = arrange(gateway);
+    const changes = await arrange(gateway);
     assert.equal(await gateway.update(changes ?? {}), 1);
     assert.match(gateway.output.join("\n"), message);
     assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
@@ -4071,6 +4076,7 @@ async function killPoints(gateway: Movable, changes: () => void) {
   };
   await gateway.update();
   adapter.run = run;
+  assert.notEqual(points.length, 0, gateway.output.join("\n"));
   return points;
 }
 
@@ -4162,4 +4168,123 @@ void test("while an update is open, install and setup leave TeamClaude alone and
   await restore(gateway, points.find((point) => point.step === "accepted")!);
   const accepted = await readInstallRecord(paths.recordPath, []);
   assert.equal(await install(adapter, paths.cairnState, accepted, []), undefined);
+});
+
+/** Writes fail for good once the saved record is at `step`. */
+function writesFailFrom(gateway: Movable, step: string): Partial<GatewayUpdateContext> {
+  const refused = refusePublication(gateway.paths.recordPath, "confirmed-refused");
+  return { writeOperations: { ...nodeConfigWriteOperations, commitReplacing: async (...commit) => {
+    const reached = (await gateway.saved()).move?.step === step;
+    await (reached ? refused : nodeConfigWriteOperations).commitReplacing(...commit);
+  } } };
+}
+
+for (const step of ["creating", "starting", "returning"]) {
+  void test(`with no write possible after ${step} is saved, the old server runs`, async (t) => {
+    const gateway = await movable(t);
+    gateway.adapter.healthOf = (id) => id === newServerId ? "unhealthy" : undefined;
+    assert.equal(await gateway.update(writesFailFrom(gateway, step)), 1);
+    assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+    // The next run, still unable to write, keeps it running and does not write "returning" again.
+    const before = gateway.output.length;
+    assert.equal(await gateway.update(writesFailFrom(gateway, step)), 1);
+    // One refused write to close the record, and one more only if "returning" still had to be saved.
+    assert.equal(gateway.output.slice(before).filter((line) => line.startsWith("confirmed-refused")).length, step === "returning" ? 1 : 2, gateway.output.join("\n"));
+    assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+  });
+}
+
+void test("a write of accepted that landed but was reported as failed never leaves both containers gone", async (t) => {
+  const gateway = await movable(t);
+  let failing = false;
+  const writeOperations = { ...nodeConfigWriteOperations, commitReplacing: async (...commit: Parameters<typeof nodeConfigWriteOperations.commitReplacing>) => {
+    const refused = refusePublication(gateway.paths.recordPath, "confirmed-refused");
+    if (failing) return refused.commitReplacing(...commit);
+    await nodeConfigWriteOperations.commitReplacing(...commit);
+    if ((await gateway.saved()).move?.step === "accepted") {
+      failing = true;
+      throw new ConfigPublicationError("confirmed-refused", "the write was reported as failed");
+    }
+  } };
+  assert.equal(await gateway.update({ writeOperations }), 1);
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.deepEqual(serving(gateway), newServing);
+});
+
+void test("an old container removed by hand leaves the new one kept, and with both gone nothing is removed", async (t) => {
+  const gateway = await movable(t);
+  const points = await killPoints(gateway, () => undefined);
+  const { adapter } = gateway;
+  await restore(gateway, points.find((point) => point.step === "starting" && point.call === "after container start")!);
+  adapter.containers.delete("teamclaude-previous");
+  assert.equal(await gateway.update({ probeKey: () => Promise.resolve("rejected") }), 1);
+  assert.deepEqual(serving(gateway), newServing, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), "The old TeamClaude container is gone; the new one was kept.");
+  assert.equal((await gateway.saved()).move, undefined);
+  await restore(gateway, points.find((point) => point.step === "starting" && point.call === "after container start")!);
+  adapter.containers.clear();
+  assert.equal(await gateway.update(), 1);
+  assert.match(gateway.output.join("\n"), /Both TeamClaude containers are gone/u);
+  assert.equal((await gateway.saved()).move?.step, "returning");
+});
+
+void test("a Docker call that hangs counts as failed, and the old server is put back", async (t) => {
+  const gateway = await movable(t);
+  const { adapter } = gateway;
+  const run = adapter.run.bind(adapter);
+  let fire: (() => void) | undefined;
+  let hung = false;
+  adapter.run = (argumentsList, outputMode, signal?: AbortSignal) => {
+    if (hung || argumentsList[1] !== "rename") return run(argumentsList, outputMode);
+    hung = true;
+    // With no limit on the call, it goes through and the update succeeds.
+    if (fire === undefined) return run(argumentsList, outputMode);
+    const limit = fire;
+    return new Promise((resolve) => {
+      signal?.addEventListener("abort", () => resolve({ exitCode: 1, stdout: "" }));
+      limit();
+    });
+  };
+  const clock = { ...gateway.context.clock!, schedule: (callback: () => void) => { fire = callback; return () => undefined; } };
+  assert.equal(await gateway.update({ clock }), 1);
+  assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+});
+
+void test("a pending move saves no account name, and a removed login helper leaves the record", async (t) => {
+  const gateway = await movable(t);
+  const { adapter, paths, record } = gateway;
+  const helper = { ...expectedContainer("teamclaude-login", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", []), containerId: fakeContainerId("teamclaude-login") };
+  adapter.containers.set(helper.name, helper);
+  record.modelGateway = { ...record.modelGateway!, resources: [...record.modelGateway!.resources,
+    { kind: "container", name: helper.name, image: helper.image, volume: helper.volume, ports: [], containerId: helper.containerId, created: true }] };
+  await writeInstallRecord(paths.recordPath, record);
+  const points = await killPoints(gateway, () => undefined);
+  assert.equal(points.some((point) => point.record.includes("private-account") || point.record.includes("teamclaude-login")), false);
+});
+
+void test("the uninstall preview of an open update matches what the removal does, at every saved step", async (t) => {
+  const gateway = await movable(t);
+  const points = await killPoints(gateway, () => undefined);
+  for (const point of points) {
+    await restore(gateway, point);
+    gateway.adapter.volumes.add("teamclaude-data");
+    const record = await gateway.saved();
+    const preview = await previewGateway(record, gateway.adapter);
+    const removal: string[] = [];
+    await removeGateway(record, gateway.adapter, (line) => removal.push(line), []);
+    assert.deepEqual(preview.map((line) => line.replace(/^Would remove/u, "Removed")).sort(), removal.sort(), `${point.step}, ${point.call}`);
+  }
+});
+
+void test("an uninstall with Docker down names both containers of an open update", async (t) => {
+  const gateway = await movable(t);
+  const points = await killPoints(gateway, () => undefined);
+  await restore(gateway, points.find((point) => point.step === "starting")!);
+  const record = await gateway.saved();
+  gateway.adapter.run = () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" });
+  const lines: string[] = [];
+  await removeGateway(record, gateway.adapter, (line) => lines.push(line), []);
+  for (const name of ["teamclaude-previous", gateway.server.containerId, newServerId]) {
+    assert.ok(lines.includes(`Left Docker container ${name}: server unreachable.`), lines.join("\n"));
+  }
 });

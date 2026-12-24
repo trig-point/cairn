@@ -1,4 +1,6 @@
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { teamClaudeVerdict, type KeyVerdict } from "@cairn/connector";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { findGatewayPin, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -11,12 +13,12 @@ import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts"
 import { bindInstallProgress, installWait, type InstallProgress } from "./install-progress.ts";
 import { markInstallReceipt, receiptSite } from "./install-receipt-writes.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
-import { requireNoMemberHandoff } from "./member-handoff-guard.ts";
+import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import {
   buildPlan, confirmLogin, createContainerArguments, inspectContainer, inspectContainerById, inspectImageSettings,
   normalizePublicCertificateBundle, onPin, readTeamClaudeCa, recordingDockerAdapter, STOP_SIGNALS, TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, terminalLoginPrompt, verifyPinnedImageDigest,
 } from "./model-gateway-install.ts";
-import { GATEWAY_MOVE_LABEL, type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord } from "./model-gateway-record.ts";
+import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 
@@ -24,6 +26,9 @@ const DRAIN_LIMIT_MILLISECONDS = 120_000;
 const DRAIN_POLL_MILLISECONDS = 2_000;
 const STOP_GRACE_SECONDS = 30;
 const KEY_LIMIT_MILLISECONDS = 10_000;
+const KEY_POLL_MILLISECONDS = 500;
+/** One Docker call after the pull; a stop may take its whole grace. */
+const DOCKER_LIMIT_MILLISECONDS = STOP_GRACE_SECONDS * 1000 + 30_000;
 const CHECK_MILLISECONDS = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + KEY_LIMIT_MILLISECONDS;
 /** The check before, the drain, the stop, the new server's check, then the old one's answer and check on the way back. */
 const LONGEST_MINUTES = Math.ceil((CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + CHECK_MILLISECONDS
@@ -44,10 +49,7 @@ const operation = process.argv[1];
 `;
 
 type TeamClaudeStatus = Readonly<{ draining?: boolean; inFlight?: number; accounts: readonly GatewayMoveAccount[] }>;
-type GatewayKeyProbe = (port: number, key: string, signal: AbortSignal) => Promise<number>;
-
-const requestWithKey: GatewayKeyProbe = async (port, key, signal) =>
-  (await fetch(`http://127.0.0.1:${port}/teamclaude/status`, { headers: { "x-api-key": key }, signal })).status;
+type GatewayKeyProbe = (port: number, key: string, timeoutMilliseconds: number) => Promise<KeyVerdict>;
 
 export type GatewayUpdateContext = Readonly<{
   environment: ConfigEnvironment;
@@ -58,7 +60,7 @@ export type GatewayUpdateContext = Readonly<{
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   clock?: AdmissionClock;
   progress?: InstallProgress;
-  requestWithKey?: GatewayKeyProbe;
+  probeKey?: GatewayKeyProbe;
   writeOperations?: ConfigWriteOperations;
 }>;
 
@@ -70,11 +72,15 @@ type MoveRun = Readonly<{
   recordPath: string;
   cairnState: string;
   server: ModelGatewayContainerRecord;
+  /** Without the per-call limit: a pull takes as long as it takes. */
+  pullAdapter: ModelGatewayDockerAdapter;
   signals: { count: number };
 }>;
 
 /** Its message is printed, so it never carries anything read from the accounts. */
 class MoveProblem extends Error {}
+/** Only a sign-in repairs these. */
+class AccountProblem extends MoveProblem {}
 
 export async function runModelGatewayUpdateCommand(argumentsList: readonly string[], context: GatewayUpdateContext): Promise<number> {
   const started = process.hrtime.bigint();
@@ -111,15 +117,19 @@ async function updateUnderLock(argumentsList: readonly string[], context: Gatewa
     }
     const move = record.modelGateway?.move;
     const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
-      && entry.created && entry.containerId !== undefined && findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login"));
+      && entry.created && entry.containerId !== undefined && (move === undefined
+        // A move left open may name a pin this release no longer lists, so its own IDs find the server.
+        ? findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login")
+        : entry.containerId === move.oldId || entry.containerId === move.newId));
     if (server === undefined) {
       context.print("No TeamClaude that Cairn made is installed here.");
       return 1;
     }
-    const run: MoveRun = { context, clock, progress, record, recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
+    const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
+      recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
     return move === undefined ? await startMove(run, flag === "--yes") : await continueMove(run, move);
   } catch (error) {
-    context.print(error instanceof MoveProblem || error instanceof ConfigPublicationError ? error.message : "The TeamClaude update failed.");
+    context.print(error instanceof MemberHandoffPending ? error.message : reason(error, "The TeamClaude update failed."));
     return 1;
   } finally {
     attempt.lock.release();
@@ -153,8 +163,18 @@ async function startMove(run: MoveRun, agreed: boolean): Promise<number> {
   if (!agreed && !await consent(run, pin.reference, current.reference)) return 1;
 
   const receipt = receiptSite(context.environment, context.platform, "model-gateway");
-  const adapter = receipt === undefined ? context.adapter : recordingDockerAdapter(context.adapter, receipt);
-  if (receipt !== undefined) await markInstallReceipt(receipt, "begin");
+  if (receipt === undefined) return prepare(run, live.settings.id, pin);
+  await markInstallReceipt(receipt, "begin");
+  // A refusal ends the run too, so uninstall does not report it as unfinished.
+  try {
+    return await prepare({ ...run, pullAdapter: recordingDockerAdapter(run.pullAdapter, receipt),
+      context: { ...context, adapter: recordingDockerAdapter(context.adapter, receipt) } }, live.settings.id, pin);
+  } finally { await markInstallReceipt(receipt, "end"); }
+}
+
+async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: string; repoDigest: string }>): Promise<number> {
+  const current = MODEL_GATEWAY_IMAGES.claude;
+  const adapter = run.pullAdapter;
   await installWait(run, "pulling the TeamClaude image", run.clock, async () => {
     const image = await inspectImageSettings(adapter, current.reference, true);
     if ("reason" in image) throw new MoveProblem(image.reason);
@@ -162,15 +182,15 @@ async function startMove(run: MoveRun, agreed: boolean): Promise<number> {
     if (digest !== undefined) throw new MoveProblem(digest);
   });
   await removeHelper(run);
-  const status = await readStatus(context.adapter, live.settings.id);
+  const status = await readStatus(run.context.adapter, oldId);
   if (status === undefined || status.accounts.length === 0) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
-  const move: GatewayMove = { step: "draining", oldId: live.settings.id, oldImage: pin.reference, oldDigest: pin.repoDigest,
-    newImage: current.reference, newDigest: current.repoDigest, accounts: status.accounts };
+  const wrong = await keyVerdict(run, wrongKey(), run.clock.now() + KEY_LIMIT_MILLISECONDS);
+  if (wrong === "unknown") throw new MoveProblem("TeamClaude did not answer on its port.");
+  const move: GatewayMove = { step: "draining", oldId, oldImage: pin.reference, oldDigest: pin.repoDigest,
+    newImage: current.reference, newDigest: current.repoDigest, accounts: status.accounts, keyRequired: wrong === "rejected" };
   // A server that fails a check now could not pass it on the way back either, and the update would stay open.
   await verify(run, move, move.oldId);
-  const exitCode = await whileInterruptible(run, () => forward(run, move, adapter));
-  if (receipt !== undefined) await markInstallReceipt(receipt, "end");
-  return exitCode;
+  return whileInterruptible(run, () => forward(run, move));
 }
 
 async function consent(run: MoveRun, from: string, to: string): Promise<boolean> {
@@ -203,7 +223,8 @@ async function whileInterruptible(run: MoveRun, operation: () => Promise<number>
 }
 
 /** Each step is saved before the Docker call it describes. */
-async function forward(run: MoveRun, start: GatewayMove, adapter: ModelGatewayDockerAdapter): Promise<number> {
+async function forward(run: MoveRun, start: GatewayMove): Promise<number> {
+  const { adapter } = run.context;
   let move = start;
   const step = async (next: Partial<GatewayMove>) => {
     await save(run, { ...move, ...next });
@@ -218,9 +239,9 @@ async function forward(run: MoveRun, start: GatewayMove, adapter: ModelGatewayDo
     await step({ step: "stopping" });
     await installWait(run, "stopping TeamClaude", run.clock, () => stopOld(run, move.oldId));
     await step({ step: "renaming" });
-    await docker(adapter, ["container", "rename", move.oldId, `${run.server.name}-previous`], "Docker could not rename the old TeamClaude.");
+    await docker(adapter, ["container", "rename", move.oldId, previousGatewayName(run.server.name)], "Docker could not rename the old TeamClaude.");
     await step({ step: "creating" });
-    const newId = await installWait(run, "creating the new TeamClaude", run.clock, () => create(run, move, adapter));
+    const newId = await installWait(run, "creating the new TeamClaude", run.clock, () => create(run, move));
     await step({ step: "starting", newId });
     await docker(adapter, ["container", "start", newId], "Docker could not start the new TeamClaude.");
     await verify(run, move, newId);
@@ -256,7 +277,8 @@ async function stopOld(run: MoveRun, id: string): Promise<void> {
   }
 }
 
-async function create(run: MoveRun, move: GatewayMove, adapter: ModelGatewayDockerAdapter): Promise<string> {
+async function create(run: MoveRun, move: GatewayMove): Promise<string> {
+  const { adapter } = run.context;
   const digest = await verifyPinnedImageDigest(adapter, move.newImage);
   if (digest !== undefined) throw new MoveProblem(digest);
   const [, , ...settings] = createContainerArguments(plans(run, move.newImage).server, false);
@@ -282,7 +304,7 @@ async function verify(run: MoveRun, move: GatewayMove, id: string): Promise<void
     if (status === undefined) throw new MoveProblem("The TeamClaude accounts could not be read.");
     if (status.draining !== false) throw new MoveProblem("TeamClaude is still draining.");
     checkAccounts(move.accounts, status.accounts);
-    await checkOwnKey(run);
+    await checkKeys(run, move.keyRequired);
   });
 }
 
@@ -290,36 +312,47 @@ function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly Gate
   const unmatched = [...now];
   for (const account of before) {
     const index = unmatched.findIndex((entry) => entry.name === account.name && entry.disabled === account.disabled);
-    if (index < 0) throw new MoveProblem("A TeamClaude account is missing or changed.");
+    if (index < 0) throw new AccountProblem("A TeamClaude account is missing or changed.");
     const [found] = unmatched.splice(index, 1);
-    if (found!.state === "error" && account.state !== "error") throw new MoveProblem("A TeamClaude account newly fails.");
+    if (found!.state === "error" && account.state !== "error") throw new AccountProblem("A TeamClaude account newly fails.");
   }
-  if (!now.some((account) => account.state !== "error" && !account.disabled)) throw new MoveProblem("No TeamClaude account is usable.");
+  if (!now.some((account) => account.state !== "error" && !account.disabled)) throw new AccountProblem("No TeamClaude account is usable.");
 }
 
-async function checkOwnKey(run: MoveRun): Promise<void> {
-  const signal = AbortSignal.timeout(KEY_LIMIT_MILLISECONDS);
+const wrongKey = () => `cairn-wrong-${randomUUID()}`;
+
+/** Asked as members ask, through CONNECT. No answer yet is asked again until the deadline. */
+async function keyVerdict(run: MoveRun, key: string, deadline: number): Promise<KeyVerdict> {
+  while (true) {
+    const verdict = await (run.context.probeKey ?? teamClaudeVerdict)(run.server.ports[0]!, key, Math.max(1, deadline - run.clock.now()));
+    if (verdict !== "unknown" || run.clock.now() >= deadline) return verdict;
+    await run.clock.wait(KEY_POLL_MILLISECONDS, new AbortController().signal);
+  }
+}
+
+async function checkKeys(run: MoveRun, keyRequired: boolean): Promise<void> {
+  const deadline = run.clock.now() + KEY_LIMIT_MILLISECONDS;
+  if (keyRequired && await keyVerdict(run, wrongKey(), deadline) !== "rejected") throw new MoveProblem("TeamClaude did not refuse a wrong key.");
   const key = await readFile(clientKeyPath(run.cairnState), "utf8").catch((cause: NodeJS.ErrnoException) => {
     // A machine outside a fleet has no key of its own.
     if (cause.code === "ENOENT") return undefined;
     throw new MoveProblem("This machine's gateway key could not be read.", { cause });
   });
   if (key === undefined) return;
-  const status = await (run.context.requestWithKey ?? requestWithKey)(run.server.ports[0]!, key.trim(), signal).catch((cause: unknown) => {
-    throw new MoveProblem("TeamClaude did not answer on its port.", { cause });
-  });
-  if (status !== 200) throw new MoveProblem("TeamClaude refused this machine's key.");
+  const verdict = await keyVerdict(run, key.trim(), deadline);
+  if (verdict === "unknown") throw new MoveProblem("TeamClaude did not answer on its port.");
+  if (verdict === "rejected") throw new MoveProblem("TeamClaude refused this machine's key.");
 }
 
 async function accept(run: MoveRun, move: GatewayMove): Promise<number> {
   const accepted: GatewayMove = { ...move, step: "accepted" };
-  const gateway = run.record.modelGateway!;
-  const resources = gateway.resources.map((entry) => entry.kind === "container" && entry.name === run.server.name
-    ? { ...entry, image: move.newImage, containerId: move.newId! } : entry);
-  try { await save(run, accepted, resources); }
+  try { await save(run, accepted, withNewServer(run, move.newImage, move.newId!)); }
   catch (error) { return goBack(run, move, error); }
   return removeOld(run, accepted);
 }
+
+const withNewServer = (run: MoveRun, image: string, containerId: string) => run.record.modelGateway!.resources.map((entry) =>
+  entry.kind === "container" && entry.name === run.server.name ? { ...entry, image, containerId } : entry);
 
 async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
   const adapter = survivingSignals(run);
@@ -334,9 +367,6 @@ async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
   return 0;
 }
 
-/** Steps at which no new container can exist yet. */
-const BEFORE_CREATE: readonly GatewayMove["step"][] = ["draining", "stopping", "renaming"];
-
 const reason = (error: unknown, otherwise: string) => error instanceof MoveProblem || error instanceof ConfigPublicationError ? error.message : otherwise;
 
 /** Nothing is removed unless the record already says the move is going back. */
@@ -346,12 +376,8 @@ async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<
   const adapter = survivingSignals(run);
   const back: MoveRun = { ...run, context: { ...context, adapter } };
   try {
-    try { await save(run, { ...move, step: "returning" }); }
-    catch (error) {
-      // An unsaved step must not keep the old server down while there is nothing to remove.
-      if (!BEFORE_CREATE.includes(move.step)) throw error;
-      context.print(reason(error, "The update record could not be saved."));
-    }
+    if (move.step !== "returning") await saveReturning(run, move);
+    if (await keptNewServer(back, move)) return 1;
     await installWait(run, "putting the old TeamClaude back", run.clock, () => restoreOld(back, move));
   } catch (error) {
     context.print(reason(error, "The old TeamClaude could not be put back."));
@@ -369,9 +395,33 @@ async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<
   try { await verify(back, move, move.oldId); }
   catch (error) {
     context.print(reason(error, "The old TeamClaude could not be checked."));
-    context.print("Check the accounts with: cairn model-gateway login");
+    if (error instanceof AccountProblem) context.print("Check the accounts with: cairn model-gateway login");
   }
   return 1;
+}
+
+/** The way back goes on unsaved only if the next `update` would go back from what the record holds. */
+async function saveReturning(run: MoveRun, move: GatewayMove): Promise<void> {
+  try { await save(run, { ...move, step: "returning" }); }
+  catch (error) {
+    const problems: string[] = [];
+    const held = (await readInstallRecord(run.recordPath, problems)).modelGateway?.move;
+    if (problems.length > 0 || held?.oldId !== move.oldId || held.step === "accepted") throw error;
+    run.context.print(reason(error, "The update record could not be saved."));
+  }
+}
+
+/** With the old container gone, the new one is all there is, so it is kept and not removed. */
+async function keptNewServer(run: MoveRun, move: GatewayMove): Promise<boolean> {
+  const { adapter } = run.context;
+  if (await nameOf(adapter, move.oldId) !== "") return false;
+  const [newId] = await newIds(adapter, move);
+  if (newId === undefined) throw new MoveProblem("Both TeamClaude containers are gone. Run: cairn uninstall");
+  await docker(adapter, ["container", "start", newId], "Docker could not start the new TeamClaude.");
+  await save(run, { ...move, step: "accepted", newId }, withNewServer(run, move.newImage, newId));
+  await save(run, undefined);
+  run.context.print("The old TeamClaude container is gone; the new one was kept.");
+  return true;
 }
 
 async function restoreOld(run: MoveRun, move: GatewayMove): Promise<void> {
@@ -428,6 +478,17 @@ async function nameOf(adapter: ModelGatewayDockerAdapter, id: string): Promise<s
   return listed.stdout.trim();
 }
 
+/** A call that hits the limit counts as failed; a hung one would keep the lock. */
+function limited(adapter: ModelGatewayDockerAdapter, clock: AdmissionClock): ModelGatewayDockerAdapter {
+  const run: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
+    const limit = new AbortController();
+    const cancel = clock.schedule(() => limit.abort(), DOCKER_LIMIT_MILLISECONDS);
+    try { return await adapter.run(argumentsList, outputMode, signal === undefined ? limit.signal : AbortSignal.any([signal, limit.signal])); }
+    finally { cancel(); }
+  };
+  return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
+}
+
 /** With no refusal the caller reads the result back itself. */
 async function docker(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], refusal: string | undefined): Promise<DockerCommandResult> {
   let result: DockerCommandResult;
@@ -458,7 +519,9 @@ async function control(adapter: ModelGatewayDockerAdapter, id: string, operation
 
 async function readStatus(adapter: ModelGatewayDockerAdapter, id: string): Promise<TeamClaudeStatus | undefined> {
   const body = await runControl(adapter, id, "status");
-  return body !== undefined && Array.isArray(body.accounts) ? body as unknown as TeamClaudeStatus : undefined;
+  if (body === undefined || !Array.isArray(body.accounts)) return undefined;
+  const status = body as unknown as TeamClaudeStatus;
+  return { ...status, accounts: status.accounts.map((account) => ({ ...account, name: createHash("sha256").update(account.name).digest("hex") })) };
 }
 
 async function runControl(adapter: ModelGatewayDockerAdapter, id: string, operation: string): Promise<Readonly<Record<string, unknown>> | undefined> {
@@ -485,6 +548,7 @@ async function removeHelper(run: MoveRun): Promise<void> {
     throw new MoveProblem(`Unowned login helper ${helper.name}: remove it yourself, then run this again.`);
   }
   await docker(adapter, ["container", "rm", "--force", live.settings.id], "Docker could not remove the login helper.");
+  await save(run, undefined, run.record.modelGateway!.resources.filter((entry) => entry !== recorded));
 }
 
 /** An unconfirmed write is read back: nothing is removed on a step the record may not hold. */
