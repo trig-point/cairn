@@ -7,3 +7,5 @@
 - 2026-12-24 | 9.5 | dependency | split | Endpoints need the path and controls of 7.29, not sign-in.
 - 2026-12-24 | 4.49 | added | split | 4.28 assumed a Claude port that stays open, and there is none.
 - 2026-12-24 | 4.28 | dependency | split | It starts after 4.49, which opens the port and writes its number.
+- 2026-12-24 | 4.50 | added | bug | 4.47 asked Docker for a field that a container may not have.
+- 2026-12-24 | 4.45 | dependency | bug | Gemini goes on only after 4.50, which lets Cairn read the containers again.
