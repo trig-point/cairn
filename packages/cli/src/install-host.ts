@@ -214,9 +214,13 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (legacyRefusal !== undefined) return legacyRefusal;
     await requireNoMemberHandoff(context.environment);
     await chmod(paths.lockPath, 0o600);
-    await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     const lockedFront = await installWait(context, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "locked"), result => result.kind !== "refused");
     if (lockedFront.kind === "refused") return { status: "refused", reason: lockedFront.reason };
+    // Completing an admission writes the record, so the Herdr question is asked on a plan that writes nothing first.
+    if (lockedFront.kind === "completion" && lockedFront.decision.resolution === "admitted" && request.restartHerdr !== true) {
+      const preview = await planHostApplication(request, context, paths, programs, manager, "check");
+      if (preview.refusal?.reasonCode !== undefined) return preview.refusal;
+    }
     const completion = lockedFront.kind === "completion" ? await completeHostAdmission(lockedFront, context, paths, manager) : undefined;
     const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt);
     if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
@@ -517,6 +521,8 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const consent = request.restartHerdr === true;
   const serviceRefusal = await hostServicePlanRefusal(manager, plans, stage, consent);
   if (serviceRefusal !== undefined) return { refusal: serviceRefusal };
+  // An interrupted Herdr restore is put back only once the Herdr question is past, and before prepare reads its config.
+  if (stage !== "check") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
   const restoreHerdr = hostHerdrRestore({ paths, priorText: configPlan.priorConfigText }, config, context, stage, consent);
   if (stage !== "configuration") {
     const missingRestore = missingHerdrRestoreHandler(plans, consent, restoreHerdr !== undefined);
