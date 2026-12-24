@@ -3,11 +3,12 @@ import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
+import { reviewPanelRoster } from "@cairn/critic-harness";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
-type ReportSeat = Readonly<{ reviewed: boolean; reason: string; vote: RoundVerdict | null }>;
+type ReportSeat = Readonly<{ reviewed: boolean; reason: string; votes: boolean; vote: RoundVerdict | null }>;
 
 export type RoundDetail = Readonly<{
   selected: readonly string[];
@@ -92,11 +93,14 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-function reportSeat(outcome: Record<string, unknown>): ReportSeat {
+const nonVoting = new Set(reviewPanelRoster.filter((seat) => seat.voteWeight === 0).map((seat) => seat.id));
+
+function reportSeat(seatId: string, outcome: Record<string, unknown>): ReportSeat {
   const status = String(outcome.status);
   return {
     reviewed: status === "reviewed",
     reason: status === "quota_exhausted" ? "quota" : typeof outcome.reason === "string" ? outcome.reason : status,
+    votes: !nonVoting.has(seatId),
     vote: roundVerdicts.has(outcome.verdict) ? outcome.verdict as RoundVerdict : null,
   };
 }
@@ -104,7 +108,7 @@ function reportSeat(outcome: Record<string, unknown>): ReportSeat {
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null): RoundDetail {
   return {
     selected: (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(entry.outcome)])),
+    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry.outcome)])),
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
       assessment: finding.assessment ?? "unadjudicated",

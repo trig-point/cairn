@@ -4166,7 +4166,7 @@ const neonAgy = `#!${process.execPath}
 const fs = require("node:fs");
 const home = process.env.HOME, mode = fs.readFileSync(home + "/mode", "utf8");
 fs.writeFileSync(home + "/seen.json", JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env),
-  files: fs.readdirSync(process.cwd()), uses: fs.readFileSync("review-uses.txt", "utf8") }));
+  files: fs.readdirSync(process.cwd()), hooks: fs.existsSync(".agents/hooks.json"), uses: fs.readFileSync("review-uses.txt", "utf8") }));
 if (mode === "hang") setInterval(() => {}, 1000);
 else {
   console.log(JSON.stringify({ event: "init", init: { model: "gemini-4-neon-medium" } }));
@@ -4198,7 +4198,7 @@ function neonFixture(context: TestContext, origin: string | undefined) {
   symlinkSync("/usr/bin/git", join(bin, "git"));
   Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://127.0.0.1:9" });
   const seen = () => JSON.parse(readFileSync(join(signInFolder, "seen.json"), "utf8")) as
-    { args: string[]; cwd: string; env: string[]; files: string[]; uses: string };
+    { args: string[]; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string };
   const launch = (mode: string, extra: { signal?: AbortSignal; signInFolder?: string } = {}) => {
     writeFileSync(join(signInFolder, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", signInFolder, ...extra });
@@ -4214,7 +4214,9 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   const { outcome } = await fixture.launch("answer");
   assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
   assert.equal((outcome as { observedModel?: string }).observedModel, "gemini-4-neon-medium");
-  const { args, cwd, env, files, uses } = fixture.seen();
+  const { args, cwd, env, files, hooks, uses } = fixture.seen();
+  // The committed hooks file would run under the seat.
+  assert.equal(hooks, false);
   assert.equal(args[args.indexOf("--model") + 1], "gemini-4-neon-medium");
   assert.ok(args.includes("--no-server") && args.includes("--print-timeout"), args.join(" "));
   // The read tool refuses a relative path, so the prompt has to say where the files are.

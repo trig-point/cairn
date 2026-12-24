@@ -16,6 +16,8 @@ import { trustedSeatPath } from "./seat-tools.ts";
 const NEON_AGY_MODEL = "gemini-4-neon-medium";
 // Only this owner's code may reach the personal Google account.
 const NEON_REPOSITORY_OWNER = "trig-point";
+// Far below the round's limit, so a hung agy leaves this seat out instead of stopping the round.
+const SEAT_LIMIT_MS = 5 * 60_000;
 const AGENT = "neon-seat";
 // Linux caps one argument at 128 KiB, and the prompt is one.
 const PROMPT_ARGUMENT_LIMIT = 100 * 1024;
@@ -132,10 +134,12 @@ function removeScratch(scratch: string): void {
 export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<SignedInReviewResult> {
   const done = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({ outcome, timedOut });
   if (process.platform === "win32") return done(unavailable("The Neon seat is unavailable on Windows"));
-  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.min(SEAT_LIMIT_MS, Math.floor((input.timeoutMs ?? DEFAULT_TIMEOUT_MS) * 0.8));
   const deadline = Date.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
+  const ownLimit = () => timeout.aborted && !input.signal?.aborted
+    ? unavailable(`The Neon seat passed its time limit of ${Math.round(timeoutMs / 1000)} s`) : undefined;
   let scratch: string | undefined;
   let preserveScratch = false;
   const unverified = () => { preserveScratch = true; };
@@ -180,11 +184,12 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     signal, captureNeonOutput(), input.processGate);
     preserveScratch ||= !launched.canRemoveScratch;
     if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };
-    return done(launched.outcome, launched.timedOut);
+    const late = ownLimit();
+    return done(late ?? launched.outcome, late !== undefined || launched.timedOut);
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
-    const outcome = signal.aborted || timedOut ? empty("CLI seat stopped")
-      : { status: "config_error" as const, reason: `The Neon review folder could not be prepared (${(error as Error).name})`, usage: null };
+    const outcome = ownLimit() ?? (signal.aborted || timedOut ? empty("CLI seat stopped")
+      : { status: "config_error" as const, reason: `The Neon review folder could not be prepared (${(error as Error).name})`, usage: null });
     return { ...done(outcome, timedOut), ...(preserveScratch && { unverifiedDrain: true as const }) };
   } finally {
     if (scratch && !preserveScratch) removeScratch(scratch);

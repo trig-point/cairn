@@ -1384,7 +1384,8 @@ type Listing = { status: number; body: unknown; held?: (response: ServerResponse
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
 type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch;
-  opened?: (admission: ReviewAdmission, directory: string) => Promise<void> };
+  opened?: (admission: ReviewAdmission, directory: string) => Promise<void>;
+  prepare?: (scratch: string, repo: string, bin: string) => void };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1396,6 +1397,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  disturbance.prepare?.(scratch, repo, bin);
   const requests: string[] = [];
   const server = createHttpServer((request, response) => {
     void text(request).then(body => {
@@ -1449,6 +1451,29 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   const stopped = stderr.join("").split("\n").filter(line => line.startsWith("Review round stopped: "));
   return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped };
 }
+
+void test("a hung Neon seat is left out at its own limit and the round passes", posix, async context => {
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 300_000 ? limit.signal : timeout(ms));
+  let started = "";
+  const expire = () => {
+    if (existsSync(started)) return limit.abort(new DOMException("fixture", "TimeoutError"));
+    if (!context.signal.aborted) setImmediate(expire);
+  };
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+    prepare: (scratch, repo, bin) => {
+      started = join(scratch, "agy-started");
+      writeFileSync(join(bin, "agy"), `#!/bin/sh\n: > '${started}'\nexec sleep 1000\n`, { mode: 0o700 });
+      writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://${["github", "com"].join(".")}/trig-point/cairn.git\n`);
+      mkdirSync(join(scratch, "cairn"), { recursive: true });
+      writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify({ connector: { reviewNeonSignInFolder: scratch } }), { mode: 0o600 });
+      expire();
+    },
+  });
+  assert.deepEqual(round.seats.get("neon-agy"), ["unavailable", "The Neon seat passed its time limit of 300 s"], round.stderr);
+  assert.equal(round.exitCode, 0, round.stderr);
+});
 
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
 

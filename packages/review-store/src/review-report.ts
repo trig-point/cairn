@@ -56,7 +56,7 @@ function countSelected(seats: Map<string, Tally>, detail: RoundDetail) {
 
 function countReviews(seats: Map<string, Tally>, detail: RoundDetail) {
   for (const [id, entry] of detail.seats) {
-    if (!entry.reviewed) continue;
+    if (!entry.reviewed || !entry.votes) continue;
     const { votes } = tally(seats, id);
     votes[entry.vote === "SHIP" ? "ship" : entry.vote === "HOLD" ? "hold" : "notRecorded"] += 1;
   }
@@ -71,7 +71,7 @@ function countReviews(seats: Map<string, Tally>, detail: RoundDetail) {
 }
 
 function countOnlyHold(seats: Map<string, Tally>, round: ReportRound, detail: RoundDetail, history: readonly ReportRound[]) {
-  const holds = [...detail.seats].filter(([, entry]) => entry.reviewed && entry.vote === "HOLD");
+  const holds = [...detail.seats].filter(([, entry]) => entry.reviewed && entry.votes && entry.vote === "HOLD");
   const [only] = holds;
   if (only === undefined || holds.length > 1) return;
   if (!history.some((later) => later.at > round.at && later.commit !== round.commit)) return;
