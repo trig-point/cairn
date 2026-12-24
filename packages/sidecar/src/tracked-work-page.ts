@@ -147,6 +147,53 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
   });
 }
 
+/** The tickets of the keel's tasks that another tracked project holds, by uppercase key. */
+function resolvedHolders(snapshot: StoredSnapshot<"keel">, tickets: KeelTickets | undefined): Map<string, TicketHolder> {
+  const holders = new Map<string, TicketHolder>();
+  for (const { ticket } of snapshot.tasks) {
+    const holder = ticket === null ? undefined : tickets?.resolve(ticket);
+    if (holder !== undefined) holders.set(ticket!.toUpperCase(), holder);
+  }
+  return holders;
+}
+
+type KeelTaskState = PageKeel["tasks"][number]["state"];
+
+/** The one rule for a task's state, "ready" included: the page shows it and the refresher reads by it. */
+function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, resolved: ReadonlyMap<string, TicketHolder>) {
+  const elsewhere = [...resolved.values()].map(({ member }) => member);
+  const plan = planKeelTasks(snapshot.tasks, present, elsewhere.map(({ identifier, category }) => ({ identifier, category })));
+  const planned = new Map(plan.tasks.map((entry) => [entry.task, entry]));
+  const ready = new Set(plan.ready);
+  const started = new Set([...(present ?? []), ...elsewhere].filter(({ category }) => category === "started").map(({ identifier }) => identifier.toUpperCase()));
+  const states = new Map(snapshot.tasks.map(({ task, ticket }): [string, KeelTaskState] => {
+    if (planned.get(task)!.state === "finished") return [task, "done"];
+    if (ticket !== null && started.has(ticket.toUpperCase())) return [task, "in-flight"];
+    return [task, ready.has(task) ? "ready" : "waiting"];
+  }));
+  return { plan, planned, states };
+}
+
+/** The tickets of every project's ready tasks, by `refKey`, whichever tracked project holds the ticket. */
+export function readyTickets(items: readonly KeelItem[]): ReadonlySet<string> {
+  const ordered = railOrder(items);
+  // The clock and stale limit decide only `namedElsewhere`, which is not used here.
+  const ticketsOf = buildKeelTicketResolver(ordered, 0, () => null);
+  return new Set(ordered.flatMap(({ item, evidence }) => {
+    const snapshot = keelSnapshot(item, evidence);
+    if (snapshot === null) return [];
+    const present = confirmedMembers(evidence);
+    const resolved = resolvedHolders(snapshot, ticketsOf(item));
+    const { states } = planTaskStates(snapshot, present, resolved);
+    const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
+    return snapshot.tasks.flatMap(({ task, ticket }) => {
+      if (ticket === null || states.get(task) !== "ready") return [];
+      const member = byIdentifier.get(ticket.toUpperCase()) ?? resolved.get(ticket.toUpperCase())?.member;
+      return member === undefined ? [] : [refKey(member.issueRef)];
+    });
+  }));
+}
+
 /** Builds the page from one read of the store. Pure: it reads no store and no clock. */
 export function buildTrackedWorkPage(input: PageInput): TrackedWorkPage {
   const { frame, selected } = pageFrame(input);
@@ -169,11 +216,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     return { item, evidence, result: deriveTrackedWork(base), ...withAsks(attention, evidence, joined) };
   });
   const tiers = tierOrder(derived.map(({ item }) => item.tier));
-  const tierIndex = new Map(tiers.map(({ tier }, index) => [tier, index]));
-  const ordered = [...derived].sort((left, right) =>
-    tierIndex.get(left.item.tier)! - tierIndex.get(right.item.tier)!
-    || compareText(left.item.registeredAt, right.item.registeredAt)
-    || compareText(left.item.itemId, right.item.itemId));
+  const ordered = railOrder(derived);
   const resolveKeelTickets = buildKeelTicketResolver(ordered, evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
   // No item records a director until directors are assigned, so a named director has none and every item is unassigned.
   const inScope = request.directors.scope === "director" ? [] : ordered;
@@ -200,6 +243,14 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     },
     selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item)),
   };
+}
+
+function railOrder<Entry extends Readonly<{ item: TrackedItem }>>(entries: readonly Entry[]): Entry[] {
+  const tierIndex = new Map(tierOrder(entries.map(({ item }) => item.tier)).map(({ tier }, index) => [tier, index]));
+  return [...entries].sort((left, right) =>
+    tierIndex.get(left.item.tier)! - tierIndex.get(right.item.tier)!
+    || compareText(left.item.registeredAt, right.item.registeredAt)
+    || compareText(left.item.itemId, right.item.itemId));
 }
 
 function tierOrder(stored: readonly string[]): TrackedWorkPage["tiers"] {
@@ -327,13 +378,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: Fre
   const merges = indexRows(evidence.merges);
   const delivery = (present ?? []).map((member) => memberDelivery(member, links, merges));
   const snapshot = keelSnapshot(item, evidence);
-  const resolvedTickets = new Map<string, TicketHolder>();
-  for (const { ticket } of snapshot?.tasks ?? []) {
-    if (ticket === null) continue;
-    const key = ticket.toUpperCase();
-    const resolved = tickets?.resolve(key);
-    if (resolved !== undefined) resolvedTickets.set(key, resolved);
-  }
+  const resolvedTickets = snapshot === null ? new Map<string, TicketHolder>() : resolvedHolders(snapshot, tickets);
   const openPullRequests = delivery.flatMap(({ pullRequests }) => pullRequests.filter(({ merge }) => merge?.state === "open").map(({ issueRef }) => issueRef));
   const started = (present ?? []).flatMap((member) => {
     const reads = startedPrReadsFor(member, statuses?.startedPrReads);
@@ -423,21 +468,13 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
 function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly PresentMember[] | null, freeLanes: number | null, worked: ReadonlySet<string> | null,
   resolved: ReadonlyMap<string, TicketHolder>, namedElsewhere?: ReadonlySet<string>): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
   if (snapshot === null) return { keel: null, taskMapping: [], notInKeel: [] };
-  const plan = planKeelTasks(snapshot.tasks, present, [...resolved.values()].map(({ member: { identifier, category } }) => ({ identifier, category })));
-  const planned = new Map(plan.tasks.map((entry) => [entry.task, entry]));
-  const ready = new Set(plan.ready);
-  const started = new Set([...(present ?? []), ...[...resolved.values()].map(({ member }) => member)]
-    .filter(({ category }) => category === "started").map(({ identifier }) => identifier.toUpperCase()));
+  const { plan, planned, states } = planTaskStates(snapshot, present, resolved);
   const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
   const taskMapping = snapshot.tasks.flatMap(({ task, ticket }) => {
     const member = ticket === null ? undefined : byIdentifier.get(ticket.toUpperCase());
     return member === undefined ? [] : [{ task, issueRef: member.issueRef }];
   });
-  const state = ({ task, ticket }: StoredSnapshot<"keel">["tasks"][number]): PageKeel["tasks"][number]["state"] => {
-    if (planned.get(task)!.state === "finished") return "done";
-    if (ticket !== null && started.has(ticket.toUpperCase())) return "in-flight";
-    return ready.has(task) ? "ready" : "waiting";
-  };
+  const state = ({ task }: StoredSnapshot<"keel">["tasks"][number]) => states.get(task)!;
   // Linear can show a ticket as started when nothing is working on it, or when its prerequisite is still open; the task stays in flight with a warning.
   const warning = ({ dependsOn, ticket }: StoredSnapshot<"keel">["tasks"][number]): Pick<PageKeel["tasks"][number], "warning"> => {
     const open = dependsOn.filter((dependency) => planned.get(dependency)?.state === "open");

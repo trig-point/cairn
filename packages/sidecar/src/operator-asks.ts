@@ -681,7 +681,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   const reason = changeAsk(ask, operation, updatedAt);
   if (reason !== undefined) return { code: "validation-failed", message: reason };
   if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
-    && operation.answer === APPROVE_REVIEW_ROUND && ask.options.includes(APPROVE_REVIEW_ROUND)) {
+    && ask.options.includes(APPROVE_REVIEW_ROUND)) {
     ask.reviewReceipt = "pending";
     ask.reviewWriteStarted = false;
     ask.reviewAnsweredAt = Date.parse(updatedAt);
