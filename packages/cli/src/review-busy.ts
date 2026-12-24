@@ -1,0 +1,29 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { LocalReviewHistoryResult } from "@cairn/connector";
+
+/** Under the 30 s at which the launcher's round check gives up on the command: STORE_TIMEOUT_MILLISECONDS in agent-config's codex/hooks/review-round-gate.mts. */
+const BUSY_BUDGET_MILLISECONDS = 20_000;
+const FIRST_PAUSES = [500, 1_000];
+const LONGEST_PAUSE = 2_000;
+/** How a busy review store words a refused read or write, quoted as it arrives in the reply. */
+const BUSY_STORE = '"Review history lock is busy"';
+
+export type BusyClock = Readonly<{ now: () => number; wait: (milliseconds: number) => Promise<unknown> }>;
+export const busyClock: BusyClock = { now: () => performance.now(), wait: milliseconds => delay(milliseconds) };
+
+function isBusy(reply: LocalReviewHistoryResult | { readonly kind: "config-error" }): boolean {
+  if (reply.kind === "local-unavailable") return reply.reason === "busy";
+  if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || !reply.result.result.isError) return false;
+  return reply.result.result.content.some(part => typeof part.text === "string" && part.text.includes(BUSY_STORE));
+}
+
+/** Asks again while the answer is busy. A busy request was not accepted, so asking again cannot write twice. */
+export async function askUntilFree<Reply extends Parameters<typeof isBusy>[0]>(ask: () => Promise<Reply>, clock: BusyClock): Promise<Reply> {
+  const deadline = clock.now() + BUSY_BUDGET_MILLISECONDS;
+  for (let retry = 0; ; retry++) {
+    const reply = await ask();
+    const left = deadline - clock.now();
+    if (!isBusy(reply) || left <= 0) return reply;
+    await clock.wait(Math.min(FIRST_PAUSES[retry] ?? LONGEST_PAUSE, left));
+  }
+}

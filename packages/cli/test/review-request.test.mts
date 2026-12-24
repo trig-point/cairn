@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
-import { isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
+import { historyDispatch, isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -511,4 +511,56 @@ void test("a review query names the fix for a too-large answer and says when lim
   const cut = { content: [{ type: "text", text: "[]" }], _meta: { moreRoundsMatch: true } };
   assert.deepEqual(await run("review_query", { outcome: "tool-result", result: cut }), { exitCode: 0, output: [JSON.stringify(cut)],
     warnings: ["More rounds match than `limit` returned."] });
+});
+
+/** The installed history route over scripted connector answers, on a clock that only its own pauses move. */
+async function requestAgainst(operation: object, answer: (asked: number) => object) {
+  let now = 0;
+  const sent: { operationId?: string }[] = [], output: string[] = [], progress: string[] = [], warnings: string[] = [];
+  const clock = { now: () => now, schedule: () => () => {}, wait: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); } };
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify(operation)]), write: body => output.push(body), warn: line => warnings.push(line),
+    judge: () => assert.fail("History request reached judge dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+    dispatch: historyDispatch(() => Promise.resolve({ stateRoot: "/state", credentialPath: "/credential", unenrolledMember: false }),
+      { isTerminal: false, write: line => { progress.push(line); } },
+      ((_paths: unknown, received: { operationId?: string }) => { sent.push(received); return Promise.resolve(answer(sent.length)); }) as never, clock),
+  });
+  return { exitCode, sent, output, progress, warnings, waited: now };
+}
+const busy = { kind: "local-unavailable", reason: "busy" };
+const answered = { kind: "fleet", result: { outcome: "tool-result", result: { content: [] } } };
+
+void test("a busy history request is asked again and answered", async () => {
+  for (const name of ["review_query", "review_scorecard", "review_report"]) {
+    const run = await requestAgainst({ name, arguments: {} }, asked => asked === 1 ? busy : answered);
+    assert.deepEqual([run.exitCode, run.sent.length, run.waited, run.warnings], [0, 2, 500, []], name);
+    assert.deepEqual(run.output, [JSON.stringify(answered.result.result)], name);
+    assert.equal(run.progress[0], "cairn: Waiting for review history (0s)\n", name);
+  }
+});
+
+void test("a history request that stays busy ends after twenty seconds with the busy refusal", async () => {
+  const run = await requestAgainst({ name: "review_query", arguments: {} }, () => busy);
+  assert.deepEqual([run.exitCode, run.waited, run.sent.length, run.output], [1, 20_000, 13, []]);
+  assert.deepEqual(run.warnings, [JSON.stringify(busy)]);
+  assert.equal(run.progress.at(-1), "cairn: Waiting for review history (20s)\n");
+});
+
+void test("a busy record keeps one operation ID, and a record without one is never sent", async () => {
+  const run = await requestAgainst({ name: "review_record", arguments: {}, operationId: "caller-record" }, asked => asked < 3 ? busy : answered);
+  assert.deepEqual([run.exitCode, run.sent.map(operation => operation.operationId)], [0, ["caller-record", "caller-record", "caller-record"]]);
+  const unnamed = await requestAgainst({ name: "review_record", arguments: {} }, () => busy);
+  assert.deepEqual([unnamed.exitCode, unnamed.sent], [2, []]);
+});
+
+void test("a busy judge request is not asked again", async () => {
+  let asked = 0;
+  const warnings: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "judge" })]),
+    write: assert.fail, warn: line => warnings.push(line),
+    dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+    judge: () => { asked++; return Promise.resolve({ kind: "local-unavailable", reason: "busy" }); },
+  });
+  assert.deepEqual([exitCode, asked], [3, 1]);
 });
