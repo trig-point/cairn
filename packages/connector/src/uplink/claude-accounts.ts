@@ -43,6 +43,30 @@ type Attempt = Readonly<{ id: string; loginId: string; container: string; target
 
 const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
 
+/** Why a change is not sent at all, judged on the read just before it. */
+function refusal(request: ProviderAccountsWrite, target: Entry, before: Inventory): ProviderAccountsUnavailable | undefined {
+  if (!target.sole) return "write-refused";
+  if (request.op === "rename") {
+    // TeamClaude's reload matches a row without both identity ids by name, so a rename would drop the running account.
+    if (!target.identified) return "write-refused";
+    if (usageDisplayLabel(request.label, before.identities, []) === null) return "name-hidden";
+    return before.names.includes(request.label) || before.running.includes(request.label) ? "write-refused" : undefined;
+  }
+  // TeamClaude exits on a file with no account row.
+  if (before.ids.length <= 1) return "last-account";
+  // With the named row gone, TeamClaude takes the one row whose name reads as this email; the organisation narrows that.
+  const sameEmail = (name: unknown) => name !== target.name && String(name).replace(/ \(.*\)$/u, "") === target.name;
+  return (typeof target.org !== "string" || target.org === "") && before.names.some(sameEmail) ? "write-refused" : undefined;
+}
+
+/** Whether a read after a change shows it: the file and the running server must agree, and every other row must remain. */
+function shows(after: Inventory, before: Inventory, target: Entry, renamed: string | undefined): boolean {
+  if (after.running.includes(target.name) || after.names.includes(target.name)) return false;
+  if (!before.ids.every((id) => id === target.id || after.ids.includes(id))) return false;
+  const entry = after.entries.find((other) => other.id === target.id);
+  return renamed === undefined ? entry === undefined : entry?.name === renamed && after.running.includes(renamed);
+}
+
 /**
  * The Claude accounts of the TeamClaude this machine's gateway runs, read, signed in and changed inside its container. A handle
  * is an HMAC of the config entry's stored id under a key that lives as long as this process. One sign-in is held at a
@@ -205,22 +229,10 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (!("entries" in before)) return before;
     const target = before.entries.find((entry) => entry.handle === request.handle);
     if (target === undefined) return unavailable("unknown-account");
-    if (!target.sole) return unavailable("write-refused");
-    // TeamClaude's reload matches a row without both identity ids by name, so a rename would drop the running account.
-    if (request.op === "rename" && !target.identified) return unavailable("write-refused");
+    const refused = refusal(request, target, before);
+    if (refused !== undefined) return unavailable(refused);
     const renamed = request.op === "rename" ? request.label : undefined;
-    if (renamed !== undefined && usageDisplayLabel(renamed, before.identities, []) === null) return unavailable("name-hidden");
-    if (renamed !== undefined && before.names.includes(renamed)) return unavailable("write-refused");
-    if (renamed !== undefined && before.running.includes(renamed)) return unavailable("write-refused");
     const org = typeof target.org === "string" && target.org !== "" ? target.org : undefined;
-    if (renamed === undefined) {
-      // TeamClaude exits on a file with no account row.
-      if (before.ids.length <= 1) return unavailable("last-account");
-      // With the named row gone, TeamClaude takes the one row whose name reads as this email; the organisation narrows that.
-      if (org === undefined && before.names.some((name) => name !== target.name && String(name).replace(/ \(.*\)$/u, "") === target.name)) {
-        return unavailable("write-refused");
-      }
-    }
     const timeoutMs = Math.floor(Math.min(DOCKER_CAP_MILLISECONDS, deadline - clock() - READ_RESERVE_MILLISECONDS - EXIT_MARGIN_MILLISECONDS));
     if (timeoutMs <= 0) return unavailable("read-failed");
     // An open sign-in for this account ends here, so its code can land on no other.
@@ -230,12 +242,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (reply?.refused === "write-refused" || reply?.refused === "name-hidden") return unavailable(reply.refused);
     const after = await read(signal, deadline);
     if (!("entries" in after)) return unconfirmed;
-    const entry = after.entries.find((other) => other.id === target.id);
-    // The file and the running server must agree: a saved change whose reload failed is not done.
-    const done = !after.running.includes(target.name) && !after.names.includes(target.name)
-      && before.ids.every((id) => id === target.id || after.ids.includes(id))
-      && (renamed === undefined ? entry === undefined : entry?.name === renamed && after.running.includes(renamed));
-    return done ? { status: "done" } : unconfirmed;
+    return shows(after, before, target, renamed) ? { status: "done" } : unconfirmed;
   }
 
   /** One change or sign-in step at a time, so a second click sends nothing. */
