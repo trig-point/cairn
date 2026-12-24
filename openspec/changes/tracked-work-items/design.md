@@ -24,7 +24,7 @@ Linear supplies membership, issue team IDs, and workflow state IDs and categorie
 
 ### Reference model for tracked-work state
 
-Linear alone determines member completion. V1 supports one typed done check: every PR linked to a completed member is merged or closed at step 5, with at least one merged. Validate it on registration and update. Follow this table in order and stop at the first returned state.
+For a member that is a Linear ticket, Linear alone determines completion; for a member that is a work record, the record's own status does. V1 supports one typed done check: every PR linked to a completed member is merged or closed at step 5, with at least one merged. Validate it on registration and update. Follow this table in order and stop at the first returned state.
 
 | Step | Evidence | Observation | Result |
 | --- | --- | --- | --- |
@@ -130,9 +130,9 @@ What each place does with `WORKITEM-12`, and the pull request below that changes
 | Name match, `packages/cli/src/managed-lane-start.ts:47` | Takes a bare `12` in the name as the ticket | 1: records need the full key |
 | `--managed`, `packages/cli/src/lane-start.ts:266` | Refuses every key that is not CAI | 1: accept records |
 | Lane check, `packages/cli/src/managed-lane-start.ts:73` | Refuses a ticket when the private lane tooling is missing | 1: check the record first; where the tooling exists, run it without the ticket until 3 |
-| `lane start --resume`, `packages/cli/src/managed-lane-start.ts:63` | Returns unchecked when no ticket is given | 1: read the lane's saved key and check it |
-| `lane resume`, `packages/cli/src/lane-start.ts:729` | Never calls the check | 1: the same, in the command; a pane that the connector restores after its own restart is not a start |
-| `set-ticket`, `packages/cli/src/lane-set-ticket.ts:45` | Uses the lane check | 1: covered by the lane check |
+| `lane start --resume`, `packages/cli/src/managed-lane-start.ts:63` | Returns unchecked when no ticket is given | None: with `--ticket` it is checked; without one no saved key is at hand to check |
+| `lane resume`, `packages/cli/src/lane-start.ts:729` | Never calls the check | None, as with a Linear ticket: the check before the merge still stops a canceled record |
+| `set-ticket`, `packages/cli/src/lane-set-ticket.ts:45` | Uses the lane check | 1: covered by the lane check; where the private lane tooling exists it refuses a record until 3 |
 | Managed relay, `packages/contract/src/fleet/spawn-relay.ts:101` | Keeps it, but drops a key it cannot use and starts anyway | 1: the command refuses before it sends |
 | `cairn ask --ticket`, `packages/cli/src/ask-command.ts:60` | Accepts it; the error text names Linear only | 1: the text names both |
 | Chat links, `packages/chat-view/src/references.ts:69` | Plain text, because no team has the prefix | None |
