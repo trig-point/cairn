@@ -142,7 +142,6 @@ void test("a local Codex review route opens only once the gateway accepts the ke
   assert.equal(await refusal({ timeoutMs: 1 }), "The Codex gateway gave no usable answer on its configured port");
   assert.equal(await refusal({ signal: AbortSignal.abort() }), "The round stopped before the Codex gateway answered");
   const before = heads.length;
-  assert.deepEqual(await openReviewCodexRoute(connector, { platform: "win32" }), { refusal: "Pool review seats are unavailable on Windows" });
   assert.deepEqual(await openReviewCodexRoute({ paths: connector.paths }), { refusal: "This machine's config has no Codex gateway route" });
   rmSync(paths.keyPath);
   assert.deepEqual(await openReviewCodexRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });
@@ -190,6 +189,35 @@ void test("a Claude review route is opened only through an accepted tunnel, and 
   assert.deepEqual(await openReviewClaudeRoute({ paths: connector.paths }), { refusal: "This machine's config has no Claude gateway route" });
   rmSync(paths.keyPath);
   assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });
+  assert.equal(heads.length, before);
+});
+
+void test("on Windows a Codex review route sends the key only after judging its file private", async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  let status = "200 OK";
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const connector = { paths: { stateRoot: join(paths.root, "state") }, modelGateway: { mode: "gateway" as const, relayUrl: "wss://127.0.0.1",
+    clientKeyPath: paths.keyPath, codex: { port: (gateway.address() as AddressInfo).port } } };
+  const calls: PrivacyCalls = { files: [], directories: [] };
+  const open = (file: boolean) => openReviewCodexRoute(connector,
+    { platform: "win32", windowsPrivacy: fakePrivacy({ file, directory: true }, calls) });
+
+  const opened = await open(true);
+  assert.ok("route" in opened, JSON.stringify(opened));
+  opened.release();
+  assert.match(heads[0]!, /authorization: Bearer clk-gateway-key/iu);
+  assert.deepEqual(calls.files, [paths.keyPath]);
+  status = "401 Unauthorized";
+  assert.deepEqual(await open(true), { refusal: "The Codex gateway refused this machine's key" });
+  const before = heads.length;
+  assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
   assert.equal(heads.length, before);
 });
 
