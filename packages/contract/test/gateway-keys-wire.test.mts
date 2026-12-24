@@ -8,6 +8,8 @@ import {
   UplinkWireError,
   gatewayKeyName,
   isAcceptedGatewayImage,
+  findGatewayPin,
+  type EarlierGatewayPin,
   managedGatewayKeyOwner,
   parseConnectorFrame,
   parseGatewayCleanupStatus,
@@ -29,14 +31,17 @@ void test("gateway defaults and image tables contain exactly the declared entrie
     claude: {
       reference: `${githubRegistry}/karpeleslab/teamclaude:1.1.32`,
       repoDigest: `${githubRegistry}/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b`,
+      earlier: [],
     },
     codex: {
       reference: `${githubRegistry}/soju06/codex-lb:1.25.0-beta.9`,
       repoDigest: `${githubRegistry}/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832`,
+      earlier: [],
     },
     gemini: {
       reference: "eceasy/cli-proxy-api:v8.1.23",
       repoDigest: "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff",
+      earlier: [],
     },
   });
   assert.equal(CLIPROXYAPI_HOST_PORT, 8317);
@@ -71,6 +76,20 @@ void test("a balancer's image is accepted by its owner's named ID, or by the pin
     assert.equal(isAcceptedGatewayImage("codex", { reference, imageId, repoDigests }, named), accepted, label);
   }
   assert.equal(isAcceptedGatewayImage("claude", { reference: tag, imageId: running, repoDigests: [pin] }), false, "another balancer's pin");
+});
+
+void test("an earlier pin stays known after it loses key work", (context) => {
+  const repository = MODEL_GATEWAY_IMAGES.claude.reference.split(":")[0]!;
+  const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}` };
+  const list = MODEL_GATEWAY_IMAGES.claude.earlier as EarlierGatewayPin[];
+  context.after(() => { list.length = 0; });
+  const reported = { reference: pin.reference, imageId: `sha256:${"a".repeat(64)}`, repoDigests: [pin.repoDigest] };
+  for (const keys of [true, false]) {
+    list.splice(0, list.length, { ...pin, keys });
+    assert.equal(isAcceptedGatewayImage("claude", reported), keys, `keys ${String(keys)}`);
+    for (const form of [pin.reference, pin.repoDigest]) assert.equal(findGatewayPin("claude", form)?.reference, pin.reference, form);
+    assert.equal(findGatewayPin("codex", pin.reference), undefined, "another balancer's pin");
+  }
 });
 
 const KEY = "fixture-key:0001:placeholder";

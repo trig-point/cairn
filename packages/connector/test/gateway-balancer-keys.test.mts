@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, gatewayKeyName, managedGatewayKeyOwner } from "@cairn/contract/fleet";
+import { GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, gatewayKeyName, managedGatewayKeyOwner, type EarlierGatewayPin } from "@cairn/contract/fleet";
 import { BalancerKeyAdmin } from "../src/model-gateway/balancer-keys.ts";
 import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
 import { FakeBalancers, PREVIOUS_TEAMCLAUDE_IMAGE, SteppedClock, fingerprintOf, parseInput, settleWith, teamClaudeImageInspect } from "./support/gateway-balancers.mts";
@@ -158,6 +158,22 @@ void test("the named codex-lb image is never accepted for TeamClaude", options, 
   const keys = new BalancerKeyAdmin({ docker: balancers.docker, ports: PORTS, clock: new SteppedClock(), containers: NAMES, probes: balancers.probes, codexImage: teamClaudeImageInspect.Id });
   assert.deepEqual(await keys.issue("alpha"), { kind: "refused", code: "gateway-container-mismatch" });
   assert.equal(balancers.calls.filter((call) => call.argv[0] === "exec").length, 0);
+});
+
+void test("a TeamClaude on an earlier pin gives and deletes keys until the pin loses key work", options, async (context) => {
+  const pin = { reference: `${PINNED_CLAUDE_REPOSITORY}:1.0.0`, repoDigest: `${PINNED_CLAUDE_REPOSITORY}@sha256:${"e".repeat(64)}`, keys: true };
+  const list = MODEL_GATEWAY_IMAGES.claude.earlier as EarlierGatewayPin[];
+  list.push(pin);
+  context.after(() => { list.length = 0; });
+  const balancers = withClaudeReference(new FakeBalancers(NAMES), pin.reference);
+  balancers.imageInspect.claude = JSON.stringify([pin.repoDigest]) + "\n";
+  const keys = admin(balancers);
+  await issued(keys, "gateway");
+  const key = await issued(keys, "alpha");
+  await keys.reconcile(["gateway"], "gateway");
+  assert.equal(balancers.teamClaudeAccepts(key), false);
+  list.splice(0, 1, { ...pin, keys: false });
+  assert.deepEqual(await admin(balancers).issue("alpha"), { kind: "refused", code: "gateway-container-mismatch" });
 });
 
 void test("a stopped container mints nothing", options, async () => {

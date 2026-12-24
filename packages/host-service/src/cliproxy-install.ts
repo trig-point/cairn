@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { compare } from "bcryptjs";
 import { parse } from "yaml";
-import { GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
 import { CliproxyReadError, assertCliproxyDebugSafe, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
@@ -9,13 +9,12 @@ import { createCliproxyClientKeys } from "./cliproxy-client-keys.ts";
 
 export { resolveInstalledGemini } from "./cliproxy-record.ts";
 
-const CLIPROXY_IMAGE = MODEL_GATEWAY_IMAGES.gemini.repoDigest;
 export const SECRET_PROBLEM = "CLIProxyAPI management secret is missing or mismatched. See docs/gemini-gateway-recovery.md.";
 export const CONFIG_PROBLEM = "CLIProxyAPI config differs from the managed settings. See docs/gemini-gateway-recovery.md.";
 export const VOLUME_FAILURE = "CLIProxyAPI volume could not be verified.";
 export const STOPPED = "CLIProxyAPI container is stopped.";
 
-type VolumeTarget = Readonly<{ name: string; volume: string }>;
+type VolumeTarget = Readonly<{ name: string; volume: string; image: string }>;
 
 const READ_VOLUME = `
 set -eu
@@ -44,7 +43,7 @@ export async function volumeCommand(adapter: CliproxyDocker, target: VolumeTarge
   const result = await adapter.runWithInput?.(["run", "--rm", "-i", "--pull", "never", "--name", name, "--network", "none",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none",
     "--mount", `type=volume,src=${target.volume},dst=/data,volume-nocopy${read ? ",readonly" : ""}`,
-    "--entrypoint", "sh", CLIPROXY_IMAGE, "-c", script, "sh", ...args],
+    "--entrypoint", "sh", target.image, "-c", script, "sh", ...args],
   () => Promise.resolve(input), cliproxyDeadline(signal), (chunk, stream) => {
     if (stream === "stdout") output += chunk;
   }).catch(() => undefined);
@@ -100,7 +99,7 @@ async function openManagement(adapter: CliproxyDocker, record: Parameters<typeof
   const { secret, config } = await readVolume(adapter, target, signal);
   const pool = await verifyConfig(secret, config);
   validatePool?.(pool);
-  return createCliproxyManagement(adapter, target.id, secret, target.name);
+  return createCliproxyManagement(adapter, target.id, secret, target.name, undefined, target.image);
 }
 
 export async function openInstalledCliproxyManagement(...args: Parameters<typeof openManagement>): Promise<CliproxyManagement> {

@@ -1,4 +1,4 @@
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
 export const CAIRN_CREATED_LABEL = "cairn.created=1";
@@ -12,11 +12,22 @@ const NOT_CHECKED = ". Not checked: ";
 /** Ends an install that left some selected kinds alone, in place of the completion line. */
 export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unchecked: readonly ModelBalancerId[], command: string): string {
   const names = (kinds: readonly ModelBalancerId[]) => kinds.map((kind) => BALANCER_NAMES[kind]).join(", ");
-  return `Ready: ${names(ready)}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
+  return `Ready: ${names(ready) || "none"}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
 }
 
 export function isGatewayPartlyCheckedLine(line: string): boolean {
   return line.startsWith("Ready: ") && line.includes(NOT_CHECKED);
+}
+
+const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
+
+/** The line for a balancer whose image is a pin an earlier release named; nothing for any other image. */
+export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): string | undefined {
+  const pin = findGatewayPin(kind, image);
+  const current = MODEL_GATEWAY_IMAGES[kind].reference;
+  if (pin === undefined || pin.reference === current) return undefined;
+  const name = kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
+  return `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
 }
 
 type ModelGatewayVolumeRecord = Readonly<{
@@ -74,7 +85,7 @@ function validCodexOnboarding(onboarding: unknown, resources: readonly unknown[]
   if (!isRecord(onboarding) || Object.keys(onboarding).length !== 2 || onboarding.confirmed !== true
     || typeof onboarding.containerId !== "string" || !validContainerId(onboarding.containerId)) return false;
   return resources.some((resource: unknown) => isRecord(resource) && resource.kind === "container"
-    && resource.image === MODEL_GATEWAY_IMAGES.codex.reference && resource.containerId === onboarding.containerId);
+    && findGatewayPin("codex", resource.image) !== undefined && resource.containerId === onboarding.containerId);
 }
 
 function validGatewayBalancers(value: unknown): boolean {
