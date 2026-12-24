@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import type { RawAgentSnapshot, TranscriptItem } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
@@ -35,6 +36,8 @@ import {
   RecordChain,
   recordedAtOf,
   rereadIndexedRecord,
+  SentIdCounts,
+  sentIdProblems,
   SessionLocks,
   stringField,
   touchLruSession,
@@ -125,7 +128,7 @@ type ToolResult = Readonly<{ toolKey: string; text: ClippedText; storedPath: str
 
 type ParsedBody =
   | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "prompt"; text: ClippedText; forkable: boolean }>
+  | Readonly<{ kind: "prompt"; text: ClippedText; sentIds: readonly SentId[]; forkable: boolean }>
   | Readonly<{ kind: "assistant"; messageKey: string; blocks: readonly AssistantBlock[] }>
   | Readonly<{ kind: "results"; results: readonly ToolResult[] }>
   | Readonly<{ kind: "compaction" }>;
@@ -141,6 +144,7 @@ type ParsedRecord = Readonly<{
   recordedAt: string | null;
   body: ParsedBody;
   drops: readonly string[];
+  sentIdProblems: readonly string[];
 }>;
 
 class Turn {
@@ -166,6 +170,7 @@ type IndexedItem = {
   readonly toolName: string;
   readonly inputSummary: string;
   text: ClippedText | null;
+  sentIds: readonly SentId[];
   blocks: number;
   hasResult: boolean;
   abandoned: boolean;
@@ -183,7 +188,11 @@ type FollowCursor = ReadClaudeSessionAfterResult["cursor"];
 class ClaudeSessionIndex {
   public readonly items: IndexedItem[] = [];
   public readonly drops = new Map<string, number>();
+  public readonly sentIdCounts = new SentIdCounts();
   public permissionMode: LivePermissionMode | undefined;
+  /** A `permission-mode` line has no timestamp, so it is dated by the newest one at or before it. */
+  public permissionModeAt: number | undefined;
+  public newestRecordAt: number | undefined;
   private readonly records = new RecordChain();
   private readonly itemsById = new Map<string, IndexedItem>();
   private readonly agentByMessage = new Map<string, IndexedItem>();
@@ -209,7 +218,12 @@ class ClaudeSessionIndex {
   }
 
   public apply(record: ParsedRecord, nextOffset: number): void {
-    if (record.permissionMode !== undefined) this.permissionMode = record.permissionMode ?? undefined;
+    const at = Date.parse(record.recordedAt ?? "");
+    if (!Number.isNaN(at)) this.newestRecordAt = Math.max(at, this.newestRecordAt ?? at);
+    if (record.permissionMode !== undefined) {
+      this.permissionMode = record.permissionMode ?? undefined;
+      this.permissionModeAt = this.newestRecordAt;
+    }
     if (this.permissionOnly) {
       this.records.endOffset = nextOffset;
       return;
@@ -218,6 +232,7 @@ class ClaudeSessionIndex {
     for (const kind of record.drops) {
       this.countDrop(kind);
     }
+    this.sentIdCounts.add(record.sentIdProblems);
     const parentTurn = record.parentKey === undefined ? undefined : this.turnByUuid.get(record.parentKey);
     let turn = parentTurn;
     const body = record.body;
@@ -265,6 +280,7 @@ class ClaudeSessionIndex {
     const item = this.addItem(record, sub, "you", `you:${record.uuid ?? `@${record.startOffset}`}`, turn);
     if (item !== undefined) {
       item.text = body.text;
+      item.sentIds = body.sentIds;
       this.lastPromptOffset = record.startOffset;
     }
     return turn;
@@ -386,6 +402,7 @@ class ClaudeSessionIndex {
       toolName: tool?.toolName ?? "",
       inputSummary: tool?.inputSummary ?? "",
       text: null,
+      sentIds: [],
       blocks: 0,
       hasResult: false,
       abandoned: turn?.abandoned ?? false,
@@ -428,13 +445,15 @@ function permissionState(state: SessionState): SessionState {
   if (state.permissionOnly) return state;
   const index = new ClaudeSessionIndex(0, true);
   index.permissionMode = state.index.permissionMode;
+  index.permissionModeAt = state.index.permissionModeAt;
+  index.newestRecordAt = state.index.newestRecordAt;
   index.endOffset = state.index.endOffset;
   return { ...state, permissionOnly: true, index };
 }
 
 function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, permissionOnly: boolean): ParsedRecord[] {
   const parsed = records.map((record) => parseClaudeRecord(record, clipBytes));
-  return permissionOnly ? parsed.filter((record) => record.permissionMode !== undefined) : parsed;
+  return permissionOnly ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
 type ClaudeTranscriptReaderOptions = Readonly<{
@@ -463,7 +482,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     this.options = options;
   }
 
-  public async readPermissionMode(sessionId: string): Promise<LivePermissionMode | undefined> {
+  /** `processStartedAt` drops a mode an earlier process of this session recorded: a resume keeps the file. */
+  public async readPermissionMode(sessionId: string, processStartedAt?: number): Promise<LivePermissionMode | undefined> {
     return await this.withSessionLock(sessionId, async () => {
       const chat = this.sessions.get(sessionId);
       const held = chat ?? this.permissionSessions.get(sessionId);
@@ -475,7 +495,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       this.permissionSessions.set(sessionId, permissionState(state));
       if (chat !== undefined) this.sessions.set(sessionId, state);
-      return state.index.permissionMode;
+      const { permissionMode, permissionModeAt = -Infinity } = state.index;
+      return processStartedAt === undefined || permissionModeAt >= processStartedAt ? permissionMode : undefined;
     });
   }
 
@@ -638,7 +659,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       followCursor ??= page.followCursor;
       parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, permissionOnly));
-      if (page.reachedStart || (permissionOnly && parsed.length > 0)) {
+      if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
         break;
       }
       beforeCursor = page.beforeCursor;
@@ -660,6 +681,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     };
     await this.resolveStoredOutputs(sessionId, state);
     this.options.onDiagnostic(`claude transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
+    index.sentIdCounts.report(this.options.onDiagnostic, `claude transcript ${sessionId}`);
     return state;
   }
 
@@ -687,6 +709,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     if (newKinds.size > 0) {
       this.options.onDiagnostic(`claude transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
     }
+    state.index.sentIdCounts.report(this.options.onDiagnostic, `claude transcript ${sessionId}`);
     return state;
   }
 
@@ -785,6 +808,7 @@ function toTranscriptItem(item: IndexedItem): TranscriptItem {
         text: item.text?.text ?? "",
         clip: clipOf(item.text),
         abandoned: item.abandoned,
+        ...(item.sentIds.length === 0 ? {} : { sentIds: item.sentIds }),
       };
   }
 }
@@ -813,7 +837,7 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number): ParsedRecor
     record = undefined;
   }
   if (!isRecord(record)) {
-    return { ...base, permissionMode: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"] };
+    return { ...base, permissionMode: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"], sentIdProblems: [] };
   }
   const shared = {
     ...base,
@@ -822,9 +846,10 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number): ParsedRecor
     recordedAt: recordedAtOf(record.timestamp),
   };
   const drops: string[] = [];
-  const body = record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops);
+  const problems: string[] = [];
+  const body = record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops, problems);
   return {
-    ...shared, body, drops,
+    ...shared, body, drops, sentIdProblems: problems,
     ...(isPermissionModeRecord("claude", record) ? { permissionMode: permissionModeFromRecord("claude", record) ?? null } : {}),
   };
 }
@@ -834,66 +859,81 @@ function dropAs(drops: string[], kind: string): ParsedBody {
   return { kind: "none" };
 }
 
-function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
   const type = record.type;
   switch (type) {
     case "user":
-      return userBody(record, clipBytes, drops);
+      return userBody(record, clipBytes, drops, problems);
     case "assistant":
       return assistantBody(record, clipBytes, drops);
     case "system":
       return record.subtype === "compact_boundary" ? { kind: "compaction" } : dropAs(drops, kindName("system:", record.subtype));
     case "attachment":
-      return attachmentBody(record, clipBytes, drops);
+      return attachmentBody(record, clipBytes, drops, problems);
     default:
       return dropAs(drops, typeof type === "string" && KNOWN_RECORD_TYPES.has(type) ? type : kindName("unknown:", type));
   }
 }
 
-function userBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+function userBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
   const content = isRecord(record.message) ? record.message.content : undefined;
   if (Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "tool_result")) {
     return toolResultsBody(record, content, clipBytes, drops);
   }
-  if (record.isMeta === true) {
-    return dropAs(drops, "meta");
-  }
   if (record.isCompactSummary === true) {
-    return dropAs(drops, "compact-summary");
+    return dropAs(drops, record.isMeta === true ? "meta" : "compact-summary");
   }
-  if (record.isVisibleInTranscriptOnly === true) {
-    return dropAs(drops, "transcript-only");
-  }
-  return promptBody(content, true, clipBytes, drops);
+  const hiddenAs = record.isMeta === true ? "meta" : record.isVisibleInTranscriptOnly === true ? "transcript-only" : undefined;
+  return promptBody(record, content, true, clipBytes, drops, problems, hiddenAs);
 }
 
-function attachmentBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+function attachmentBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
   const attachment = isRecord(record.attachment) ? record.attachment : {};
   const origin = isRecord(attachment.origin) ? attachment.origin : undefined;
+  const kind = kindName("attachment:", attachment.type);
   // A prompt typed while the agent works is recorded only as this attachment, never as a user record.
-  if (attachment.type === "queued_command" && origin?.kind === "human" && attachment.isMeta !== true) {
-    return promptBody(attachment.prompt, false, clipBytes, drops);
+  if (attachment.type === "queued_command" && origin?.kind !== "task-notification") {
+    const typed = origin?.kind === "human" && attachment.isMeta !== true;
+    return promptBody(record, attachment.prompt, false, clipBytes, drops, problems, typed ? undefined : kind);
   }
-  return dropAs(drops, kindName("attachment:", attachment.type));
+  return dropAs(drops, kind);
 }
 
-function promptBody(content: unknown, forkable: boolean, clipBytes: number, drops: string[]): ParsedBody {
+/** `hiddenAs` names the drop of a record that Claude Code itself keeps out of its chat. */
+function promptBody(
+  record: Record<string, unknown>,
+  content: unknown,
+  forkable: boolean,
+  clipBytes: number,
+  drops: string[],
+  problems: string[],
+  hiddenAs?: string,
+): ParsedBody {
   // The sent echo compares plain text, so paste wrappers must be removed before clipping.
-  const text = promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2");
-  if (text === undefined || text.trim().length === 0) {
-    return dropAs(drops, "empty-prompt");
+  const text = promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2") ?? "";
+  const drop = hiddenAs ?? promptDropOf(text);
+  const found = findSentIds(text);
+  // A background task's report is not the operator's prompt, and it can quote other prompts.
+  if (drop !== "tag:task-notification") {
+    problems.push(...sentIdProblems(found, drop === undefined, "claude", record.version));
+  }
+  return drop === undefined
+    ? { kind: "prompt", text: clipText(text, clipBytes), sentIds: found.ids, forkable }
+    : dropAs(drops, drop);
+}
+
+function promptDropOf(text: string): string | undefined {
+  if (text.trim().length === 0) {
+    return "empty-prompt";
   }
   if (INTERRUPT_PATTERN.test(text)) {
-    return dropAs(drops, "interrupt");
+    return "interrupt";
   }
   const tag = HARNESS_TAG_PATTERN.exec(text)?.[1];
   if (tag !== undefined && HARNESS_TAGS.has(tag)) {
-    return dropAs(drops, `tag:${tag}`);
+    return `tag:${tag}`;
   }
-  if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
-    return dropAs(drops, "cairn-session-line");
-  }
-  return { kind: "prompt", text: clipText(text, clipBytes), forkable };
+  return text.trim() === CAIRN_CODEX_SESSION_LINE ? "cairn-session-line" : undefined;
 }
 
 function promptText(content: unknown): string | undefined {

@@ -41,7 +41,8 @@ function scratch(): Scratch {
 /** Far above any probe here, so only the hop, never the spawn's budget, decides these outcomes. */
 const WAIT_MS = 10_000;
 
-function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, secret: string): ModelGateway {
+function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, secret: string,
+  onDiagnostic: (message: string) => void = () => undefined): ModelGateway {
   return new ModelGateway({
     config,
     secret,
@@ -49,7 +50,7 @@ function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, sec
     stateRoot: join(paths.root, "state"),
     claudeHome: paths.root,
     clock,
-    onDiagnostic: () => undefined,
+    onDiagnostic,
   });
 }
 
@@ -70,6 +71,7 @@ type Fleet = Readonly<{
   gateway: ModelGateway;
   /** The probe's own clock, so a timer it leaves behind is not hidden among the relay's. */
   probeClock: StepClock;
+  diagnostics: readonly string[];
   close(): Promise<void>;
 }>;
 
@@ -87,6 +89,7 @@ async function startClientFleet(codexAvailable = true, supportsRegistryVersion?:
   pool.start();
   await until(() => harness.relay.counts().idlePool === 2);
   const probeClock = new StepClock();
+  const diagnostics: string[] = [];
   const gateway = gatewayFor(paths, probeClock, {
     mode: "client",
     relayUrl: harness.relayUrl,
@@ -94,9 +97,9 @@ async function startClientFleet(codexAvailable = true, supportsRegistryVersion?:
     claude: { port: await freePort(), caCertPath: paths.caPath },
     codex: { port: await freePort() },
     ...(gemini ? { gemini: { port: await freePort() } } : {}),
-  }, FLEET_SECRET);
+  }, FLEET_SECRET, message => diagnostics.push(message));
   return {
-    paths, harness, balancer, pool, gateway, probeClock,
+    paths, harness, balancer, pool, gateway, probeClock, diagnostics,
     close: async () => {
       await pool.stop();
       await balancer.close();
@@ -115,6 +118,7 @@ void test("a spawn starts when the relay, the gateway machine's stream and the b
     assert.equal(claude.accepted, true);
     const codex = await launchArgsWith(table, fleet.gateway, "codex", "w1:p2", WAIT_MS, fleet.gateway.route);
     assert.equal(codex.accepted, true);
+    assert.deepEqual([claude, codex].map(route => route.accepted && route.gateway), [true, true], "the lane start reads this");
     assert.equal(fleet.probeClock.pending(), 0, "every probe clears its timer");
   } finally {
     await fleet.close();
@@ -373,10 +377,10 @@ void test("ModelGateway publishes Claude and Codex health while the Gemini catal
       return;
     }
     if (!holdCatalog) {
-      response.end('{"models":[{"name":"models/example"}]}');
+      response.end('{"models":[{"name":"models/gemini-4-neon"}]}');
       return;
     }
-    finishCatalog = () => { response.end('{"models":[{"name":"models/example"}]}'); };
+    finishCatalog = () => { response.end('{"models":[{"name":"models/gemini-4-neon"}]}'); };
     events.emit("catalog request");
   }).listen(0, "127.0.0.1");
   await once(gemini, "listening");
@@ -471,7 +475,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     const port = new URL(baseUrl).port;
     assert.notEqual(port, String(portOf(server)));
     assert.equal(readFileSync(join(paths.root, "state", "gemini-ingress-port"), "utf8").trim(), port);
-    body = '{"models":[{"name":"models/example"}]}';
+    body = '{"models":[{"name":"models/gemini-4-neon"}]}';
     const catalog = await fetch(baseUrl + "/v1beta/models");
     assert.equal(catalog.status, 200);
     assert.equal(await catalog.text(), body);
@@ -479,11 +483,12 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     // Test contract corrected because: a start gets the gateway only when it asks, so neither report offers the gateway.
     assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Own login");
     for (const attempt of [
-      { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/example"}]}', detail: /HTTP 200|balancer-unreachable/u },
+      { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/gemini-4-neon"}]}', detail: /HTTP 200|balancer-unreachable/u },
       { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
       { keylessStatus: 401, status: 200, body: '{"models":[]}', detail: /Gemini has no upstream credential/u },
+      { keylessStatus: 401, status: 200, body: '{"models":[{"name":"models/local/gemini-4-neon"}]}', detail: /Gemini has no upstream credential/u },
       { keylessStatus: 401, status: 200, body: canary, detail: /invalid Gemini model catalog/u },
-      { keylessStatus: 401, status: 200, body: '{"models":[{"name":"models/example"}]}', detail: undefined },
+      { keylessStatus: 401, status: 200, body: '{"models":[{"name":"models/gemini-4-neon"}]}', detail: undefined },
     ]) {
       ({ keylessStatus, status, body } = attempt);
       for (const instance of [gateway, member]) {
@@ -525,7 +530,9 @@ void test("Claude Codex and Muse readiness resolves while Gemini ingress startup
       coreReady = true;
       return started;
     });
-    await entered.promise;
+    // A start that fails, or gives up on Gemini, never calls the ingress, so its end has to end this wait too.
+    await Promise.race([entered.promise, starting.then(({ geminiReady }) => geminiReady).then(() =>
+      assert.fail(`startup ended before the Gemini ingress: ${fleet.diagnostics.join("; ")}`))]);
     assert.equal(coreReady, true);
     const { geminiReady } = await starting;
     assert.equal((await fleet.gateway.sampleHealth(["claude", "codex"])).claude?.reachable, true);

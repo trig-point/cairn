@@ -2,6 +2,7 @@ import { request, type IncomingMessage } from "node:http";
 import { connect } from "node:net";
 import { debuglog } from "node:util";
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REGISTRY_V2_HEADER, MODEL_RELAY_STREAM_PATH, refusalOf, type ModelRelayRefusal, type RelayClock } from "@cairn/model-relay";
 import { GEMINI_CATALOG_PATH, keylessBalancerHead } from "./acceptance.ts";
 import { relayWebSocket, RELAY_HANDSHAKE_MILLISECONDS } from "./bridge.ts";
@@ -113,6 +114,7 @@ export async function probeBalancerPort(balancer: ModelBalancerId, port: number,
 }
 
 const MAX_GEMINI_CATALOG_BYTES = 1024 * 1024;
+const GEMINI_CATALOG_NAMES = new Set<string>(GEMINI_GATEWAY_MODELS.map(model => `models/${model}`));
 
 function geminiCatalogReading(body: string): GatewayReach {
   let models: unknown;
@@ -123,7 +125,9 @@ function geminiCatalogReading(body: string): GatewayReach {
     && typeof model.name === "string" && model.name.startsWith("models/"))) {
     return geminiProbeFailure("invalid Gemini model catalog");
   }
-  return models.length === 0 ? geminiProbeFailure("Gemini has no upstream credential") : { reachable: true };
+  // The catalog also lists endpoint models, which say nothing about Gemini's keys.
+  const gemini = (models as readonly Readonly<{ name: string }>[]).some(model => GEMINI_CATALOG_NAMES.has(model.name));
+  return gemini ? { reachable: true } : geminiProbeFailure("Gemini has no upstream credential");
 }
 
 function geminiProbeFailure(detail: string): GatewayReach {

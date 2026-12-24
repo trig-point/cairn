@@ -15,10 +15,6 @@ import {
 import { judgeCostFields, paidFailureCost } from "@cairn/contract/judge-history";
 import { LocalJudgeRefusal, LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
 import { runPaidJudgeRound, subscriptionJudgeTier } from "./paid-judge.ts";
-import { supportsReviewSeatProtocol, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError, reviewSeatRefusal,
-  reviewSeatReply, type ReviewSeatRequest, type ReviewSeatReply, type ReviewSeatResult, type ReviewSeatStart } from "@cairn/contract/fleet";
-import { ReviewSeatClient, reviewSeatHubName, type ReviewSeatWorker } from "./uplink/review-seat.ts";
-import { sweepReviewSeatWorker } from "./review-seat-worker.ts";
 import { ReviewHistoryClient, type ReviewHistoryRoute } from "./uplink/review-history.ts";
 import { GATEWAY_HEALTH_TTL_MS, type GatewayHealth, type ManagedRoutes } from "@cairn/contract/fleet";
 import { StartAttempts, type LaunchProofTarget } from "./actions/start-attempts.ts";
@@ -308,7 +304,6 @@ export type FleetConnectorOptions = Readonly<{
   reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
-  reviewSeatWorker?: ReviewSeatWorker;
   subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
@@ -554,7 +549,6 @@ export class FleetConnector {
   private controlLink: OwnedSocket | undefined;
   private memberLaunchRead: MemberLaunchRead | undefined;
   private readonly reviewHistory: ReviewHistoryClient;
-  private readonly reviewSeats: ReviewSeatClient;
   private readonly localReviewJudge: LocalReviewJudge;
   private controlLinkId = "";
   private activeControlToken: object | undefined;
@@ -789,7 +783,6 @@ export class FleetConnector {
         });
     this.actionExecutor = actionExecutor;
     this.restartSweep = this.createRestartSweep();
-    this.reviewSeats = new ReviewSeatClient(options.reviewSeatWorker);
     this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
       link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
     this.localReviewJudge = new LocalReviewJudge(() => this.reviewJudgeLink(), () => this.reviewHistory.busy,
@@ -872,11 +865,6 @@ export class FleetConnector {
   public start(): void {
     if (this.stopPromise !== undefined) throw new Error("Stopped connector cannot restart");
     this.stopped = false;
-    if (process.platform === "darwin" && this.options.credential.nodeId === "m1" && this.options.startAttemptStateRoot) {
-      void sweepReviewSeatWorker(this.options.startAttemptStateRoot).then(verified => {
-        if (!verified) this.onDiagnostic("Review worker drain unverified");
-      }, error => this.onDiagnostic("Review worker sweep failed", error));
-    }
     this.options.corpusReader?.start();
     this.dispatchRoster?.start();
     this.options.environmentProbe?.start();
@@ -929,7 +917,6 @@ export class FleetConnector {
     budget.attempt(() => this.unsubscribeFromFeed());
     budget.attempt(() => this.options.daemonClient?.setFeedGeneration?.(undefined));
     const control = this.controlLink;
-    if (control !== undefined) this.reviewSeats.linkGone(control);
     this.controlLink = undefined;
     this.reviewHistory.close();
     this.activeControlToken = undefined;
@@ -1259,16 +1246,6 @@ export class FleetConnector {
   public callReviewHistory(operation: ReviewHistoryOperation): Promise<ReviewHistoryResult> {
     if (this.stopped || this.localReviewJudge.busy) return Promise.resolve(reviewHistoryDeliveryFailure(false));
     return this.reviewHistory.call(this.reviewHistoryLink(), operation);
-  }
-
-  public async callReviewSeat(frame: ReviewSeatStart, signal: AbortSignal): Promise<ReviewSeatResult> {
-    const link = this.reviewHistoryLink();
-    if (link !== undefined) return this.reviewSeats.request(link, frame, signal);
-    if (this.refusedPlaneVersion !== undefined && !supportsReviewSeatProtocol(this.refusedPlaneVersion)) {
-      const nodeId = await reviewSeatHubName(this.options.uplinkUrl, this.options.credential, signal);
-      return signal.aborted ? reviewSeatRefusal("canceled") : { outcome: "upgrade", ...(nodeId === undefined ? {} : { nodeId }) };
-    }
-    return reviewSeatRefusal("unconfirmed");
   }
 
   public get reviewHistoryBusy(): boolean {
@@ -1647,7 +1624,6 @@ export class FleetConnector {
       pushChecks?.close();
       link.noteClosed();
       this.localReviewJudge.linkGone(link);
-      this.reviewSeats.linkGone(link);
       this.corpusRelay?.linkGone(link);
       this.profileLinkGone(link);
       this.selfRevoke.linkGone(link); this.spawnRelay.linkGone(link);
@@ -2301,10 +2277,6 @@ export class FleetConnector {
   }
 
   private refuseUnparsedFrame(text: string, link: OwnedSocket, error: unknown): void {
-    if (error instanceof ReviewSeatRequestError && this.reviewHistoryLink() === link) {
-      link.sendChecked(serializeFrame(reviewSeatReply(error.pins, reviewSeatRefusal(error.code))));
-      return;
-    }
     if (this.refuseRetiredRequest(text, link)) return;
     this.onDiagnostic("sidecar sent a frame the connector refused", error);
   }
@@ -2440,9 +2412,6 @@ export class FleetConnector {
       return;
     }
     switch (frame.type) {
-      case REVIEW_SEAT_REQUEST:
-      case REVIEW_SEAT_REPLY:
-        return this.receiveReviewSeat(originatingLink, frame);
       case "connector.heartbeat.ack":
         this.reconcileAgentProfile(originatingLink);
         return;
@@ -2475,10 +2444,6 @@ export class FleetConnector {
       return;
     }
     this.closeObservation(frame.observationId);
-  }
-
-  private receiveReviewSeat(link: OwnedSocket, frame: ReviewSeatRequest | ReviewSeatReply): void {
-    if (this.reviewHistoryLink() === link) this.reviewSeats.receive(link, frame);
   }
 
   private receiveLaneAttemptsReply(frame: LaneAttemptsReplyFrame, link: OwnedSocket): void {

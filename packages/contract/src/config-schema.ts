@@ -911,7 +911,8 @@ export const configSchemaForHome = (home?: string) => zod
       }),
     reviewHistory: zod.strictObject({
       dataHostNodeId: zod.string().refine(isGatewayKeyNodeId, "Must be a fleet node ID"),
-      seatWorkerNodeId: zod.string().refine(nodeId => nodeId === "" || isGatewayKeyNodeId(nodeId), "Must be a fleet node ID").optional(),
+      // Older releases keep this retired key in shared configs.
+      seatWorkerNodeId: zod.unknown().optional(),
       databasePath: zod.string().refine(isReviewHistoryDatabasePath, "Must be an absolute local path").optional(),
       serveOnDataHost: zod.boolean().optional(),
       judgeWrites: zod.boolean().optional(),
@@ -1132,7 +1133,6 @@ export const identityBearingConfigPaths = [
   "corpus.authoringRoot",
   "corpus.databasePath",
   "reviewHistory.dataHostNodeId",
-  "reviewHistory.seatWorkerNodeId",
   "reviewHistory.databasePath",
   "tunnel.name",
   "fleet.reviewResearchHostNodeId",

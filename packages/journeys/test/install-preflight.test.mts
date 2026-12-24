@@ -516,7 +516,7 @@ void test("the machines choice refuses a cloud run it cannot route and names the
   assert.deepEqual(machinesChoice({ MACHINES: "home", REPLICA_TARGET: "all" }), ["Machines: home"]);
 });
 
-void test("slot preflight rejects a non-cloud or shared runner route", async context => {
+void test("slot preflight runs Windows at home or on its own cloud runner, and rejects any other route", async context => {
   const directory = await mkdtemp(join(tmpdir(), "scheduled-route-"));
   const output = join(directory, "output"), summary = join(directory, "summary");
   const labels = (...roles: string[]) => JSON.stringify(["self-hosted", "Windows", ...roles]);
@@ -526,7 +526,8 @@ void test("slot preflight rejects a non-cloud or shared runner route", async con
     CLOUD_LABELS: labels(host), GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
   const cases = [
     ["cloud", labels(host), undefined],
-    ["home", labels(host), true],
+    ["home", "", undefined],
+    ["", labels(host), true],
     ...[labels(member), ""].map(selector => ["cloud", selector, true] as const),
   ] as const;
   for (const [MACHINES, CLOUD_LABELS, reason] of cases) {

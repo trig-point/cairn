@@ -69,7 +69,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.21 Define the started-ticket PR evidence roles and read check status from GitHub (CAI-6312) (merged: #13)
 - [x] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316) (merged: #20)
   An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
-- [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
+- [x] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286) (merged: #593)
 - [x] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188) (merged: #391)
 - [x] 3.25 Show a task without a ticket with its title on the map (CAI-6174) (merged: #409)
 - [x] 3.26 Say on a task that it waits for an outside event (CAI-6069) (merged: #363)
@@ -92,9 +92,15 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
 ## 4. Director report and status rule
 
 - [ ] 4.1 The director report is built from tracked work and delivered through the store-first message channel at the operator's chosen time
-- [ ] 4.2 A forgotten ready ticket, and a ticket without a place in the plan, are reported to the project's orchestrator and then to the director (CAI-5281)
-  Rewritten on Dec 22, 2026. One message for each project with what is new, again after a day and then to the director as well, and to the director at once when the orchestrator cannot be reached. It uses the keel notices' way to a crew, so it no longer waits for CAI-5128. Tests: one message for each project; a repeat after a day; nothing new sends nothing; an orchestrator that is not running; a host restart sends nothing twice.
+- [ ] 4.2 A ready ticket that nobody starts is reported to the project's orchestrator and a day later to the director, and the host becomes the only one that reports it (CAI-5281)
+  Split after its approach review of Dec 24, 2026: 4.4 and 4.5 tell of tickets outside the plan, this task adds the ready ones and the switch from the old program, 4.6 removes that program. The same message and rules as 4.4 and 4.5, from the times of 6.39. A ticket with an open question or a merged pull request is left out. A setting writes to the log only until the switch. Tests: ready after 6 hours and not before; both kinds in one message; an open question and its answer; from the log to sending.
 - [x] 4.3 AGENTS.md names Cairn's tracked-item state and the one-way Linear mirror in the status rule (merged: agent-config #697)
+- [ ] 4.4 A crew hears of a ticket outside the plan twice, a day apart, and only a notice that was really typed counts as told (CAI-6840)
+  One message for each project, at most one in an hour, and every ticket stored as told is named in it. The row names the crew, so a new orchestrator hears everything again. Tests: two projects of one crew give two messages; more tickets than one message names; a second notice after a day and none after that; refused, withdrawn and possibly typed; a normal restart sends nothing twice.
+- [ ] 4.5 The director hears once of a ticket a crew left outside the plan for a day, and at once when the crew's orchestrator is not running (CAI-6841)
+  Only for a crew the director directs. When the orchestrator is not running, only tickets it never heard of or was told about a day ago are named. Tests: one copy and no more; not running and back again; two agents with one name; a crew the director does not direct; an unknown state waits.
+- [ ] 4.6 agent-config: the program on one Mac that reports ready tickets is removed once the host reports them (CAI-6842)
+  After 7 good days of 4.2. What the config sync uses from it moves to a file of its own first.
 
 Task 4.1 requires CAI-5051. Verify the recipient's real channel read and delivery confirmation. Group 4 starts after the PR review service, the CI changes, Antigravity, then Muse.
 
@@ -155,7 +161,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   A new command changes the ticket on the lane's record. The lane's parent, the director or the operator may use it, a lane never: the rule of `cairn lane stop`. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
 - [x] 6.31 Each agent session's Cairn MCP server lists only the tools its role needs (CAI-6703)
   Every session lists the director's two tools today and the host refuses the others. Each tool names its roles in one place, and a lane no longer lists the director's tools. It is a display rule: the host still checks every call. An approach review comes before the build. Tests: a lane lists no director tool; an unknown role keeps its tools; a tool without a role does not register; the host still refuses a call by the wrong role.
-- [ ] 6.32 A Codex session that Cairn starts or resumes reaches Cairn's MCP server as its own pane, and one on Codex's shared server is refused by name (CAI-6698)
+- [x] 6.32 A Codex session that Cairn starts or resumes reaches Cairn's MCP server as its own pane, and one on Codex's shared server is refused by name (CAI-6698) (merged: #459)
   Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server, and 6.36, because a moved Codex session would otherwise be worse off than today. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
 - [x] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718) (merged: #447)
   Such a session has the pane of the session that started Claude's background process, so it can count as the director. Tests: a background session is refused and nothing is sent; a normal session in the same pane is accepted.
@@ -173,7 +179,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
 - [ ] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
   Read only, for the director only, over the answer of 6.22. Tests: another role does not see it; an unreachable host is an error, not an empty list.
-- [ ] 6.41 agent-config: the command that starts an orchestrator takes its crew from the Tracked work board instead of a fixed table (CAI-6792)
+- [x] 6.41 agent-config: the command that starts an orchestrator takes its crew from the Tracked work board instead of a fixed table (CAI-6792) (merged: agent-config #722)
   It accepts an orchestrator's or a project's name and takes all of that orchestrator's projects. Without a name it lists the projects, those without a running orchestrator first. It stops with one line when the orchestrator runs elsewhere, when the name is not on the board and when the board cannot be read. It names no orchestrator itself. Done when one real run reports the right projects, handoff and first ready ticket.
 - [ ] 6.42 A tracked project in which nothing can move reads "Blocked" with its reason, on the page and on the command line (CAI-6794)
   The second half of 6.5. A project whose open tickets all wait for another ticket, an outside event or the operator says so instead of "In progress". One function gives the status to the page, the summary and the command line. It never says Blocked on an old or missing read. Tests: pairs of cases that differ in one fact.
@@ -198,6 +204,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   `cairn tracked-work may-start KEY`: ready, already started, waits for a named task or event, not in the plan, or not read. It never answers from the stored copy, which is up to an hour old. The host half of 6.6.
 - [ ] 6.52 A notice about a tracked project of a crew the director does not direct never goes to the director (CAI-6819)
   The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 4.2 follows the same rule.
+- [ ] 6.53 The board's Linear reads stay inside their hourly budget: a refused read does not make the next one read everything, and tickets that came from another team are reused (CAI-6843)
+  Tests: a refused read, then a good one that reads only what changed; a project whose content could not be read is still read in full; tickets moved from another team are reused; the page shows the newest reason.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -276,9 +284,12 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.27", "ticket": "CAI-6641", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.28", "ticket": "CAI-6644", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.29", "ticket": "CAI-6668", "noPr": null, "dependsOn": ["3.27"], "waitsFor": "A saved key is revoked on a host, or the next change to GitHub keys in Settings.", "complexity": "standard", "gate": "none" },
-    { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "waitsFor": "The operator picks the report up again; he set it aside on Dec 11, 2026, until the page works.", "complexity": "judgment", "gate": "mutation" },
+    { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "4.5", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-6840", "noPr": null, "dependsOn": ["6.4", "6.52"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.5", "ticket": "CAI-6841", "noPr": null, "dependsOn": ["4.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.6", "ticket": "CAI-6842", "noPr": null, "dependsOn": ["4.2"], "waitsFor": "The host has sent the ready tickets for 7 good days.", "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5398", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.3", "ticket": "CAI-5400", "noPr": null, "dependsOn": ["3.1", "5.1", "5.2"], "complexity": "judgment", "gate": "mutation" },
@@ -334,6 +345,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.50", "ticket": "CAI-6806", "noPr": null, "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.51", "ticket": "CAI-6816", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
     { "task": "6.52", "ticket": "CAI-6819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.53", "ticket": "CAI-6843", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
