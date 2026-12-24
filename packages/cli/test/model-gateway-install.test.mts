@@ -3704,7 +3704,7 @@ void test("a pool read that fails before a Gemini key write is a plain failure w
   });
 });
 
-/** A pin an earlier release named, on the list for one test. The real list is empty until a release changes a pin. */
+/** A made-up earlier pin, on the list for one test. */
 function earlierPin(t: TestContext, kind: "claude" | "codex" | "gemini") {
   const repository = MODEL_GATEWAY_IMAGES[kind].reference.split(":")[0]!;
   const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };

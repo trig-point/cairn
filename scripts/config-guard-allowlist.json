@@ -1279,6 +1279,31 @@
     ]
   ],
   [
+    "packages\u002fconnector\u002ftest\u002ffixtures\u002fteamclaude-1\u002e1\u002e37-image-inspect\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "docker-entrypoint\u002esh",
+          "ghcr\u002eio",
+          "github\u002ecom",
+          "org\u002eopencontainers\u002eimage\u002ecreated",
+          "org\u002eopencontainers\u002eimage\u002edescription",
+          "org\u002eopencontainers\u002eimage\u002elicenses",
+          "org\u002eopencontainers\u002eimage\u002erevision",
+          "org\u002eopencontainers\u002eimage\u002esource",
+          "org\u002eopencontainers\u002eimage\u002etitle",
+          "org\u002eopencontainers\u002eimage\u002eurl",
+          "org\u002eopencontainers\u002eimage\u002eversion",
+          "process\u002eenv",
+          "process\u002eexit",
+          "r\u002eok"
+  ],
+        "reason": "The public TeamClaude image inspect capture contains registry and source metadata and an embedded health check\u002e"
+      }
+    ]
+  ],
+  [
     "packages\u002fcli\u002ftest\u002fmodel-gateway-install\u002etest\u002emts",
     [
       {

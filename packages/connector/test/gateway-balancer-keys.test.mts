@@ -3,7 +3,7 @@ import test from "node:test";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, gatewayKeyName, managedGatewayKeyOwner, type EarlierGatewayPin } from "@cairn/contract/fleet";
 import { BalancerKeyAdmin } from "../src/model-gateway/balancer-keys.ts";
 import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
-import { FakeBalancers, PREVIOUS_TEAMCLAUDE_IMAGE, SteppedClock, fingerprintOf, parseInput, settleWith, teamClaudeImageInspect } from "./support/gateway-balancers.mts";
+import { FakeBalancers, PREVIOUS_TEAMCLAUDE_IMAGE, SteppedClock, earlierTeamClaudeImageInspect, fingerprintOf, parseInput, settleWith, teamClaudeImageInspect } from "./support/gateway-balancers.mts";
 
 const options = { timeout: 10_000 };
 const NAMES = { claude: "gw-teamclaude", codex: "gw-codex-lb" } as const;
@@ -163,8 +163,8 @@ void test("the named codex-lb image is never accepted for TeamClaude", options, 
 void test("a TeamClaude on an earlier pin gives and deletes keys until the pin loses key work", options, async (context) => {
   const pin = { reference: `${PINNED_CLAUDE_REPOSITORY}:1.0.0`, repoDigest: `${PINNED_CLAUDE_REPOSITORY}@sha256:${"e".repeat(64)}`, keys: true };
   const list = MODEL_GATEWAY_IMAGES.claude.earlier as EarlierGatewayPin[];
-  list.push(pin);
-  context.after(() => { list.length = 0; });
+  const added = list.push(pin) - 1;
+  context.after(() => { list.splice(added, 1); });
   const balancers = withClaudeReference(new FakeBalancers(NAMES), pin.reference);
   balancers.imageInspect.claude = JSON.stringify([pin.repoDigest]) + "\n";
   const keys = admin(balancers);
@@ -172,8 +172,17 @@ void test("a TeamClaude on an earlier pin gives and deletes keys until the pin l
   const key = await issued(keys, "alpha");
   await keys.reconcile(["gateway"], "gateway");
   assert.equal(balancers.teamClaudeAccepts(key), false);
-  list.splice(0, 1, { ...pin, keys: false });
+  list.splice(added, 1, { ...pin, keys: false });
   assert.deepEqual(await admin(balancers).issue("alpha"), { kind: "refused", code: "gateway-container-mismatch" });
+});
+
+void test("a TeamClaude still on 1.1.32 keeps taking keys after the pin moves", options, async () => {
+  const balancers = new FakeBalancers(NAMES);
+  const { Id, RepoTags, RepoDigests } = earlierTeamClaudeImageInspect;
+  balancers.containerInspect.claude = [balancers.containerId("claude"), true, RepoTags[0], Id].map((field) => JSON.stringify(field)).join(" ") + "\n";
+  balancers.imageInspect.claude = JSON.stringify(RepoDigests) + "\n";
+  const key = await issued(admin(balancers), "alpha");
+  assert.ok(balancers.teamClaudeAccepts(key));
 });
 
 void test("a stopped container mints nothing", options, async () => {
