@@ -341,7 +341,7 @@ repository's **Releases** on GitHub.
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or
   **No accounts** while it lists none for that provider. Then no agent of that
-  provider (Claude or Codex) is [started on it](../claude-accounts-in-settings.md#before-the-first-account). A missing or old
+  provider (Claude or Codex) is [started on it](../claude-accounts-in-settings.md#before-the-first-account). A Codex gateway stops a start only when Cairn reads Codex usage from it. A missing or old
   reading stops nothing. An unhealthy service has a **Troubleshoot**
   section with a link to the relevant settings or service page. When the
   inference gateway cannot manage a balancer's keys for some minutes, its row also says **Cannot

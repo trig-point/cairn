@@ -43,14 +43,15 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
     const { settlement } = await outcome.settled;
-    if (settlement.outcome === "ok") {
-      // Every "done" but a rename's or a removal's ends an add or a sign-in.
-      if (settlement.result.status === "done" && request.op !== "rename" && request.op !== "remove") onAccountsAdded(request.balancer);
-      return settlement.result;
-    }
     // A change that left this host may have been made, whatever became of its reply.
     // A lost poll changed nothing either, so the page asks again.
-    return request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
+    const result: ProviderAccountsResult = settlement.outcome === "ok" ? settlement.result
+      : request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
+    // An unconfirmed add or sign-in may have happened too.
+    if ((result.status === "done" || result.status === "unconfirmed") && request.op !== "rename" && request.op !== "remove") {
+      onAccountsAdded(request.balancer);
+    }
+    return result;
   };
 }
 

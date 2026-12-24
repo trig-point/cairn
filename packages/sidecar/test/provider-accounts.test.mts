@@ -167,3 +167,27 @@ void test("only a finished add or sign-in reports an added account", async () =>
   await dispatch({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never, () => true);
   assert.deepEqual(added, ["codex", "codex", "claude"]);
 });
+
+void test("an add or sign-in that ends unconfirmed counts as an added account, and a refusal does not", async () => {
+  let settlement: object = { outcome: "ok", result: { status: "unconfirmed" } };
+  const added: string[] = [];
+  const dispatch = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+    onAccountsAdded: balancer => added.push(balancer),
+  });
+  const paste = { balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never;
+  const poll = { balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) } as const;
+  await dispatch(paste, () => true);
+  await dispatch(poll, () => true);
+  assert.deepEqual(added, ["claude", "codex"]);
+  settlement = { outcome: "unknown" };
+  await dispatch(paste, () => true);
+  assert.deepEqual(added, ["claude", "codex", "claude"]);
+  await dispatch(poll, () => true);
+  await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true);
+  settlement = { outcome: "ok", result: { status: "unavailable", reason: "paste-refused" } };
+  await dispatch(paste, () => true);
+  assert.deepEqual(added, ["claude", "codex", "claude"]);
+});
