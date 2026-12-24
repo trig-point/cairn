@@ -130,7 +130,7 @@ function post(headers: string[], body = GOOD_BODY): string {
 const JSON_TYPE = "Content-Type: application/json";
 const GET_MODELS = http("GET /v1/models HTTP/1.1", [HOST, AUTH]);
 
-test("a valid models request and a valid completion each reach yo once, then the connection closes", { timeout: HANG_CEILING_MS }, async () => {
+void test("a valid models request and a valid completion each reach yo once, then the connection closes", { timeout: HANG_CEILING_MS }, async () => {
   const { port, upstream } = await start();
   const models = await exchange(port, GET_MODELS);
   assert.equal(statusOf(models), 200);
@@ -142,7 +142,7 @@ test("a valid models request and a valid completion each reach yo once, then the
   assert.deepEqual(upstream.payloads, [GOOD_BODY]);
 });
 
-test("a listing missing MiniMax keeps the gateway ready for other seats and the judge", { timeout: HANG_CEILING_MS }, async () => {
+void test("a listing missing MiniMax keeps the gateway ready for other seats and the judge", { timeout: HANG_CEILING_MS }, async () => {
   const { port, upstream } = await start();
   const available = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "deepseek-v4.1-flash-1017"];
   upstream.listing = { data: available.map(id => ({ id })) };
@@ -156,7 +156,7 @@ test("a listing missing MiniMax keeps the gateway ready for other seats and the 
   assert.deepEqual(upstream.payloads, payloads);
 });
 
-test("a request outside the framing, header or credential policy is refused and never reaches yo", { timeout: HANG_CEILING_MS }, async () => {
+void test("a request outside the framing, header or credential policy is refused and never reaches yo", { timeout: HANG_CEILING_MS }, async () => {
   const withType = (type: string): string => post([`Content-Type: ${type}`]);
   const invalidUtf8 = Buffer.concat([Buffer.from('{"model":"glm-5.3","messages":[{"role":"user","content":"'), Buffer.from([0xff]), Buffer.from('"}]}')]);
   const goodPost = (line: string): string => http(line, [HOST, AUTH, JSON_TYPE, `Content-Length: ${Buffer.byteLength(GOOD_BODY)}`], GOOD_BODY);
@@ -186,9 +186,9 @@ test("a request outside the framing, header or credential policy is refused and 
     "conflicting Content-Length": http("POST /v1/chat/completions HTTP/1.1", [HOST, AUTH, JSON_TYPE, "Content-Length: 5", "Content-Length: 6"], "hello!"),
     "Expect 100-continue": post([JSON_TYPE, "Expect: 100-continue"]),
     "other Expect": post([JSON_TYPE, "Expect: something"]),
-    "unlisted header": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "X-Forwarded-For: 10.0.0.1"]),
+    "unlisted header": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "X-Forwarded-For: 127.0.0.1"]),
     "Connection nominating Authorization": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "Connection: Authorization"]),
-    "wrong Host": http("GET /v1/models HTTP/1.1", ["Host: evil.test", AUTH]),
+    "wrong Host": http("GET /v1/models HTTP/1.1", ["Host: 127.0.0.1:1", AUTH]),
     "invalid loopback port": http("GET /v1/models HTTP/1.1", ["Host: 127.0.0.1:65536", AUTH]),
     "header block over 16 KiB": http("GET /v1/models HTTP/1.1", [HOST, AUTH, `User-Agent: ${"a".repeat(17_000)}`]),
     "GET with a Content-Length": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "Content-Length: 0"]),
@@ -200,7 +200,7 @@ test("a request outside the framing, header or credential policy is refused and 
     "look-alike media type": withType("application/jsonx"),
     "body that is not JSON": post([JSON_TYPE], "not json"),
     "body that is not UTF-8": Buffer.concat([Buffer.from(http("POST /v1/chat/completions HTTP/1.1", [HOST, AUTH, JSON_TYPE, `Content-Length: ${invalidUtf8.length}`])), invalidUtf8]),
-    "body outside the allowlist": post([JSON_TYPE], JSON.stringify({ model: "glm-5.3", messages: [{ role: "user", content: "x" }], base_url: "http://elsewhere.test" })),
+    "body outside the allowlist": post([JSON_TYPE], JSON.stringify({ model: "glm-5.3", messages: [{ role: "user", content: "x" }], base_url: "http://127.0.0.1:9" })),
   };
   const { port, upstream } = await start();
   for (const [name, bytes] of Object.entries(refused)) {
@@ -215,12 +215,12 @@ test("a request outside the framing, header or credential policy is refused and 
   }
 });
 
-test("a token hash that is not 32 bytes is refused at construction", () => {
+void test("a token hash that is not 32 bytes is refused at construction", () => {
   const config = { authorities: [], tokenSha256: Buffer.alloc(31), clock: new SteppedClock() };
   assert.throws(() => createRequestPolicyServer(config, new FakeUpstream()), /32 bytes/);
 });
 
-test("a missing, malformed or wrong bearer is refused with 401 before any body is read", { timeout: HANG_CEILING_MS }, async () => {
+void test("a missing, malformed or wrong bearer is refused with 401 before any body is read", { timeout: HANG_CEILING_MS }, async () => {
   const { port, upstream } = await start();
   const authorizations = [undefined, "Basic dXNlcjpwYXNz", "Bearer", "Bearer a b", `Bearer ${TOKEN}x`, "Bearer wrong", `Token ${TOKEN}`];
   for (const authorization of authorizations) {
@@ -232,7 +232,7 @@ test("a missing, malformed or wrong bearer is refused with 401 before any body i
   assert.deepEqual(upstream.calls, { models: 1, complete: 0 });
 });
 
-test("a listing missing a model, malformed or unreachable answers models-unavailable, and a yo failure answers yo-refused", { timeout: HANG_CEILING_MS }, async () => {
+void test("a listing missing a model, malformed or unreachable answers models-unavailable, and a yo failure answers yo-refused", { timeout: HANG_CEILING_MS }, async () => {
   const { port, upstream } = await start();
   for (const listing of [{ data: LISTING.data.slice(1) }, { data: [...LISTING.data, LISTING.data[0]] }, "garbage", new Error("down")]) {
     upstream.listing = listing;
@@ -246,7 +246,7 @@ test("a listing missing a model, malformed or unreachable answers models-unavail
   assert.doesNotMatch(failed, /secret diagnostic/);
 });
 
-test("a second request in the same write is refused with the first, and a late one finds the connection closed", { timeout: HANG_CEILING_MS }, async () => {
+void test("a second request in the same write is refused with the first, and a late one finds the connection closed", { timeout: HANG_CEILING_MS }, async () => {
   const { port, upstream } = await start();
   const unauthenticated = http("GET /v1/models HTTP/1.1", [HOST]);
   for (const second of [GET_MODELS, unauthenticated]) {
@@ -263,7 +263,7 @@ test("a second request in the same write is refused with the first, and a late o
   assert.equal(upstream.calls.models, 1);
 });
 
-test("bytes after a valid request of any kind refuse it before yo, and one lone CRLF is tolerated", { timeout: HANG_CEILING_MS }, async () => {
+void test("bytes after a valid request of any kind refuse it before yo, and one lone CRLF is tolerated", { timeout: HANG_CEILING_MS }, async () => {
   const { port, upstream } = await start();
   const trailing: Record<string, string> = {
     "garbage": "garbage\r\n\r\n",
@@ -286,7 +286,7 @@ test("bytes after a valid request of any kind refuse it before yo, and one lone 
   assert.deepEqual(upstream.calls, { models: 1, complete: 1 });
 });
 
-test("a header block or body that is still incomplete when its deadline passes is answered 408 and never reaches yo", { timeout: HANG_CEILING_MS }, async () => {
+void test("a header block or body that is still incomplete when its deadline passes is answered 408 and never reaches yo", { timeout: HANG_CEILING_MS }, async () => {
   const { port, clock, upstream } = await start();
   const slowHeaders = open(port);
   const headerReply = readUntilClosed(slowHeaders);
@@ -305,7 +305,7 @@ test("a header block or body that is still incomplete when its deadline passes i
   assert.deepEqual(upstream.calls, { models: 0, complete: 0 });
 });
 
-test("a sixteenth idle connection is the last admitted, a sent request frees its slot once, and eight exchanges are the most in flight", { timeout: HANG_CEILING_MS }, async () => {
+void test("a sixteenth idle connection is the last admitted, a sent request frees its slot once, and eight exchanges are the most in flight", { timeout: HANG_CEILING_MS }, async () => {
   const { port, clock, upstream } = await start();
   const idle = Array.from({ length: 16 }, () => open(port));
   await clock.registered(16);
@@ -344,7 +344,7 @@ test("a sixteenth idle connection is the last admitted, a sent request frees its
   more.forEach((socket) => socket.destroy());
 });
 
-test("clients that disconnect after dispatch release their slots before yo answers", { timeout: HANG_CEILING_MS }, async () => {
+void test("clients that disconnect after dispatch release their slots before yo answers", { timeout: HANG_CEILING_MS }, async () => {
   const { port, server, upstream } = await start();
   let release = (): void => undefined;
   upstream.hold = new Promise((resolve) => (release = resolve));
@@ -363,7 +363,7 @@ test("clients that disconnect after dispatch release their slots before yo answe
   release();
 });
 
-test("bytes that arrive after dispatch destroy the socket with no response, and yo is still called once", { timeout: HANG_CEILING_MS }, async () => {
+void test("bytes that arrive after dispatch destroy the socket with no response, and yo is still called once", { timeout: HANG_CEILING_MS }, async () => {
   const afterDispatch: Record<string, string[]> = {
     "a partial second request": ["GET /v1/mo"],
     "two CRLFs sent one at a time": ["\r\n", "\r\n"],
@@ -390,7 +390,7 @@ test("bytes that arrive after dispatch destroy the socket with no response, and 
   }
 });
 
-test("one CRLF split across reads after dispatch is tolerated, and the response still arrives", { timeout: HANG_CEILING_MS }, async () => {
+void test("one CRLF split across reads after dispatch is tolerated, and the response still arrives", { timeout: HANG_CEILING_MS }, async () => {
   for (const request of [GET_MODELS, post([JSON_TYPE])]) {
     const { port, server, upstream } = await start();
     let release = (): void => undefined;
@@ -411,7 +411,7 @@ test("one CRLF split across reads after dispatch is tolerated, and the response 
   }
 });
 
-test("a complete body ends its deadline, so stepping the clock past it while yo is pending changes nothing", { timeout: HANG_CEILING_MS }, async () => {
+void test("a complete body ends its deadline, so stepping the clock past it while yo is pending changes nothing", { timeout: HANG_CEILING_MS }, async () => {
   const { port, clock, upstream } = await start();
   let release = (): void => undefined;
   upstream.hold = new Promise((resolve) => (release = resolve));

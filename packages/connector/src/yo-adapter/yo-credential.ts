@@ -1,15 +1,20 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
+import { homedir, userInfo } from "node:os";
 
 import { GATEWAY_UNAVAILABLE, YO_LOGIN_REQUIRED, type Clock } from "./request-policy.ts";
+import { yoProgramPath } from "./paths.ts";
 
 export const YO_SECRET_MILLISECONDS = 5_000;
-export const SERVICE_HOME = "/Users/operator";
-export const SERVICE_ENV = { HOME: SERVICE_HOME, USER: "operator", LOGNAME: "operator", PATH: "/usr/bin:/bin" };
-export const YO_COMMAND = { file: `${SERVICE_HOME}/.local/bin/yo`, args: ["llm", "proxy", "secret"] };
+export const YO_COMMAND = { file: yoProgramPath(homedir()), args: ["llm", "proxy", "secret"] };
 const MAX_SECRET_BYTES = 4_096;
 
 type Credential = Readonly<{ secret: string; generation: number }>;
+
+function yoEnvironment() {
+  const { username } = userInfo();
+  return { HOME: homedir(), USER: username, LOGNAME: username, PATH: "/usr/bin:/bin" };
+}
 
 export function createYoCredential(clock: Clock, command = YO_COMMAND) {
   let current: Credential | undefined;
@@ -24,7 +29,7 @@ export function createYoCredential(clock: Clock, command = YO_COMMAND) {
     if (stopped || pending !== undefined) return pending;
     let child: ChildProcessByStdio<null, Readable, null>;
     try {
-      child = spawn(command.file, command.args, { detached: true, env: SERVICE_ENV, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(command.file, command.args, { detached: true, env: yoEnvironment(), stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       return;
     }
@@ -71,13 +76,13 @@ export function createYoCredential(clock: Clock, command = YO_COMMAND) {
     },
     get() {
       if (current !== undefined) return current;
-      acquire();
+      void acquire();
       throw unavailableReason;
     },
     async reject(used: Credential, loginRequired: Promise<boolean>, onExpiry?: () => Promise<void>) {
       if (current === used) {
         current = undefined;
-        acquire();
+        void acquire();
       }
       const expired = await loginRequired;
       // A newer credential can succeed while this 401's body is still arriving.

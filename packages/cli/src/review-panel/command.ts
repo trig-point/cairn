@@ -530,7 +530,7 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
   // No gateway seat starts after a list process whose end is unknown.
   if (!drained) throw new Error("Gateway model list exit unverified");
   if (!(listed instanceof Error)) return listed;
-  process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
+  process.stderr.write("Yo adapter model list could not be read; gateway seats start unchecked\n");
   return undefined;
 }
 

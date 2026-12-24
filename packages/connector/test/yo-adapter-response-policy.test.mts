@@ -192,7 +192,7 @@ const FAILURES: Fixture[] = [
   streamed("only a second choice finishes", ABORT, (marker) => frame({ choices: [{ index: 1, delta: { content: "a" }, finish_reason: "stop" }], x_diagnostic: marker }) + DONE),
 ];
 
-test("every failure fixture ends in the fixed verdict, with its diagnostic marker absent from all output", () => {
+void test("every failure fixture ends in the fixed verdict, with its diagnostic marker absent from all output", () => {
   for (const fixture of FAILURES) {
     const marker = `SYNTHETIC-DIAGNOSTIC-${randomUUID()}`;
     for (const outcome of fixture.run(real, marker)) {
@@ -205,7 +205,7 @@ test("every failure fixture ends in the fixed verdict, with its diagnostic marke
 // Their marker sits in a header or is absent from the body, so a raw forward is red only by its success verdict.
 const MARKER_NOT_IN_BODY = new Set(["empty body", "too many header fields", "oversized headers"]);
 
-test("red controls: forwarding the upstream raw leaks the marker in every fixture, and parsing alone leaks it in the error ones", () => {
+void test("red controls: forwarding the upstream raw leaks the marker in every fixture, and parsing alone leaks it in the error ones", () => {
   for (const fixture of FAILURES) {
     const marker = `SYNTHETIC-DIAGNOSTIC-${randomUUID()}`;
     for (const outcome of fixture.run(forwardRaw, marker)) {
@@ -216,7 +216,7 @@ test("red controls: forwarding the upstream raw leaks the marker in every fixtur
   }
 });
 
-test("normal JSON and tool-call completions pass rebuilt, with only the fixed headers", () => {
+void test("normal JSON and tool-call completions pass rebuilt, with only the fixed headers", () => {
   const message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }], x_diagnostic: "dropped" };
   const rawHeaders = ["Content-Type", "Application/JSON; charset=UTF-8", "Set-Cookie", "yo=1", "Location", "http://elsewhere", "Connection", "x-hop", "x-hop", "1"];
   const result = judgeBuffered(json({ rawHeaders }), Buffer.from(completion(message, "tool_calls")));
@@ -235,7 +235,7 @@ test("normal JSON and tool-call completions pass rebuilt, with only the fixed he
 const rebuilt = (choices: string, rest = "") => `data: {"object":"chat.completion.chunk","choices":${choices}${rest}}\n\n`;
 const choiceFrame = (delta: string, finish: string | null) => rebuilt(`[{"index":0,"delta":${delta},"finish_reason":${finish === null ? "null" : JSON.stringify(finish)}}]`);
 
-test("a normal stream, split at every size, is rebuilt into exactly the expected frames ending in [DONE]", () => {
+void test("a normal stream, split at every size, is rebuilt into exactly the expected frames ending in [DONE]", () => {
   const body = [
     ": keepalive\n\n", `id: 9\nretry: 5\n${frame(chunk({ role: "assistant", reasoning_content: "think" }, null, { x_diagnostic: "dropped", model: "kimi-k3" }))}`,
     frame(chunk({ tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "read", arguments: "" }, x: 1 }] })),
@@ -256,7 +256,7 @@ test("a normal stream, split at every size, is rebuilt into exactly the expected
   }
 });
 
-test("data lines without a space after the colon, and a payload split over two data lines, are read as the same payload", () => {
+void test("data lines without a space after the colon, and a payload split over two data lines, are read as the same payload", () => {
   const payload = JSON.stringify(chunk({ content: "é" }, "stop"));
   const cut = payload.indexOf(",") + 1;
   const expected = choiceFrame('{"content":"é"}', "stop") + DONE;
@@ -269,7 +269,7 @@ test("data lines without a space after the colon, and a payload split over two d
   }
 });
 
-test("a completion keeps its listed fields at every level and drops every unlisted one", () => {
+void test("a completion keeps its listed fields at every level and drops every unlisted one", () => {
   const UNKNOWN = "UNLISTED_UPSTREAM_MEMBER";
   const upstream = {
     x_top: UNKNOWN, model: "glm-5.3", provider: "yo",
@@ -344,7 +344,7 @@ const REPLAYS: ReadonlyArray<readonly [string, object, boolean]> = [
   ["no arguments", { tool_calls: [call({}, { arguments: undefined })] }, false],
 ];
 
-test("a completion passes exactly when the request validator accepts its message on replay", () => {
+void test("a completion passes exactly when the request validator accepts its message on replay", () => {
   for (const [name, fields, accepted] of REPLAYS) {
     assert.equal(replayable({ role: "assistant", ...fields }), accepted, `the validator on ${name}`);
     const result = judgeBuffered(json(), Buffer.from(completion(fields)));
@@ -434,7 +434,7 @@ const STREAM_REPLAYS: ReadonlyArray<readonly [string, Delta[], boolean]> = [
   ["reasoning_content joined to one over the limit", [{ reasoning_content: "a".repeat(HALF) }, { reasoning_content: "a".repeat(HALF + 1) }], false],
 ];
 
-test("a stream completes exactly when the request validator accepts the message the client joins from it", () => {
+void test("a stream completes exactly when the request validator accepts the message the client joins from it", () => {
   for (const [name, deltas, accepted] of STREAM_REPLAYS) {
     assert.equal(replayable(joinFragments(deltas)), accepted, `the validator on ${name}`);
     const body = Buffer.from(deltas.map((delta) => frame(chunk(delta))).join("") + frame(chunk({}, "stop")) + DONE);
@@ -444,7 +444,7 @@ test("a stream completes exactly when the request validator accepts the message 
   }
 });
 
-test("over every combination of small field values, a completion passes exactly when the validator accepts its message", () => {
+void test("over every combination of small field values, a completion passes exactly when the validator accepts its message", () => {
   const texts = [undefined, null, "x", 7];
   const lists = [undefined, null, [], [call()], [call({ id: "" })], [call({ type: null })], [call({ type: "tool" })], [call({}, { arguments: null })], [call(), 7], "x"];
   let passed = 0;
@@ -458,7 +458,7 @@ test("over every combination of small field values, a completion passes exactly 
   assert.ok(passed > 20 && passed < texts.length ** 3 * lists.length, "the combinations cover both outcomes");
 });
 
-test("a choice without an index takes its position in the list, buffered and streamed", () => {
+void test("a choice without an index takes its position in the list, buffered and streamed", () => {
   const message = (text: string) => ({ role: "assistant", content: text });
   const body = JSON.stringify({ choices: [
     { index: 0, message: message("a"), finish_reason: "stop" }, { message: message("b"), finish_reason: "stop" }, { index: 5, message: message("c"), finish_reason: "stop" },
@@ -472,12 +472,12 @@ test("a choice without an index takes its position in the list, buffered and str
   for (const size of [Infinity, 1]) assert.equal(real.sse(split(Buffer.from(stream), size)).frames, expected, `size ${size}`);
 });
 
-test("CRLF event boundaries are accepted", () => {
+void test("CRLF event boundaries are accepted", () => {
   const body = frame(chunk({ content: "a" }, "stop")).replaceAll("\n", "\r\n") + DONE.replaceAll("\n", "\r\n");
   assert.equal(real.sse(split(Buffer.from(body), 4)).verdict, "complete");
 });
 
-test("the head limits and the media type are judged before any body", () => {
+void test("the head limits and the media type are judged before any body", () => {
   assert.equal(judgeHead(json(), "json"), null);
   assert.equal(judgeHead({ status: 200, rawHeaders: ["content-type", "text/event-stream;charset=utf-8"] }, "sse"), null);
   assert.equal(judgeHead({ status: 200, rawHeaders: ["content-type", "text/event-stream"] }, "json")?.code, "yo-response-invalid");
@@ -489,7 +489,7 @@ test("the head limits and the media type are judged before any body", () => {
   assert.equal(judgeHead({ status: 200, rawHeaders: yoHead }, "json"), null);
 });
 
-test("an event of exactly the size limit completes however its delimiter is split, and one byte more fails", () => {
+void test("an event of exactly the size limit completes however its delimiter is split, and one byte more fails", () => {
   const limits: ResponseLimits = { headerBytes: 64, headerFields: 2, totalBytes: 10_000, eventBytes: 160 };
   const eventOfSize = (size: number) => {
     const base = `data: ${JSON.stringify(chunk({ content: "" }))}`;
@@ -522,20 +522,20 @@ test("an event of exactly the size limit completes however its delimiter is spli
   }
 });
 
-test("blank lines between events, a leading newline and an LF line before a CRLF blank line are all accepted", () => {
+void test("blank lines between events, a leading newline and an LF line before a CRLF blank line are all accepted", () => {
   const body = `\n: keepalive\n\n\n${frame(chunk({ content: "a" }, "stop")).replace(/\n\n$/u, "\n\r\n")}\n${DONE}`;
   const outcome = real.sse(split(Buffer.from(body), 3));
   assert.equal(outcome.verdict, "complete");
   assert.equal(outcome.frames, choiceFrame('{"content":"a"}', "stop") + DONE);
 });
 
-test("multi-byte content split at every byte arrives whole", () => {
+void test("multi-byte content split at every byte arrives whole", () => {
   const outcome = real.sse(split(Buffer.from(content("é€😀", "stop") + DONE), 1));
   assert.equal(outcome.verdict, "complete");
   assert.equal(outcome.frames, choiceFrame('{"content":"é€😀"}', "stop") + DONE);
 });
 
-test("an upstream that closes after the deadline is a timeout, not a malformed response", () => {
+void test("an upstream that closes after the deadline is a timeout, not a malformed response", () => {
   let now = 0;
   const judge = createSseJudge({ now: () => now, idleMilliseconds: 1_000, absoluteMilliseconds: 5_000 });
   judge.push(Buffer.from(content("a")));
@@ -550,7 +550,7 @@ const streamOfSize = (size: number): string => {
   return content("a".repeat(size - base.length), "stop") + DONE;
 };
 
-test("the total cap counts the same bytes however the stream is split: up to the terminating event, nothing after it", () => {
+void test("the total cap counts the same bytes however the stream is split: up to the terminating event, nothing after it", () => {
   const stream = streamOfSize(120);
   const tail = ": ".padEnd(106, "x") + "\n\n";
   for (const [label, limit, verdict] of [["at the limit", 120, "complete"], ["one byte under", 119, ABORT]] as const) {
@@ -563,13 +563,13 @@ test("the total cap counts the same bytes however the stream is split: up to the
   }
 });
 
-test("the total cap also counts a line that has not ended yet", () => {
+void test("the total cap also counts a line that has not ended yet", () => {
   const limits: ResponseLimits = { headerBytes: 64, headerFields: 2, totalBytes: 100, eventBytes: 200 };
   const outcome = createSseJudge({ ...idle, limits }).push(Buffer.from(`data: ${"a".repeat(100)}`)).outcome;
   assert.equal(typeof outcome === "object" && outcome.kind, "fail");
 });
 
-test("the total response cap fails a stream that keeps sending valid events", () => {
+void test("the total response cap fails a stream that keeps sending valid events", () => {
   const limits: ResponseLimits = { headerBytes: 64, headerFields: 2, totalBytes: 200, eventBytes: 200 };
   const judge = createSseJudge({ ...idle, limits });
   assert.equal(judge.push(Buffer.from(content("a"))).outcome, "continue");
@@ -578,7 +578,7 @@ test("the total response cap fails a stream that keeps sending valid events", ()
   assert.equal(typeof over === "object" && over.kind, "abort");
 });
 
-test("silence and total time end a stream as a timeout on a stepped clock, as a failure before content and an abort after", () => {
+void test("silence and total time end a stream as a timeout on a stepped clock, as a failure before content and an abort after", () => {
   let now = 0;
   const options = { now: () => now, idleMilliseconds: 1_000, absoluteMilliseconds: 5_000 };
   const early = createSseJudge(options);
@@ -613,7 +613,7 @@ function seeded(seed: number): () => number {
 type Step = Readonly<{ text: string; kind: "frame" | "quiet" | "finish" | "done" | "bad"; frame: string; later?: string }>;
 const UNKNOWN = "UPSTREAM_ONLY_MEMBER";
 
-test("property: whatever the split, a generated stream gives exactly the frames and verdict built from what its events emitted", () => {
+void test("property: whatever the split, a generated stream gives exactly the frames and verdict built from what its events emitted", () => {
   const next = seeded(20261020);
   const choose = <Item,>(items: readonly Item[]): Item => items[Math.floor(next() * items.length)]!;
   const render = (payload: string): string => {

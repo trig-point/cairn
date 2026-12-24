@@ -87,11 +87,12 @@ async function streamCompletion(source: IncomingMessage, response: ServerRespons
     }
     if (outcome !== "continue") {
       sendFailure(response, outcome.code, clock);
-      return;
+      return false;
     }
   }
   const { outcome } = judge.end();
   if (typeof outcome === "object") sendFailure(response, outcome.code, clock);
+  return false;
 }
 
 export function createReviewAdapter(
@@ -149,7 +150,7 @@ export function createReviewAdapter(
       const refused = judgeHead(head, completion?.stream ? "sse" : "json");
       if (refused) {
         if (completion) sendFailure(completion.response, refused.code, clock);
-        return;
+        return undefined;
       }
       cancel = clock.after(RESPONSE_DEADLINES.idleMilliseconds, timeout);
       // Observe network bytes without turning the incoming stream into a flowing stream.
@@ -159,7 +160,7 @@ export function createReviewAdapter(
       });
       if (completion?.stream) {
         if (await streamCompletion(source, completion.response, clock, lifetime) && credentials.accept(credential)) void loginAlert?.recovered();
-        return;
+        return undefined;
       }
       const body = await readBuffered(source);
       lifetime.throwIfAborted();
@@ -182,6 +183,7 @@ export function createReviewAdapter(
       outgoing.destroy();
       await closed;
     }
+    return undefined;
   }
 
   function trackedExchange(signal: AbortSignal, completion?: Parameters<typeof exchange>[1]) {

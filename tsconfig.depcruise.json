@@ -27,6 +27,7 @@
       "@cairn/chat-view/TicketLink": ["packages/chat-view/src/TicketLink.tsx"],
       "@cairn/cli": ["packages/cli/src/bin.ts"],
       "@cairn/connector": ["packages/connector/src/index.ts"],
+      "@cairn/connector/yo-adapter": ["packages/connector/src/yo-adapter/setup.ts"],
       "@cairn/contract": ["packages/contract/src/index.ts"],
       "@cairn/contract/config": ["packages/contract/src/config.ts"],
       "@cairn/contract/config-writer": ["packages/contract/src/config-writer.ts"],

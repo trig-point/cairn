@@ -14,11 +14,12 @@ import { readAdapterConfig } from "../src/yo-adapter/adapter-config.ts";
 import { createLoginAlert, serviceLoginAlert } from "../src/yo-adapter/login-alert.ts";
 import { createYoCredential, YO_SECRET_MILLISECONDS } from "../src/yo-adapter/yo-credential.ts";
 
-const timeout = HANG_CEILING_MS;
+const skip = process.platform === "win32" && "The yo adapter runs on macOS";
+const options = { timeout: HANG_CEILING_MS, skip };
 const listing = JSON.stringify({ data: ["glm-5.3", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash", "ember-1", "qwen3.8-2.4t-a95b"].map((id) => ({ id })) });
 const completionHeaders = { Authorization: `Bearer ${REVIEW_TOKEN}`, "Content-Type": "application/json" };
 
-test("the service reads only owner-private config with the fixed yo origin and explicit limits", (context) => {
+void test("the service reads only owner-private config with the fixed yo origin and explicit limits", { skip }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "review-fixture-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "adapter.json");
@@ -58,7 +59,7 @@ async function fixture(context: TestContext, credentialRole = "credential", logi
     calls.dispatchEvent(new Event("request"));
   });
   const clock = new SteppedClock();
-  const adapter = createReviewAdapter({ listenPort: 0, tokenSha256 }, { upstreamPort, command: commandFor(credentialPort, credentialRole), clock, loginAlert });
+  const adapter = createReviewAdapter({ listenPort: 0, tokenSha256 }, { upstreamPort, command: commandFor(credentialPort, credentialRole), clock, ...(loginAlert && { loginAlert }) });
   const stopHolders = () => {
     for (const { holder, pid } of credentials) {
       if (holder) try { process.kill(pid, "SIGKILL"); } catch (error) {
@@ -88,7 +89,7 @@ async function fixture(context: TestContext, credentialRole = "credential", logi
   };
 }
 
-test("a withheld credential fails startup at the child deadline without opening upstream or retrying", { timeout }, async (context) => {
+void test("a withheld credential fails startup at the child deadline without opening upstream or retrying", options, async (context) => {
   const sample = await fixture(context);
   sample.holdCredential();
   const unavailable = assert.rejects(sample.adapter.start(), { message: "gateway-unavailable" });
@@ -105,7 +106,7 @@ test("a withheld credential fails startup at the child deadline without opening 
   assert.equal(sample.upstream.length, 0);
 });
 
-test("timeout and stop reap the credential command when an escaped child holds its stdout open", { timeout }, async (context) => {
+void test("timeout and stop reap the credential command when an escaped child holds its stdout open", options, async (context) => {
   const sample = await fixture(context, "credential-escape");
   sample.holdCredential();
   for (const [index, action] of ["timeout", "stop"].entries()) {
@@ -124,14 +125,14 @@ test("timeout and stop reap the credential command when an escaped child holds i
   }
 });
 
-test("a synchronous credential spawn failure is typed as unavailable", async () => {
+void test("a synchronous credential spawn failure is typed as unavailable", async () => {
   const credentials = createYoCredential(new SteppedClock(), { file: "", args: [] });
   await assert.rejects(credentials.warm(), { message: "gateway-unavailable" });
   assert.throws(() => credentials.get(), { message: "gateway-unavailable" });
   await credentials.stop();
 });
 
-test("stop reports a timeout when close is unconfirmed", { timeout }, async (context) => {
+void test("stop reports a timeout when close is unconfirmed", options, async (context) => {
   const clock = new SteppedClock();
   const adapter = createReviewAdapter({ listenPort: 0, tokenSha256 }, { clock });
   const close = context.mock.method(adapter.server, "close", () => adapter.server);
@@ -143,7 +144,7 @@ test("stop reports a timeout when close is unconfirmed", { timeout }, async (con
   assert.equal(adapter.stop(), stopping);
 });
 
-test("downstream FIN preserves the response and the absolute deadline over TCP", { timeout }, async (context) => {
+void test("downstream FIN preserves the response and the absolute deadline over TCP", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   const body = JSON.stringify(COMPLETION_BODY);
@@ -164,7 +165,7 @@ test("downstream FIN preserves the response and the absolute deadline over TCP",
   }
 });
 
-test("a yo redirect fails the exchange, with no follow-up request or credential refresh", { timeout }, async (context) => {
+void test("a yo redirect fails the exchange, with no follow-up request or credential refresh", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   const call = sample.models();
@@ -177,7 +178,7 @@ test("a yo redirect fails the exchange, with no follow-up request or credential 
   assert.equal(sample.credentials.length, 1);
 });
 
-test("a yo close without response headers releases admission before the deadline", { timeout }, async (context) => {
+void test("a yo close without response headers releases admission before the deadline", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   const pending = Array.from({ length: 8 }, () => sample.stream());
@@ -200,7 +201,7 @@ test("a yo close without response headers releases admission before the deadline
   assert.equal(sample.clock.now(), 0);
 });
 
-test("a failed operator ask leaves readiness available with the failure reason", { timeout }, async (context) => {
+void test("a failed operator ask leaves readiness available with the failure reason", options, async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "yo-login-status-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const logged = new EventTarget();
@@ -208,9 +209,9 @@ test("a failed operator ask leaves readiness available with the failure reason",
   const alert = serviceLoginAlert({
     cliPath: "/fake/cairn",
     stateDirectory: directory,
-    invoke: async (path) => {
+    invoke: (path) => {
       assert.equal(path, "/fake/cairn");
-      throw Object.assign(new Error("failed"), { stderr: "cairn ask: Use --pane to name the posting pane\n" });
+      return Promise.reject(Object.assign(new Error("failed"), { stderr: "cairn ask: Use --pane to name the posting pane\n" }));
     },
     log: (message: string) => { log.push(message); logged.dispatchEvent(new Event("failed")); },
   });
@@ -247,9 +248,10 @@ function recordLoginAlert(context: TestContext) {
   const posted: string[] = [];
   const withdrawn: string[] = [];
   const alert = createLoginAlert({
+    check: () => Promise.resolve("absent" as const),
     statePath: join(directory, "alert.json"),
-    post: async (id) => { posted.push(id); },
-    withdraw: async (id) => { withdrawn.push(id); },
+    post: (id) => { posted.push(id); return Promise.resolve(); },
+    withdraw: (id) => { withdrawn.push(id); return Promise.resolve(); },
     log: (message) => assert.fail(message),
   });
   const expired = context.mock.method(alert, "expired");
@@ -257,7 +259,7 @@ function recordLoginAlert(context: TestContext) {
   return { alert, posted, withdrawn, expired, recovered };
 }
 
-test("a late 401 from an older credential leaves the recovered ask closed", { timeout }, async (context) => {
+void test("a late 401 from an older credential leaves the recovered ask closed", options, async (context) => {
   const { alert, posted, withdrawn, expired, recovered } = recordLoginAlert(context);
   const sample = await fixture(context, "credential", alert);
   const expiryHeaders = { "X-Yo-Llm-Error": "login_required" };
@@ -293,7 +295,7 @@ test("a late 401 from an older credential leaves the recovered ask closed", { ti
   assert.deepEqual(posted, withdrawn, "the delayed 401 reopened the withdrawn ask");
 });
 
-test("readiness reports sign-in expiry while a rejected credential refreshes", { timeout }, async (context) => {
+void test("readiness reports sign-in expiry while a rejected credential refreshes", options, async (context) => {
   const { alert, posted, expired } = recordLoginAlert(context);
   const sample = await fixture(context, "credential", alert);
   await sample.adapter.start();
@@ -323,7 +325,7 @@ test("readiness reports sign-in expiry while a rejected credential refreshes", {
 });
 
 for (const route of ["models", "stream"] as const) {
-  test(`yo sign-in expiry is named on ${route}`, { timeout }, async (context) => {
+  void test(`yo sign-in expiry is named on ${route}`, options, async (context) => {
     const sample = await fixture(context);
     await sample.adapter.start();
     const call = sample[route]();
@@ -337,7 +339,7 @@ for (const route of ["models", "stream"] as const) {
   });
 }
 
-test("concurrent and delayed 401s fail each call and share one refresh, with no replay", { timeout }, async (context) => {
+void test("concurrent and delayed 401s fail each call and share one refresh, with no replay", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   sample.holdCredential();
@@ -361,7 +363,7 @@ test("concurrent and delayed 401s fail each call and share one refresh, with no 
   assert.equal(sample.upstream.length, 4);
 });
 
-test("disconnect releases a full slot and stop drains downstream sockets, upstream sockets and the refresh child", { timeout }, async (context) => {
+void test("disconnect releases a full slot and stop drains downstream sockets, upstream sockets and the refresh child", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   const client = connect(sample.port, "127.0.0.1");
@@ -420,7 +422,7 @@ async function requireAborted(reader: AsyncIterator<Buffer>) {
   }, { code: "ECONNRESET" });
 }
 
-test("the absolute deadline aborts a chunked stream even while valid frames keep arriving", { timeout }, async (context) => {
+void test("the absolute deadline aborts a chunked stream even while valid frames keep arriving", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   const { res, frame, reader } = await openStream(sample);
@@ -433,7 +435,7 @@ test("the absolute deadline aborts a chunked stream even while valid frames keep
   await upstreamClosed;
 });
 
-test("partial stream EOF after delivered content aborts the HTTP response", { timeout }, async (context) => {
+void test("partial stream EOF after delivered content aborts the HTTP response", options, async (context) => {
   const sample = await fixture(context);
   await sample.adapter.start();
   const { res, reader } = await openStream(sample);
@@ -442,7 +444,7 @@ test("partial stream EOF after delivered content aborts the HTTP response", { ti
 });
 
 for (const deadline of ["flush", "absolute"] as const) {
-  test(`a held abort-frame write releases its slot at the ${deadline} deadline`, { timeout }, async (context) => {
+  void test(`a held abort-frame write releases its slot at the ${deadline} deadline`, options, async (context) => {
     const sample = await fixture(context);
     await sample.adapter.start();
     const held = new EventTarget();
@@ -477,3 +479,18 @@ for (const deadline of ["flush", "absolute"] as const) {
     await Promise.all(remaining);
   });
 }
+
+void test("a refused adapter.json names the failed check and no value from the file", { skip }, (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "review-fixture-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "adapter.json");
+  const refusal = (text: string) => {
+    writeFileSync(path, text, { mode: 0o600 });
+    try { readAdapterConfig(path, process.getuid!()); } catch (error) { return (error as Error).message; }
+    return "accepted";
+  };
+  const digest = tokenSha256.toString("hex");
+  assert.equal(refusal(`{"tokenSha256":"${digest}",`), "adapter.json is not valid JSON");
+  assert.equal(refusal(JSON.stringify({ listenPort: 4242, tokenSha256: "synthetic-not-a-digest" })), "adapter.json tokenSha256 is not a SHA-256 digest");
+  assert.equal(refusal(JSON.stringify({ listenPort: 4242, tokenSha256: digest, yoOrigin: "synthetic" })), "adapter.json yoOrigin differs from this release");
+});

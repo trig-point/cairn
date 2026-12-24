@@ -23,6 +23,7 @@ import { planMemberConfig, preflightMemberPrograms, validMemberId, MemberFirstRu
 import { checkMemberPaths, inspectMemberMaterials, memberFinalFiles, publishMemberMaterials, type MemberMaterials, type MemberPaths } from "./member-install-materials.ts";
 import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.ts";
 import { captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
+import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import { installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
@@ -475,7 +476,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const effectiveText = effectiveMemberConfigText(plan.config, plan.paths.configPath);
   const priorAgentKinds = JSON.stringify(plan.record.agentKinds);
   const services = await installWait(context, "checking services", context.clock ?? admissionClock, () => planMemberServices(plan.config, plan.paths, context, manager, plan.record, herdr, request.overwrite && !retainedAdmission, problems), () => problems.length === 0);
-  const legacy = await installWait(context, "checking old services", context.clock ?? admissionClock, () => checkPreviousMemberServices(manager, plan.record, services, request.overwrite, problems, [memberSnapshotServiceName(context)]), () => problems.length === 0);
+  const legacy = await installWait(context, "checking old services", context.clock ?? admissionClock, () => checkPreviousMemberServices(manager, plan.record, services, request.overwrite, problems, [memberSnapshotServiceName(context), yoAdapterServiceName(context)]), () => problems.length === 0);
   // Every pass refuses here, before the prepare hook and before the receipt, config, record or fleet-mode file is written.
   const consent = request.restartHerdr === true;
   const restoreHerdr = memberHerdrRestore(plan, config, context);
@@ -495,6 +496,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     await verifyPair();
     await setHerdrUserVariables(context, services);
     reportExternalHerdrRegistration(context, plan, services);
+    await reconcileYoAdapter(plan, context, false);
   });
   if (settled !== undefined) return settled;
   warnMissingGatewayKinds(context, plan, gateway);
@@ -557,6 +559,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   recordAntigravityRegistration(plan.record, services);
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
   reportExternalHerdrRegistration(context, plan, services);
+  await reconcileYoAdapter(plan, context, request.overwrite && !retainedAdmission);
   winners.forEach((line) => context.print?.(line));
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };

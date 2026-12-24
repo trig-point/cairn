@@ -1772,7 +1772,7 @@ async function assertSeatsStart(context: TestContext, listing: { status: number;
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
   assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
   assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
-  assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
+  assert.match(round.stderr, /^Yo adapter model list could not be read; gateway seats start unchecked$/mu);
 }
 
 void test("a refused model list lets the gateway seats start", posix, async context => {

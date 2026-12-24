@@ -256,6 +256,47 @@ Removing `gemini` deletes its container, its volume, your Google keys and Gemini
 machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
 
+## yo adapter
+
+On a Mac that has `yo`, `cairn install member` can run a small local program that lets review
+seats reach models through `yo`. It runs only on a macOS member whose config sets
+`connector.yoAdapter.role` to `provider`.
+
+Before the install, create `.config/cairn/review/adapter.json` in your home folder, owned by you with mode 600.
+No command creates it. `listenPort` must equal `connector.yoAdapter.adapterPort`, and
+`tokenSha256` is the SHA-256 of the review token, in lowercase hex. Keep every other value as shown:
+
+```json
+{
+  "listenPort": 4152,
+  "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "yoOrigin": "http://127.0.0.1:4141",
+  "requestHeaderBytes": 16384,
+  "requestHeaderFields": 32,
+  "requestHeaderMilliseconds": 5000,
+  "requestBodyMilliseconds": 30000,
+  "requestBodyBytes": 4194304,
+  "maxUnauthenticated": 16,
+  "maxActive": 8,
+  "responseHeaderBytes": 16384,
+  "responseHeaderFields": 128,
+  "responseBytes": 16777216,
+  "eventBytes": 1048576,
+  "responseHeaderMilliseconds": 1200000,
+  "responseIdleMilliseconds": 1200000,
+  "absoluteMilliseconds": 1200000,
+  "secretMilliseconds": 5000,
+  "stopMilliseconds": 5000
+}
+```
+
+The install prints one `yo adapter:` line when it registers the program or cannot. A problem with
+it never fails the install. It needs a login session, and its log is `yo-adapter.log` with Cairn's
+other logs. If `yo` is signed out, the program restarts until you sign in, and an ask tells you to.
+
+To remove it, take `connector.yoAdapter` out of the config and run `cairn install member` again.
+Uninstall removes it, keeps `adapter.json`, and prints the ID of a sign-in ask that may still be open.
+
 ## Linux limitation
 
 Host installation on Linux is unavailable. The command refuses before writing anything. Use a

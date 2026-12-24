@@ -1247,6 +1247,34 @@
     "count": 1,
     "reason": "startWindowsPrivatePipe: silent rejection handler."
   },
+  "packages/connector/src/yo-adapter/adapter-config.ts": {
+    "count": 2,
+    "reason": "openPrivate: caught error not rethrown, returned or recorded; parseSettings: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/adapter.ts": {
+    "count": 1,
+    "reason": "requiresYoLogin: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/login-alert.ts": {
+    "count": 1,
+    "reason": "markPosted: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/request-policy.ts": {
+    "count": 2,
+    "reason": "readBody: catch without a binding; answerCompletion: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/response-policy.ts": {
+    "count": 2,
+    "reason": "judgeBuffered: catch without a binding; push: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/service.ts": {
+    "count": 3,
+    "reason": "tryWrite: catch without a binding; stop: caught error not rethrown, returned or recorded; serve: caught error not rethrown, returned or recorded."
+  },
+  "packages/connector/src/yo-adapter/yo-credential.ts": {
+    "count": 2,
+    "reason": "acquire: catch without a binding; kill: catch without a binding."
+  },
   "packages/contract/src/config-writer.ts": {
     "count": 2,
     "reason": "inspectExistingConfigFile: catch without a binding; discardStage: caught error not rethrown, returned or recorded."

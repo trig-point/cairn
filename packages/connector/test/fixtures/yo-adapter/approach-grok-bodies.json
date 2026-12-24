@@ -1,5 +1,5 @@
 {
-  "source": "Request bodies built by the installed approach helpers for grok-4.7 with the gateway dialect: buildCritiqueBody in ~/.claude/bin/gateway-critic.mts and buildRequestBody in ~/.claude/bin/approach-panel-api-seat.mts",
+  "source": "Request bodies built by the installed approach helpers for grok-4.7 with the gateway dialect: buildCritiqueBody in claude/bin/gateway-critic.mts and buildRequestBody in claude/bin/approach-panel-api-seat.mts",
   "bodies": [
     "{\"model\":\"grok-4.7\",\"messages\":[{\"role\":\"user\",\"content\":\"Critique this approach brief.\"}],\"max_completion_tokens\":32000,\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\"}",
     "{\"model\":\"grok-4.7\",\"messages\":[{\"role\":\"system\",\"content\":\"You are the grok seat on a pre-start approach panel. Review the brief below. The user prompt is authoritative, including its terminal-line contract. Follow that contract exactly, without substituting a different verdict grammar. End your reply with the required terminal line or lines from the prompt.\"},{\"role\":\"user\",\"content\":\"Critique this approach brief.\"}],\"reasoning_effort\":\"high\",\"max_completion_tokens\":32000,\"stream\":true,\"stream_options\":{\"include_usage\":true}}"

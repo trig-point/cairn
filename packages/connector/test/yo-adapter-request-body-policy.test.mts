@@ -27,7 +27,7 @@ const WELL_FORMED_TOOL = { type: "function", function: { name: "read_file", desc
 const assistantWith = (fields: Record<string, unknown>): unknown => ({ ...BASE_BODY, messages: [{ role: "assistant", content: null, ...fields }] });
 const overCap = "x".repeat(1_048_577);
 
-test("captured client shapes pass for an active model, and retired model pins are refused", () => {
+void test("captured client shapes pass for an active model, and retired model pins are refused", () => {
   const registry = capturedBodies("registry-bodies.json");
   const toolRounds = [...capturedBodies("pr-tool-round-reasoning.json"), ...capturedBodies("pr-tool-round-message-reasoning.json")];
   const approach = capturedBodies("approach-grok-bodies.json");
@@ -47,7 +47,7 @@ test("captured client shapes pass for an active model, and retired model pins ar
   }
 });
 
-test("the payload is rebuilt compactly from the validated fields and the documented bounds are admitted", () => {
+void test("the payload is rebuilt compactly from the validated fields and the documented bounds are admitted", () => {
   const spaced = JSON.parse('{ "model" : "glm-5.3", "messages" : [ { "role" : "user", "content" : "hello" } ] }') as unknown;
   assert.equal(validateCompletionBody(spaced)?.payload, '{"model":"glm-5.3","messages":[{"role":"user","content":"hello"}]}');
   const admitted: unknown[] = [
@@ -61,11 +61,11 @@ test("the payload is rebuilt compactly from the validated fields and the documen
   }
 });
 
-test("a body outside the policy is refused", () => {
+void test("a body outside the policy is refused", () => {
   const refused: Record<string, unknown> = {
     "not an object": [BASE_BODY],
     "unknown field": { ...BASE_BODY, user: "someone" },
-    "endpoint override": { ...BASE_BODY, base_url: "http://elsewhere.test" },
+    "endpoint override": { ...BASE_BODY, base_url: "http://127.0.0.1:9" },
     "provider override": { ...BASE_BODY, provider: { order: ["x"] } },
     "model outside the roster": { ...BASE_BODY, model: "gpt-6.2-sol" },
     "no model": { messages: BASE_BODY.messages },
@@ -122,7 +122,7 @@ test("a body outside the policy is refused", () => {
   }
 });
 
-test("a model listing yields the required review models only when each appears exactly once under a real id", () => {
+void test("a model listing yields the required review models only when each appears exactly once under a real id", () => {
   assert.deepEqual(REVIEW_MODEL_IDS, ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"]);
   const listed = REVIEW_MODEL_IDS.map((id) => ({ id, object: "model", owned_by: "upstream" }));
   const normalized = normalizeModelListing({ object: "list", data: [{ id: "other-model" }, ...listed] });
@@ -144,7 +144,7 @@ test("a model listing yields the required review models only when each appears e
   }
 });
 
-test("the new full-panel requests pass and retired Kimi is refused", () => {
+void test("the new full-panel requests pass and retired Kimi is refused", () => {
   for (const [model, temperature] of [
     ["deepseek-v4.1-flash-1214", 0], ["kimi-k3.1-pro", 1], ["minimax-m3.1-flash", 1],
   ] as const) {
@@ -155,7 +155,7 @@ test("the new full-panel requests pass and retired Kimi is refused", () => {
   assert.equal(validateCompletionBody({ ...BASE_BODY, model: "kimi-k3" }), undefined);
 });
 
-test("the judge request from Cairn main passes unchanged", () => {
+void test("the judge request from Cairn main passes unchanged", () => {
   const body = JSON.parse(readFileSync(new URL("./fixtures/yo-adapter/judge-body.json", import.meta.url), "utf8"));
   assert.equal(validateCompletionBody(body)?.payload, JSON.stringify(body));
   assert.equal(validateCompletionBody({ ...body, model: "unlisted-model" }), undefined);
@@ -164,19 +164,19 @@ test("the judge request from Cairn main passes unchanged", () => {
   assert.equal(validateCompletionBody({ ...body, response_format: { type: "json_schema", json_schema: { schema: [] } } }), undefined);
 });
 
-test("model listings keep the judge beside the required review models when present", () => {
+void test("model listings keep the judge beside the required review models when present", () => {
   const roster = [...REVIEW_MODEL_IDS, "deepseek-v4.1-flash-1017"];
   assert.deepEqual(normalizeModelListing({ data: roster.map((id) => ({ id })) })?.data.map(({ id }) => id), roster);
 });
 
-test("Ergo is listed only when the upstream catalog has it, and never decides readiness", () => {
+void test("Ergo is listed only when the upstream catalog has it, and never decides readiness", () => {
   const listedIds = (ids: readonly string[]): string[] | undefined => normalizeModelListing({ data: ids.map((id) => ({ id })) })?.data.map(({ id }) => id);
   assert.deepEqual(listedIds(["ergo-1.0", ...REVIEW_MODEL_IDS]), [...REVIEW_MODEL_IDS, "ergo-1.0"]);
   assert.deepEqual(listedIds(REVIEW_MODEL_IDS), [...REVIEW_MODEL_IDS]);
   assert.equal(listedIds(["ergo-1.0", ...REVIEW_MODEL_IDS.slice(1)]), undefined);
 });
 
-test("the Ergo seat's first-turn and tool-turn bodies pass unchanged, and an unknown model is refused", () => {
+void test("the Ergo seat's first-turn and tool-turn bodies pass unchanged, and an unknown model is refused", () => {
   const bodies = capturedBodies("ergo-bodies.json");
   assert.equal(bodies.length, 2);
   const toolTurn: { role: string; tool_calls?: { id: string }[]; tool_call_id?: string }[] = JSON.parse(bodies[1] ?? "{}").messages;
@@ -191,7 +191,7 @@ test("the Ergo seat's first-turn and tool-turn bodies pass unchanged, and an unk
 });
 
 const judgeListingPath = process.env["REVIEW_GATEWAY_JUDGE_LISTING"];
-test("judge catalog probe", { skip: judgeListingPath === undefined }, () => {
+void test("judge catalog probe", { skip: judgeListingPath === undefined }, () => {
   assert.ok(judgeListingPath);
   const listing = normalizeModelListing(JSON.parse(readFileSync(judgeListingPath, "utf8")));
   const body = JSON.parse(readFileSync(new URL("./fixtures/yo-adapter/judge-body.json", import.meta.url), "utf8"));

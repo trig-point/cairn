@@ -1,15 +1,21 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { SERVICE_HOME } from "./yo-credential.ts";
+import { ASK_COMMAND_DEADLINE_MILLISECONDS } from "@cairn/contract/connect-retry";
+
+import { alertStatePath } from "./paths.ts";
 
 const run = promisify(execFile);
-const STATE_DIRECTORY = join(SERVICE_HOME, ".local/state/cairn");
+const STATE_DIRECTORY = dirname(alertStatePath(homedir()));
 const TITLE = "Yo sign-in expired";
-const BODY = "Yo's sign-in expired on this-Mac (the host Mac). Reconnect Cloudflare WARP on that Mac, then run:\n\n```\nyo llm login\n```\n";
+const body = (machine: string) => `Yo's sign-in expired on ${machine}. Reconnect Cloudflare WARP on that Mac, then run:\n\n\`\`\`\nyo llm login\n\`\`\`\n`;
+// The CLI gives up at its own deadline; the extra covers starting it.
+export const ASK_CHILD_MILLISECONDS = ASK_COMMAND_DEADLINE_MILLISECONDS + 5_000;
 
 type AlertFailure = "posting-pane-required" | "post-failed";
 
@@ -20,8 +26,11 @@ function askError(error: unknown, message: string): boolean {
 
 type AskState = { id: string; posted: boolean };
 
-export function createLoginAlert({ statePath, post, withdraw, log }: {
+type HostCopy = "open" | "closed" | "absent";
+
+export function createLoginAlert({ statePath, post, check, withdraw, log }: {
   statePath: string;
+  check: (id: string) => Promise<HostCopy>;
   post: (id: string) => Promise<void>;
   withdraw: (id: string) => Promise<void>;
   log: (message: string) => void;
@@ -54,6 +63,7 @@ export function createLoginAlert({ statePath, post, withdraw, log }: {
 
   async function save(state: AskState) {
     const pending = `${statePath}.${randomUUID()}`;
+    await mkdir(dirname(statePath), { recursive: true, mode: 0o700 });
     try {
       await writeFile(pending, JSON.stringify(state), { flag: "wx", mode: 0o600 });
       await rename(pending, statePath);
@@ -78,21 +88,36 @@ export function createLoginAlert({ statePath, post, withdraw, log }: {
     return queue;
   }
 
+  async function markPosted(state: AskState) {
+    failure = undefined;
+    lastState = { ...state, posted: true };
+    try { await save(lastState); }
+    catch { log("review-adapter: yo-login-ask-state-save-failed"); }
+  }
+
+  /** The ask to post, or nothing when the host already holds it open. A saved, unconfirmed ID may have reached the host. */
+  async function unposted(): Promise<AskState | undefined> {
+    const saved = await load();
+    if (saved && (saved.posted || attempted === saved.id)) return undefined;
+    const copy = saved ? await check(saved.id) : "absent";
+    if (saved && copy === "open") {
+      await markPosted(saved);
+      return undefined;
+    }
+    if (saved && copy === "absent") return saved;
+    const fresh = { id: randomUUID(), posted: false };
+    await save(fresh);
+    return fresh;
+  }
+
   return {
     failure: () => failure,
     expired: () => enqueue("post", async () => {
-      let state = await load();
-      if (!state) {
-        state = { id: randomUUID(), posted: false };
-        await save(state);
-      }
-      if (state.posted || attempted === state.id) return;
+      const state = await unposted();
+      if (!state) return;
       attempted = state.id;
       await post(state.id);
-      failure = undefined;
-      lastState = { ...state, posted: true };
-      try { await save(lastState); }
-      catch { log("review-adapter: yo-login-ask-state-save-failed"); }
+      await markPosted(state);
     }),
     recovered: () => enqueue("withdraw", async () => {
       const state = await load();
@@ -106,36 +131,49 @@ export function createLoginAlert({ statePath, post, withdraw, log }: {
   };
 }
 
-function cairn(cliPath: string, args: string[]) {
+function cairn(cliPath: string, args: string[], timeout: number) {
   const env = { ...process.env };
   delete env.HERDR_PANE_ID;
-  return run(cliPath, args, {
-    env, timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
+  return run(process.execPath, [cliPath, ...args], {
+    env, timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
   });
 }
 
+/** This release's own CLI, beside the connector package. */
+export const RELEASE_CLI = fileURLToPath(new URL("../../../cli/dist/bin.js", import.meta.url));
+
 export function serviceLoginAlert({
-  cliPath, stateDirectory = STATE_DIRECTORY, invoke = cairn, log = console.error,
+  cliPath = RELEASE_CLI, stateDirectory = STATE_DIRECTORY, machine = hostname(), invoke = cairn, log = console.error,
 }: {
-  cliPath: string;
+  cliPath?: string;
   stateDirectory?: string;
-  invoke?: (cliPath: string, args: string[]) => Promise<{ stdout: string }>;
+  machine?: string;
+  invoke?: (cliPath: string, args: string[], timeout: number) => Promise<{ stdout: string }>;
   log?: (message: string) => void;
-}) {
+} = {}) {
   return createLoginAlert({
-    statePath: join(stateDirectory, "review-adapter-yo-login.json"),
+    statePath: join(stateDirectory, basename(alertStatePath(homedir()))),
     async post(id) {
       const directory = await mkdtemp(join(stateDirectory, "review-adapter-ask-"));
       try {
-        const body = join(directory, "body.md");
-        await writeFile(body, BODY, { mode: 0o600 });
-        const { stdout } = await invoke(cliPath, ["ask", "post", "--crew", "cairn", "--id", id, "--title", TITLE, "--body-file", body]);
+        const file = join(directory, "body.md");
+        await writeFile(file, body(machine), { mode: 0o600 });
+        const { stdout } = await invoke(cliPath, ["ask", "post", "--crew", "cairn", "--id", id, "--title", TITLE, "--body-file", file], ASK_CHILD_MILLISECONDS);
         if (!/^https?:\/\/\S+$/u.test(stdout.trim())) throw new Error("Operator ask link unavailable");
       } finally { await rm(directory, { recursive: true, force: true }); }
     },
+    async check(id) {
+      try {
+        const { stdout } = await invoke(cliPath, ["ask", "get", id], ASK_CHILD_MILLISECONDS);
+        return JSON.parse(stdout).status === "open" ? "open" : "closed";
+      } catch (error) {
+        if (askError(error, "Ask not found")) return "absent";
+        throw error;
+      }
+    },
     async withdraw(id) {
       try {
-        const { stdout } = await invoke(cliPath, ["ask", "withdraw", id]);
+        const { stdout } = await invoke(cliPath, ["ask", "withdraw", id], ASK_CHILD_MILLISECONDS);
         if (JSON.parse(stdout).status !== "withdrawn") throw new Error("Operator ask withdrawal unconfirmed");
       } catch (error) {
         if (!askError(error, "Ask is closed") && !askError(error, "Ask not found")) throw error;

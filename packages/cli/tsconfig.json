@@ -11,6 +11,7 @@
       "@cairn/contract/corpus-home-policy": ["../contract/src/corpus-home-policy.ts"],
       "@cairn/contract/install-config": ["../contract/src/install-config.ts"],
       "@cairn/connector": ["../connector/src/index.ts"],
+      "@cairn/connector/yo-adapter": ["../connector/src/yo-adapter/setup.ts"],
       "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
       "@cairn/corpus-core/backup-inputs": ["../corpus-core/dist/backup-inputs.d.ts"],
       "@cairn/host-service": ["../host-service/src/index.ts"],

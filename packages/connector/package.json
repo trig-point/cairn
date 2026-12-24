@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./yo-adapter": {
+      "types": "./dist/yo-adapter/setup.d.ts",
+      "import": "./dist/yo-adapter/setup.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"
