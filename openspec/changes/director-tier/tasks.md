@@ -27,7 +27,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [ ] 3.2 CAI-5205: an orchestrator on any machine, the host Mac included, reaches the director through a director inbox with ask routing
 - [x] 3.3 CAI-5886: cairn ask get on a member machine finds an ask posted on the host, instead of "Ask not found"
 - [ ] 3.4 CAI-6653: the operator sets an agent's role (director, orchestrator or lane) from its menu on the Fleet page
-- [ ] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself
+- [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
 
 ## 4. Management nodes
 
