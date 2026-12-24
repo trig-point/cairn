@@ -52,16 +52,16 @@
     "reason": "one case runs cairn setup and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights"
   },
   "packages/cli/test/host-admission-completion.test.mts": {
-    "count": 48,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 50,
+    "reason": "48 measured when this guard was added; the case of a host install refused at the Herdr question adds a fixture and two installs"
   },
   "packages/cli/test/host-install-identity.test.mts": {
     "count": 16,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-herdr-consent.test.mts": {
-    "count": 20,
-    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install"
+    "count": 21,
+    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install; the member case of an interrupted Herdr restore adds one"
   },
   "packages/cli/test/install-host-release-link.test.mts": {
     "count": 7,

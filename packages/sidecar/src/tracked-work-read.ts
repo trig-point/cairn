@@ -23,7 +23,8 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { TicketAsk } from "./operator-asks.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
-import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
+import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
+import { HOST_START_MS } from "./tracked-work-status.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -252,6 +253,7 @@ export function createTrackedWorkDispositions(
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  const hostStartedAt = monotonicNow();
   const laneSpends: { finishedAt: number; cost: number }[] = [];
   const diagnostics = options.diagnostics ?? (() => {});
   let refusalLog = { startedAt: Number.NEGATIVE_INFINITY, lines: 0 };
@@ -362,6 +364,8 @@ export function createTrackedWorkDispositions(
         linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+        pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+        hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },
       };
