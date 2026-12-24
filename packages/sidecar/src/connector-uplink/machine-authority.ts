@@ -688,7 +688,7 @@ export class MachineAuthorityRegistry {
       options,
     );
     if (refusal !== undefined) {
-      if (action === "agent.start" && refusal.reason === "stale-fence") this.fencedStart(nodeId, undefined);
+      this.logFencedStart(nodeId, action, refusal.reason, undefined);
       if (action === "agent.prompt") this.promptNotDispatched(refusal.reason, 0, options.correlationId);
       return { kind: "refused", ...refusal };
     }
@@ -746,15 +746,14 @@ export class MachineAuthorityRegistry {
         );
         this.retireClosedPaneEvidence(nodeId, action, payload, settlement, closeEvidence);
         this.reportStartReply(action, payload, settlement);
-        if (action === "agent.start" && settlement.outcome === "refused" && refusedByFence(settlement.reason)) {
-          this.fencedStart(nodeId, settlement.requestId);
-        }
+        if (settlement.outcome === "refused") this.logFencedStart(nodeId, action, settlement.reason, settlement.requestId);
         return { settlement, provenance };
       }),
     };
   }
 
-  private fencedStart(nodeId: string, requestId: string | undefined): void {
+  private logFencedStart(nodeId: string, action: UplinkActionName, reason: unknown, requestId: string | undefined): void {
+    if (action !== "agent.start" || !refusedByFence(reason)) return;
     this.onDiagnostic(`${new Date().toISOString()} machine ${nodeId} agent.start refused: stale-fence request=${requestId ?? "-"}`);
   }
 

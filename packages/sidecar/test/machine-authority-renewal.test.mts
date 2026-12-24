@@ -187,43 +187,54 @@ const ALWAYS = [true, true, true, true, true, true];
 const NEVER = [false, false, false, false, false, false];
 const OWN_CLOSE = [true, false, false, true, true, true];
 
+type ActionName = keyof typeof RECORDS;
+type KeyCase = "own" | "other" | "unknown";
+
+/** Sends one write of the action with the key case's record, then reports whether the event raised the fence. */
+async function raisedAfterWrite(action: ActionName, which: KeyCase, event: LeaseEventCase): Promise<boolean> {
+  const records: string = RECORDS[action];
+  const world = writeWorld();
+  const unheldClose = records === "close" && which === "unknown";
+  const written = which === "unknown" && records !== "close" ? "" : "written";
+  const changed = which === "own" ? written : "changed";
+  if (changed !== written) world.grant(changed, "other", 1);
+  const holder = changed === written ? "writer" : "other";
+  if (!unheldClose) world.grant(written, "writer", 1);
+  world.acknowledge();
+  if (unheldClose) {
+    const created = world.send(world.caller(written), "workspace.create");
+    if (created.kind === "dispatched") await created.settled;
+  }
+  world.send(world.caller(written), action, {
+    ...(records === "view" ? { holderKeys: [written] } : {}),
+    ...(unheldClose ? { holderKeys: [] } : {}),
+    ...(action.startsWith("terminal.") ? { operatorGrant: () => true } : {}),
+  });
+  const acts: Readonly<Record<LeaseEventCase, () => void>> = {
+    granted: () => world.grant(changed, "taker", 2),
+    released: () => world.release(changed, holder, 1),
+    expired: () => world.release(changed, holder, 1, "expired"),
+    mismatched: () => world.release(changed, "stranger", 9),
+    "moved away": () => world.emit({ fromKey: world.key(changed), toKey: world.key("elsewhere"), kind: "transferred", ownerId: holder, epoch: 2 }),
+    "moved onto": () => world.emit({ fromKey: world.key("elsewhere"), toKey: world.key(changed), kind: "transferred", ownerId: "taker", epoch: 2 }),
+  };
+  return world.raisedBy(acts[event]);
+}
+
+// A close that holds no lease of its own has the unknown key, which only a grant or a move matches.
+function expectedRaises(records: string, which: KeyCase): readonly boolean[] {
+  if (records === "none" || which === "other") return NEVER;
+  return records === "close" ? OWN_CLOSE : ALWAYS;
+}
+
 void test("a lease event raises the fence only when an unresolved write depends on its key", async () => {
   assert.deepEqual(Object.keys(RECORDS).sort(),
     Object.entries(ACTION_AUTHORITY_TABLE).filter(([, rule]) => rule.mutation).map(([action]) => action).sort());
-  for (const [name, records] of Object.entries(RECORDS)) {
-    const action = name as keyof typeof RECORDS;
-    for (const which of ["own", "other", "unknown"] as const) {
-      // A close that holds no lease of its own has the unknown key, which only a grant or a move matches.
-      const expected = records === "none" || which === "other" ? NEVER : records === "close" ? OWN_CLOSE : ALWAYS;
-      for (const [index, event] of EVENTS.entries()) {
-        const world = writeWorld();
-        const unheldClose = records === "close" && which === "unknown";
-        const written = which === "unknown" && records !== "close" ? "" : "written";
-        const changed = which === "own" ? written : "changed";
-        if (changed !== written) world.grant(changed, "other", 1);
-        const holder = changed === written ? "writer" : "other";
-        if (!unheldClose) world.grant(written, "writer", 1);
-        world.acknowledge();
-        if (unheldClose) {
-          const created = world.send(world.caller(written), "workspace.create");
-          if (created.kind === "dispatched") await created.settled;
-        }
-        world.send(world.caller(written), action, {
-          ...(records === "view" ? { holderKeys: [written] } : {}),
-          ...(unheldClose ? { holderKeys: [] } : {}),
-          ...(action === "terminal.open" || action === "terminal.close" || action === "terminal.run" ? { operatorGrant: () => true } : {}),
-        });
-        const acts: Readonly<Record<LeaseEventCase, () => void>> = {
-          granted: () => world.grant(changed, "taker", 2),
-          released: () => world.release(changed, holder, 1),
-          expired: () => world.release(changed, holder, 1, "expired"),
-          mismatched: () => world.release(changed, "stranger", 9),
-          "moved away": () => world.emit({ fromKey: world.key(changed), toKey: world.key("elsewhere"), kind: "transferred", ownerId: holder, epoch: 2 }),
-          "moved onto": () => world.emit({ fromKey: world.key("elsewhere"), toKey: world.key(changed), kind: "transferred", ownerId: "taker", epoch: 2 }),
-        };
-        assert.equal(world.raisedBy(acts[event]), expected[index], `${action}, ${which} key, ${event}`);
-      }
-    }
+  const cases = Object.keys(RECORDS).flatMap(name => (["own", "other", "unknown"] as const)
+    .map(which => [name as ActionName, which] as const));
+  for (const [action, which] of cases) {
+    const raised = await Promise.all(EVENTS.map(event => raisedAfterWrite(action, which, event)));
+    assert.deepEqual(raised, expectedRaises(RECORDS[action], which), `${action}, ${which} key: ${EVENTS.join(", ")}`);
   }
 });
 
