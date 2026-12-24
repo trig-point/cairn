@@ -1,7 +1,7 @@
 // The desktop tokens are scoped to .corpus-desktop, which this component's root
 // carries. Importing here means no consumer, route or story, can forget them.
 import "./ui/corpus-desktop.css";
-import {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps} from "react";
 import {Loader2Icon, RefreshCcw} from "lucide-react";
 import {scoreBm25, tokenize} from "./core/index.ts";
 import {bodyIndexCoverage, bodyIndexFor, indexBodySlice, type BodyIndexCoverage} from "./body-index.ts";
@@ -22,7 +22,7 @@ import {
 	PEEK_RAIL_MIN_WIDTH,
 	type PeekRailItem,
 } from "./adapters/peek-rail.tsx";
-import {useLinkedDocument, type InboxMachine} from "./linked-document.ts";
+import {useLinkedDocument, type InboxMachine, type LinkedDocument} from "./linked-document.ts";
 import {rowIndicator} from "./row-indicator.ts";
 import {useAidbNav, useNavStoreApi, usePatchAidb} from "./adapters/nav-context.tsx";
 import {VIEWS} from "./adapters/views.ts";
@@ -37,6 +37,7 @@ import {dispatchDocRowPrimaryAction, DocRow} from "./doc-row.tsx";
 import {getPrimaryEpic, type PreTicketEntry} from "./adapters/status-store.ts";
 import {SUFFIX_FILTERS, entryBucket, type StatusFilter} from "./filters.ts";
 import {toast} from "sonner";
+import type {ParsedDoc} from "./core/index.ts";
 import {useVirtualizer} from "@tanstack/react-virtual";
 
 /** Trailing debounce on the search query before BM25 re-ranks (CAI-163). */
@@ -156,9 +157,7 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 	const readerDoc = listedDoc ?? (linked?.kind === "shown" ? linked.doc : null);
 	const aidbUnreadableBodies = useStore((s) => s.aidbUnreadableBodies);
 	const readerBodyKey = listedDoc ? `${aidbRoot ?? ""}/${listedDoc.path}` : undefined;
-	const readerBody = linked?.kind === "shown"
-		? linked.body
-		: readerBodyKey === undefined ? undefined : aidbBodies.get(readerBodyKey);
+	const readerBody = readerBodyText(linked, readerBodyKey, aidbBodies);
 	const aidbUnconfirmedBodies = useStore((s) => s.aidbUnconfirmedBodies);
 	const readerBodyUnconfirmed = readerBodyKey !== undefined && aidbUnconfirmedBodies.has(readerBodyKey);
 	const readerBodyLoading = readerBodyKey !== undefined
@@ -624,27 +623,14 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 							header={
 								<DetailHostHeader
 									kind="doc"
-									title={readerDoc?.h1 ?? (linked?.kind === "message" ? linked.name : readerDoc?.basename ?? "")}
+									title={readerTitle(readerDoc, linked)}
 									backLabel={readerBackLabel}
 									onBack={readerBackPreservingScroll}
 								/>
 							}
 						>
-							{linked?.kind === "shown" && linked.waiting ? (
-								<p data-walk="corpus-reader-waiting" className="px-5 pt-3 text-xs text-caution">
-									Waiting for approval
-								</p>
-							) : null}
-							{linked?.kind === "shown" && linked.truncated ? (
-								<p data-walk="corpus-reader-truncated" className="px-5 pt-1 text-xs text-muted-foreground">
-									Showing only the start of this document.
-								</p>
-							) : null}
-							{readerDoc === null ? (
-								<p role="status" data-walk="corpus-reader-unlisted" className="px-5 py-4 text-sm text-muted-foreground">
-									{linked?.kind === "message" ? linked.text : null}
-								</p>
-							) : <DocReader
+							<ReaderContent
+								linked={linked}
 								doc={readerDoc}
 								body={readerBody}
 								bodyLoading={readerBodyLoading}
@@ -652,9 +638,9 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 								root={aidbRoot ?? ""}
 								onBack={readerBackPreservingScroll}
 								onClose={closeReader}
-								onEditMetadata={() => patchAidb({detailPath: readerDoc.path})}
-								metadataOpen={detailPath === readerDoc.path}
-							/>}
+								onEditMetadata={(path) => patchAidb({detailPath: path})}
+								detailPath={detailPath}
+							/>
 						</DetailHost>
 					</div>
 				</div>
@@ -844,6 +830,63 @@ export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 				onClose={() => patchAidb({detailPath: null})}
 			/>
 		</CorpusDesktop>
+	);
+}
+
+function readerTitle(doc: ParsedDoc | null, linked: LinkedDocument | null): string {
+	if (doc !== null) return doc.h1 ?? doc.basename;
+	return linked?.kind === "message" ? linked.name : "";
+}
+
+function readerBodyText(
+	linked: LinkedDocument | null,
+	bodyKey: string | undefined,
+	bodies: Map<string, string>,
+): string | undefined {
+	if (linked?.kind === "shown") return linked.body;
+	return bodyKey === undefined ? undefined : bodies.get(bodyKey);
+}
+
+/** The reader pane: the document and its marks, or the one line saying why there is none. */
+function ReaderContent({
+	linked,
+	doc,
+	detailPath,
+	onEditMetadata,
+	...reader
+}: Omit<ComponentProps<typeof DocReader>, "doc" | "onEditMetadata" | "metadataOpen"> & {
+	linked: LinkedDocument | null;
+	doc: ParsedDoc | null;
+	detailPath: string | null;
+	onEditMetadata: (path: string) => void;
+}) {
+	if (doc === null) {
+		return (
+			<p role="status" data-walk="corpus-reader-unlisted" className="px-5 py-4 text-sm text-muted-foreground">
+				{linked?.kind === "message" ? linked.text : null}
+			</p>
+		);
+	}
+	const shown = linked?.kind === "shown" ? linked : null;
+	return (
+		<>
+			{shown?.waiting ? (
+				<p data-walk="corpus-reader-waiting" className="px-5 pt-3 text-xs text-caution">
+					Waiting for approval
+				</p>
+			) : null}
+			{shown?.truncated ? (
+				<p data-walk="corpus-reader-truncated" className="px-5 pt-1 text-xs text-muted-foreground">
+					Showing only the start of this document.
+				</p>
+			) : null}
+			<DocReader
+				{...reader}
+				doc={doc}
+				onEditMetadata={() => onEditMetadata(doc.path)}
+				metadataOpen={detailPath === doc.path}
+			/>
+		</>
 	);
 }
 
