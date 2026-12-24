@@ -37,7 +37,7 @@ function parsed(text: string): unknown {
   }
 }
 
-type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; sole: boolean; identified: boolean; org: unknown }>;
+type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; sole: boolean; identified: boolean; org: unknown; loadable: boolean }>;
 type Inventory = Readonly<{ container: string; entries: readonly Entry[]; names: readonly unknown[]; ids: readonly unknown[]; running: readonly unknown[]; identities: readonly unknown[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
 type Attempt = Readonly<{ id: string; loginId: string; container: string; target: Readonly<{ id: unknown; name: string }> | undefined }>;
 
@@ -50,11 +50,16 @@ function refusal(request: ProviderAccountsWrite, target: Entry, before: Inventor
     // TeamClaude's reload matches a row without both identity ids by name, so a rename would drop the running account.
     if (!target.identified) return "write-refused";
     if (usageDisplayLabel(request.label, before.identities, []) === null) return "name-hidden";
-    return before.names.includes(request.label) || before.running.includes(request.label) ? "write-refused" : undefined;
+    const wanted = request.label.toLowerCase();
+    const taken = (name: unknown) => name === request.label || (name !== target.name && String(name).toLowerCase() === wanted);
+    return before.names.some(taken) || before.running.some(taken) ? "write-refused" : undefined;
   }
   // TeamClaude exits on a file with no account row.
   if (before.ids.length <= 1) return "last-account";
-  // With the named row gone, TeamClaude takes the one row whose name reads as this email; the organisation narrows that.
+  // TeamClaude removes by name, so the running server must know this row by it.
+  if (before.running.includes(target.name)) return undefined;
+  if (target.loadable) return "write-refused";
+  // A row the server leaves out can't be checked that way; with no organisation, a name that reads as its email could be taken instead.
   const sameEmail = (name: unknown) => name !== target.name && String(name).replace(/ \(.*\)$/u, "") === target.name;
   return (typeof target.org !== "string" || target.org === "") && before.names.some(sameEmail) ? "write-refused" : undefined;
 }
@@ -132,7 +137,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       // A change is sent by name, so the name and the stored id it is checked by must each belong to this entry alone.
       const sole = unique && account.name === String(account.name).trim() && typeof account.id === "string" && account.id !== ""
         && stored.filter((other) => other.id === account.id).length === 1;
-      entries.push({ id: account.id, handle, sole, identified: account.identified === true, org: account.org, name: String(account.name),
+      entries.push({ id: account.id, handle, sole, identified: account.identified === true, org: account.org, loadable: account.loadable === true, name: String(account.name),
         needsSignIn: state.accountState === "sign-in-required",
         signedIn: state.accountState !== "sign-in-required" && state.accountState !== "unknown",
         eligible: sole && account.type === "oauth" && account.identified === true && account.delegated !== true });

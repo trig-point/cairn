@@ -843,13 +843,10 @@ void test("a rename to a name the running server still holds is refused", option
   assert.deepEqual(rig.changes.sent, []);
 });
 
-void test("a removal names the account's organisation, and is refused where only a name could pick another", options, async (context) => {
+void test("a removal names the account's organisation", options, async (context) => {
   const rig = await signInRig(context, [person("a", "Team"), person("b", "Team (Other)")]);
   assert.deepEqual(await rig.remove(await rig.handle("Team")), { status: "done" });
   assert.deepEqual(rig.changes.orgs, ["org-a"]);
-  const bare = await signInRig(context, [person("a", "Team", { orgUuid: "" }), person("b", "Team (Other)")]);
-  assert.deepEqual(await bare.remove(await bare.handle("Team")), { status: "unavailable", reason: "write-refused" });
-  assert.deepEqual(bare.changes.sent, []);
 });
 
 void test("a removal that took another stored row too is not confirmed", options, async (context) => {

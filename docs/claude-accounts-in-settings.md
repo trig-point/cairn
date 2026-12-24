@@ -58,8 +58,9 @@ Press Add account below the list and then Show link, or press Sign in again on a
 
 ## Rename or remove one
 
-- Press Rename on a row, type the new name and press Save. A rename that reads "Refused" means the name is taken, another account holds the old name, or TeamClaude has no account ID for this one. "Name not allowed" means the new name would show an email address, an ID or a key.
+- Press Rename on a row, type the new name and press Save. "Name not allowed" means the new name would show an email address, an ID or a key.
 - Press Remove, then Confirm removal. There is no undo: add the account again.
+- "Refused" on a rename or a removal means one of these: another account has the same name or ID, or the name starts or ends with a space; the new name is taken, also in other capitals; TeamClaude has no account ID for this one; the running gateway does not know the account by this name yet; or TeamClaude refused Cairn's key.
 - "Add another account first" means this is the only account the gateway has, and it cannot be removed.
 - "Not confirmed" means the list did not show the change: check it before you try again.
 

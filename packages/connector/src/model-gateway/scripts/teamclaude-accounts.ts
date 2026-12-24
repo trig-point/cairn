@@ -99,6 +99,8 @@ async function run() {
     accounts: stored.filter(anthropic).map((account) => ({
       id: account.id, org: account.orgUuid, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
       type: account.type, disabled: account.disabled === true, delegated: Boolean(account.importFrom),
+      // TeamClaude starts without a row it has no credential for, or whose import failed.
+      loadable: !account.importFrom && Boolean(account.localAI || (account.type === "apikey" ? account.apiKey : account.accessToken)),
       identified: Boolean(account.accountUuid && account.orgUuid),
     })),
     // Only what teamClaudeAccountRow reads: a balancer's own error text never leaves.
