@@ -2383,9 +2383,15 @@ export class FleetConnector {
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }
 
-  /** A key is taken only from the link whose hello offered to take it. */
-  private unofferedKey(frame: ConnectorActionRequestFrame, link: OwnedSocket): boolean {
-    return frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink;
+  private receiveAction(frame: Extract<SidecarToConnectorFrame, { type: "connector.action.request" }>, link: OwnedSocket): void {
+    const actionExecutor = this.actionExecutor;
+    if (actionExecutor === undefined) {
+      this.onDiagnostic("connector received an action request without an action executor");
+      return;
+    }
+    // A key is taken only from the link whose hello offered to take it.
+    if (frame.action === "balancer.providerKeys" && link !== this.offeredProviderKeysLink) return;
+    actionExecutor.receive(frame, link);
   }
 
   private handleControlMessage(text: string, originatingLink: OwnedSocket): void {
@@ -2454,13 +2460,7 @@ export class FleetConnector {
       return;
     }
     if (frame.type === "connector.action.request") {
-      const actionExecutor = this.actionExecutor;
-      if (actionExecutor === undefined) {
-        this.onDiagnostic("connector received an action request without an action executor");
-        return;
-      }
-      if (this.unofferedKey(frame, originatingLink)) return;
-      actionExecutor.receive(frame, originatingLink);
+      this.receiveAction(frame, originatingLink);
       return;
     }
     switch (frame.type) {

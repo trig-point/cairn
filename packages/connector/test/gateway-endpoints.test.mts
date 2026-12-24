@@ -178,7 +178,7 @@ function keyPool() {
   const puts: unknown[] = [];
   const flags: string[] = [];
   const faults = { put: undefined as number | undefined, lose: undefined as "applied" | "dropped" | undefined, stopped: false };
-  const manage: CliproxyManagement = (request, given) => new Promise((resolve, reject) => {
+  const manage: CliproxyManagement = (request) => new Promise((resolve, reject) => {
     if (faults.stopped) return reject(new CliproxyReadError("CLIProxyAPI is stopped.", "container-stopped"));
     const etag = () => `"${String(version).padStart(64, "0")}"`;
     if (request.path === "/config/routing/force-model-prefix") {
