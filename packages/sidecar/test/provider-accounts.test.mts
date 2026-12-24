@@ -62,7 +62,10 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   assert.equal(await call({}, "POST", paste("made-up")), 403);
   assert.equal(await call({ origin }, "POST", paste("Zq9 vKx")), 400);
   assert.doesNotMatch(JSON.stringify([replies, logged]), /Zq9|vKx/u);
-  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "remove", handle: "a".repeat(43) })), 400);
+  for (const op of ["remove", "rename"] as const) {
+    const change = JSON.stringify({ balancer: "claude", op, handle: "a".repeat(43), ...(op === "rename" ? { label: "Spare" } : {}) });
+    assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", change), 403, op);
+  }
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }), 200);
   assert.deepEqual(reached, [JSON.parse(body)]);
@@ -195,14 +198,14 @@ void test("an add or sign-in that ends unconfirmed counts as an added account, a
 });
 
 void test("only an Access operator reaches the provider keys action, and no refusal quotes the key", async (context) => {
-  const key = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
-  const add = JSON.stringify({ balancer: "gemini", op: "add", key });
+  const canary = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
+  const add = JSON.stringify({ balancer: "gemini", op: "add", key: canary });
   const logged: string[] = [];
   const { reached, replies, call } = await route(context, operator(), () => ({ status: "added", fingerprint: "a".repeat(64) }), logged,
     createProviderKeysHandler as never, PROVIDER_KEYS_PATH);
   assert.equal(await call({}, "POST", add), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", add), 403);
-  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "gemini", op: "add", key: `${key} ` })), 400);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "gemini", op: "add", key: `${canary} ` })), 400);
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }, "POST", add), 200);
   assert.deepEqual(reached, [JSON.parse(add)]);
@@ -210,7 +213,7 @@ void test("only an Access operator reaches the provider keys action, and no refu
 });
 
 void test("the host sends a Gemini key only to a gateway that offers it, with debug off, and no reply carries it", async () => {
-  const key = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
+  const canary = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
   const sent: unknown[] = [];
   let settlement: object = { outcome: "unknown" };
   const dispatch = (capabilities: readonly string[], debug = false, balancers = ["gemini"]) => createProviderKeysDispatch({
@@ -218,7 +221,7 @@ void test("the host sends a Gemini key only to a gateway that offers it, with de
     authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement }) }; } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
-  const add = { balancer: "gemini", op: "add", key } as const;
+  const add = { balancer: "gemini", op: "add", key: canary } as const;
   const offers = ["balancer.providerKeys"];
   const reason = (value: string) => ({ status: "unavailable", reason: value });
   assert.deepEqual(await dispatch(offers, false, ["codex"])(add, () => true), reason("not-configured"));
@@ -228,7 +231,7 @@ void test("the host sends a Gemini key only to a gateway that offers it, with de
   assert.equal(await dispatch(offers)(add, () => false), undefined);
   assert.deepEqual(sent, []);
   assert.deepEqual(await dispatch(offers)(add, () => true), { status: "unconfirmed" });
-  settlement = { outcome: "ok", result: { status: "added", fingerprint: key } };
+  settlement = { outcome: "ok", result: { status: "added", fingerprint: canary } };
   assert.deepEqual(await dispatch(offers)(add, () => true), { status: "unconfirmed" });
   assert.equal(sent.length, 2);
 });

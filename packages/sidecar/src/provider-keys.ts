@@ -53,6 +53,12 @@ export function createProviderKeysDispatch({ relay, authority, uplink, debugEnab
   };
 }
 
+/** The route, or one that takes no request where this host has no gateway to send to. */
+export function providerKeysRoute(config: CairnConfig["sidecar"], served: Readonly<{ dispatch: ProviderKeysDispatch; onDiagnostic: (message: string) => void }> | undefined,
+  verifier: AccessAssertionVerifier | undefined): (request: IncomingMessage, response: ServerResponse) => boolean {
+  return served === undefined ? () => false : createProviderKeysHandler(config, served.dispatch, verifier, served.onDiagnostic);
+}
+
 export function createProviderKeysHandler(
   config: CairnConfig["sidecar"], dispatch: ProviderKeysDispatch, verifier: AccessAssertionVerifier | undefined,
   onDiagnostic: (message: string) => void = () => undefined,

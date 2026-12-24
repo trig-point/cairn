@@ -387,7 +387,7 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 | Unknown | The fleet could not be read, or no agent has the name while a connected machine has no current roster. |
 | Not running | No agent has the name otherwise, an offline machine's agents included. |
 
-A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
+A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan, or still ready with nobody on it. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
 The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
 
@@ -401,6 +401,17 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 - **WHEN** the running orchestrator of a directed crew was told of a ticket a day ago and the ticket is still outside the plan
 - **THEN** the director gets one copy that names the ticket, and no other copy while the ticket waits
+
+#### Scenario: Nobody starts a ready ticket
+
+- **WHEN** a ticket was ready with no lane and no open pull request for 6 hours, no open question names it, none of its pull requests is merged, and the setting is "send"
+- **THEN** the project's one notice of the hour names it beside the tickets outside the plan, to the crew twice, a day apart, and to the director once
+- **AND** a ticket that gets a lane or a pull request, is blocked or finishes, and later waits again, is told as new after 6 hours
+
+#### Scenario: The ready ticket notices are only logged
+
+- **WHEN** the setting is "log" (the default)
+- **THEN** the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent or stored as told
 
 #### Scenario: The operator clears the name
 
@@ -491,7 +502,7 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 ### Requirement: Agent delivery uses the store-first channel
 
-The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan, SHALL be typed into the recipient's pane instead.
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.
 
 #### Scenario: The recipient reads later
 

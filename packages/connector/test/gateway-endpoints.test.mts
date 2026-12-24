@@ -189,7 +189,7 @@ function keyPool() {
     puts.push(request.body);
     if (faults.put !== undefined) return resolve({ status: faults.put, body: `refused ${JSON.stringify(request.body)}` });
     if (faults.lose !== "dropped") { entries = structuredClone(request.body) as unknown[]; version += 1; }
-    if (faults.lose !== undefined) return reject(given?.reason ?? new Error(CLIPROXY_HELPER_FAILURE));
+    if (faults.lose !== undefined) return reject(new Error(CLIPROXY_HELPER_FAILURE));
     resolve({ status: 200, etag: etag(), body: '{"status":"ok"}' });
   });
   const logged: string[] = [];

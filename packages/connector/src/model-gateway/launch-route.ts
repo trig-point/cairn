@@ -38,6 +38,7 @@ export type ReviewCodexRoute =
 
 const UNSAFE_REVIEW_KEY = "The pool route is unusable: gateway-key-unsafe";
 export const CODEX_ROUTE_STOPPED = "The round stopped before the Codex gateway answered";
+export const CLAUDE_ROUTE_STOPPED = "The round stopped before the gateway answered";
 
 /** For a local seat: the login route alone, opened only once the gateway accepts this machine's key. */
 export async function openReviewCodexRoute(
@@ -499,7 +500,7 @@ function listenerRefusal(error: unknown): string {
 
 function tunnelRefusal(reply: TunnelReply): string {
   if (reply === "timeout") return "The gateway gave no answer in time";
-  if (reply === "aborted") return "The round stopped before the gateway answered";
+  if (reply === "aborted") return CLAUDE_ROUTE_STOPPED;
   return reply === "closed" ? "The gateway closed the connection without answering" : `The gateway answered HTTP ${String(reply)}`;
 }
 

@@ -114,10 +114,11 @@ export type WaitCover = Readonly<{ kind: "lane"; node: string; name: string }> |
 export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | null; cover: WaitCover | null; planKey: string }>;
 
 /**
- * A ticket seen outside its project's plan. `crew` is the orchestrator last sent a message about it, `toldTimes` how
+ * A ticket seen outside its project's plan or, with `kind`, one told of as ready with nobody on it: then `outsideSince`
+ * is the start of that wait, which tells it from the ticket's next wait. `crew` is the orchestrator last sent a message about it, `toldTimes` how
  * often a typed one named it to that crew, and `lastNoticeAt` the last message that was, or may have been, typed.
  */
-export type KeelNoticeRow = Readonly<{ issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
+export type KeelNoticeRow = Readonly<{ kind?: "ready"; issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
 
 /** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
 export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
@@ -198,6 +199,7 @@ export const MIGRATIONS = [
     ALTER TABLE keel_notices ADD COLUMN director_told_at TEXT;
     ALTER TABLE keel_notices ADD COLUMN last_notice_at TEXT;
     UPDATE keel_notices SET director_told_at = outside_since, last_notice_at = outside_since`,
+  "ALTER TABLE keel_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'outside'",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -456,7 +458,7 @@ export class TrackedWorkStore {
     });
   }
 
-  /** The project's tickets seen outside its plan. A row alone does not mean that anyone was told. */
+  /** The project's tickets seen outside its plan, for which a row alone does not mean that anyone was told, and the ready ones told of. */
   public keelNotices(itemId: string): readonly KeelNoticeRow[] {
     return this.#database.prepare("SELECT * FROM keel_notices WHERE item_id = ? ORDER BY issue_id").all(itemId).map(readNoticeRow);
   }
@@ -468,8 +470,8 @@ export class TrackedWorkStore {
       const drop = this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ? AND issue_id = ?");
       for (const issueId of gone) drop.run(itemId, issueId);
       const save = this.#database.prepare(`INSERT OR REPLACE INTO keel_notices
-        (item_id, issue_id, outside_since, crew, told_times, director_told_at, last_notice_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-      for (const row of kept) save.run(itemId, row.issueId, row.outsideSince, row.crew, row.toldTimes, row.directorToldAt, row.lastNoticeAt);
+        (item_id, issue_id, outside_since, crew, told_times, director_told_at, last_notice_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const row of kept) save.run(itemId, row.issueId, row.outsideSince, row.crew, row.toldTimes, row.directorToldAt, row.lastNoticeAt, row.kind ?? "outside");
       return { kind: "saved" } as const;
     });
   }
@@ -898,7 +900,7 @@ function readItem(row: Row): TrackedItem {
 function readNoticeRow(row: Row): KeelNoticeRow {
   const time = (value: unknown): string | null => value === null ? null : timestamp.parse(value);
   return {
-    issueId: text(row.issue_id), outsideSince: timestamp.parse(row.outside_since), crew: nullableText(row.crew), toldTimes: Number(row.told_times),
+    ...(row.kind === "ready" ? { kind: "ready" as const } : {}), issueId: text(row.issue_id), outsideSince: timestamp.parse(row.outside_since), crew: nullableText(row.crew), toldTimes: Number(row.told_times),
     directorToldAt: time(row.director_told_at), lastNoticeAt: time(row.last_notice_at),
   };
 }

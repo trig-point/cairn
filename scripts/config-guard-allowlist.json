@@ -1,4 +1,5 @@
 [
+  ["packages/connector/test/uplink-ack.test.mts", [{ "className": "hostname", "values": ["host.example", "10.0.0.2"], "reason": "Made-up uplink addresses a key may or may not cross" }]],
   ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The vendors' sign-in addresses, the only links Settings may show; they are not settings"}]],
   ["packages/connector/test/codex-lb-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","auth\u002eopenai\u002ecom\u002eexample\u002einvalid"], "reason": "The fake codex-lb returns OpenAI's device link, and one case checks that a look-alike is not shown"}]],
   ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The page cases check the links they show against the vendors' sign-in addresses written by hand"}]],

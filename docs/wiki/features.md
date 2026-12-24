@@ -76,6 +76,8 @@ reply goes back to the agent's pane.
   change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects: a day after the crew was told, or at once when no orchestrator can take it.
+  With `sidecar.readyTicketNotices` set to `send`, that notice also names
+  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
