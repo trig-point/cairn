@@ -7,7 +7,7 @@ import {
   DEFAULT_GEMINI_HOME_RELATIVE_PATH, HERDR_DEFAULT_SESSION_LABEL, loadConfig, resolveDispatchRosterPath,
 } from "@cairn/contract/config";
 import {
-  ClaudeSettingsFiles, LaunchRouteTable, createAgentIdentities, createCodexAppServer, createGeminiAcpClient, createMuseServeClient,
+  ClaudeSettingsFiles, claudeSettingsDirectory, LaunchRouteTable, createAgentIdentities, createCodexAppServer, createGeminiAcpClient, createMuseServeClient,
   geminiSettingsFlags, launchArgsWith, nativeLaunchTarget, powershellPrivacy, prepareWindowsLaneEnvironment,
   registerAgentIdentity, resolveAgentIdentitiesPath, resolveClaudeHome, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, resolveCodexHome, seedClaudeTrust, seedCodexTrust,
   type AgentIdentityPort, type AgentIdentityRecord, type LaunchIdentityRequest, type LaunchRouteOutcome, type ProviderTuple,
@@ -142,7 +142,7 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
       const vendorHome = kind === "claude" ? claudeHome.path : kind === "codex" ? codexHome : geminiHome;
       print(`Executable ${executable}${codexExecutablePath !== undefined && kind === "codex" && codexExecutablePath !== executable ? ` (app-server ${codexExecutablePath})` : ""}`);
       print(`Agent home ${vendorHome}`);
-      const files = new ClaudeSettingsFiles({ routeDirectory: join(stateRoot, "claude-settings"),
+      const files = new ClaudeSettingsFiles({ routeDirectory: claudeSettingsDirectory(stateRoot),
         ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}) });
       const workspaceEnv = async (cwd: string) => {
         const prepared = await prepareWindowsLaneEnvironment(cwd, options.signal ?? new AbortController().signal);

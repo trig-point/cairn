@@ -964,6 +964,9 @@ void test("a switch reads the live permission mode before the launch stamp", asy
       permissionMode: "default", screen: EMPTY_BOX, back: agent() },
     { name: "a bypass stamp with live default switches to bypass", snapshot: agent({ permission_mode: "bypass", live_permission_mode: "default" }),
       permissionMode: "bypass", screen: BYPASS_BOX, back: agent({ permission_mode: "bypass" }) },
+    // What the connector lists right after a switch, before the resumed process has recorded a mode.
+    { name: "a switched agent with no live mode yet switches back", snapshot: agent({ permission_mode: "bypass" }),
+      permissionMode: "default", screen: EMPTY_BOX, back: agent() },
   ] as const;
   for (const { name, snapshot, permissionMode, screen, back } of cases) {
     await context.test(name, async () => {
@@ -1057,6 +1060,20 @@ void test("a replacement in the same pane and name restarts without the previous
   assert.equal(resultOf(await pending).outcome, "restarted");
   const start = target.port.calls.find(call => call.write === "start");
   assert.deepEqual([start?.payload.model, start?.payload.effort], [undefined, undefined]);
+});
+
+void test("a switch in the home folder is refused before anything is typed, and in a project folder it goes ahead", async () => {
+  const home = world({ snapshot: agent({ observed_launch: { source: "observed", homeFolder: true } }) });
+  assert.equal(resultOf(await home.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent)).outcome, "home-folder");
+  assert.deepEqual(home.port.calls, []);
+  const project = world({ snapshot: agent({ observed_launch: { source: "observed", otherFlags: [] } }) });
+  const pending = project.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(project.port, "keys"), "the exit");
+  departs(project);
+  await until(() => hasWrite(project.port, "start"), "the relaunch");
+  project.port.screen = BYPASS_BOX;
+  project.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
 });
 
 void test("refusals that stop nothing", async (context) => {

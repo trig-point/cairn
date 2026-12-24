@@ -909,16 +909,20 @@ for (const starts of [true, false]) {
   });
 }
 
-for (const reads of ["one transient read", "only transient reads"] as const) {
+for (const reads of ["one transient read", "only transient reads", "a timed-out first read"] as const) {
   void test(`launchd post-start recovery with ${reads} keeps unconfirmed activation apart from absence`, async context => {
     let bootstraps = 0;
     let restoreReads = 0;
+    let deadline = new AbortController();
     const { manager, definitionPath } = await harness(context, resolveInstalled, fake => ({
+      deadline: () => (deadline = new AbortController()).signal,
       async runTool(program, args) {
         const result = await fake.runTool(program, args);
         if (args[0] === "bootstrap" && ++bootstraps === 2) return { ...result, exitCode: 1, stderr: "Injected failure after bootstrap" };
         if (args[0] !== "print" || result.exitCode !== 0) return result;
-        if (bootstraps === 3 && ++restoreReads > 1 && (reads === "only transient reads" || restoreReads === 2)) {
+        // The second print after the restore is the first process read, on the newest deadline.
+        if (bootstraps === 3 && ++restoreReads === 2 && reads === "a timed-out first read") deadline.abort(new Error("process read deadline"));
+        else if (bootstraps === 3 && restoreReads > 1 && (reads === "only transient reads" || restoreReads === 2)) {
           return { exitCode: 5, stdout: "", stderr: "Transient read error" };
         }
         return { ...result, stdout: `job = {\n\tpath = ${definitionPath}\n\tstate = running\n\tpid = 2101\n}\n` };
@@ -935,6 +939,7 @@ for (const reads of ["one transient read", "only transient reads"] as const) {
     assert.ok(result.outcome === "failed" && result.step === "bootstrap", JSON.stringify(result));
     if (reads === "one transient read") assert.equal(result.previousJob, "restored", result.message);
     else assert.ok(result.previousJob === "lost" && result.recovery === "definition restored, activation unconfirmed", JSON.stringify(result));
+    if (reads === "a timed-out first read") assert.match(result.message, /did not finish before the deadline/u);
     assert.equal(await readFile(definitionPath, "utf8"), previous);
   });
 }

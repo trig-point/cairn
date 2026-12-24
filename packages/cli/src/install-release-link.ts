@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { win32 } from "node:path";
-import { serviceName } from "@cairn/host-service";
+import { recordedProgramArguments, serviceName, type ServiceDefinition, type ServiceTarget } from "@cairn/host-service";
 import { SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_URL_PATH, type CairnConfig } from "@cairn/contract/config";
 import type { ReleaseLinkPaths } from "./definition-root.ts";
 import { flipReleaseLink, pruneReleases, readReleaseLink, ReleaseLinkError, releasesToKeep, requireReleaseLinkTarget, trimFlipHistory, type ReleaseLinkFileSystem, type RetentionInputs } from "./release-link.ts";
@@ -15,12 +15,25 @@ type LinkRecord = NonNullable<InstallRecord["releaseLink"]>;
 const same = (first: string, second: string) => win32.resolve(first).toLowerCase() === win32.resolve(second).toLowerCase();
 const emptyLink = (): LinkRecord => ({ lastGood: null, intended: null, launcherPin: null, flips: [] });
 
+const unreadableLink = (error: unknown) => `Could not read the release link: ${error instanceof Error ? error.message : String(error)}`;
+
+/** The link is read each time: a move that failed, or one a restore made, shows only there. */
+function linkNames(releases: string, release: string, fs: ReleaseLinkFileSystem | undefined): boolean {
+  const reading = readReleaseLink(releases, fs);
+  return reading.kind === "link" && same(reading.target, release);
+}
+
+function runsFromLink(previous: readonly ServiceDefinition[], kind: ServiceTarget["kind"], current: string): boolean {
+  const prefix = `${win32.resolve(current).toLowerCase()}\\`;
+  return (recordedProgramArguments(previous, kind) ?? []).some((argument) => win32.normalize(argument).toLowerCase().startsWith(prefix));
+}
+
 /**
  * Puts a missing `current` back and records a link moved outside an install. Returns what `current` names, which a
  * flip-back restores; undefined only on the first install onto the link.
  */
-async function reconcileReleaseLink(link: ReleaseLinkPaths, record: InstallRecord, now: () => Date, checkOnly: boolean): Promise<string | undefined> {
-  const reading = readReleaseLink(link.releases);
+async function reconcileReleaseLink(link: ReleaseLinkPaths, record: InstallRecord, now: () => Date, checkOnly: boolean, fs: ReleaseLinkFileSystem | undefined): Promise<string | undefined> {
+  const reading = readReleaseLink(link.releases, fs);
   const recorded = record.releaseLink?.flips.at(-1)?.to;
   if (reading.kind === "not-link") throw new ReleaseLinkError(`Refusing to replace a real folder: ${link.current}`);
   if (reading.kind === "missing" || reading.kind === "broken") {
@@ -28,8 +41,8 @@ async function reconcileReleaseLink(link: ReleaseLinkPaths, record: InstallRecor
       if (reading.kind === "broken") throw new ReleaseLinkError(`The release link is broken and the record names no release: ${link.current}`);
       return undefined;
     }
-    if (checkOnly) requireReleaseLinkTarget(link.releases, recorded);
-    else await flipReleaseLink(link.releases, recorded);
+    if (checkOnly) requireReleaseLinkTarget(link.releases, recorded, fs);
+    else await flipReleaseLink(link.releases, recorded, fs === undefined ? {} : { fs });
     return recorded;
   }
   if (!reading.canonical) throw new ReleaseLinkError(`The release link names no release folder: ${reading.target}`);
@@ -64,8 +77,7 @@ async function flipToRelease(link: ReleaseLinkPaths, record: InstallRecord, prev
   if (previous !== undefined && same(previous, link.release)) return;
   const flipped = await flipReleaseLink(link.releases, link.release, fs === undefined ? {} : { fs });
   flipped.warnings.forEach(print);
-  const reading = readReleaseLink(link.releases, fs);
-  if (reading.kind !== "link" || !same(reading.target, link.release)) throw new ReleaseLinkError(`The release link does not read back as ${link.release}`);
+  if (!linkNames(link.releases, link.release, fs)) throw new ReleaseLinkError(`The release link does not read back as ${link.release}`);
   const saved = record.releaseLink ?? emptyLink();
   record.releaseLink = { ...saved, flips: [...saved.flips, { from: flipped.previous ?? null, to: link.release, at: now().toISOString() }] };
 }
@@ -107,7 +119,9 @@ type RestoreGuard = Parameters<import("@cairn/host-service").ServiceManager["rep
 export class LinkedInstall {
   private target: string | undefined;
   private back: (() => Promise<string | undefined>) | undefined;
-  private pointedBack = false;
+  /** Services whose restored definition started through the link again, by the release it named then. */
+  private readonly restarted = new Map<string, string>();
+  private readonly fs: ReleaseLinkFileSystem | undefined;
   private rollbackCheck: ((release: string, applied: readonly string[]) => Promise<string | undefined>) | undefined;
   private readonly applied: string[] = [];
   private readonly link: ReleaseLinkPaths | undefined;
@@ -127,7 +141,9 @@ export class LinkedInstall {
     clock?: AdmissionClock | undefined; print: ((line: string) => void) | undefined; progress?: ProgressContext["progress"]; phases?: ProgressContext["phases"];
     /** When the oldest process in any recorded task started; without it the prune keeps every release. */
     oldestStart?: (() => Promise<RetentionInputs["oldestLiveStart"]>) | undefined;
+    fs?: ReleaseLinkFileSystem;
   }>) {
+    this.fs = install.fs;
     this.link = link;
     this.record = record;
     this.persist = persist;
@@ -144,7 +160,7 @@ export class LinkedInstall {
   /** A refusal message when the link cannot be reconciled; nothing has been written by then. */
   async reconcile(checkOnly = false): Promise<string | undefined> {
     if (this.link === undefined) return undefined;
-    try { this.target = await reconcileReleaseLink(this.link, this.record, this.now, checkOnly); }
+    try { this.target = await reconcileReleaseLink(this.link, this.record, this.now, checkOnly, this.fs); }
     catch (error) {
       if (error instanceof ReleaseLinkError) return error.message;
       throw error;
@@ -177,9 +193,11 @@ export class LinkedInstall {
     if (this.link === undefined) return;
     // Armed first: a failed read-back or record write leaves the link moved.
     if (this.target !== undefined && !same(this.target, this.link.release)) {
-      this.back = releaseFlipBack({ releases: this.link.releases, previous: this.target, record: this.record, now: this.now, applied: () => this.applied, persist: this.persist });
+      const fs = this.fs;
+      this.back = releaseFlipBack({ releases: this.link.releases, previous: this.target, record: this.record, now: this.now, applied: () => this.applied, persist: this.persist,
+        ...(fs === undefined ? {} : { flip: (releases: string, release: string) => flipReleaseLink(releases, release, { fs }), read: (releases: string) => readReleaseLink(releases, fs) }) });
     }
-    await flipToRelease(this.link, this.record, this.target, this.now, this.print);
+    await flipToRelease(this.link, this.record, this.target, this.now, this.print, this.fs);
     await this.persist();
   }
 
@@ -193,7 +211,7 @@ export class LinkedInstall {
     rollbackCheck: (release: string, applied: readonly string[]) => Promise<string | undefined>): (plan: ServicePlan) => RestoreGuard {
     this.rollbackCheck = rollbackCheck;
     const rollback = checks(this.link === undefined ? undefined : this.target ?? this.link.release);
-    const watched = (plan: ServicePlan): RestoreGuard => {
+    const checked = (plan: ServicePlan): RestoreGuard => {
       const guard = rollback(plan);
       return guard === undefined ? undefined : async (previous) => {
         const refusal = await guard(previous);
@@ -201,20 +219,47 @@ export class LinkedInstall {
         return refusal;
       };
     };
-    return restoreGuardsWithFlipBack(watched, this.back === undefined ? undefined : async () => {
+    const guards = restoreGuardsWithFlipBack(checked, this.back === undefined ? undefined : async () => {
       const blocked = this.back === undefined || this.target === undefined ? undefined : await this.rollbackCheck?.(this.target, this.applied);
       if (blocked !== undefined) {
         this.back = undefined;
         return blocked;
       }
-      this.pointedBack = true;
       return this.back?.();
     });
+    return (plan) => {
+      const guard = guards(plan);
+      const link = this.link;
+      // A plan with no check of its own still restarts through the link, on a rerun of the same release too.
+      return link === undefined || plan.operation === "skip" ? guard : async (previous) => {
+        const refusal = await guard?.(previous);
+        const target = this.target;
+        if (refusal === undefined && target !== undefined && this.wentBack(link, target)
+          && runsFromLink(previous, plan.spec.target.kind, link.current)) this.restarted.set(serviceName(plan.spec.target), target);
+        return refusal;
+      };
+    };
+  }
+
+  /** Neither a restore nor a failed install may throw here, so an unreadable link counts as not gone back. */
+  private wentBack(link: ReleaseLinkPaths, target: string): boolean {
+    try { return linkNames(link.releases, target, this.fs); }
+    catch (error) {
+      this.print(unreadableLink(error));
+      return false;
+    }
+  }
+
+  /** Why a ready install cannot count its release as the one `current` names; undefined when it can. */
+  private movedOff(link: ReleaseLinkPaths): string | undefined {
+    try { return linkNames(link.releases, link.release, this.fs) ? undefined : "The release link went back during the install"; }
+    catch (error) { return unreadableLink(error); }
   }
 
   /** The plan as applied: a service run from the link records this release the moment it starts. */
   readonly planned = (plan: ServicePlan): ServicePlan =>
-    this.link !== undefined && plan.spec.releaseLink !== undefined ? { ...plan, startedRelease: this.link.release } : plan;
+    this.link !== undefined && plan.spec.releaseLink !== undefined
+      ? { ...plan, startedRelease: this.link.release, restartedRelease: () => this.restarted.get(serviceName(plan.spec.target)) } : plan;
 
   readonly started = (plan: ServicePlan): void => { this.applied.push(serviceName(plan.spec.target)); };
 
@@ -225,14 +270,18 @@ export class LinkedInstall {
   async settle<Outcome extends Readonly<{ status: string }>>(readiness: Outcome, served: (link: ReleaseLinkPaths) => Promise<string | undefined>,
     refused: (reason: string) => Outcome): Promise<Outcome> {
     let outcome = readiness;
-    // A restore already pointed the link back, so this release is not what `current` names.
-    if (outcome.status === "written" && this.pointedBack) outcome = refused("The release link went back during the install");
+    // A restore may have pointed the link back, so this release is not what `current` names.
+    const moved = outcome.status === "written" && this.link !== undefined ? this.movedOff(this.link) : undefined;
+    if (moved !== undefined) outcome = refused(moved);
     if (outcome.status === "written" && this.link !== undefined) {
       const link = this.link;
       const problem = await installWait(this.progress, "checking the served release", this.clock, () => served(link), (found) => found === undefined);
       if (problem === undefined) {
-        finishReleaseLink(this.record, this.link);
-        await this.persist();
+        const unfinished = this.record.releaseLink ?? emptyLink();
+        finishReleaseLink(this.record, link);
+        try { await this.persist(); }
+        // The flip-back saves this record next, and must not carry a release that never settled.
+        catch (error) { this.record.releaseLink = unfinished; throw error; }
         // This release is now the last good one; a later throw must not point the link back.
         this.back = undefined;
       } else outcome = refused(problem);
@@ -257,7 +306,7 @@ export class LinkedInstall {
       if (record === undefined) { this.print("Kept old releases: the install record could not be read"); return; }
       // A record file that vanished reads back empty; writing it would drop everything the install recorded.
       if (record.releaseLink === undefined) { this.print("Kept old releases: the install record names no release link"); return; }
-      const reading = readReleaseLink(link.releases);
+      const reading = readReleaseLink(link.releases, this.fs);
       const recorded = record.releaseLink ?? emptyLink();
       const oldest = await (options?.oldestStart ?? this.oldestStart)();
       const decision = releasesToKeep(link.releases, {
@@ -269,7 +318,7 @@ export class LinkedInstall {
         flipHistory: recorded.flips,
         oldestLiveStart: oldest,
       });
-      pruneReleases(link.releases, decision).warnings.forEach(this.print);
+      pruneReleases(link.releases, decision, this.fs).warnings.forEach(this.print);
       if (decision.kind === "uncertain") return;
       await saved.write({ ...record, releaseLink: { ...recorded, flips: [...trimFlipHistory(recorded.flips, oldest)] } });
     } catch (error) { this.print(`Kept old releases: ${error instanceof Error ? error.message : String(error)}`); }
@@ -280,8 +329,10 @@ export class LinkedInstall {
    * runs; a refusal leaves the link and `intended` on this release. Refusals print because the install already failed.
    */
   async failed(): Promise<void> {
-    if (this.back === undefined) return;
-    const blocked = this.pointedBack || this.target === undefined ? undefined : await this.rollbackCheck?.(this.target, this.applied);
+    if (this.back === undefined || this.link === undefined || this.target === undefined) return;
+    // A flip that moved nothing, or a restore that already went back, leaves no link to move.
+    if (this.wentBack(this.link, this.target)) return;
+    const blocked = await this.rollbackCheck?.(this.target, this.applied);
     if (blocked !== undefined) this.back = undefined;
     const refusal = blocked ?? await this.back?.();
     if (refusal !== undefined) this.print(refusal);

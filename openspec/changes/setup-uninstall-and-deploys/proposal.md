@@ -5,7 +5,7 @@ People set up, update and remove Cairn on Windows and macOS, and most of it work
 ## What Changes
 
 - An upgrade or install that restarts Herdr brings every agent back, or ends with an error that names the ones it left out.
-- A host update publishes its release, deletes old copies, and can go back by itself.
+- A host update publishes its release and deletes old copies. A failed one is alerted at once, with the page that says what to do.
 - Setup and install name the command that failed and its error.
 - The install pages list what a person needs before starting and which dialogs appear.
 

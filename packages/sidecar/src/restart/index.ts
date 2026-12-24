@@ -364,6 +364,9 @@ export class AgentRestartHandler {
     if (kind === "claude" && snapshot.observed_launch?.profilePinned === true) {
       return reply(this.#result(message, "profile-pinned"));
     }
+    if (kind === "claude" && snapshot.observed_launch?.homeFolder === true) {
+      return reply(this.#result(message, "home-folder"));
+    }
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }

@@ -185,6 +185,7 @@ const LEGACY_SEAT_ALIASES: readonly {readonly pattern: RegExp; readonly seat: st
   {pattern: /gpt-5\.6-terra/, seat: "codex:gpt-5.6-terra"},
   // Above the exec-review pattern, whose label also names the model since gpt-6.1-sol.
   {pattern: /gpt-6\.2-sol/, seat: "codex-gpt-6.2-sol"},
+  {pattern: /gpt-6\.1-terra/, seat: "codex-gpt-6.1-terra"},
   {pattern: /gpt-6\.1-sol/, seat: "codex-gpt-6.1-sol"},
   {pattern: /codex.*exec review/, seat: "codex-exec-review"},
   {pattern: /gpt-6-astra/, seat: "codex:gpt-6-astra"},
