@@ -332,7 +332,7 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
       transcript: { claudeHome: join(root, "claude") } as Parameters<typeof createPaneReaders>[0]["transcript"],
       stateRoot: join(root, "state"), nodeId: "node", spawnRoot: homedir(),
       agentRoutes: { claude: { label: "Route", settingsFile: operatorFile } },
-      claudeReader: { readPermissionMode: () => Promise.resolve(undefined) }, codexServer: undefined,
+      claudeReader: { readPermissionMode: () => Promise.resolve(undefined) }, codexServer: undefined, claudeProcesses: undefined,
       readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
         foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: ["claude", "--settings", settingsFile], cwd }] }),
       onDiagnostic: () => undefined,
