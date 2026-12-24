@@ -21,3 +21,4 @@
 - 2026-12-24 | 7.36 | added | missed | 7.35 adds a second user, and codex-lb then refuses a login without a name.
 - 2026-12-24 | 7.5 | dependency | missed | The operator sees every Codex account only after 7.35.
 - 2026-12-24 | 7.37 | added | missed | The dashboard's sign-in form asks for a name too once 7.35 adds a second user.
+- 2026-12-24 | 7.35 | dependency | missed | It adds the second user, so 7.37 has to come first.
