@@ -4,7 +4,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { test } from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
 import { HIGH_WATER_BYTES, MAX_DATA_MESSAGE_BYTES } from "@cairn/model-relay";
-import { bridgeRelayLeg, HELD_BYTES_CEILING, MAX_HELD_BYTES, watchHeartbeats } from "../src/model-gateway/bridge.ts";
+import { bridgeRelayLeg, HELD_BYTES_CEILING, MAX_HELD_BYTES, resetConnection, watchHeartbeats } from "../src/model-gateway/bridge.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { portOf, StepClock, until } from "./support/relay-harness.mts";
 
@@ -128,5 +128,41 @@ void test("heartbeat silence aborts a leg at the model default of 60 s, or at a 
   } finally {
     for (const socket of open) socket.terminate();
     await new Promise<void>((resolve) => relay.close(() => resolve()));
+  }
+});
+
+void test("resetting a connection closes it in every state of its end, and never shows a cut-off reply as complete", options, async () => {
+  for (const state of ["bytes unsent", "end waiting on the system", "end finished"] as const) {
+    const server = createServer({ allowHalfOpen: true });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const accepted = once(server, "connection");
+    const peer = connect({ host: "127.0.0.1", port: portOf(server), allowHalfOpen: true });
+    const [connection] = (await accepted) as [Socket];
+    const seen = new Promise<string | undefined>((resolve) => {
+      peer.on("error", (error: NodeJS.ErrnoException) => resolve(error.code));
+      peer.once("end", () => resolve("clean end"));
+    });
+    peer.resume();
+    try {
+      if (state === "bytes unsent") connection.write(Buffer.alloc(64 * 1024 * 1024));
+      connection.end();
+      if (state === "end finished") await once(connection, "finish");
+      assert.equal(connection.writableLength > 0, state === "bytes unsent", state);
+      assert.equal(connection.writableFinished, state === "end finished", state);
+      // Rejects on a socket error, which is how a reset that cannot work reports itself.
+      const closed = once(connection, "close");
+      resetConnection(connection);
+      await closed;
+      if (state === "bytes unsent") {
+        // macOS can drop the reset until the peer sends something, so the peer sends.
+        peer.write("x");
+        assert.equal(await seen, "ECONNRESET");
+      }
+      if (state === "end waiting on the system") assert.equal(await seen, "clean end");
+    } finally {
+      peer.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   }
 });

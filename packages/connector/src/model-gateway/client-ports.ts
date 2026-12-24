@@ -7,7 +7,7 @@ import {
   DEFAULT_RELAY_TIMINGS, MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REVIEW_STREAM_PATH,
   MODEL_RELAY_STREAM_PATH, refusalOf, refusalResponse, type RelayClock,
 } from "@cairn/model-relay";
-import { bridgeRelayLeg, describeRefusal, RelayDialLog, relayWebSocket, terminateRelaySockets, watchHeartbeats, type BridgeState, type RelayRefusal } from "./bridge.ts";
+import { bridgeRelayLeg, describeRefusal, RelayDialLog, relayWebSocket, resetConnection,terminateRelaySockets, watchHeartbeats, type BridgeState, type RelayRefusal } from "./bridge.ts";
 
 export type ClientPortsOptions = Readonly<{
   relayUrl: string;
@@ -66,7 +66,7 @@ export class GatewayClientPorts {
   }
 
   public async stop(): Promise<void> {
-    for (const connection of this.connections) connection.resetAndDestroy();
+    for (const connection of this.connections) resetConnection(connection);
     await Promise.all([
       terminateRelaySockets(this.relaySockets),
       ...this.servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
@@ -107,7 +107,7 @@ export class GatewayClientPorts {
       socket.terminate();
     });
     socket.once("close", () => {
-      if (!paired && !connection.destroyed && !connection.writableEnded) connection.resetAndDestroy();
+      if (!paired && !connection.destroyed && !connection.writableEnded) resetConnection(connection);
     });
     socket.once("open", () => {
       if (connection.destroyed) return socket.terminate();
