@@ -78,7 +78,8 @@ void test("the Codex judge scores through the gateway route with no tool, a priv
   const { args, prompt, home, codexHome, schema } = scored!;
   assert.deepEqual([prompt, args[0], args.at(-1)], ["prompt", "exec", "-"]);
   for (const flag of ["model_provider='stand-in'", "mcp_servers={}", "shell_tool", "agents.enabled=false", 'web_search="disabled"',
-    'model_reasoning_effort="high"', "gpt-6.2-sol", "read-only"]) assert.ok(args.includes(flag), flag);
+    'model_reasoning_effort="high"', "gpt-6.2-sol", "read-only",
+    "tools.experimental_request_user_input.enabled=false"]) assert.ok(args.includes(flag), flag);
   assert.notEqual(home, process.env.HOME);
   assert.ok(codexHome.includes("cairn-judge-"));
   assert.deepEqual(schema!.required, ["reasoning", "confidence", "producer", "subject"]);
