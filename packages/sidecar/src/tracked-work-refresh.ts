@@ -14,7 +14,7 @@ import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-wo
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
-import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
@@ -166,6 +166,7 @@ export class TrackedWorkRefresher {
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
   #signals: Pick<WebhookStore, "pending" | "settle"> | undefined;
+  readonly #contentQuestioned = new Set<string>();
   /** The signal generation each project was last read early for; a served read or the project's poll clears it. */
   readonly #asked = new Map<string, number>();
   /** When the next signal's read may start, and Infinity while one runs. */
@@ -756,7 +757,11 @@ export class TrackedWorkRefresher {
     const link = this.#keepKeelLink(ref, read.project);
     const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
     if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
+    // The row keeps only the latest attempt, so what it says about the content is remembered before this result replaces it.
+    const earlier = this.#store.readObservation(ref, { role: "membership" });
+    if ("latest" in earlier && earlier.latest.outcome === "failed" && !leavesContentUnquestioned(earlier.latest.failure)) this.#contentQuestioned.add(refKey(ref));
     const stored = this.#commit(membership.ticket, read.membership);
+    if (stored === "accepted" && read.membership.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
@@ -786,7 +791,7 @@ export class TrackedWorkRefresher {
   }
 
   /**
-   * The accepted members, reusable only when the latest membership attempt is that read. A completed member's stored
+   * The accepted members, reusable unless a later membership attempt failed in a way that questions the content. A completed member's stored
    * blockers are due when its link scope is, so they share the hourly sweep; a signal's read asks only for those of the tickets it names. No lane assignment reaches the refresher yet.
    */
   #baseline(ref: ExternalRef, intervalMs: number, named?: ReadonlySet<string>): MembershipBaseline | undefined {
@@ -795,7 +800,9 @@ export class TrackedWorkRefresher {
     const { members } = observation.confirmed.snapshot;
     const blockersDue = new Set(members.flatMap((member) => member.presence === "present" && member.completion !== null && member.blockedBy.length > 0
       && (named?.has(member.issueRef.externalId) ?? this.#linkDue(member.issueRef, member.completion, intervalMs)) ? [member.issueRef.externalId] : []));
-    return { members, reusable: observation.latest.sequence === observation.confirmed.sequence, blockersDue };
+    const { latest, confirmed } = observation;
+    const reusable = !this.#contentQuestioned.has(refKey(ref)) && (latest.sequence === confirmed.sequence || leavesContentUnquestioned(latest.failure));
+    return { members, reusable, blockersDue };
   }
 
   /** A link scope is due when never read, when its last attempt failed, or on the hourly sweep. */

@@ -33,7 +33,7 @@ type StoredMember = Extract<MembershipBaseline["members"][number], { presence: "
 type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
-  | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
+  | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; bodyLate: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
 type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; keepReserve?: boolean };
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
@@ -61,8 +61,8 @@ const PROJECT_QUERY = `query ProjectIssues($id: String!, $first: Int!, $after: S
     nodes { id identifier title url priority updatedAt completedAt team { id } state { id type name } labelIds } ${PAGE_INFO} } } }`;
 const INITIATIVE_QUERY = `query InitiativeProjects($id: String!, $first: Int!, $after: String) {
   initiative(id: $id) { id name projects(first: $first, after: $after) { nodes { slugId } ${PAGE_INFO} } } }`;
-const TEAM_STATES_QUERY = `query TeamStates($id: String!, $after: String) {
-  team(id: $id) { states(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id } ${PAGE_INFO} } } }`;
+const WORKSPACE_STATES_QUERY = `query WorkspaceStates($after: String) {
+  workflowStates(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id team { id } } ${PAGE_INFO} } }`;
 const HISTORY_QUERY = `query IssueHistory($id: String!, $after: String) {
   issue(id: $id) { history(first: 50, after: $after) { ${HISTORY_PAGE} } } }`;
 const RELATIONS_QUERY = `query IssueBlockers($id: String!, $after: String) {
@@ -580,7 +580,7 @@ export class LinearDriver implements TrackerDriver {
     session.budget = Math.min(REQUEST_BUDGET_CEILING, this.#requestBudget + Math.ceil((listed.size + unlisted.length) / DETAIL_BATCH));
     const reusable = baseline?.reusable === true;
     const classes = await this.#classLabels(session);
-    const states = await this.#teamStates(session, reusable ? issues.map((issue) => text(fields(issue.team).id)) : []);
+    const states = await this.#workspaceStates(session, reusable && issues.some((issue) => earlier.has(text(issue.id))));
     const reused = new Map<string, StoredMember>();
     for (const issue of issues) {
       const prior = earlier.get(text(issue.id));
@@ -742,7 +742,8 @@ export class LinearDriver implements TrackerDriver {
     }
     if (sent.limited) throw new ReadFailure("rate-limited");
     if (!sent.ok) throw new ReadFailure(`http-${sent.status}`, sent.status === 401 || sent.errors.some(isAuthenticationError));
-    if (sent.body === undefined) return malformed();
+    // A body cut off by the time limit is no answer; one that arrived and cannot be parsed is malformed.
+    if (sent.body === undefined) return sent.bodyLate ? Promise.reject(new ReadFailure("unreachable")) : malformed();
     return { data: sent.body.data === null || sent.body.data === undefined ? null : fields(sent.body.data), errors: sent.errors };
   }
 
@@ -776,7 +777,8 @@ export class LinearDriver implements TrackerDriver {
     } else if (errors !== null) {
       transport.quota.recovered();
     }
-    return { kind: "replied", status: response.status, ok: response.ok, cost, limited, body, errors };
+    const bodyLate = body === undefined && timeout.aborted;
+    return { kind: "replied", status: response.status, ok: response.ok, cost, limited, bodyLate, body, errors };
   }
 
   /** The mirror's only way out: the reads' token file and transport, behind the admission that keeps a follow-up read's reserve. */
@@ -821,21 +823,16 @@ export class LinearDriver implements TrackerDriver {
   }
 
   /**
-   * Reads every page of each review-state team's states, and of each member team's on an incremental read, returning
-   * every state ID seen. tasks.md:15: every configured review state must be one of its team's states.
+   * Every state ID of the workspace, asked for only when an incremental read or a review check needs it.
+   * tasks.md:15: every configured review state must be one of its team's states.
    */
-  async #teamStates(session: Session, memberTeams: readonly string[]): Promise<ReadonlySet<string>> {
+  async #workspaceStates(session: Session, incremental: boolean): Promise<ReadonlySet<string>> {
     const review = Object.entries(this.#connection.reviewStates).filter(([, stateIds]) => stateIds.length > 0);
-    const known = new Map<string, ReadonlySet<string>>();
-    for (const teamId of new Set([...review.map(([teamId]) => teamId), ...memberTeams])) {
-      const states = await collectPages(async (after) => {
-        const root = single(await this.#post(session, TEAM_STATES_QUERY, { id: teamId, after }), "team", "Team");
-        return root === MISSING ? { nodes: [], pageInfo: { hasNextPage: false } } : root.states;
-      });
-      known.set(teamId, new Set(states.map((state) => text(state.id))));
-    }
-    if (review.some(([teamId, stateIds]) => stateIds.some((stateId) => !known.get(teamId)?.has(stateId)))) throw new ReadFailure("review-state-not-in-team");
-    return new Set([...known.values()].flatMap((states) => [...states]));
+    if (!incremental && review.length === 0) return new Set();
+    const states = await collectPages(async (after) => single(await this.#post(session, WORKSPACE_STATES_QUERY, { after }), "workflowStates", "WorkflowState"));
+    const teamOf = new Map(states.map((state) => [text(state.id), text(fields(state.team).id)]));
+    if (review.some(([teamId, stateIds]) => stateIds.some((stateId) => teamOf.get(stateId) !== teamId))) throw new ReadFailure("review-state-not-in-team");
+    return new Set(teamOf.keys());
   }
 
   /** Each ID read once through aliased batches; one ID's failure fails the whole read. */
