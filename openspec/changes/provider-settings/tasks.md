@@ -240,6 +240,10 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Comes before 4.45. The balancer writes the whole request of a failed call to a log file, also with its request log off.
 
+- [ ] 4.48 The operator opens the Gemini balancer's own page on the gateway machine, as with TeamClaude and codex-lb (CAI-6824)
+
+  Starts after 4.45. First find out why the page is switched off and whether the pinned version includes it in the image or downloads it on startup. If its own page cannot meet the ticket, Cairn's Usage page shows the same facts. Only the gateway machine can reach the page, and no key is shown in full.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -504,6 +508,7 @@ Their numbers are not used again.
     { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
     { "task": "4.46", "ticket": "CAI-6755", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.47", "ticket": "CAI-6764", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "4.48", "ticket": "CAI-6824", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
