@@ -4452,6 +4452,8 @@ export class ActionExecutor {
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
     let cause = "Could not identify a supported lane shell.";
+    const startedAtMs = this.clock();
+    let refusal: string | undefined;
     try {
       const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
       cause = "Could not prepare GitHub lane shell setup.";
@@ -4473,12 +4475,18 @@ export class ActionExecutor {
       }
       throw new ActionRefusalError("daemon-refused", cause, cause);
     } catch (error) {
-      if (error instanceof ActionRefusalError) throw error;
+      if (error instanceof ActionRefusalError) {
+        refusal = error.message;
+        throw error;
+      }
       if (error instanceof HerdrDaemonClientError && refusalCodeFromAdmission(error) === "daemon-refused") {
         cause = GITHUB_LANE_UNAVAILABLE;
       }
+      refusal = cause;
       throw new ActionRefusalError("daemon-refused", cause, cause);
     } finally {
+      const outcome = refusal === undefined ? "confirmed" : "refused";
+      this.onDiagnostic(`GitHub lane shell setup ${outcome} after ${Math.round(this.clock() - startedAtMs)} ms${refusal === undefined ? "" : `: ${refusal}`}`);
       if (directory !== undefined && awaitingMarker) this.onDiagnostic("GitHub lane shell setup unconfirmed; its temp folder was kept");
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
         .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
