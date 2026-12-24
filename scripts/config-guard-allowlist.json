@@ -1,4 +1,5 @@
 [
+  ["packages/cli/src/model-gateway-update\u002ets", [{"className": "hostname", "values": ["reply\u002eok", "body\u002eok", "body\u002eaccounts", "body\u002edrain", "process\u002eexit", "process\u002estdout\u002ewrite", "account\u002ename", "account\u002estatus", "account\u002edisabled", "AbortSignal\u002etimeout", "JSON\u002estringify", "Array\u002eisArray"], "reason": "The script run inside the TeamClaude container reads object properties"}]],
   ["LICENSE", [{"className": "hostname", "values": ["fsf\u002eorg", "www\u002egnu\u002eorg"], "reason": "The canonical GNU AGPL-3.0 license text links to the Free Software Foundation and GNU license directory"}]],
   ["scripts/hide-windows-ci-runner\u002emts", [{"className": "hostname", "values": ["conhost\u002eexe", "IO\u002ePath", "action\u002eCommand"], "reason": "The runner action names a Windows executable, a .NET type, and a task XML field"}]],
   ["packages/connector/src/windows-gh-launcher\u002ets", [{"className": "hostname", "values": ["System\u002eIO"], "reason": "The native launcher imports the .NET IO namespace for inherited streams"}]],
