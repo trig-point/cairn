@@ -941,7 +941,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         options.minimumActionBudgetMs ?? DEFAULT_UPLINK_MINIMUM_ACTION_BUDGET_MS,
       lateReplyGraceMs: options.lateReplyGraceMs ?? DEFAULT_UPLINK_LATE_REPLY_GRACE_MS,
       maxPendingActions: options.maxPendingActions ?? DEFAULT_UPLINK_MAX_PENDING_ACTIONS,
-      onUnresolvedLimit: (nodeId) => this.authority?.flushUnresolvedMutations(nodeId),
+      onUnresolvedLimit: (nodeId, limit) => this.authority?.flushUnresolvedMutations(nodeId, limit),
       ...(options.maxObservationActions === undefined ? {} : { maxObservationActions: options.maxObservationActions }),
       onDiagnostic: this.onDiagnostic,
     });

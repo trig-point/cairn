@@ -32,7 +32,7 @@ function authorityWorld(): AuthorityWorld {
     dispatch: (_nodeId, action, _payload, options) => {
       dispatchedActions.push(action);
       const requestId = `request-${String(dispatchedActions.length)}`;
-      if (options.mutation) unresolved = [...unresolved, { requestId, fence: options.fence,
+      if (options.mutation) unresolved = [...unresolved, { requestId, action, fence: options.fence,
         ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }) }];
       return Promise.resolve({
         requestId,

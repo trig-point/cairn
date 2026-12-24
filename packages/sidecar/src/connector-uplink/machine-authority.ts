@@ -28,7 +28,7 @@ import type {
 } from "@cairn/contract/fleet";
 import type { LeaseCaller } from "../lease/index.ts";
 import type { RestartEffect } from "../restart/holds.ts";
-import { logPromptLine, promptSettlementLine, type ActionSendCheck, type ActionSendRefusal, type MutationLeaseAuthority, type UnresolvedUplinkMutation } from "./action-dispatcher.ts";
+import { logPromptLine, promptSettlementLine, type ActionSendCheck, type ActionSendRefusal, type MutationLeaseAuthority, type UnresolvedLimit, type UnresolvedUplinkMutation } from "./action-dispatcher.ts";
 
 /** A control leg as authority sees it: an opaque token compared by identity, never by value. */
 export type AuthorityLeg = object;
@@ -54,8 +54,20 @@ export type AuthorityRaiseReason =
   | "control-admitted"
   | "unresolved-limit";
 
-type RaiseDetail = "takeover" | "unresolved-write" | "holderless" | "expired" | "transfer"
-  | "credential" | "control" | "flush" | "mismatch";
+type FlushCause = UnresolvedLimit | "launch-recovery";
+
+type RaiseDetail = "takeover" | "unresolved-write" | "expired" | "transfer"
+  | "credential" | "control" | FlushCause | "mismatch";
+
+type UnresolvedWrite = Pick<UnresolvedUplinkMutation, "requestId" | "action" | "fence" | "leaseAuthority">;
+
+/** One key a lease event changed; a grant names the new holder, and any other loss names none. */
+type KeyChange = Readonly<{
+  sessionId: string;
+  /** `mismatched` is a release that names a holder other than the one on record. */
+  kind: "granted" | "released" | "moved" | "mismatched";
+  holder?: Readonly<{ ownerId: string; epoch: number }>;
+}>;
 
 /** What a created workspace or a readiness proof is bound to, and what invalidates it. */
 export type PaneEvidence = Readonly<{
@@ -110,7 +122,7 @@ export type AuthorityDispatcherPort = Readonly<{
     acknowledgedFence: number,
     acknowledgedGeneration: number,
   ): void;
-  unresolvedMutations(nodeId: string): readonly Pick<UnresolvedUplinkMutation, "requestId" | "fence" | "leaseAuthority">[];
+  unresolvedMutations(nodeId: string): readonly UnresolvedWrite[];
 }>;
 
 export type DispatchedSettlement<TAction extends UplinkActionName> =
@@ -290,7 +302,7 @@ const ACTION_AUTHORITY = {
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },
   "gateway.keys.reconcile": { mutation: false, scope: "read", evidence: "none" },
-  // A list of the gateway's balancer accounts; no daemon or pane is touched.
+  // Lists and changes the gateway's balancer accounts; no daemon or pane is touched, so no fence applies.
   "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
   "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
@@ -406,22 +418,11 @@ export class MachineAuthorityRegistry {
     this.dispatcher = dispatcher;
   }
 
-  /** Compare each grant to the outgoing holder before replacing it. */
+  /** A lease change raises the fence only when an unresolved write depends on a key that changed. */
   public observeLeases(leases: LeaseEventSource): () => void {
     return leases.onLeaseEvent((event) => {
       if (event.kind === "transferred") {
-        const sourceState = this.stateOf(event.fromKey.nodeId);
-        const destinationState = this.stateOf(event.toKey.nodeId);
-        sourceState.holders.delete(event.fromKey.sessionId);
-        destinationState.holders.set(event.toKey.sessionId, {
-          sessionId: event.toKey.sessionId,
-          ownerId: event.ownerId,
-          epoch: event.epoch,
-        });
-        if (event.fromKey.nodeId !== event.toKey.nodeId) {
-          this.raise(event.fromKey.nodeId, "lease-transferred", "transfer", event.fromKey.sessionId);
-        }
-        this.raise(event.toKey.nodeId, "lease-transferred", "transfer", event.toKey.sessionId);
+        this.observeTransfer(event);
         return;
       }
       const { nodeId, sessionId } = event.key;
@@ -431,40 +432,49 @@ export class MachineAuthorityRegistry {
       if (event.kind === "granted") {
         // A renewal preserves the authority under which every write was sent.
         if (matches) return;
-        const detail = holder === undefined ? this.leaseWriteConflict(event) : "takeover";
-        state.holders.set(sessionId, { sessionId, ownerId: event.ownerId, epoch: event.epoch });
-        if (detail !== undefined) this.raise(nodeId, "lease-granted", detail, sessionId);
+        const { ownerId, epoch } = event;
+        state.holders.set(sessionId, { sessionId, ownerId, epoch });
+        const write = this.dependentWrite(nodeId, { sessionId, kind: "granted", holder: { ownerId, epoch } });
+        if (write !== undefined) {
+          this.raise(nodeId, "lease-granted", holder === undefined ? "unresolved-write" : "takeover", sessionId, { write });
+        }
         return;
       }
       if (matches) state.holders.delete(sessionId);
-      const detail = event.reason === "expired" ? "expired"
-        : event.kind !== "released" || !matches || (event.reason !== "released" && event.reason !== "disconnected") ? "mismatch"
-        : this.leaseWriteConflict(event);
-      if (detail !== undefined) {
-        this.raise(nodeId, detail === "expired" ? "lease-expired" : "lease-released", detail, sessionId);
-      }
+      // A release that does not match the holder on record is no clean end of that key.
+      const clean = event.reason === "expired" || matches && (event.reason === "released" || event.reason === "disconnected");
+      const write = this.dependentWrite(nodeId, { sessionId, kind: clean ? "released" : "mismatched" });
+      if (write === undefined) return;
+      const detail = event.reason === "expired" ? "expired" : clean ? "unresolved-write" : "mismatch";
+      this.raise(nodeId, detail === "expired" ? "lease-expired" : "lease-released", detail, sessionId, { write });
     });
   }
 
-  private leaseWriteConflict(event: Extract<LeaseTransition, { key: unknown }>): RaiseDetail | undefined {
-    const { nodeId, sessionId } = event.key;
-    for (const { leaseAuthority } of this.dispatcher?.unresolvedMutations(nodeId) ?? []) {
-      if (leaseAuthority === undefined) continue;
-      if (leaseAuthority.keys.length === 0) return "unresolved-write";
-      if (event.kind === "granted" && leaseAuthority.holderless) return "holderless";
-      for (const key of leaseAuthority.keys) {
-        if (key.sessionId === undefined || (key.sessionId === sessionId
-          && (event.kind === "released" || key.holder?.ownerId !== event.ownerId || key.holder.epoch !== event.epoch))) {
-          return "unresolved-write";
-        }
+  private observeTransfer({ fromKey, toKey, ownerId, epoch }: Extract<LeaseTransition, { kind: "transferred" }>): void {
+      this.stateOf(fromKey.nodeId).holders.delete(fromKey.sessionId);
+      this.stateOf(toKey.nodeId).holders.set(toKey.sessionId, { sessionId: toKey.sessionId, ownerId, epoch });
+      const left: KeyChange = { sessionId: fromKey.sessionId, kind: "moved" };
+      const taken: KeyChange = { sessionId: toKey.sessionId, kind: "granted", holder: { ownerId, epoch } };
+      const sameNode = fromKey.nodeId === toKey.nodeId;
+      const fromWrite = this.dependentWrite(fromKey.nodeId, left);
+      if (!sameNode && fromWrite !== undefined) {
+        this.raise(fromKey.nodeId, "lease-transferred", "transfer", fromKey.sessionId, { write: fromWrite });
       }
-    }
-    return undefined;
+      const toWrite = this.dependentWrite(toKey.nodeId, taken);
+      const write = toWrite ?? (sameNode ? fromWrite : undefined);
+      if (write !== undefined) {
+        this.raise(toKey.nodeId, "lease-transferred", "transfer",
+          toWrite === undefined ? fromKey.sessionId : toKey.sessionId, { write });
+      }
   }
 
-  public flushUnresolvedMutations(nodeId: string): void {
+  private dependentWrite(nodeId: string, change: KeyChange): UnresolvedWrite | undefined {
+    return this.dispatcher?.unresolvedMutations(nodeId).find((write) => writeDependsOn(write, change, this.stateOf(nodeId).holders));
+  }
+
+  public flushUnresolvedMutations(nodeId: string, cause: FlushCause): void {
     const state = this.stateOf(nodeId);
-    if (state.acknowledgedFence === state.fence) this.raise(nodeId, "unresolved-limit", "flush");
+    if (state.acknowledgedFence === state.fence) this.raise(nodeId, "unresolved-limit", cause);
   }
 
   /**
@@ -488,7 +498,7 @@ export class MachineAuthorityRegistry {
     state.remoteGeneration = undefined;
     state.evidenceByPane.clear();
     state.evidenceByRequest.clear();
-    const fence = this.raise(nodeId, "control-admitted", "control", undefined, memberLaunchId);
+    const fence = this.raise(nodeId, "control-admitted", "control", undefined, { memberLaunchId });
     this.notify(this.controlAdmittedListeners, nodeId);
     return fence;
   }
@@ -680,6 +690,7 @@ export class MachineAuthorityRegistry {
       options,
     );
     if (refusal !== undefined) {
+      this.logFencedStart(nodeId, action, refusal.reason, undefined);
       if (action === "agent.prompt") this.promptNotDispatched(refusal.reason, 0, options.correlationId);
       return { kind: "refused", ...refusal };
     }
@@ -694,7 +705,7 @@ export class MachineAuthorityRegistry {
     if (startRefusal !== undefined) return { kind: "refused", reason: startRefusal };
     const fence = state.fence;
     options.beforeDispatch?.();
-    const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, scope, options) : undefined;
+    const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, scope, action, options) : undefined;
     const sendCheck = restartSendCheck(options.restartEffect, action, caller,
       payload as { paneId?: string; resumeSessionId?: string }, options.restartOperatorCurrent, this.onDiagnostic);
     const closeEvidence = action === "pane.close"
@@ -737,9 +748,15 @@ export class MachineAuthorityRegistry {
         );
         this.retireClosedPaneEvidence(nodeId, action, payload, settlement, closeEvidence);
         this.reportStartReply(action, payload, settlement);
+        if (settlement.outcome === "refused") this.logFencedStart(nodeId, action, settlement.reason, settlement.requestId);
         return { settlement, provenance };
       }),
     };
+  }
+
+  private logFencedStart(nodeId: string, action: UplinkActionName, reason: unknown, requestId: string | undefined): void {
+    if (action !== "agent.start" || !refusedByFence(reason)) return;
+    this.onDiagnostic(`${new Date().toISOString()} machine ${nodeId} agent.start refused: stale-fence request=${requestId ?? "-"}`);
   }
 
   private refuseManagedStart(nodeId: string, start: ManagedStart, effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
@@ -806,12 +823,13 @@ export class MachineAuthorityRegistry {
    * One raise, one send. The fence rises whether or not a leg is there to hear it, because what it
    * means is that nothing dispatched under the old value may be written any more.
    */
-  private raise(nodeId: string, reason: AuthorityRaiseReason, detail: RaiseDetail, sessionId?: string, memberLaunchId?: string): number {
+  private raise(nodeId: string, reason: AuthorityRaiseReason, detail: RaiseDetail, sessionId?: string,
+    { write, memberLaunchId }: Readonly<{ write?: UnresolvedWrite; memberLaunchId?: string | undefined }> = {}): number {
     const state = this.stateOf(nodeId);
     const fence = state.fence + 1;
     state.fence = fence;
     state.acknowledgedFence = undefined;
-    this.onDiagnostic(`${new Date().toISOString()} machine ${nodeId} fence raised to ${state.fence} on ${reason} sub-reason=${detail} lease-key=${sessionId === undefined ? "-" : JSON.stringify(sessionId)}`);
+    this.onDiagnostic(`${new Date().toISOString()} machine ${nodeId} fence raised to ${state.fence} on ${reason} sub-reason=${detail} lease-key=${sessionId === undefined ? "-" : JSON.stringify(sessionId)}${write === undefined ? "" : ` write=${write.action} request=${write.requestId}`}`);
     if (state.controlLeg === undefined) {
       return fence;
     }
@@ -1006,22 +1024,42 @@ export class MachineAuthorityRegistry {
 }
 
 function mutationLeaseAuthority(
-  state: MachineState, caller: AuthorityCaller, scope: ActionAuthorityScope,
-  options: Readonly<{ holderKeys?: readonly string[]; restartRelaunch?: true }>,
+  state: MachineState, caller: AuthorityCaller, scope: ActionAuthorityScope, action: UplinkActionName,
+  { holderKeys, restartRelaunch }: Readonly<{ holderKeys?: readonly string[]; restartRelaunch?: true }>,
 ): MutationLeaseAuthority | undefined {
-  if (scope === "lease" || options.restartRelaunch === true) {
-    const sessionId = caller.sessionKey.sessionId || undefined;
-    const held = sessionId === undefined ? undefined : state.holders.get(sessionId);
-    return {
-      keys: [{ sessionId, holder: { ownerId: caller.ownerId, epoch: caller.epoch } }],
-      holderless: held?.ownerId !== caller.ownerId || held.epoch !== caller.epoch,
-    };
+  const checked = (holderKeys ?? []).map(id => ({ sessionId: id || undefined, holder: state.holders.get(id) }));
+  if (scope === "view") return { keys: checked };
+  if (scope !== "lease" && restartRelaunch !== true) return undefined;
+  const own = { sessionId: caller.sessionKey.sessionId || undefined, holder: { ownerId: caller.ownerId, epoch: caller.epoch } };
+  // The caller's own key stays first: a close is judged by whether it is still held.
+  return { keys: action === "pane.close" ? [own, ...checked] : [own] };
+}
+
+/** Whether the unresolved write may no longer be written after this change to a key. */
+function writeDependsOn({ action, leaseAuthority }: UnresolvedWrite, change: KeyChange,
+  holders: ReadonlyMap<string, AuthorityHolder>): boolean {
+  if (leaseAuthority === undefined) return false;
+  if (action === "pane.close") {
+    // Losing a lease takes no pane, and the session's own end releases its key under a running close.
+    if (change.kind === "released") return false;
+    // Without its own lease a close cannot tell under which key the pane was taken.
+    if (change.kind !== "mismatched" && !holdsOwnKey(leaseAuthority, holders)) return true;
   }
-  if (scope !== "view") return undefined;
-  const keys = (options.holderKeys ?? []).map(id => ({
-    sessionId: id || undefined, holder: state.holders.get(id),
-  }));
-  return { keys, holderless: keys.every(({ holder }) => holder === undefined) };
+  if (leaseAuthority.keys.length === 0) return true;
+  return leaseAuthority.keys.some(({ sessionId, holder }) => {
+    if (sessionId === undefined) return true;
+    if (sessionId !== change.sessionId) return false;
+    return change.holder === undefined || holder?.ownerId !== change.holder.ownerId || holder.epoch !== change.holder.epoch;
+  });
+}
+
+function holdsOwnKey({ keys: [own] }: MutationLeaseAuthority, holders: ReadonlyMap<string, AuthorityHolder>): boolean {
+  const held = own?.sessionId === undefined ? undefined : holders.get(own.sessionId);
+  return held !== undefined && held.ownerId === own?.holder?.ownerId && held.epoch === own.holder.epoch;
+}
+
+function refusedByFence(reason: unknown): boolean {
+  return (typeof reason === "object" && reason !== null && "code" in reason ? reason.code : reason) === "stale-fence";
 }
 
 function refuseUnleased(
