@@ -17,19 +17,30 @@ Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | Format-Table TaskName,Stat
 Good is: `ok`, the release you expect, and every task `Running`. (8420 is the sidecar's port unless
 you changed it.)
 
+If a task is not `Running`, or there is no `ok`, first start each stopped task with
+`Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
+again. If Cairn works now, stop here.
+
 - **All three good: do not go back**, also after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data.
-- The host cannot be reached: going back does not help. Look at whether the machine is on and online,
-  and whether its SSH service answers.
-- Only the public address fails: going back does not help. Look at the tunnel task and at
-  Cloudflare.
+- The host cannot be reached: going back does not help. Check that the machine is on and online and
+  that its SSH service answers.
+- Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
+- The address answers without sign-in: going back does not help. Look at its Cloudflare Access
+  application.
+- The sign-in check is off: going back does not help. Look at `sidecar.access` in `config.json`.
+- The watchdog cannot check: going back does not help. The alert names what it could not read.
 
 Go back only when Cairn does not work on the new release.
 
 ## Find the update and its backup
 
-**What was written after the backup to tracked work, operator asks and rulings is lost.** Restoring
-replaces them with the copies in the backup. A backup without rulings leaves the current rulings.
+If you updated by hand after the last update by the update tool, this page does not apply: follow
+[Rollback](reference.md#rollback). If a member already runs the newer release,
+[move members back first](reference.md#rollback).
+
+**Restoring replaces tracked work, operator asks and rulings with the copies in the backup.** A backup
+without rulings leaves the current rulings.
 
 The update task must not be running. Its state must not be `Running`:
 
@@ -53,24 +64,16 @@ $go.rollback.sha
 $backup  = "$runner\private\$digest.stores"
 $release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.rollback.sha)"
 Test-Path $backup, $release
+(Get-Item $backup).CreationTime
 Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
 ```
 
 - At `STOP`, or an error instead of a SHA, stop here.
 - `$go.target.sha` must begin with the release named in the alert. If it does not, stop.
 - `$go.rollback.sha` is the old release.
-- Both paths must be `True`.
-- **No backup folder:** the update stopped before it changed the stored data. Do not restore. Start the
-  stopped tasks with `Start-ScheduledTask -TaskPath '\' -TaskName <name>` and look again.
-- **The steps have `store-backup` but no `install`:** the backup did not finish. Do not restore it. The
-  stored data was not changed: start the stopped tasks with
-  `Start-ScheduledTask -TaskPath '\' -TaskName <name>` and look again.
-  `restore` refuses a backup with a missing file (`The backup folder has no operator-asks file.`), but
-  it takes a file that was cut short as an empty store without saying so.
-
-If you updated by hand, `$backup` is the folder you gave to `cairn tracked-work backup`, and the old
-SHA is the one `cairn --version` showed before the update. That backup works only while the sidecar
-task is stopped; otherwise it says `A sidecar holds the stores. Stop it first.`
+- Both paths must be `True`, and the time is when the backup was made.
+- **No backup folder:** do not restore. The update stopped before it changed the stored data.
+- **The steps have `store-backup` but no `install`:** do not restore. The backup did not finish.
 
 Find `herdr.exe` and `node.exe` in the `herdr-<version>` and `node-v<version>` folders under
 `%LOCALAPPDATA%\Cairn\tools`.
@@ -110,8 +113,13 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
 3. Restore the backup. Go on only if it succeeds.
 
    ```powershell
-   & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" tracked-work restore $backup
+   & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" tracked-work restore $backup --if-unchanged
    ```
+
+   `Restore blocked by changes in <store>.<table>.` means that Cairn was used after this update, and
+   nothing was changed. Start the sidecar again and look for the cause; the update is probably not it.
+   If you still choose to go back, everything written after the backup's time, printed above, is lost:
+   stop the sidecar again and run the same command without `--if-unchanged`.
 
 4. Delete the turn-completions files.
 
