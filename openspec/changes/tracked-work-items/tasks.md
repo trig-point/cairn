@@ -172,7 +172,9 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
 - [ ] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
   Read only, for the director only, over the answer of 6.22. Tests: another role does not see it; an unreachable host is an error, not an empty list.
-  6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
+- [ ] 6.41 agent-config: the command that starts an orchestrator takes its crew from the Tracked work board instead of a fixed table (CAI-6792)
+  It accepts an orchestrator's or a project's name and takes all of that orchestrator's projects. Without a name it lists the projects, those without a running orchestrator first. It stops with one line when the orchestrator runs elsewhere, when the name is not on the board and when the board cannot be read. It names no orchestrator itself. Done when one real run reports the right projects, handoff and first ready ticket.
+  6.11 to 6.21, 6.24, 6.27 and 6.41 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -291,12 +293,13 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31", "6.33", "6.36"], "complexity": "judgment", "gate": "none" },
     { "task": "6.33", "ticket": "CAI-6718", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
     { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.33"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33", "6.36"], "complexity": "standard", "gate": "none" },
+    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33", "6.36"], "waitsFor": "The director's next two restarts: its session calls a tool before and after.", "complexity": "standard", "gate": "none" },
     { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.33", "6.34"], "complexity": "judgment", "gate": "none" },
     { "task": "6.37", "ticket": "CAI-6735", "noPr": null, "dependsOn": ["6.36"], "waitsFor": "A Mac is Cairn's host.", "complexity": "judgment", "gate": "none" },
     { "task": "6.38", "ticket": "CAI-6787", "noPr": null, "dependsOn": ["3.22", "3.30"], "complexity": "judgment", "gate": "none" },
     { "task": "6.39", "ticket": "CAI-6788", "noPr": null, "dependsOn": ["6.38"], "complexity": "judgment", "gate": "none" },
     { "task": "6.40", "ticket": "CAI-6789", "noPr": null, "dependsOn": ["6.22"], "complexity": "standard", "gate": "none" },
+    { "task": "6.41", "ticket": "CAI-6792", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
@@ -307,7 +310,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "7.8", "ticket": "CAI-5691", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.9", "ticket": "CAI-5821", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.10", "ticket": "CAI-5840", "noPr": null, "dependsOn": ["7.4", "7.9"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "7.11", "ticket": "CAI-5841", "noPr": "OPS", "dependsOn": ["7.6", "7.10"], "complexity": "standard", "gate": "none" },
+    { "task": "7.11", "ticket": "CAI-5841", "noPr": "OPS", "dependsOn": ["7.6", "7.10"], "waitsFor": "The next Cairn update on the Windows host, then setup with the webhook's hostname.", "complexity": "standard", "gate": "none" },
     { "task": "7.12", "ticket": "CAI-5846", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "8.1", "ticket": "CAI-5275", "noPr": null, "dependsOn": ["1.1", "8.4"], "complexity": "judgment", "gate": "mutation" },
     { "task": "8.2", "ticket": "CAI-5364", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "mutation" },
