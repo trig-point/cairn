@@ -2124,10 +2124,11 @@ const SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
 const POLL_STEP_MS = 50;
 
 /** A pane whose shell takes the setup line and writes its marker only when the test does. */
-async function slowShell(context: test.TestContext, lane: "githubLane" | "windowsLane") {
+async function slowShell(context: test.TestContext, lane: "githubLane" | "windowsLane",
+  recorded: (directory: string) => Partial<AgentIdentityRecord> = () => ({})) {
   const harness = await world(context, { ownLogins: true, trustWorkspace: true, budgetMs: 60_000, [lane]: true });
   harness.daemon.cwd = harness.directory;
-  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  await recordAgentIdentity(harness.path, { ...keptIdentity("claude", previousPane), ...recorded(harness.directory) }, []);
   harness.daemon.runShellSetup = () => Promise.resolve();
   const marker = (index = 0) => /'([^']+[\\/]ready)'/u.exec(harness.daemon.shellInputs[index] ?? "")?.[1] ?? assert.fail("No setup was typed");
   context.after(async () => {
@@ -2141,7 +2142,6 @@ async function slowShell(context: test.TestContext, lane: "githubLane" | "window
   };
   /** Steps the clock to `untilMs`, one launch poll at a time, or until `done`. */
   const stepTo = async (untilMs: number, done: () => boolean) => {
-    await until(() => harness.daemon.shellInputs.length > 0, "the setup line");
     while (!done() && harness.clock.now() < untilMs) {
       await until(() => done() || harness.clock.parked(POLL_STEP_MS), "the next poll");
       if (!done()) harness.clock.advance(POLL_STEP_MS);
@@ -2179,11 +2179,12 @@ for (const [system, lane] of [["macOS and Linux", "githubLane"], ["Windows", "wi
 
   void test(`a ${system} new start with a silent shell is still refused after 10 s`, async context => {
     const { harness, stepTo } = await slowShell(context, lane);
-    harness.receive(startPayload("claude"));
+    harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
 
     await stepTo(17_000, () => harness.frames.length > 0);
 
-    assert.equal(harness.reply().reason?.cause, SHELL_UNCONFIRMED);
+    const reason = harness.reply().reason ?? assert.fail("no refusal");
+    assert.equal("cause" in reason ? reason.cause : reason.code, SHELL_UNCONFIRMED, harness.diagnostics.join("\n"));
     assert.ok(harness.clock.now() >= 10_000 && harness.clock.now() < 11_000, String(harness.clock.now()));
   });
 }
@@ -2213,16 +2214,16 @@ void test("a start that needs another setup types its own line into a shell stil
   await stepTo(60_000, () => first.state.done);
   await first.finished;
 
-  harness.receive(startPayload("codex"), "start-other-setup");
-  await until(() => harness.daemon.shellInputs.length === 2 || harness.frames.length > 1, "the second setup line");
+  // An orchestrator's shell is told another agent kind, so its setup line differs.
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory, name: "other-orch" }), "start-other-setup");
+  await until(() => harness.daemon.shellInputs.length === 2 || harness.frames.length > 0, "the second setup line");
 
   assert.equal(harness.daemon.shellInputs.length, 2);
 });
 
 void test("the restart sweep's resume waits for a slow shell as the command line's does", async context => {
-  const { harness, marker, stepTo } = await slowShell(context, "githubLane");
-  await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, lastName: "resume-claude",
-    launchSettings: { permissionMode: "default" }, attached: { cwd: harness.directory } }]);
+  const { harness, marker, stepTo } = await slowShell(context, "githubLane", directory => ({ lastBoundTerminalId: "term-gone", lastBoundPaneId: "w1:p1",
+    lastName: "resume-claude", launchSettings: { permissionMode: "default" }, attached: { cwd: directory } }));
   let writes = Promise.resolve();
   const run = new HerdrRun();
   const stored = await readAgentIdentities(harness.path);
@@ -2244,7 +2245,7 @@ void test("the restart sweep's resume waits for a slow shell as the command line
     allowBypass: false,
     platform: "darwin",
     now: () => 0,
-    log: () => undefined,
+    log: (message) => { harness.diagnostics.push(message); },
   });
   const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
   run.observe(lists.generation, lists.panes, stored.records, lists.agents);
@@ -2253,7 +2254,7 @@ void test("the restart sweep's resume waits for a slow shell as the command line
   const finished = sweep.settled().then(() => { settled = true; });
 
   await stepTo(17_000, () => settled);
-  assert.equal(settled, false);
+  assert.equal(settled, false, harness.diagnostics.join("\n"));
   await writeFile(marker(), "");
   await stepTo(20_000, () => settled);
   await finished;
