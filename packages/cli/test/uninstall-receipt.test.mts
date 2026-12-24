@@ -461,7 +461,7 @@ void test("a receipt replay names the endpoints in its preview and before it rem
     run: (args) => args[1] === "ls" ? Promise.resolve({ exitCode: 0, stdout: "cliproxyapi-data" }) : plain.run(args),
     runWithInput: (_args, _input, _signal, output) => {
       output?.(`\0${JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } })}`, "stdout");
-      return Promise.resolve({ exitCode: 0 });
+      return Promise.resolve({ exitCode: 0, stdout: "" });
     } };
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
