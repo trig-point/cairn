@@ -1,14 +1,17 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
-import type { ProviderAccountsResult, ProviderAccountsUnavailable } from "@cairn/contract";
+import type { ProviderAccountsResult, ProviderAccountsUnavailable, ProviderAccountsWrite } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { fileIdentity, readPrivateClientKey } from "../model-gateway/client-key.ts";
 import {
-  CODEX_LB_ROUTES, codexLbAccountRow, createCodexLbInventoryReader, parseLoginFile, type CodexLbLogin,
+  CODEX_LB_ROUTES, codexLbAccountRow, createCodexLbInventoryReader, parseLoginFile, type CodexLbInventory, type CodexLbLogin,
 } from "./codex-lb-usage.ts";
-import { sortByDisplayLabel } from "./usage-source.ts";
+import { sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
-export type ProviderAccountsPort = Readonly<{ list(signal: AbortSignal): Promise<ProviderAccountsResult> }>;
+export type ProviderAccountsPort = Readonly<{
+  list(signal: AbortSignal): Promise<ProviderAccountsResult>;
+  write(change: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult>;
+}>;
 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
@@ -36,8 +39,9 @@ function checkedOnChange(read: typeof readPrivateClientKey): typeof readPrivateC
 }
 
 /**
- * The accounts of the codex-lb this machine's gateway installed, read as the admin in the private login file. A handle
- * is an HMAC under a key that lives as long as this process, because codex-lb's account id embeds the upstream one.
+ * The accounts of the codex-lb this machine's gateway installed, read and changed as the admin in the private login
+ * file. A handle is an HMAC under a key that lives as long as this process, because codex-lb's account id embeds the
+ * upstream one. A removal retires the handle: the same account added again gets another.
  */
 export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath, onDiagnostic, readKey = readPrivateClientKey, ...dependencies }: Readonly<{
   installedPort: number; usagePort: number | undefined; adminLoginPath: string | undefined;
@@ -45,9 +49,12 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
 }> & NonNullable<Parameters<typeof createCodexLbInventoryReader>[1]>): ProviderAccountsPort {
   const open = createCodexLbInventoryReader(adminLogin, { ...dependencies, readKey: checkedOnChange(readKey) });
   const handleKey = randomBytes(32);
-  const handle = (accountId: string) => createHmac("sha256", handleKey).update(accountId).digest("base64url");
+  const removals = new Map<string, number>();
+  const handle = (accountId: string) =>
+    createHmac("sha256", handleKey).update(`${removals.get(accountId) ?? 0}\0${accountId}`).digest("base64url");
+  let writing = false;
 
-  async function read(signal: AbortSignal): Promise<ProviderAccountsResult> {
+  async function inventoryNow(signal: AbortSignal) {
     if (usagePort !== undefined && usagePort !== installedPort) return unavailable("port-mismatch");
     if (adminLoginPath === undefined) return unavailable("not-configured");
     if (transportDebugEnabled()) return unavailable("read-failed");
@@ -56,26 +63,72 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
     const inventory = await witness.read(signal);
     // A login file replaced during the read must not publish what the old one saw.
     if (!await witness.isCurrent(signal)) return unavailable("read-failed");
-    if ("status" in inventory) return unavailable(inventory.reason);
+    return "status" in inventory ? unavailable(inventory.reason) : { witness, inventory };
+  }
+
+  async function read(signal: AbortSignal): Promise<ProviderAccountsResult> {
+    const now = await inventoryNow(signal);
+    if (!("inventory" in now)) return now;
+    const { inventory } = now;
     const rows = inventory.accounts.map((account) => {
-      const { accountState, displayLabel, fiveHour, weekly } = codexLbAccountRow(account, inventory.observedAt, inventory.secrets, inventory.names);
+      const { accountState, displayLabel, fiveHour, weekly } =
+        codexLbAccountRow(account, inventory.observedAt, inventory.secrets, inventory.names);
       return { handle: handle(account.accountId as string), accountState, displayLabel, fiveHour, weekly };
     });
     sortByDisplayLabel(rows);
     return { status: "available", observedAt: inventory.observedAt, accounts: rows };
   }
 
+  const find = (inventory: CodexLbInventory, accountId: unknown) =>
+    inventory.accounts.find((account) => account.accountId === accountId);
+
+  /** Judged by a complete read after it, whatever the reply to the change said, or whether one came. */
+  async function change(request: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult> {
+    const before = await inventoryNow(signal);
+    if (!("inventory" in before)) return before;
+    const target = before.inventory.accounts.find((account) => handle(account.accountId as string) === request.handle);
+    if (target === undefined) return unavailable("unknown-account");
+    const accountId = target.accountId as string;
+    const path = `${CODEX_LB_ROUTES.accounts}/${encodeURIComponent(accountId)}`;
+    const { secrets, names } = before.inventory;
+    if (request.op === "rename" && usageDisplayLabel(request.label, [accountId, target.email, ...names], secrets) === null) {
+      return unavailable("name-hidden");
+    }
+    if (request.op === "remove") removals.set(accountId, (removals.get(accountId) ?? 0) + 1);
+    const sent = await before.witness.send(request.op === "remove" ? { method: "DELETE", path }
+      : { method: "PUT", path: `${path}/alias`, body: JSON.stringify({ alias: request.label }) }, signal);
+    if (sent === undefined) return unavailable("read-failed");
+    const after = await inventoryNow(signal);
+    if (!("inventory" in after)) return { status: "unconfirmed" };
+    const row = find(after.inventory, accountId);
+    if (request.op === "remove" ? row === undefined : row?.alias === request.label) return { status: "done" };
+    if (sent.refusal === undefined) return { status: "unconfirmed" };
+    return unavailable(sent.refusal === "account_not_found" ? "unknown-account" : "write-refused");
+  }
+
+  async function logged(label: string, work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> {
+    onDiagnostic(`provider accounts: codex ${label} started`);
+    let outcome = "failed";
+    try {
+      const result = await work();
+      outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
+      return result;
+    } finally {
+      onDiagnostic(`provider accounts: codex ${label} ended: ${outcome}`);
+    }
+  }
+
   return {
-    async list(signal) {
-      onDiagnostic("provider accounts: codex list started");
-      let outcome = "failed";
+    list: (signal) => logged("list", () => read(signal)),
+    write: (request, signal) => logged(`${request.op} ${request.handle}`, async () => {
+      // One change at a time, so a second click sends nothing.
+      if (writing) return unavailable("busy");
+      writing = true;
       try {
-        const result = await read(signal);
-        outcome = result.status === "available" ? "ok" : result.reason;
-        return result;
+        return await change(request, signal);
       } finally {
-        onDiagnostic(`provider accounts: codex list ended: ${outcome}`);
+        writing = false;
       }
-    },
+    }),
   };
 }

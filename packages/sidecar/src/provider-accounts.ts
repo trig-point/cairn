@@ -10,8 +10,8 @@ import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
 
-/** Inside the connector's 60 s budget cap, and past its own 10 s codex-lb deadline. */
-const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 20_000;
+/** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
+const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
 
 export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: () => boolean) => Promise<ProviderAccountsResult | undefined>;
 
@@ -41,7 +41,9 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
     const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? settlement.result : unavailable("read-failed");
+    if (settlement.outcome === "ok") return settlement.result;
+    // A change that left this host may have been made, whatever became of its reply.
+    return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
   };
 }
 
@@ -71,7 +73,7 @@ export function createProviderAccountsHandler(
         outcome = "operator session ended";
         return replySettings(response, 403, { error: "Operator sign-in required" });
       }
-      outcome = result.status === "available" ? "ok" : result.reason;
+      outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
       replySettings(response, 200, result);
     } finally {
       onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);

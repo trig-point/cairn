@@ -28,6 +28,11 @@ if (isEntryPoint) {
     const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
     await runPlaneJsonCommand(command, process.argv.slice(3));
   }
+  // Its --help is part of the lane usage, so that one call still goes through cli-main.
+  else if (command === "lane" && process.argv[3] === "parent" && !(process.argv.length === 5 && process.argv[4] === "--help")) {
+    const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
+    await runPlaneJsonCommand("lane parent", process.argv.slice(4));
+  }
   else {
     const { runCliEntry } = await import("./cli-main.ts");
     await runCliEntry();

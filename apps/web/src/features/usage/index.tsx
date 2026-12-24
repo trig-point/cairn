@@ -40,7 +40,7 @@ function Window({ value }: { value: PlaneUsageWindow }): React.JSX.Element {
   );
 }
 
-export function AccountRow({ account }: { account: PlaneUsageAccount }): React.JSX.Element {
+export function AccountRow({ account, children }: { account: PlaneUsageAccount; children?: React.ReactNode }): React.JSX.Element {
   return (
     <li className="grid min-w-0 gap-3 rounded border border-border p-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
       <div className="min-w-0">
@@ -55,6 +55,7 @@ export function AccountRow({ account }: { account: PlaneUsageAccount }): React.J
         <div><dt className="font-semibold">Weekly</dt><dd className="m-0"><Window value={account.weekly} /></dd></div>
         <div><dt className="font-semibold">Last read</dt><dd className="m-0"><Time value={account.observedAt} /></dd></div>
       </dl>
+      {children === undefined ? null : <div className="grid gap-2 sm:col-span-2">{children}</div>}
     </li>
   );
 }
