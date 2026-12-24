@@ -29,10 +29,12 @@ export function StuckStarts({ machines }: { machines: readonly { machine: string
 function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request: StuckStartsClient | undefined; onEntries: () => void }): React.JSX.Element {
   const [starts, setStarts] = useState<Starts>();
   const [preview, setPreview] = useState<Preview>();
-  const [error, setError] = useState<string>();
+  // A reload clears only its own error, never that of a Release or a Check pane.
+  const [errors, setError] = useState<{ load?: string | undefined; run?: string | undefined }>({});
+  const error = errors.run ?? errors.load;
   const [busy, setBusy] = useState(false);
 
-  const hasEntries = starts !== undefined && starts.length > 0;
+  const hasEntries = starts?.some(start => start.settled !== true) === true;
   useEffect(() => { if (hasEntries) onEntries(); }, [hasEntries, onEntries]);
 
   // A reload changes only the list: it leaves an open Release question and its buttons alone.
@@ -44,9 +46,9 @@ function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request
         const reply = await request({ type: "agent.spawn.stuck.list", nodeId });
         if (!current || reply.type !== "agent.spawn.stuck.listed") return;
         setStarts(reply.starts);
-        setError(undefined);
+        setError(({ run }) => ({ run }));
       } catch (cause) {
-        if (current) setError(cause instanceof Error ? cause.message : "Stuck starts request failed");
+        if (current) setError(({ run }) => ({ run, load: cause instanceof Error ? cause.message : "Stuck starts request failed" }));
       }
     };
     void load();
@@ -57,7 +59,7 @@ function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request
   async function run(command: Parameters<StuckStartsClient>[0]): Promise<void> {
     if (request === undefined) return;
     setBusy(true);
-    setError(undefined);
+    setError({});
     setPreview(undefined);
     try {
       const reply = await request(command);
@@ -75,7 +77,7 @@ function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request
         setPreview({ startAttemptId: reply.startAttemptId, token: reply.confirmationToken, message: reply.message });
       } else throw new Error("Unexpected stuck starts reply");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Stuck starts request failed");
+      setError({ run: cause instanceof Error ? cause.message : "Stuck starts request failed" });
     } finally {
       setBusy(false);
     }

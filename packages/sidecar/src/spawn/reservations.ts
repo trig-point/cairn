@@ -96,7 +96,8 @@ export class StartIdUsed extends ReservationRefused {}
 export class StartAlreadyPending extends ReservationRefused {
   public constructor() { super("Start already pending"); }
 }
-export class StartUnconfirmed extends ReservationRefused {}
+/** A repeat of a start that may have been dispatched: the repeat was not sent, the first one is unconfirmed. */
+export class StartDispatched extends ReservationRefused {}
 export class OnboardingAlreadyStarted extends ReservationRefused {
   public constructor() { super("Onboarding already started"); }
 }
@@ -558,9 +559,9 @@ export class LaneReservations {
 
   private repeatRefusal(existing: Row): ReservationRefused {
     const gone = paneGoneText(existing);
-    if (gone !== undefined) return new ReservationRefused(gone);
+    if (gone !== undefined) return new StartDispatched(gone);
     const reason = this.unconfirmedReason(existing);
-    if (reason !== undefined) return new StartUnconfirmed(reason);
+    if (reason !== undefined) return new StartDispatched(reason);
     return new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
   }
 
@@ -1120,6 +1121,11 @@ export class LaneReservations {
       }
     }
     return undefined;
+  }
+
+  /** A settled start holds nothing, so there is nothing to release. */
+  public startEnded(nodeId: string, attemptId: string): boolean {
+    return [...this.#rows.values()].some(row => row.id === attemptId && row.request.nodeId === nodeId && paneGoneText(row) !== undefined);
   }
 
   public previewStartRelease(nodeId: string, attemptId: string): AgentSpawnReleaseResultMessage["reservation"] {

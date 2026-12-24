@@ -12,7 +12,7 @@ import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEven
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartUnconfirmed, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
+import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartDispatched, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
 import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
@@ -1560,7 +1560,7 @@ void test("an unconfirmed start reads as failed after three minutes, also after 
   pending.finish();
   context.mock.timers.setTime(Date.parse("2026-12-24T12:00:00.000Z") + SPAWN_RELAY_TIMEOUT_MS - 1);
   assert.equal(listedOf(pool)[0]?.reason, undefined);
-  assert.throws(() => pool.claim(request, caller), (error: unknown) => error instanceof ReservationRefused && !(error instanceof StartUnconfirmed));
+  assert.throws(() => pool.claim(request, caller), (error: unknown) => error instanceof ReservationRefused && !(error instanceof StartDispatched));
   context.mock.timers.tick(1);
   assert.equal(listedOf(pool)[0]?.reason, UNCONFIRMED_REASON);
   assert.equal(UNCONFIRMED_REASON, "Start unconfirmed after 3 minutes");
@@ -1568,7 +1568,7 @@ void test("an unconfirmed start reads as failed after three minutes, also after 
   pool = LaneReservations.open(path, policy, () => reading(undefined, 0));
   assert.equal(listedOf(pool)[0]?.reason, UNCONFIRMED_REASON);
   assert.equal(pool.charge(nodeId), 1);
-  assert.throws(() => pool.claim(request, caller), { constructor: StartUnconfirmed, message: UNCONFIRMED_REASON });
+  assert.throws(() => pool.claim(request, caller), { constructor: StartDispatched, message: UNCONFIRMED_REASON });
 
   const late = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
   try {
@@ -1583,10 +1583,13 @@ void test("an unconfirmed start reads as failed after three minutes, also after 
   const replied = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
   try {
     const hold = managedStart(replied);
-    hold.finish();
     context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
-    replied.observe(nodeId, { position: { sessionId: "feed", sequence: 1 }, agents: [], panes: new Set(), deferred: undefined });
-    assert.equal((await repeatedStart(replied)).reason, UNCONFIRMED_REASON);
+    const reply = { type: "agent.spawned", requestId: "late", nodeId, name: "lane", agentId: binding.terminalId,
+      paneId: binding.paneId, sessionId: null, occurrenceId: "occurrence" } as AgentSpawnedMessage;
+    hold.finish(reply);
+    const repeated = await repeatedStart(replied);
+    assert.deepEqual([repeated.reply, repeated.reason], [reply, undefined]);
+    assert.equal(listedOf(replied)[0]?.reason, undefined);
   } finally { replied.close(); }
 });
 
@@ -1599,7 +1602,7 @@ void test("a refusal the handler reported reads at once and before any other rea
     assert.equal(pool.charge(nodeId), 1);
     await pool.recover(() => Promise.resolve(paneGoneProof()));
     assert.deepEqual(listedOf(pool), [{ name: request.name, reason: "Agent start timed out", settled: true }]);
-    assert.throws(() => pool.claim(request, caller), { constructor: ReservationRefused, message: "Agent start timed out" });
+    assert.throws(() => pool.claim(request, caller), { constructor: StartDispatched, message: "Agent start timed out" });
   } finally { pool.close(); }
 });
 
@@ -1621,6 +1624,21 @@ void test("a start whose pane is gone frees its slot and stays listed for a day"
   pool = LaneReservations.open(path, policy, () => reading(undefined, 0));
   assert.deepEqual(listedOf(pool), [{ name: request.name, reason: PANE_GONE_REASON, settled: true }]);
   assert.equal(pool.previewStartRelease(nodeId, hold.id), undefined);
+  assert.equal(pool.startEnded(nodeId, hold.id), true);
+  assert.equal(pool.startEnded(nodeId, "another-attempt"), false);
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
+    assert.ifError, { startRelease: pool });
+  context.after(() => { controller.close(); consumer.close(); });
+  const route = controller.createDispositionTable()["agent.spawn.release"];
+  assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: sent => replies.push(sent),
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+  controller.openConnection(operator);
+  await route.handle({ type: "agent.spawn.release", requestId: "release", nodeId, startAttemptId: hold.id, confirmed: false }, operator);
+  assert.partialDeepStrictEqual(replies.pop(), { type: "error", message: "Start already ended; nothing is held" });
   const repeated = await repeatedStart(pool);
   assert.deepEqual([repeated.reason, repeated.refusal, repeated.failure], [undefined, PANE_GONE_REASON, undefined]);
   context.mock.timers.tick(24 * 60 * 60 * 1000);

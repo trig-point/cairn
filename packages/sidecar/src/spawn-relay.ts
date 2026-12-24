@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ReservationRefused, StartUnconfirmed } from "./spawn/reservations.ts";
+import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnPlacementMessage, AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
@@ -161,9 +161,9 @@ export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
-// An unconfirmed earlier start may have been dispatched, so its repeat must not say that nothing was.
+// An earlier start may have been dispatched, so its repeat must not say that nothing was.
 function claimRefusal(error: ReservationRefused): SpawnRelayReply {
-  return relayRefusal("spawn-failed", error.message, error instanceof StartUnconfirmed ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
+  return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
 }
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {

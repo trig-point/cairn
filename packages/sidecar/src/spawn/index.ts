@@ -1,6 +1,6 @@
 import { Deadline } from "@cairn/herdr-client";
 import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
-import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartUnconfirmed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -730,7 +730,7 @@ export class SpawnHandler {
       result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, claim?.reserve);
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      result = error instanceof StartUnconfirmed ? spawnError(message.requestId, "spawn-failed", error.message, DISPATCH_UNCONFIRMED)
+      result = error instanceof StartDispatched ? spawnError(message.requestId, "spawn-failed", error.message, DISPATCH_UNCONFIRMED)
         : this.preSendError(message, "spawn-failed", error.message);
     } finally {
       if (claim !== undefined && "finish" in claim) {

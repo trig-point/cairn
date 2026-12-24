@@ -19,7 +19,8 @@ void test("lane starts lists IDs accepted by clear and reports an empty list aft
       if (message.type === "agent.spawn.stuck.list") return {
         type: "agent.spawn.stuck.listed", nodeId, requestId,
         starts: stale ? [{ startAttemptId: staleId, name: reservation.name },
-          { startAttemptId: heldId, name: "director", held: true, reason: "Start unconfirmed after 3 minutes" }] : [],
+          { startAttemptId: heldId, name: "director", held: true, reason: "Start unconfirmed after 3 minutes" },
+          { startAttemptId: heldId, name: "closed", settled: true, reason: "Terminal closed before the start was confirmed" }] : [],
       };
       const { startAttemptId, confirmed, confirmationToken, checkPane } = message;
       assert.equal(startAttemptId, staleId);
@@ -34,7 +35,7 @@ void test("lane starts lists IDs accepted by clear and reports an empty list aft
   try {
     const list = ["starts", "list", ...machine];
     const listed = await runCli([], list);
-    assert.deepEqual([listed.exit, listed.stdout.trim()], [0, `${staleId}  ${reservation.name}\n${heldId}  director  launch slot is still held  Start unconfirmed after 3 minutes`], listed.stderr);
+    assert.deepEqual([listed.exit, listed.stdout.trim()], [0, `${staleId}  ${reservation.name}\n${heldId}  director  launch slot is still held  Start unconfirmed after 3 minutes\n${heldId}  closed  ended  Terminal closed before the start was confirmed`], listed.stderr);
     const cleared = await runCli([], ["starts", "clear", listed.stdout.trim().split(/\s+/u)[0]!, ...machine]);
     assert.deepEqual([cleared.exit, cleared.stdout.trim()], [0, "Start cleared"], cleared.stderr);
     assert.equal((await callCli([], list)).stdout.trim(), "No unresolved starts");
