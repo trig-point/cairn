@@ -432,7 +432,7 @@ export type ActionExecutorOptions = Readonly<{
   sessionLister?: SessionLister;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
-  commandProof?: CommandProofReader;
+  commandProof?: CommandProofReader | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;

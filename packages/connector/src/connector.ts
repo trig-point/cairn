@@ -802,7 +802,7 @@ export class FleetConnector {
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
-          ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
+          commandProof: options.commandProof,
           ...processTableOptions(options),
           ...launchOptions(options),
           ...transcriptOptions(options),

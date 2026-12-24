@@ -2280,6 +2280,10 @@ function asRecord(value: unknown, context: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function offeredFlag<TKey extends string>(record: Record<string, unknown>, key: TKey): Partial<Record<TKey, true>> {
+  return (record[key] === true ? { [key]: true } : {}) as Partial<Record<TKey, true>>;
+}
+
 function requiredString(record: Record<string, unknown>, key: string): string {
   const value = record[key];
   if (typeof value !== "string" || value.length === 0) {
@@ -5422,8 +5426,8 @@ function parseHelloFrame(
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
-    ...(record.agentRestarts === true ? { agentRestarts: true as const } : {}),
-    ...(record.agentCommandProof === true ? { agentCommandProof: true as const } : {}),
+    ...offeredFlag(record, "agentRestarts"),
+    ...offeredFlag(record, "agentCommandProof"),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
