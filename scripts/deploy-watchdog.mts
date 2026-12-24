@@ -9,21 +9,29 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { REPOSITORY } from "./archive-names.mts";
-import { hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
+import { heldPath, hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
+import type { EXIT_CODES } from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
 const UPDATE_WINDOW_MS = 20 * 60_000;
 const HOST_TIMEOUT_MS = 45_000;
 const ADDRESS_TIMEOUT_MS = 15_000;
 const SEND_TIMEOUT_MS = 30_000;
-export const WAY_BACK = `https://github.com/${REPOSITORY}/blob/main/docs/wiki/install/go-back.md`;
+const REPORTED_KEPT = 50;
+const WAY_BACK = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/blob/main/docs/wiki/install/go-back.md`;
+/** Whether restoring the old release can help after each outcome of an update. */
+const WAY_BACK_HELPS: Record<keyof typeof EXIT_CODES, boolean> = {
+  DONE: false, DRY: false, REFUSED: false, FAILED: true, "ROLLED-BACK": false,
+  "RESUME-UNCONFIRMED": false, "EXTERNAL-OUTAGE": false, "ROLLBACK-UNSAFE": true,
+};
 
 export type Machine = { sshHost: string; origin: string; stateFile: string; folder: string; alertCommand: string[]; accessFile?: string };
 type Deploy = { release: string; previous: string; mode: string; goDigest?: string; startedAt?: string };
 type State = { expected: string; deploy: Deploy | null };
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
-export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null };
+export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null };
 export type AddressReading = { status: number; open: boolean };
 export type Deps = {
   now: () => number;
@@ -32,11 +40,13 @@ export type Deps = {
   send: (text: string) => Promise<void>;
 };
 /** One thing that is wrong. `key` names the incident; `wayBack` says restoring the old release can help. */
-type Incident = { key: string; what: string; release?: string; wayBack?: true };
+type Incident = { key: string; what: string; release?: string | undefined; wayBack?: boolean };
 type Update = { digest: string; release: string };
-/** `open` holds the incidents already alerted; `pending` the alerts not yet accepted; `update` one still without a result. */
-type Outbox = { open: string[]; pending: string[]; update?: Update };
-
+/**
+ * `open` holds the conditions that stand and were alerted, `reported` the update events already alerted,
+ * which never come back, `pending` the alerts not yet accepted, and `update` one still without a result.
+ */
+type Outbox = { open: string[]; reported: string[]; pending: string[]; update?: Update };
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
@@ -92,15 +102,17 @@ async function writeJson(path: string, value: unknown): Promise<void> {
   await rename(temporary, path);
 }
 
-const badOutcome = (digest: string | undefined, outcome: string, release: string): Incident =>
-  ({ key: `outcome:${String(digest)}:${outcome}`, what: `Cairn update ended ${outcome}`, release, wayBack: true });
+const result = (digest: string, outcome: string, release: string): Incident => ({
+  key: `result:${digest}`, what: `Cairn update ended ${outcome}`, release,
+  wayBack: (WAY_BACK_HELPS as Partial<Record<string, boolean>>)[outcome] ?? true,
+});
 
 /** A held update removes the deploy from the state file, so its outcome is in the go script's hold file. */
-async function heldIncident(machine: Machine, state: State): Promise<Incident | undefined> {
+async function heldResult(machine: Machine, state: State): Promise<Incident | undefined> {
   if (state.deploy !== null) return undefined;
-  const hold = record(await readJson(`${machine.stateFile}.held.json`));
-  if (hold === undefined || hold.target !== state.expected || typeof hold.outcome !== "string") return undefined;
-  return badOutcome(String(hold.digest), hold.outcome, state.expected);
+  const hold = record(await readJson(heldPath(machine.stateFile)));
+  if (hold === undefined || hold.target !== state.expected || !isDigest(hold.digest) || typeof hold.outcome !== "string") return undefined;
+  return result(hold.digest, hold.outcome, state.expected);
 }
 
 /** A receipt the go script would not call live, or would call live with a failing exit, is not good. */
@@ -109,35 +121,28 @@ function isGood(outcome: string): boolean {
   return plan.watchdog === "live" && plan.exitCode === 0;
 }
 
-function cairnProblem(host: HostReading, accepted: string[]): string | undefined {
-  if (host.health === "unanswered") return "Cairn does not answer on the host";
-  if (host.health === "unhealthy") return "Cairn is unhealthy";
-  if (accepted.length === 0 || isSha(host.served) && accepted.includes(host.served)) return undefined;
-  return `Cairn serves the wrong build (${isSha(host.served) ? host.served.slice(0, 8) : "unreadable"})`;
-}
-
-type Look = { incidents: Incident[]; quiet?: Incident[]; unseen?: boolean; outcome?: string | undefined };
+/** What one reading settles. `unjudged` names standing conditions it could not look at, so they stay. */
+type Look = { events: Incident[]; conditions: Incident[]; unjudged: (key: string) => boolean; settled?: boolean; outcome?: string | undefined };
+const nothing = (events: Incident[] = [], conditions: Incident[] = []): Look => ({ events, conditions, unjudged: () => true });
 
 /** The update to ask the host about: one still without a result, else the one the state file records. */
-function updateToRead(state: State, outbox: Outbox): Update | undefined {
+function updateToRead(state: State, remembered: Update | undefined): Update | undefined {
   const { deploy } = state;
-  // The go script restores the state file as soon as an update is refused or rolled back, so it is remembered here.
-  if (deploy?.mode === "installing" && deploy.goDigest !== undefined) outbox.update = { digest: deploy.goDigest, release: deploy.release };
-  return outbox.update ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
+  return remembered ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
 }
 
-/** What is wrong with the update itself. `running` means it is still inside its window, so nothing else is judged. */
+/** What happened to the update itself. `running` means it is inside its window, so nothing else is judged. */
 function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | undefined {
   if (host.receipt) {
     const outcome = receiptOutcome(host.receipt);
-    return updated && !isGood(outcome) ? badOutcome(updated.digest, outcome, updated.release) : undefined;
+    return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release) : undefined;
   }
   if (!installing) return undefined;
-  if (host.claimed === true && isStopped(host.taskState)) {
-    return { key: `dead:${String(installing.goDigest)}`, what: "Cairn update runner died without a result", release: installing.release, wayBack: true };
-  }
+  const lost = (kind: string, what: string): Incident =>
+    ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release, wayBack: true });
+  if (host.claimed === true && isStopped(host.taskState)) return lost("dead", "Cairn update runner died without a result");
   if (now - Date.parse(String(installing.startedAt)) < UPDATE_WINDOW_MS) return "running";
-  return { key: `unfinished:${String(installing.goDigest)}`, what: "Cairn update has not finished after 20 min", release: installing.release, wayBack: true };
+  return lost("unfinished", `Cairn update has not finished after ${String(UPDATE_WINDOW_MS / 60_000)} min`);
 }
 
 /** Which builds may be served: the receipt settles an installing record the go script has not rewritten. */
@@ -149,41 +154,55 @@ function acceptedBuilds(expected: string, installing: Deploy | undefined, outcom
   return [installing.release, installing.previous];
 }
 
-/** The host's own Cairn first; the public address is judged only when that is well. */
-async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps): Promise<Incident | undefined> {
-  const problem = cairnProblem(host, accepted);
-  if (problem !== undefined) return { key: "cairn", what: problem, release, wayBack: true };
+/** Not working and serving another build are two incidents, and neither hides what the public address shows. */
+async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps): Promise<Incident[]> {
+  const found: Incident[] = [];
+  const up = host.health === "ok";
+  if (!up) {
+    const what = host.health === "unhealthy" ? "Cairn is unhealthy" : "Cairn does not answer on the host";
+    found.push({ key: "down", what, release, wayBack: true });
+  }
+  const served = isSha(host.served) ? host.served : undefined;
+  if (served === undefined ? up : !accepted.includes(served)) {
+    found.push({ key: "build", what: `Cairn serves the wrong build (${served?.slice(0, 8) ?? "unreadable"})`, release, wayBack: true });
+  }
+  // Without an access file the address is not behind a sign-in, so there is none to miss.
+  if (up && machine.accessFile !== undefined && host.signIn === "off") found.push({ key: "sign-in-off", what: "Cairn's sign-in check is off", release });
   const address = await deps.readAddress();
-  if (address.open) return { key: "open", what: `${machine.origin} answers without sign-in`, release };
-  if (address.status === 200) return undefined;
-  const failure = address.status === 0 ? "no answer" : `HTTP ${String(address.status)}`;
-  return { key: "address", what: `Cairn is healthy on the host but ${machine.origin} fails (${failure})`, release };
+  if (address.open) found.push({ key: "open", what: `${machine.origin} answers without sign-in`, release });
+  else if (up && address.status !== 200) {
+    const failure = address.status === 0 ? "no answer" : `HTTP ${String(address.status)}`;
+    found.push({ key: "address", what: `Cairn is healthy on the host but ${machine.origin} fails (${failure})`, release });
+  }
+  return found;
 }
 
-/** `incidents` are alerted; `quiet` ones are the same trouble seen twice, marked as alerted without a message. */
-async function look(machine: Machine, state: State, deps: Deps, outbox: Outbox): Promise<Look> {
+/** Changes nothing: the caller saves what it settles only if the state file held still. */
+async function look(machine: Machine, state: State, deps: Deps, remembered: Update | undefined): Promise<Look> {
   const { deploy, expected } = state;
-  const held = await heldIncident(machine, state);
+  const held = await heldResult(machine, state);
   const installing = deploy?.mode === "installing" ? deploy : undefined;
-  const updated = updateToRead(state, outbox);
+  const updated = updateToRead(state, remembered);
+  const release = updated?.release ?? expected;
   let host: HostReading;
   try { host = deps.readHost(updated?.digest); }
   catch (error) {
     console.error(`host unreadable: ${message(error)}`);
-    const unreachable = { key: "unreachable", what: "Cannot reach the host", release: expected };
-    return { incidents: held ? [held, unreachable] : [unreachable], unseen: true };
+    return nothing(held ? [held] : [], [{ key: "unreachable", what: "Cannot reach the host", release }]);
   }
   const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
   const judged = judgeUpdate(installing, updated, host, deps.now());
-  // A result, or an update that never reached the runner, ends the wait.
-  if (outcome !== undefined || (!installing && host.claimed === false)) delete outbox.update;
-  if (judged === "running") return { incidents: [] };
-  const update = judged ?? held;
-  const incidents = update ? [update] : [];
-  const trouble = await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), expected, deps);
-  // A failed update that left Cairn down is one incident, so only the update alerts.
-  if (trouble && update && !outbox.open.includes(update.key)) return { incidents, quiet: [trouble], outcome };
-  return { incidents: trouble ? [...incidents, trouble] : incidents, outcome };
+  if (judged === "running") return nothing();
+  const event = judged ?? held;
+  const up = host.health === "ok";
+  return {
+    events: event ? [event] : [],
+    conditions: await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps),
+    unjudged: (key) => !up && (key === "address" || key === "sign-in-off" || (key === "build" && !isSha(host.served))),
+    // A result, or an update that never reached the runner, ends the wait.
+    settled: outcome !== undefined || (!installing && host.claimed === false),
+    outcome,
+  };
 }
 
 function alertText(incident: Incident, now: number): string {
@@ -196,25 +215,35 @@ function alertText(incident: Incident, now: number): string {
 export async function runCycle(machine: Machine, deps: Deps) {
   await mkdir(machine.folder, { recursive: true, mode: 0o700 });
   const outboxFile = join(machine.folder, "alerts.json");
-  const outbox = (await readJson(outboxFile) ?? { open: [], pending: [] }) as Outbox;
-  if (!Array.isArray(outbox.open) || !Array.isArray(outbox.pending)) throw new Error(`${outboxFile} is not an alert queue`);
+  const outbox = { reported: [], ...(await readJson(outboxFile) ?? { open: [], pending: [] }) as Partial<Outbox> } as Outbox;
+  if (!Array.isArray(outbox.open) || !Array.isArray(outbox.reported) || !Array.isArray(outbox.pending)) {
+    throw new Error(`${outboxFile} is not an alert queue`);
+  }
 
   let seen: Look;
   try {
     const before = await readFile(machine.stateFile, "utf8");
-    seen = await look(machine, parseState(JSON.parse(before)), deps, outbox);
-    // An update that armed during the reading makes it stale; the next cycle reads the new record.
-    if (await readFile(machine.stateFile, "utf8") !== before) seen = { incidents: [], unseen: true };
+    const state = parseState(JSON.parse(before));
+    // The go script restores the state file as soon as an update is refused or rolled back, so its digest is kept here.
+    const { deploy } = state;
+    if (deploy?.mode === "installing" && deploy.goDigest !== undefined) outbox.update = { digest: deploy.goDigest, release: deploy.release };
+    seen = await look(machine, state, deps, outbox.update);
+    // A state file that changed during the reading makes it stale; the next cycle reads the new record.
+    if (await readFile(machine.stateFile, "utf8") !== before) seen = nothing();
   } catch (error) {
     console.error(`cannot check: ${message(error)}`);
-    seen = { incidents: [{ key: "blind", what: `The deploy watchdog cannot check: ${message(error).slice(0, 80)}` }], unseen: true };
+    seen = nothing([], [{ key: "blind", what: `The deploy watchdog cannot check: ${message(error).slice(0, 80)}` }]);
   }
 
-  const added = seen.incidents.filter((incident) => !outbox.open.includes(incident.key));
-  const keys = [...seen.incidents, ...seen.quiet ?? []].map((incident) => incident.key);
-  // While the host cannot be read, earlier incidents are unknown, not over.
-  outbox.open = [...new Set(seen.unseen ? [...outbox.open, ...keys] : keys)];
-  outbox.pending.push(...added.map((incident) => alertText(incident, deps.now())));
+  const events = seen.events.filter((incident) => !outbox.reported.includes(incident.key));
+  const added = seen.conditions.filter((incident) => !outbox.open.includes(incident.key));
+  // A new bad result explains a Cairn that is down or on the wrong build, never the public address or the sign-in.
+  const unexplained = events.length === 0 ? added : added.filter((incident) => incident.key !== "down" && incident.key !== "build");
+  outbox.open = [...new Set([...seen.conditions.map((incident) => incident.key), ...outbox.open.filter(seen.unjudged)])];
+  outbox.reported = [...outbox.reported, ...events.map((incident) => incident.key)].slice(-REPORTED_KEPT);
+  if (seen.settled) delete outbox.update;
+  const alerts = [...events, ...unexplained];
+  outbox.pending.push(...alerts.map((incident) => alertText(incident, deps.now())));
   // Saved before sending, so a cycle that dies while sending keeps the alert.
   await writeJson(outboxFile, outbox);
 
@@ -226,17 +255,18 @@ export async function runCycle(machine: Machine, deps: Deps) {
     await writeJson(outboxFile, outbox);
   }
   await writeJson(join(machine.folder, "last-cycle.json"), { finishedAt: new Date(deps.now()).toISOString() });
-  return { incidents: seen.incidents.map((incident) => incident.what), outcome: seen.outcome, unsent: outbox.pending.length, sendFailure };
+  return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome, unsent: outbox.pending.length, sendFailure };
 }
 
 function readHost(sshHost: string, digest: string | undefined): HostReading {
-  const script = String.raw`$served=$null; $health='unanswered'
+  const script = String.raw`$served=$null; $health='unanswered'; $signIn=$null
 try {
 ${SERVED_BUILD}
 $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz')
 $health=if($body.status -eq 'ok'){'ok'}else{'unhealthy'}
+$signIn=$body.accessVerification
 } catch { $health=if($_.Exception.Response){'unhealthy'}else{'unanswered'} }
-Emit ([pscustomobject]@{served=$served;health=$health})`;
+Emit ([pscustomobject]@{served=$served;health=$health;signIn=$signIn})`;
   const cairn = hostJson(sshHost, "deploy-watchdog-health", script, HOST_TIMEOUT_MS) as HostReading;
   if (digest === undefined) return cairn;
   return { ...cairn, ...hostJson(sshHost, "deploy-watchdog-update", pollScript(digest), HOST_TIMEOUT_MS) };

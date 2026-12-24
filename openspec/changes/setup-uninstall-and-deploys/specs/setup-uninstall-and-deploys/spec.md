@@ -16,12 +16,12 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 
 ### Requirement: A failed host update is seen at once
 
-When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator at once, once per incident, and SHALL name the way back and what it loses when going back can help. It SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
+When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator at once, once per incident and once per update result, and SHALL name the way back and what it loses when going back can help. It SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
 
 #### Scenario: The update ends with an outcome that is not good
 
 - **WHEN** the update tool writes a FAILED receipt or holds the update, also inside the time an update may run
-- **THEN** the watchdog alerts with that outcome and the way back
+- **THEN** the watchdog alerts with that outcome once, and names the way back only for an outcome that leaves the new release broken
 
 #### Scenario: The update runner dies
 
@@ -31,7 +31,12 @@ When a host update fails or the host stops working, the deploy watchdog SHALL al
 #### Scenario: The host answers and Cairn does not work
 
 - **WHEN** the host answers over ssh, and its Cairn does not answer, is unhealthy or serves the wrong build outside an update
-- **THEN** the watchdog alerts that Cairn is not working
+- **THEN** the watchdog alerts that Cairn is not working, or that it serves the wrong build, each as its own incident
+
+#### Scenario: The sign-in is missing
+
+- **WHEN** the address answers without sign-in, or Cairn behind a sign-in reports its own check off
+- **THEN** the watchdog alerts, also while a failed update is alerted
 
 #### Scenario: The host cannot be reached
 

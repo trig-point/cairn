@@ -3,12 +3,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { parseMachine, runCycle, WAY_BACK, type AddressReading, type Deps, type HostReading, type Machine } from "./deploy-watchdog.mts";
+import { parseMachine, runCycle, type AddressReading, type Deps, type HostReading, type Machine } from "./deploy-watchdog.mts";
 
 const previous = "a".repeat(40);
 const release = "b".repeat(40);
 const goDigest = "c".repeat(64);
 const startedAt = "2026-12-02T12:00:00.000Z";
+const page = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/go-back.md";
 const installing = { expected: previous, deploy: { release, previous, mode: "installing", goDigest, startedAt } };
 const live = { expected: release, deploy: { release, previous, mode: "live", goDigest } };
 
@@ -23,11 +24,17 @@ async function setup(context: TestContext, state: unknown) {
     address: { status: 200, open: false } as AddressReading,
     sending: true,
     sent: [] as string[],
+    during: async () => {},
   };
   const deps: Deps = {
     now: () => world.now,
-    readHost: () => { if (world.host === "unreachable") throw new Error("ssh exit 255"); return world.host; },
-    readAddress: () => Promise.resolve(world.address),
+    readHost: (digest) => {
+      if (world.host === "unreachable") throw new Error("ssh exit 255");
+      if (digest === goDigest) return world.host;
+      const { served, health, signIn } = world.host;
+      return { served, health, ...(signIn === undefined ? {} : { signIn }) } as HostReading;
+    },
+    readAddress: async () => { await world.during(); return world.address; },
     send: (text) => {
       if (!world.sending) return Promise.reject(new Error("alert command exited 1"));
       world.sent.push(text);
@@ -39,7 +46,7 @@ async function setup(context: TestContext, state: unknown) {
 }
 
 const alone = (what: string, shortSha: string) => `${what}. Since Dec 2, 7:01 AM ET, release ${shortSha}.`;
-const costly = `Way back (loses data written since the backup): ${WAY_BACK}`;
+const costly = `Way back (loses data written since the backup): ${page}`;
 const text = (what: string, shortSha: string) => `${alone(what, shortSha)}\n${costly}`;
 
 void test("an update that ended badly alerts once inside its window, even with Cairn down", async (context) => {
@@ -51,21 +58,26 @@ void test("an update that ended badly alerts once inside its window, even with C
   assert.deepEqual(world.sent.slice(1), []);
 });
 
-void test("a rolled-back update alerts although the go script already restored the state file", async (context) => {
+void test("a result survives the state file being restored during its reading", async (context) => {
   const { machine, world, cycle } = await setup(context, installing);
   world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null };
   await cycle();
-  await writeFile(machine.stateFile, JSON.stringify({ expected: previous, deploy: null }));
   world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "ROLLED-BACK" } };
+  world.during = () => writeFile(machine.stateFile, JSON.stringify({ expected: previous, deploy: null }));
+  await cycle();
+  world.during = async () => {};
   await cycle();
   await cycle();
-  assert.deepEqual(world.sent, [`Cairn update ended ROLLED-BACK. Since Dec 2, 7:05 AM ET, release bbbbbbbb.\n${costly}`]);
+  assert.deepEqual(world.sent, ["Cairn update ended ROLLED-BACK. Since Dec 2, 7:09 AM ET, release bbbbbbbb."]);
 });
 
 void test("a held update alerts from the go script's hold file", async (context) => {
   const { machine, world, cycle } = await setup(context, { expected: release, deploy: null });
   await writeFile(`${machine.stateFile}.held.json`, JSON.stringify({ outcome: "ROLLBACK-UNSAFE", target: release, digest: goDigest }));
   await cycle();
+  await rm(`${machine.stateFile}.held.json`);
+  await writeFile(machine.stateFile, JSON.stringify(live));
+  world.host = { served: release, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "ROLLBACK-UNSAFE" } };
   await cycle();
   assert.deepEqual(world.sent, [text("Cairn update ended ROLLBACK-UNSAFE", "bbbbbbbb")]);
 });
@@ -90,6 +102,47 @@ void test("a host that answers with Cairn down, unhealthy or on another build al
     await cycle();
     assert.deepEqual(world.sent, [text(what, "bbbbbbbb")]);
   }
+});
+
+void test("a wrong build and then no answer are two incidents, and unhealthy after no answer is not a third", async (context) => {
+  const { world, cycle } = await setup(context, live);
+  world.host = { served: previous, health: "ok" };
+  await cycle();
+  world.host = { health: "unanswered" };
+  await cycle();
+  world.host = { health: "unhealthy" };
+  await cycle();
+  world.host = { served: previous, health: "ok" };
+  await cycle();
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn serves the wrong build (aaaaaaaa)", "Cairn does not answer on the host"]);
+});
+
+void test("a failed update never hides that the address answers without sign-in", async (context) => {
+  const { world, cycle } = await setup(context, installing);
+  world.host = { served: release, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "FAILED" } };
+  world.address = { status: 200, open: true };
+  await cycle();
+  assert.deepEqual(world.sent, [text("Cairn update ended FAILED", "bbbbbbbb"), alone("https://[::1] answers without sign-in", "bbbbbbbb")]);
+});
+
+void test("an update that changed nothing or was rolled back names no way back", async (context) => {
+  for (const outcome of ["REFUSED", "ROLLED-BACK", "RESUME-UNCONFIRMED", "EXTERNAL-OUTAGE"]) {
+    const { world, cycle } = await setup(context, installing);
+    world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome } };
+    if (outcome.startsWith("RE") && outcome !== "REFUSED" || outcome === "EXTERNAL-OUTAGE") world.host.served = release;
+    await cycle();
+    assert.deepEqual(world.sent, [alone(`Cairn update ended ${outcome}`, "bbbbbbbb")]);
+  }
+});
+
+void test("Cairn's sign-in check being off alerts on an address behind sign-in", async (context) => {
+  const { machine, world, cycle } = await setup(context, live);
+  world.host = { served: release, health: "ok", signIn: "off" };
+  await cycle();
+  assert.equal(world.sent.length, 0);
+  machine.accessFile = "/access";
+  await cycle();
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
 });
 
 void test("an unreachable host is called unreachable, and a recovery arms the next alert", async (context) => {
@@ -121,9 +174,16 @@ void test("an update running inside its window is quiet, and one past it is not"
   const { world, cycle } = await setup(context, installing);
   world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null };
   assert.deepEqual((await cycle()).incidents, []);
+  const running = world.host;
+  world.host = "unreachable";
+  await cycle();
+  assert.deepEqual(world.sent, [alone("Cannot reach the host", "bbbbbbbb").replace("7:01", "7:05")]);
+  world.sent.length = 0;
+  world.host = running;
   world.now = Date.parse(startedAt) + 20 * 60_000;
-  assert.deepEqual((await cycle()).incidents, ["Cairn update has not finished after 20 min"]);
-  assert.equal(world.sent.length, 1);
+  await cycle();
+  await cycle();
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn update has not finished after 20 min"]);
 });
 
 void test("a good host after a good update is quiet and records the finished cycle", async (context) => {

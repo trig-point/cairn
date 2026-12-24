@@ -523,7 +523,7 @@ function replaceFile(path: string, body: string | Buffer): void {
 
 type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string; restartRequired?: true };
 type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string; receipt?: unknown };
-const heldPath = (statePath: string): string => `${statePath}.held.json`;
+export const heldPath = (statePath: string): string => `${statePath}.held.json`;
 
 export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveRecord: () => string): string | undefined {
   const { statePath, originalState, outcome, target, digest, folder, receiptDir } = files;
