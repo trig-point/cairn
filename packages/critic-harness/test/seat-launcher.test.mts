@@ -2199,7 +2199,7 @@ void test("fleet handoff permits sibling creation under a held ancestor", { skip
   }
 });
 
-void test("a panel's credential lasts through the longest wait and run, and a judge's keeps 22 minutes", { skip: unsupportedCredentialPlatform }, context => {
+void test("a panel's credential lasts through the longest wait and run, and a judge's keeps 22 minutes", { skip: unsupportedCredentialPlatform }, async context => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-handoff-lifetime-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const endpoint = new URL("http://127.0.0.1:8001/v1/chat/completions");
@@ -2223,6 +2223,17 @@ void test("a panel's credential lasts through the longest wait and run, and a ju
   accepts(panel);
   now = issued + PANEL_HANDOFF_LIFETIME_MS;
   assert.throws(() => accepts(panel), { message: "Seat credential expired" });
+  // The owner process removes the files itself; report the long timer it arms for that.
+  const longTimers = "const real = setTimeout; globalThis.setTimeout = (callback, ms, ...rest) => " +
+    "{ if (ms >= 60000) process.stdout.write(`long timer ${ms}\\n`); return real(callback, ms, ...rest); };";
+  let printed = "";
+  const owner = startToolProcess({ command: process.execPath, cwd: root, signal: context.signal,
+    env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, YO_PROXY_SECRET: "fixture-only" },
+    args: ["--import", `data:text/javascript,${encodeURIComponent(longTimers)}`,
+      new URL("../src/credential-owner.mts", import.meta.url).pathname, "--gateway", "--", process.execPath, "-e", ""],
+    receive: chunk => { printed += chunk.toString(); }, disconnected: () => {} });
+  await owner.exited;
+  assert.deepEqual(printed.match(/long timer \d+/gu), [`long timer ${PANEL_HANDOFF_LIFETIME_MS}`]);
 });
 
 void test("prepared credential cannot publish into a replacement directory", { skip: unsupportedCredentialPlatform }, context => {

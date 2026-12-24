@@ -94,3 +94,12 @@ void test("an image line straight after any header stays with that header's prom
   const text = `${line(ID)}\none\n${line(OTHER_ID)}\n[Image #2]\n${line(ID)}\nthree`;
   assert.deepEqual(headers(text)?.slice(1), [[OTHER_ID, "", `${line(OTHER_ID)}\n`], [ID, "", `${line(ID)}\n`]]);
 });
+
+void test("blank lines before a sender line do not hide it and belong to none of the prompts", () => {
+  for (const blank of ["\n", "\n\n\n", "\r\n\r\n", " \n\t\n"]) {
+    assert.deepEqual(headers(`${blank}${line(ID)}\nFirst.`), [[ID, "", `${blank}${line(ID)}\n`]]);
+    assert.deepEqual(headers(`[Image #1] ${blank}${line(ID)}\nFirst.`)?.[0]?.[0], ID);
+    assert.deepEqual(headers(`${line(ID)}\nFirst.\n${blank}${line(OTHER_ID)}\nSecond.`)?.[1], [OTHER_ID, "", `${blank}${line(OTHER_ID)}\n`]);
+    assert.equal(headers(`${blank}see ${line(ID)}\nFirst.`), undefined);
+  }
+});

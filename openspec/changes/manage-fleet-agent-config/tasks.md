@@ -55,7 +55,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [ ] 5.19 The Windows install runs use the disposable-guest tool that this repository builds (CAI-6747)
 - [ ] 5.20 agent-config drops its copy of the disposable-guest tool (CAI-6748)
 - [x] 5.21 The keystroke probe runs from this repository against a Herdr it starts itself, third part of 5.3 (CAI-6769). The capacity benchmark stays out: task 1.1 of fleet-capacity-admission brings it here (merged: #521)
-- [ ] 5.22 agent-config drops its copy of the keystroke probe (CAI-6772)
+- [x] 5.22 agent-config drops its copy of the keystroke probe (CAI-6772) (merged: agent-config#723)
 
 ## Keel
 

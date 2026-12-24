@@ -35,6 +35,7 @@ import {
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
+import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
   prepare(sql: string): Pick<StatementSync, "get" | "run" | "all">;
@@ -176,6 +177,7 @@ export const MIGRATIONS = [
   "CREATE TABLE keel_notices (item_id TEXT NOT NULL, issue_id TEXT NOT NULL, noticed_at TEXT NOT NULL, PRIMARY KEY (item_id, issue_id)) STRICT",
   "ALTER TABLE tracked_items ADD COLUMN orchestrator_name TEXT",
   "ALTER TABLE tracked_items ADD COLUMN added_by TEXT; ALTER TABLE tracked_items ADD COLUMN orchestrator_set_by TEXT",
+  "CREATE TABLE outside_tickets (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -210,6 +212,7 @@ export class TrackedWorkStore {
   readonly #issued = new WeakSet<object>();
   readonly #lost = new Map<string, LostAttempt>();
   #membershipGeneration = 0;
+  #outsideGeneration = 0;
 
   private constructor(database: TrackedWorkDatabase, options: TrackedWorkStoreOptions) {
     this.#database = database;
@@ -400,6 +403,36 @@ export class TrackedWorkStore {
    */
   public membershipStamp(): number {
     return this.#membershipGeneration;
+  }
+
+  /** Changes whenever outside tickets are written or dropped, so a cache built from them knows to rebuild. */
+  public outsideStamp(): number {
+    return this.#outsideGeneration;
+  }
+
+  /** What Linear answered about the connection's plan tickets that no tracked project holds. */
+  public outsideTickets(connectionId: string): OutsideEntries {
+    const row = this.#database.prepare("SELECT entries FROM outside_tickets WHERE connection_id = ?").get(connectionId);
+    return row === undefined ? new Map() : decodeOutsideEntries(text(row.entries));
+  }
+
+  public saveOutsideTickets(connectionId: string, entries: OutsideEntries): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT INTO outside_tickets VALUES (?, ?) ON CONFLICT (connection_id) DO UPDATE SET entries = excluded.entries").run(connectionId, encodeOutsideEntries(entries));
+      this.#outsideGeneration += 1;
+      return { kind: "saved" } as const;
+    });
+  }
+
+  /** Drops the row of every connection not named; opens no write when there is none. */
+  public keepOutsideTickets(connectionIds: ReadonlySet<string>): Busy | Readonly<{ kind: "kept" }> {
+    const gone = this.#database.prepare("SELECT connection_id FROM outside_tickets").all().map((row) => text(row.connection_id)).filter((connectionId) => !connectionIds.has(connectionId));
+    if (gone.length === 0) return { kind: "kept" };
+    return writeTransaction(this.#database, () => {
+      for (const connectionId of gone) this.#database.prepare("DELETE FROM outside_tickets WHERE connection_id = ?").run(connectionId);
+      this.#outsideGeneration += 1;
+      return { kind: "kept" } as const;
+    });
   }
 
   /** The issue IDs an outside-keel notice already named for the item. */
