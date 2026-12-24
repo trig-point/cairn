@@ -3700,9 +3700,7 @@ for (const [label, confirmed, restart, accounts] of [["never confirmed", false, 
     adapter.codexPresence = { exitCode: 0, stdout: `${accounts}\n` };
     adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
     let asked = 0;
-    assert.equal(await installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
-      persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(),
-      confirmExistingCodexLogin: () => { asked += 1; adapter.codexPresence = { exitCode: 0, stdout: "1\n" }; return Promise.resolve(true); },
+    assert.equal(await memberRerun(adapter, record, directory, { confirmExistingCodexLogin: () => { asked += 1; adapter.codexPresence = { exitCode: 0, stdout: "1\n" }; return Promise.resolve(true); },
       confirmCodexLogin: () => { asked += 1; return Promise.resolve(true); } }), undefined);
     assert.equal(record.modelGateway?.codexOnboarding?.confirmed, true);
     assert.equal(asked, 1);
@@ -3718,8 +3716,7 @@ void test("a stopped codex-lb on its owner's image is started whatever pin its r
   adapter.builtImages.set(OWN_CODEX_IMAGE, '["/app/own-entrypoint.sh"]|["serve"]|[]');
   adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
   const output: string[] = [];
-  assert.equal(await installModelGateway({ adapter, record, codexGatewayImage: OWN_CODEX_IMAGE, stateDirectory: directory, platform: "darwin",
-    rerunCommand: "rerun", stdoutIsTerminal: true, persist: () => Promise.resolve(), print: (line) => output.push(line), clock: new SteppedAdmissionClock() }), undefined);
+  assert.equal(await memberRerun(adapter, record, directory, { codexGatewayImage: OWN_CODEX_IMAGE, print: (line) => output.push(line) }), undefined);
   assert.equal(server.running, true);
   assert.equal(output.some((line) => line.startsWith("codex-lb runs")), false);
 }));
