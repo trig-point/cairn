@@ -58,6 +58,10 @@ function guideCommandFindings(markdown: string, pinned: string, goingBack = fals
     if (!oldRelease && /packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
       findings.push({ line, command, reason: "the CLI runs through the cairn launcher" });
     }
+    // Without the flag, restoring replaces what was written after the backup, without a word.
+    if (goingBack && /tracked-work restore/u.test(command) && !command.includes("--if-unchanged")) {
+      findings.push({ line, command, reason: "going back restores only with --if-unchanged" });
+    }
     for (const match of command.matchAll(/node-v(\d+\.\d+\.\d+)/gu)) {
       if (match[1] !== pinned) findings.push({ line, command, reason: `the bootstrap's Node is ${pinned}, not ${match[1]}` });
     }

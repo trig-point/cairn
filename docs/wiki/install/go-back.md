@@ -26,8 +26,10 @@ again. If Cairn works now, stop here.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
-- The address answers without sign-in: going back does not help. Look at its Cloudflare Access
-  application.
+- The address answers without sign-in: going back does not help. Close it now, then fix its
+  Cloudflare Access application. Members disconnect until you start the task again:
+  `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. It is closed when
+  `curl.exe -s -o NUL -w "%{http_code}" https://<address>/healthz` does not print `200`.
 - The sign-in check is off: going back does not help. Look at `sidecar.access` in `config.json`.
 - The watchdog cannot check: going back does not help. The alert names what it could not read.
 
@@ -64,14 +66,13 @@ $go.rollback.sha
 $backup  = "$runner\private\$digest.stores"
 $release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.rollback.sha)"
 Test-Path $backup, $release
-(Get-Item $backup).CreationTime
 Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
 ```
 
 - At `STOP`, or an error instead of a SHA, stop here.
 - `$go.target.sha` must begin with the release named in the alert. If it does not, stop.
 - `$go.rollback.sha` is the old release.
-- Both paths must be `True`, and the time is when the backup was made.
+- Both paths must be `True`.
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
 - **The steps have `store-backup` but no `install`:** do not restore. The backup did not finish.
 
@@ -116,10 +117,14 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" tracked-work restore $backup --if-unchanged
    ```
 
-   `Restore blocked by changes in <store>.<table>.` means that Cairn was used after this update, and
-   nothing was changed. Start the sidecar again and look for the cause; the update is probably not it.
-   If you still choose to go back, everything written after the backup's time, printed above, is lost:
-   stop the sidecar again and run the same command without `--if-unchanged`.
+   `Restore blocked by changes in <store>.<table>.` means that Cairn was used after this update.
+   Nothing was changed. Start the stopped tasks, stay on the new release, and get help:
+
+   ```powershell
+   Start-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
+   ```
+
+   This page only ever restores with `--if-unchanged`.
 
 4. Delete the turn-completions files.
 
