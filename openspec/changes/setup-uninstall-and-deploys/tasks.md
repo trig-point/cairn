@@ -118,6 +118,7 @@ Nobody works on these. Each ticket names what has to happen first.
 - [ ] 6.15 CAI-3826 The Windows install nightly fails when any process the install starts shows a visible window on the guest desktop
 - [ ] 6.16 CAI-6552 OPS (no PR): both Windows install guests are rebuilt before their 90-day Windows evaluation ends, about Feb 5, 2027
   - First try whether `slmgr /rearm` extends the evaluation.
+- [x] 6.17 CAI-6876 The Windows install run waits until Defender's protection is on
 
 ## 7. Rare faults that wait
 
@@ -245,6 +246,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "6.14", "ticket": "CAI-3730", "noPr": null, "dependsOn": [], "waitsFor": "The status accepts a sign-in and calls with it then fail.", "complexity": "judgment", "gate": "none" },
     { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "waitsFor": "The two windows without a known owner in the install run are explained.", "complexity": "standard", "gate": "none" },
     { "task": "6.16", "ticket": "CAI-6552", "noPr": "OPS", "dependsOn": [], "waitsFor": "Jan 11, 2027.", "complexity": "standard", "gate": "none" },
+    { "task": "6.17", "ticket": "CAI-6876", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-6481", "noPr": "OPS", "dependsOn": [], "waitsFor": "The start test of a new release reaches its 60 second limit, or a macOS or Linux host is installed.", "complexity": null, "gate": "none" },
     { "task": "7.2", "ticket": "CAI-5983", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "7.3", "ticket": "CAI-5908", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },

@@ -4,6 +4,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import type { UsageReader } from "../../transport/index.ts";
 import { ProviderAccounts, usageStatusText, useUsageReading } from "../../usage/index.tsx";
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
+import { ClaudeAccounts } from "./ClaudeAccounts.tsx";
 import { CodexAccounts } from "./CodexAccounts.tsx";
 import { GatewayEndpoints } from "./GatewayEndpoints.tsx";
 
@@ -79,6 +80,7 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
                 </div>
                 {mode === "api" ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
                 {provider === "codex" ? <CodexAccounts operator={accessSession} snapshot={accounts} listLabel="Codex accounts" />
+                  : provider === "claude" ? <ClaudeAccounts operator={accessSession} snapshot={accounts} listLabel="Claude accounts" />
                   : accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
               </li>
             );

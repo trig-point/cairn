@@ -101,6 +101,7 @@ import {
   type AcceptedActionResult,
   type AgentForgetActionResult,
   type AgentRenameActionResult,
+  type AgentRestartsResult,
   type AgentSessionsListActionResult,
   type AgentStartActionResult,
   type PaneOccupant,
@@ -177,7 +178,7 @@ import type { CorpusApprovalPort } from "../corpus/publish-approval.ts";
 import type { CorpusApprovalResult } from "@cairn/contract/fleet";
 import type { CorpusInboxPort } from "../corpus/inbox-port.ts";
 import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/key-actions.ts";
-import type { ProviderAccountsPort } from "../uplink/codex-lb-accounts.ts";
+import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult } from "@cairn/contract";
@@ -413,7 +414,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The gateway key actions; each is offered only where this machine serves it. */
   gatewayKeys?: GatewayKeyActions;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
-  providerAccounts?: ProviderAccountsPort;
+  providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
@@ -425,6 +426,8 @@ export type ActionExecutorOptions = Readonly<{
    * neither offered nor run; it also needs a configured root, since the directory is resolved first.
    */
   sessionLister?: SessionLister;
+  /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
+  agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -551,6 +554,7 @@ type ActionResult =
   | DirectoryListActionResult
   | DirectoryResolveActionResult
   | AgentSessionsListActionResult
+  | AgentRestartsResult
   | TerminalOpenActionResult
   | TerminalListActionResult
   | TerminalCloseActionResult
@@ -902,13 +906,14 @@ export class ActionExecutor {
   private readonly replayEvictions = new WeakMap<Set<string>, { startedAtMs: number; count: number }>();
   private readonly transcripts: ActionExecutorOptions["transcripts"];
   private readonly gatewayKeys: GatewayKeyActions | undefined;
-  private readonly providerAccounts: ProviderAccountsPort | undefined;
+  private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
   private readonly transcriptTails = new Map<string, PendingAction>();
   private readonly promptAttachments: PromptAttachmentPort | undefined;
   private readonly sessionLister: SessionLister | undefined;
+  private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
     link: ActionControlLink; generation: number; terminalId: string; cwd: string; expiresAt: number;
@@ -1003,6 +1008,7 @@ export class ActionExecutor {
     this.seedTrust = options.seedTrust;
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
+    this.agentRestarts = options.agentRestarts;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
@@ -1424,6 +1430,10 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.restarts":
+        if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
+        this.assertRunnable(entry);
+        return await this.agentRestarts(entry.request.payload.dismiss, () => this.assertRunnable(entry));
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
@@ -1439,11 +1449,15 @@ export class ActionExecutor {
   }
 
   private async executeBalancerAccounts(
-    accounts: ProviderAccountsPort, request: ProviderAccountsRequest, entry: PendingAction,
+    accounts: BalancerAccounts, request: ProviderAccountsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
-    if (request.op === "list") return await accounts.list(signal);
-    return request.op === "rename" || request.op === "remove" ? await accounts.write(request, signal) : await accounts.signIn(request, signal);
+    const port = accounts[request.balancer];
+    if (port === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (request.op === "list") return await port.list(signal);
+    // The contract lets only codex-lb's accounts be changed.
+    const codex = accounts.codex!;
+    return request.op === "rename" || request.op === "remove" ? await codex.write(request, signal) : await codex.signIn(request, signal);
   }
 
   private async executeBalancerEndpoints(

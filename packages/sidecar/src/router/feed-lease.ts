@@ -2149,6 +2149,6 @@ function isAutomationConnection(context: RouterHandlerContext): boolean {
   return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
 }
 
-function operatorRequired(requestId: string): ErrorMessage {
+export function operatorRequired(requestId: string): ErrorMessage {
   return { type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" };
 }

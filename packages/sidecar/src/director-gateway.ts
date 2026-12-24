@@ -1,5 +1,4 @@
-import { providerEndpointsRequestSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "@cairn/contract";
-import { CliproxyEndpointRefusal, validateCliproxyEndpoint } from "@cairn/host-service/cliproxy-endpoints";
+import { PROVIDER_ENDPOINT_NAME, providerEndpointsRequestSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "@cairn/contract";
 import type { checkNamedDirector } from "./named-director.ts";
 import type { ProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -11,17 +10,8 @@ type Options = Readonly<{
   onError: (error: Error) => void;
 }>;
 
-/** A caller's text reaches the log only as an endpoint name, so a URL or a key typed there never does. */
-function logged(name: string): string {
-  try {
-    validateCliproxyEndpoint({ name });
-  } catch (error: unknown) {
-    if (!(error instanceof CliproxyEndpointRefusal)) throw error;
-    // A reserved name has passed the name rule.
-    if (error.problem !== "reserved") return "(name not valid)";
-  }
-  return JSON.stringify(name);
-}
+/** Text that cannot be an endpoint name is not written to the log. */
+const logged = (name: string): string => PROVIDER_ENDPOINT_NAME.test(name) ? JSON.stringify(name) : "(name not valid)";
 
 /** The director's way to the gateway's endpoints. The list is open to any lane socket; a change is the named director's. */
 export function directorGatewayDisposition({ checkDirector, dispatch, record, onError }: Options): RouterDispositionTable["director.gateway.request"] {

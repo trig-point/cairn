@@ -5,6 +5,9 @@ export const PROVIDER_ENDPOINTS_PATH = "/settings/provider-endpoints";
 /** The host's wait for the gateway, inside the connector's 60 s budget cap: a change is several Docker calls, and can be tried twice. */
 export const PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS = 55_000;
 
+/** What an endpoint may be called, its model prefix. */
+export const PROVIDER_ENDPOINT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+
 const MAX_PROVIDER_ENDPOINTS = 50;
 const MAX_ENDPOINT_MODELS = 100;
 

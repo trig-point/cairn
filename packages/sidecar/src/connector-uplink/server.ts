@@ -126,6 +126,7 @@ import {
   type HarnessReport,
   type HelloBypass,
   type GatewayKeyReport,
+  type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { machineSecretHash, type MachineAdmission, type MachineCredentialVerifier } from "./registry.ts";
 import { JoinServer, type JoinTokenBucket } from "./join-server.ts";
@@ -973,6 +974,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.corpusReads = router;
   }
 
+  /** The host's own read of one day's review report from the data host. */
+  public readReviewReport(hostNodeId: string, date: string): Promise<ReviewHistoryResult> {
+    return this.reviewHistory.readReport(hostNodeId, date);
+  }
+
   public reviewCredentialsFor(nodeId: string, generation: number | undefined): AdmittedLeg["reviewCredentials"] {
     const leg = this.connections.get(nodeId)?.leg;
     return leg?.credentialGeneration === generation ? leg?.reviewCredentials : undefined;
@@ -1599,8 +1605,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       leg.capabilities = [...leg.capabilities, "bulk-move.hold"];
     }
     if (frame.managedStartAttempts === true) leg.capabilities = [...leg.capabilities, "agent.start.attempt"];
-    if (frame.agentParentSet === true) leg.capabilities = [...leg.capabilities, "agent.parent.set"];
-    if (frame.agentTicketSet === true) leg.capabilities = [...leg.capabilities, "agent.ticket.set"];
+    const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"]] as const;
+    leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {
       leg.capabilities = [...leg.capabilities, "corpus.approval.read", "corpus.approval.save"];

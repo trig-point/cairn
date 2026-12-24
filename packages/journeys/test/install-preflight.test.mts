@@ -19,7 +19,7 @@ import { parseStageReceipt, readInstallBundle, reduceInstall, writeReceiptFile, 
 import { windowsHarnessDirectory } from "../support/install-windows-attempt.mts";
 import { windowsMaintenance } from "../support/windows-guest-maintenance.mts";
 
-void test("Windows maintenance restores missing and saved Store AutoDownload policies", { skip: process.platform !== "win32" }, async () => {
+void test("Windows maintenance waits for Defender in pause and restores Store AutoDownload policies", { skip: process.platform !== "win32" }, async () => {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -45,7 +45,16 @@ function Get-ScheduledTask($TaskPath, $TaskName) { @{ Settings = @{ Enabled = $f
 function Enable-ScheduledTask { throw 'Unexpected scheduled task enable' }
 function Disable-ScheduledTask { throw 'Unexpected scheduled task disable' }
 function Get-MpPreference { $script:preferences }
-function Get-MpComputerStatus { @{ RealTimeProtectionEnabled = $true } }
+$script:defender = @()
+$script:read = 0
+$script:sleeps = 0
+function Get-MpComputerStatus {
+  $state = if ($script:read -lt $script:defender.Count) { $script:defender[$script:read] } else { 'on' }
+  $script:read++
+  if ($state -eq 'throws') { throw 'Defender service is restarting' }
+  @{ RealTimeProtectionEnabled = $state -eq 'on' }
+}
+function Start-Sleep { $script:sleeps++ }
 function Set-MpPreference($DisableCatchupQuickScan, $DisableCatchupFullScan) {
   $script:preferences = @{ DisableCatchupQuickScan = $DisableCatchupQuickScan; DisableCatchupFullScan = $DisableCatchupFullScan }
 }
@@ -70,16 +79,30 @@ $results = foreach ($case in 'missing-key', 'missing-value', 'zero', 'legacy') {
      restoredValue = $script:keys[$storePath]['AutoDownload']; backupRemoved = !$script:keys[$backupPath].ContainsKey($runId);
      failures = @(@($pauseRows -split "\r?\n") + @($restoreRows -split "\r?\n") | Where-Object { $_ -like 'FAIL:*' }) }
 }
-@{ version = $PSVersionTable.PSVersion.ToString(); cases = @($results) } | ConvertTo-Json -Compress -Depth 5
+$waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name = 'gap-before-last-read'; reads = 'on', 'off', 'off' }, @{ name = 'never'; reads = @('off') * 100 }) {
+  $script:keys = @{}
+  $script:defender = @($case.reads)
+  $script:read = 0
+  $script:sleeps = 0
+  try { $outcome = @((& $maintenance pause $runId) -split "\r?\n" | Where-Object { $_ -like 'FAIL:*' }) -join '; ' }
+  catch { $outcome = $_.Exception.Message }
+  @{ case = $case.name; outcome = $outcome; sleeps = $script:sleeps; saved = $script:keys.ContainsKey($backupPath) }
+}
+@{ version = $PSVersionTable.PSVersion.ToString(); cases = @($results); waits = @($waits) } | ConvertTo-Json -Compress -Depth 5
 `;
   const result = await withPowerShellScript(script, args => runWindowsServiceTool(CONNECTOR_SUPERVISOR_EXECUTABLES.windowsTask, args));
   assert.equal(result.exitCode, 0, result.stderr);
-  const report = JSON.parse(result.stdout) as { version: string; cases: unknown[] };
+  const report = JSON.parse(result.stdout) as { version: string; cases: unknown[]; waits: unknown[] };
   assert.match(report.version, /^5\.1\./u);
   assert.deepEqual(report.cases, ["missing-key", "missing-value", "zero", "legacy"].map(name => ({
     case: name, savedStore: name === "zero" ? 0 : null, pausedValue: 2, restoredValue: name === "zero" ? 0 : null,
     backupRemoved: true, failures: [],
   })));
+  assert.deepEqual(report.waits, [
+    { case: "late", outcome: "", sleeps: 2, saved: true },
+    { case: "gap-before-last-read", outcome: "", sleeps: 2, saved: true },
+    { case: "never", outcome: "Defender real-time protection must be on before install (still off after 45 s)", sleeps: 45, saved: false },
+  ]);
 });
 
 void test("Windows preflight leaves Claude sign-in to the save stage after stand-in setup", async context => {

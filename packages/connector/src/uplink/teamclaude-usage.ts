@@ -52,6 +52,12 @@ function timestamp(value: unknown): string | null | undefined {
   return iso.length === 24 ? iso : undefined;
 }
 
+/** One row of TeamClaude's status, as the Usage page and the account list both show it. */
+export function teamClaudeAccountRow(account: Record<string, unknown>, now: number) {
+  const quota = account.disabled === true ? undefined : record(account.quota);
+  return { accountState: accountState(account), fiveHour: window(quota, "unified5h", now), weekly: window(quota, "unified7d", now) };
+}
+
 function window(quota: Record<string, unknown> | undefined, field: "unified5h" | "unified7d", now: number): ProviderUsageWindow {
   const usage = quota?.[field];
   const resetAt = timestamp(quota?.[`${field}Reset`]);
@@ -75,11 +81,9 @@ export function normalizeTeamClaudeUsage(body: unknown, now: number, key?: strin
     if (account.provider !== "anthropic") continue;
     if (typeof account.disabled !== "boolean") return unavailable("invalid-inventory");
     if (accounts.length === MAX_PROVIDER_USAGE_ACCOUNTS) return unavailable("too-large");
-    const quota = account.disabled ? undefined : record(account.quota);
     const identities = [account.id, account.accountId, account.accountUuid, account.orgUuid, account.email];
-    accounts.push({ provider: header.provider, observedAt, accountState: accountState(account),
-      displayLabel: usageDisplayLabel(account.name, identities, [key]),
-      fiveHour: window(quota, "unified5h", now), weekly: window(quota, "unified7d", now) });
+    accounts.push({ provider: header.provider, observedAt, displayLabel: usageDisplayLabel(account.name, identities, [key]),
+      ...teamClaudeAccountRow(account, now) });
   }
   sortByDisplayLabel(accounts);
   return { ...header, status: "available", observedAt, accounts };

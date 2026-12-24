@@ -4,13 +4,14 @@ import {
   requestProviderAccounts, type ProviderAccount, type ProviderAccountsResult, type ProviderAccountsUnavailable,
   type ProviderAccountsSignIn, type ProviderAccountsWrite, type UsageProviderState,
 } from "@cairn/contract";
+import { MAX_USAGE_MEASUREMENT_AGE_MS } from "@cairn/contract/fleet";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
 import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
 
-const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
+export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   // A gateway without an admin login is the normal view-only setup.
   "not-configured": null,
   "wrong-machine": "usage is read from another machine",
@@ -23,6 +24,7 @@ const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   unreachable: "gateway machine unreachable",
   unsupported: "gateway machine needs an update",
   "not-codex-lb": "codex-lb not on its port",
+  "not-teamclaude": "TeamClaude not running",
   "name-hidden": "Name not allowed",
   "unknown-account": "Account not found",
   busy: "Busy",
@@ -87,13 +89,13 @@ function AccountActions({ account, name, open, pending, starting, onOpen, onWrit
   );
 }
 
-type Shown = Map<string, Readonly<{ name: string | null; text: string }>>;
+export type Shown = Map<string, Readonly<{ name: string | null; text: string }>>;
 
 /**
  * No two rows show the same text, and a row keeps its text while its handle and name last: an unnamed row, or one
  * whose name another row holds, carries the start of its handle.
  */
-function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly string[] {
+export function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly string[] {
   const kept = accounts.map(({ handle, displayLabel }) => {
     const before = shown.get(handle);
     return before?.name === displayLabel ? before.text : undefined;
@@ -118,9 +120,12 @@ function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly st
   });
 }
 
-/** A window whose reset has passed no longer describes the account, as on the Usage page. */
-function shown(window: ProviderAccount["fiveHour"], now: number) {
-  return window.status === "available" ? { ...window, stale: window.resetAt !== null && Date.parse(window.resetAt) <= now } : window;
+/** Stale by the Usage page's rule: the reset has passed, or the measurement is too old. */
+export function shown(window: ProviderAccount["fiveHour"], now: number) {
+  if (window.status !== "available") return window;
+  const reset = window.resetAt !== null && Date.parse(window.resetAt) <= now;
+  const old = window.measuredAt !== null && Date.parse(window.measuredAt) + MAX_USAGE_MEASUREMENT_AGE_MS <= now;
+  return { ...window, stale: reset || old };
 }
 
 /** codex-lb's own list where this operator can read it, else the rows the Usage page shows. */

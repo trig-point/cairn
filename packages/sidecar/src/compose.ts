@@ -39,6 +39,7 @@ import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
+import { dailyReviewLine } from "./daily-review-line.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -146,6 +147,7 @@ import {
 } from "./directory/index.ts";
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
+import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
 import { codexGlossaryModel } from "./glossary/codex-model.ts";
@@ -1735,6 +1737,13 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       "operator.ruling.request": rulings,
+      "agent.restarts.request": agentRestartsDisposition({
+        authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+        members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()],
+        callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+      }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
@@ -1965,6 +1974,11 @@ async function composeStartedSidecar(
     void hostPushChecks.refresh();
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
+  const reviewLine = dailyReviewLineFor(uplink, config, hostNodeId, {
+    statePath: `${statePath}.review-line.json`,
+    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    reports: reportPrompts, diagnostics,
+  });
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -1989,6 +2003,7 @@ async function composeStartedSidecar(
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
         laneFinishedNotices.close();
+        reviewLine?.close();
         startupAsks.current?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
@@ -2368,6 +2383,13 @@ function composeLaneReservations(options: Readonly<{
       finally { await closeLock(); }
     },
   };
+}
+
+/** Without a host connection or a configured data host there is no job. */
+function dailyReviewLineFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string,
+  options: Omit<Parameters<typeof dailyReviewLine>[0], "read">): ReturnType<typeof dailyReviewLine> | undefined {
+  if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
+  return dailyReviewLine({ ...options, read: date => uplink.readReviewReport(hostNodeId, date) });
 }
 
 function composeLaunchRecords(reservations: LaneReservations | undefined, hostNodeId: string, registry: RevocableMachineRegistry,

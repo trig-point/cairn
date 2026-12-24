@@ -48,6 +48,9 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   const write = JSON.stringify({ balancer: "codex", op: "remove", handle: "a".repeat(43) });
   assert.equal(await call({}, "POST", write), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", write), 403);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", JSON.stringify({ balancer: "claude", op: "list" })), 403);
+  // TeamClaude's accounts can only be listed.
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "add" })), 400);
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }), 200);
   assert.deepEqual(reached, [JSON.parse(body)]);
@@ -72,7 +75,12 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
   assert.deepEqual(await dispatch(undefined, ["pane.read"])(request, () => true), { status: "unavailable", reason: "unsupported" });
   assert.deepEqual(await dispatch(undefined, [])(request, () => true), { status: "unavailable", reason: "unreachable" });
   assert.equal(await dispatch(undefined, ["balancer.accounts"])(request, () => false), undefined);
+  const claude = { balancer: "claude", op: "list" } as const;
+  assert.deepEqual(await dispatch(undefined, ["balancer.accounts"], ["codex"])(claude, () => true), { status: "unavailable", reason: "not-configured" });
   assert.deepEqual(sent, []);
+  // codex-lb's usage machine does not hold back TeamClaude's list.
+  await assert.rejects(dispatch("other-node", ["balancer.accounts"], ["claude"])(claude, () => true), /unexpected send/u);
+  assert.deepEqual(sent, ["gateway-node"]);
 });
 
 void test("a change whose reply never settles is unconfirmed, and a list is read as failed", async () => {
