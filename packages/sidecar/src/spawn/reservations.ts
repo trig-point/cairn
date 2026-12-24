@@ -407,11 +407,7 @@ export class LaneReservations {
       this.checkIdentity(existing, requester, request);
       if (managed && existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
       if (existing.reply !== undefined) return { reply: existing.reply };
-      const gone = paneGoneText(existing);
-      if (gone !== undefined) throw new ReservationRefused(gone);
-      const reason = this.unconfirmedReason(existing);
-      if (reason !== undefined) throw new StartUnconfirmed(reason);
-      throw new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
+      throw this.repeatRefusal(existing);
     }
     if (requester.admissionOwner === undefined) throw new ReservationRefused("Start identity unavailable");
     if (this.#active.has(key)) throw new ReservationRefused("Start already pending");
@@ -558,6 +554,14 @@ export class LaneReservations {
       },
       finish: reservation.finish,
     };
+  }
+
+  private repeatRefusal(existing: Row): ReservationRefused {
+    const gone = paneGoneText(existing);
+    if (gone !== undefined) return new ReservationRefused(gone);
+    const reason = this.unconfirmedReason(existing);
+    if (reason !== undefined) return new StartUnconfirmed(reason);
+    return new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
   }
 
   // A claim ends when its attempt is done or the operator frees it; a newer pull request number is another claim.
