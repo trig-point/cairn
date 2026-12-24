@@ -696,6 +696,14 @@ void test("host check says to rerun install when a Herdr restore backup is pendi
   assert.deepEqual(await treeBytes(fixture.root), before);
 }));
 
+void test("a kept Herdr backup does not make the host check refuse", () => sandbox(async fixture => {
+  const context = await installedGatewayHost(fixture);
+  const { backupPath } = await writePendingHerdrBackup(fixture);
+  await writeFile(backupPath, JSON.stringify({ ...JSON.parse(await readFile(backupPath, "utf8")) as object, kept: true }), { mode: 0o600 });
+  const outcome = await runHostInstall(await hostHerdrUpgrade(fixture), context, "check");
+  assert.notEqual(outcome.status === "refused" ? outcome.reason : "", "Rerun the install to recover the Herdr restore backup.");
+}));
+
 void test("host services recover a pending Herdr config without a restore handler", () => sandbox(async fixture => {
   let pending: Awaited<ReturnType<typeof writePendingHerdrBackup>> | undefined;
   const context: InstallContext = { ...fixture.context, host: { ...fixture.context.host, readiness: async ({ config }) => {

@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { MAX_LANE_ATTEMPTS_REPLY_BYTES, githubTokenResultSchema, laneAttemptsResultSchema, type SpawnRelayReply } from "@cairn/contract/fleet";
+import { MAX_LANE_ATTEMPTS_REPLY_BYTES, parseAgentRestartsResult, githubTokenResultSchema, laneAttemptsResultSchema, type SpawnRelayReply } from "@cairn/contract/fleet";
 import { parseMachineCredential } from "@cairn/contract/machine-credential";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withNativeFileHelper } from "@cairn/host-service/native-file";
 import { authenticateLocalServer, deriveLaneStartKey, readLocalLine } from "./local-socket.ts";
@@ -100,5 +100,17 @@ export async function requestLaneAttemptPage(socketPath: string, key: Buffer, af
   return withSpawnRelayConnection(socketPath, key, signal, async socket => {
     socket.write(`${JSON.stringify({ type: "lane-attempts.read", after })}\n`);
     return laneAttemptsResultSchema.parse(JSON.parse(await readLocalLine(socket, MAX_LANE_ATTEMPTS_REPLY_BYTES, signal)));
+  });
+}
+
+export const AGENT_RESTARTS_REQUEST = "agent.restarts";
+/** A list entry is a few hundred bytes, so this holds far more agents than one machine runs. */
+const MAX_AGENT_RESTARTS_REPLY_BYTES = 1_048_576;
+
+/** This machine's not-back list with its reasons, asked of its own connector. */
+export async function requestAgentRestarts(socketPath: string, key: Buffer, signal: AbortSignal) {
+  return withSpawnRelayConnection(socketPath, key, signal, async socket => {
+    socket.write(`${JSON.stringify({ type: AGENT_RESTARTS_REQUEST })}\n`);
+    return parseAgentRestartsResult(JSON.parse(await readLocalLine(socket, MAX_AGENT_RESTARTS_REPLY_BYTES, signal)));
   });
 }

@@ -24,6 +24,8 @@ import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
+import { herdrUpgradeHeld, herdrUpgradeLockPath } from "../src/herdr-upgrade-lock.ts";
+import { tryTakeRunLock } from "@cairn/host-service";
 
 const FOLDER = "/work/one";
 const FIRST_SEEN = "2026-12-23T12:00:00.000Z";
@@ -87,7 +89,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const writer = new IdentityHintWriter<IdentityDecision>(
     async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
   const state = {
-    now: 0, ready: true, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
+    now: 0, ready: true, held: false, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
@@ -97,7 +99,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const run = new HerdrRun(() => new Date(state.wallClock));
   const sessions = new ClaudeSessionStatusReader({ source: fakeSource(state.sessionFiles, new Map([[20, Date.parse(`${PROCESS_STARTED_AGAIN} UTC`)]])) });
   const sweep = new RestartSweep({
-    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), check),
+    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), (path) => Promise.resolve({ path }), check),
+    upgradeHeld: () => Promise.resolve(state.held),
     herdrSession: "default",
     read: async () => await readAgentIdentities(path),
     write: (decision) => {
@@ -138,7 +141,9 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     return store.kind === "ok" ? store.records.find((entry) => entry.cairnAgentId === idOf(index))?.attached?.tried : undefined;
   };
   const reasons = () => sweep.entries().map((entry) => entry.reason);
-  return { root, path, run, sweep, state, send, list, tried, reasons };
+  /** A write that lands ahead of the sweep's next one, as a list's own update does. */
+  const rewrite = (updates: ReturnType<IdentityDecision>) => writer.write([() => updates]);
+  return { root, path, run, sweep, state, send, list, tried, reasons, rewrite };
 }
 
 const refusal = (code: LocalResumeRefusal["code"], unwritten = true, routeMissing = false) =>
@@ -207,7 +212,63 @@ void test("a lost agent is started once in its pane and is back only when its pr
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), []);
   assert.equal(made.state.started.length, 1);
-  assert.deepEqual(made.state.lines, ["restart sweep: pane w1:p1: restarting", "restart sweep: pane w1:p1: started but not seen"]);
+  assert.deepEqual(made.state.lines,
+    ["restart sweep: pane w1:p1: restarting", "restart sweep: pane w1:p1: started but not seen", "restart sweep: pane w1:p1: back"]);
+});
+
+void test("a held upgrade lock starts nothing until it is free", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.held = true;
+  await made.list([pane(1)]);
+  assert.deepEqual([made.state.started.length, made.reasons(), await made.tried(1)], [0, ["waiting"], undefined]);
+  made.state.held = false;
+  await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("the upgrade lock is held only while its holder has it", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-upgrade-lock-"));
+  context.after(async () => await rm(root, { recursive: true, force: true }));
+  const holder = await tryTakeRunLock(herdrUpgradeLockPath(root));
+  assert.equal(holder.kind, "held");
+  assert.equal(await herdrUpgradeHeld(root), true);
+  if (holder.kind === "held") holder.lock.release();
+  assert.equal(await herdrUpgradeHeld(root), false);
+});
+
+void test("a Herdr refusal of the launch's arguments is named and not tried again", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "daemon-refused", true, false, true));
+  await made.list([pane(1)]);
+  made.state.now += 600_000;
+  await made.list([pane(1)]);
+  assert.deepEqual([made.reasons(), made.state.started.length], [["start refused"], 1]);
+});
+
+void test("a dismissal keeps a mark that changed after it was judged", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  const newer = { cwd: FOLDER, working: false };
+  let judged = false;
+  const answer = await made.sweep.answer(idOf(1), () => {
+    if (judged) return;
+    judged = true;
+    made.rewrite([{ cairnAgentId: idOf(1), attached: newer }]);
+  });
+  assert.equal(answer.refused, "the agent changed");
+  assert.equal(await marked(made, 1), true);
+});
+
+void test("a dismissal whose budget ends while its write waits takes no mark away", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  let calls = 0;
+  await assert.rejects(made.sweep.answer(idOf(1), () => {
+    if (++calls > 1) throw new Error("action budget expired");
+  }), /budget expired/u);
+  assert.equal(await marked(made, 1), true);
 });
 
 void test("more than four lost agents start four at a time and all of them start", async (context) => {
@@ -382,6 +443,7 @@ void test("a list with no missing agent asks the gate, the folder and the proces
   const asked: string[] = [];
   const made = await rig(context, [record(1)], {
     gate: {
+      detail: "",
       generationChanged: () => { asked.push("generation"); },
       verify: () => { asked.push("verify"); return Promise.resolve(undefined); },
     },
@@ -479,7 +541,7 @@ void test("a refusing gate is logged once per reason and asked again after ten s
   let asked = 0;
   let answer: "herdr-config-unverified" | "herdr-native-restore-unverified" = "herdr-config-unverified";
   const made = await rig(context, [record(1)], {
-    gate: { generationChanged: () => undefined, verify: () => { asked += 1; return Promise.resolve(answer); } },
+    gate: { detail: "", generationChanged: () => undefined, verify: () => { asked += 1; return Promise.resolve(answer); } },
   });
   await made.list([pane(1)]);
   made.state.now += 9_999;
@@ -615,7 +677,7 @@ void test("an old session already on the new terminal in a run's first list is l
 void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
   let refuses = false;
   const made = await rig(context, [record(1), record(2)], {
-    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(refuses ? "herdr-config-unverified" : undefined) },
+    gate: { detail: "", generationChanged: () => undefined, verify: () => Promise.resolve(refuses ? "herdr-config-unverified" : undefined) },
   });
   made.state.ready = false;
   await made.list([pane(1), pane(2)]);

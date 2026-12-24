@@ -47,13 +47,18 @@ async function readDarwinEnvironment(pid: number, timeout: number, signal: Abort
   finally { signal?.removeEventListener("abort", abort); }
 }
 
+/** A process's environment as entries. It can hold keys: never log it, and a failed read's error carries it too. */
+export async function readProcessEnvironment(pid: number, timeout: number, signal?: AbortSignal): Promise<string[]> {
+  return process.platform === "linux"
+    ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal })).split("\0")
+    : (await readDarwinEnvironment(pid, timeout, signal)).trim().split(/\s+/u);
+}
+
 export async function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean | undefined> {
   const timeout = Math.min(2_000, Math.floor(bounds?.timeoutMs ?? 2_000));
   if (timeout < 1 || bounds?.signal?.aborted) return undefined;
   try {
-    const entries = process.platform === "linux"
-      ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal: bounds?.signal })).split("\0")
-      : (await readDarwinEnvironment(pid, timeout, bounds?.signal)).trim().split(/\s+/u);
+    const entries = await readProcessEnvironment(pid, timeout, bounds?.signal);
     const environmentVisible = process.platform === "linux" ? entries.some(entry => entry.includes("="))
       : entries.some(entry => entry.startsWith("HERDR_PANE_ID=") || entry.startsWith("CAIRN_START_ATTEMPT="));
     if (!environmentVisible) return undefined;

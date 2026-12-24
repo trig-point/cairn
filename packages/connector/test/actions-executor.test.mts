@@ -4788,7 +4788,7 @@ void test("a Gemini resume refuses a rotated gateway key before lookup or the da
   const clientKeyPath = join(cwd, "client-key");
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
   const gate = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: cwd }),
-    () => Promise.resolve(true));
+    (path) => Promise.resolve({ path }), () => Promise.resolve(true));
   const gateway = new GatewayLaunchRoute({ ports: { gemini: 1 }, clientKeyPath, routeDirectory: join(cwd, "routes"),
     geminiIngressPortPath: join(cwd, "port"), geminiRestoreGate: gate });
   context.after(() => gateway.stop());

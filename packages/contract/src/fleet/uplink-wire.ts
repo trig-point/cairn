@@ -3089,7 +3089,7 @@ function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
   return payload.dismiss === undefined ? {} : { dismiss: requiredString(payload, "dismiss") };
 }
 
-function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
+export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
   const context = "Uplink agent.restarts result";
   const result = asRecord(value, context);
   const state = oneOf(result, "state", ["off", "waiting", "listed"] as const, context);

@@ -62,6 +62,8 @@ import {
   monotonicNowMs,
 } from "@cairn/herdr-client";
 import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
+import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
 import { PromptAttachmentStore, startPromptAttachmentSweeps } from "./actions/prompt-attachment-store.ts";
 import { ConnectorDirectoryListing } from "./directory/index.ts";
@@ -666,6 +668,7 @@ export async function buildConnector(
     },
     allowBypass: connectorConfig.allowBypass,
     restartResume: connectorConfig.restartResume,
+    herdrUpgradeStateRoot: connectorConfig.paths.stateRoot,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     reviewRoundWrite: configuredReviewRoundWriter(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     fleetSettings: {
@@ -915,8 +918,10 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
   overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy"> = {}): ModelGateway | undefined {
   const connectorConfig = requireConnectorConfig(config);
   if (connectorConfig.modelGateway === undefined) return undefined;
+  const restart = connectorConfig.restartResume;
   return new ModelGateway({
     ...overrides,
+    ...(restart === undefined ? {} : { geminiRestoreGate: geminiRestoreGate(config, nodeId, restart) }),
     config: connectorConfig.modelGateway,
     ...(connectorConfig.codexGatewayImage === undefined ? {} : { codexImage: connectorConfig.codexGatewayImage }),
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -925,6 +930,14 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
     stateRoot: connectorConfig.paths.stateRoot,
     onDiagnostic: (message) => writeDiagnostic(message),
   });
+}
+
+/** The Gemini launch checks the running Herdr's config the same way the restart sweep does. */
+function geminiRestoreGate(config: CairnConfig, nodeId: string, binding: HerdrConfigBinding): HerdrRestoreGate {
+  const client = new HerdrDaemonClient({ nodeId, stateFeedUrl: config.daemon.stateFeedUrl, callDeadlineMs: 2_000,
+    maxReplyFrameBytes: requireConnectorConfig(config).daemon.maxFrameBytes });
+  client.setFeedGeneration(1);
+  return new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(client, nodeId));
 }
 
 function canonicalPublicationReporter(

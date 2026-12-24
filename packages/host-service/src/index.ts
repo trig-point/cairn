@@ -59,6 +59,7 @@ export {
   HEADLESS_HERDR_AGENT_COMMANDS,
   headlessHerdrServiceSpec,
   herdrServerArguments,
+  herdrWindowsSocketPath
 } from "./headless-herdr.ts";
 export type { BackupJobServiceOptions, BackupRole, NodeVersionReader } from "./backup-job.ts";
 export { BACKUP_ROLES, backupJobServiceSpec, isBackupRole, PINNED_NODE_VERSION, readNodeProgramVersion } from "./backup-job.ts";

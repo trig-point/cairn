@@ -2000,8 +2000,9 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   const stored = await readAgentIdentities(harness.path);
   assert.ok(stored.kind === "ok");
   const sweep = new RestartSweep({
-    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    gate: { detail: "", generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
     run,
+    upgradeHeld: () => Promise.resolve(false),
     claudeSessions: () => Promise.resolve(new Map()),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
@@ -2101,4 +2102,12 @@ void test("a resume in a pane takes the session's change over the settings it re
     sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings, { launchedAtMs: 1 });
   assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
   assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
+});
+
+void test("a resume in a pane marks only a refusal of the launch's own arguments as final", async (context) => {
+  for (const [code, final] of [["invalid_agent_argument", true], ["unsupported_agent_kind", true], ["invalid_agent_timeout", true], ["agent_name_taken", false]] as const) {
+    const harness = await paneWithRecord(context, { ownLogins: true, allowBypass: true }, paneSettings);
+    harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError(code, "refused"));
+    await assert.rejects(resumeInPane(harness), { final }, code);
+  }
 });
