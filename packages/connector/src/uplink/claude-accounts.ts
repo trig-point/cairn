@@ -1,11 +1,11 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { claudeSignInUrl, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "@cairn/contract";
-import { MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { isPlaceholderAccount, MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { DockerRunner } from "../model-gateway/docker-exec.ts";
 import { TEAMCLAUDE_ACCOUNTS_SCRIPT } from "../model-gateway/scripts/teamclaude-accounts.ts";
 import type { ProviderAccountsPort } from "./codex-lb-accounts.ts";
-import { isPlaceholderAccount, teamClaudeAccountRow } from "./teamclaude-usage.ts";
+import { teamClaudeAccountRow } from "./teamclaude-usage.ts";
 import { record, sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
 type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list"> & Readonly<{

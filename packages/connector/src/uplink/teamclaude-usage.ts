@@ -1,6 +1,6 @@
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
-  MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION, TEAMCLAUDE_PLACEHOLDER_ACCOUNT,
+  MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION, isPlaceholderAccount,
   type ProviderAccountState, type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
 } from "@cairn/contract/fleet";
 import { readPrivateClientKey } from "../model-gateway/client-key.ts";
@@ -50,10 +50,6 @@ function timestamp(value: unknown): string | null | undefined {
   if (!Number.isFinite(date.getTime())) return undefined;
   const iso = date.toISOString();
   return iso.length === 24 ? iso : undefined;
-}
-
-export function isPlaceholderAccount(account: Record<string, unknown>): boolean {
-  return account.name === TEAMCLAUDE_PLACEHOLDER_ACCOUNT && account.type === "apikey" && account.disabled === true;
 }
 
 /** One row of TeamClaude's status, as the Usage page and the account list both show it. */

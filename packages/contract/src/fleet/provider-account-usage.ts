@@ -6,6 +6,10 @@ export const MAX_PROVIDER_USAGE_BYTES = 256 * 1024;
 export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 4 * 1024;
 /** The switched-off API-key row that keeps a TeamClaude with no account running. No list shows it. */
 export const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = "cairn-placeholder";
+/** The name alone does not make a row the placeholder: a person's own account may carry it. */
+export function isPlaceholderAccount(account: Record<string, unknown>): boolean {
+  return account.name === TEAMCLAUDE_PLACEHOLDER_ACCOUNT && account.type === "apikey" && account.disabled === true;
+}
 export const MAX_USAGE_FRESHNESS_MS = 180_000;
 /** A window measured longer ago than this no longer describes the account. */
 export const MAX_USAGE_MEASUREMENT_AGE_MS = 15 * 60_000;
