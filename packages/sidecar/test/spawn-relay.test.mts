@@ -720,6 +720,34 @@ void test("ordinary ticketed starts reserve an attempt without a capacity policy
   assert.equal(world.dispatcher.actions.length, beforeReplay);
 });
 
+void test("a retry from another pane is the same start, and no machine is told the pane", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => reservations.close());
+  const { relay, world } = publishedWorld(published, {}, reservations);
+  world.capabilities.add("agent.start.attempt");
+  world.offered.add("agent.start.attempt");
+  const signal = new AbortController().signal;
+  const ticketed = { ...frame, ticket: "CAI-5979" };
+  // The unnamed first start is one that was reserved before starts named their pane.
+  await relay.relay("source", ticketed, signal);
+  const dispatched = world.dispatcher.actions.length;
+  for (const senderPane of ["w1:p1", "w1:p2"]) {
+    const retry = await relay.relay("source", { ...ticketed, senderPane }, signal);
+    assert.match("message" in retry ? retry.message ?? "" : "", /dispatch unconfirmed/u);
+  }
+  assert.equal(world.dispatcher.actions.length, dispatched);
+  const { options } = harness();
+  const seen: string[] = [];
+  options.spawn.handleManagedMessage = (message, requester) => {
+    seen.push(JSON.stringify([message, requester.admissionPayload]));
+    return Promise.resolve({ ...spawned, requestId: message.requestId });
+  };
+  const { nodeId, ...launch } = frame;
+  const managed = { ...launch, placement: { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
+  for (const named of [managed, { ...managed, senderPane: "w1:p1" }]) await new SpawnRelay(options).relay("source", named, signal);
+  assert.equal(seen[1], seen[0]);
+});
+
 void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {
   const muse = { ...frame, kind: "muse", profile: null } as const;
   const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: nativeMuseRoute });

@@ -299,12 +299,25 @@ const memberSchema = zod.object({
 }).strict();
 export type PageMember = zod.output<typeof memberSchema>;
 
+/** Why a task reads "Not read", in the words the page and the command show. The only owner of these codes. */
+export const KEEL_NOT_READ_WORDS = {
+  "never-read": "not read yet",
+  "project-not-read": "project not read",
+  "no-connection": "connection doesn't read this team",
+  "hourly-limit": "Linear's hourly limit reached",
+  failed: "read failed",
+  "too-old": "last answer too old",
+} as const;
+export type KeelNotReadReason = keyof typeof KEEL_NOT_READ_WORDS;
+const UNREAD_TICKET_STATES = ["not-read", "not-found"] as const;
+
 const keelTicketSchema = zod.discriminatedUnion("where", [
   memberSchema.pick({ identifier: true }).extend({ where: zod.literal("here") }).strict(),
   memberSchema.pick({ identifier: true, category: true, workflowStateName: true, url: true }).extend({
     where: zod.literal("tracked"), itemId: itemIdSchema, projectName: label(500).nullable(),
   }).strict(),
-  memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external") }).strict(),
+  /** `url` is the address Linear gave; absent until it has answered. */
+  memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external"), url: webLink.optional() }).strict(),
 ]);
 
 const keelSchema = zod.object({
@@ -318,12 +331,17 @@ const keelSchema = zod.object({
     flag: zod.enum(["ops", "spike"]).nullable(),
     complexity: label(64).nullable(),
     dependsOn: zod.array(taskNumber),
-    state: zod.enum(["done", "in-flight", "ready", "waiting"]),
+    /** `not-found` only when Linear answered that the ticket does not exist; every other unknown ticket is `not-read`. */
+    state: zod.enum(["done", "in-flight", "ready", "waiting", ...UNREAD_TICKET_STATES]),
+    /** Present exactly on a `not-read` task. */
+    notRead: zod.enum(Object.keys(KEEL_NOT_READ_WORDS) as KeelNotReadReason[]).optional(),
+    /** The unread or missing tickets this task comes after, directly or through finished tasks. Absent when there are none, and on a done task. */
+    afterUnread: zod.array(zod.object({ ticket: label(200), state: zod.enum(UNREAD_TICKET_STATES) }).strict()).min(1).optional(),
     /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
-    /** The part of a wave split by free lanes: A, B, ..., Z, AA. Absent on done, in-flight and unsplit tasks. */
+    /** The part of a wave split by free lanes: A, B, ..., Z, AA. Only on a ready or waiting task of a split wave. */
     part: zod.string().regex(/^[A-Z]{1,6}$/u).optional(),
     /** Only on an in-flight task: a prerequisite is not done, or no live lane or open PR is on its ticket. */
     warning: zod.discriminatedUnion("reason", [

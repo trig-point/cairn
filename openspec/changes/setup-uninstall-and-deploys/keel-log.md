@@ -31,3 +31,9 @@
 - 2026-12-24 | 10.9 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
 - 2026-12-24 | 8.1 | stalled | operator | Canceled in Linear and replaced by 10.7.
 - 2026-12-24 | 6.12 | stalled | operator | It now waits for task 10.7, which removes this case.
+- 2026-12-24 | 2.15, 7.7, 10.2 | stalled | other | Proven, so the tasks are ticked and wait for nothing.
+- 2026-12-24 | 10.10 | added | review | Found in the review of 10.4
+- 2026-12-24 | 10.4 | dependency | review | It writes private files, so 10.10 comes first
+- 2026-12-24 | 10.10 | stalled | other | The change is merged and was checked on Windows, so the task is ticked.
+- 2026-12-24 | 5.13 | added | operator | A nearly full disk on a fleet machine should reach the phone and Fleet Health
+- 2026-12-24 | 5.13 | dependency | operator | It uses the alert way of 2.3

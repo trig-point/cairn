@@ -4,7 +4,7 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { credentialRouteVariables, type CredentialKind } from "./seat-credential.ts";
 import { providerEndpoint, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
 import type { JudgeIdentity } from "./validity-judge.ts";
-import { subscriptionJudgeIdentity } from "./judge-identity-node.ts";
+import { subscriptionJudgeIdentities } from "./judge-identity-node.ts";
 
 const efforts = new Set(["default", "minimal", "low", "medium", "high", "xhigh", "max"]);
 /** The judge model Google serves directly; MODEL_JUDGE naming it selects the Google route and its rate (CAI-6361). */
@@ -49,7 +49,7 @@ function requireSetting(registry: ReadonlyMap<string, string>, key: string): str
   return value;
 }
 
-function readRole(registry: ReadonlyMap<string, string>, role: "JUDGE" | "JUDGE_GATEWAY" | "JUDGE_SONNET") {
+function readRole(registry: ReadonlyMap<string, string>, role: "JUDGE" | "JUDGE_GATEWAY" | "JUDGE_SONNET" | "JUDGE_CODEX") {
   const model = requireSetting(registry, `MODEL_${role}`);
   const effort = requireSetting(registry, `EFFORT_${role}`);
   const pool = requireSetting(registry, `POOL_${role}`);
@@ -57,11 +57,19 @@ function readRole(registry: ReadonlyMap<string, string>, role: "JUDGE" | "JUDGE_
   return { model, effort, pool };
 }
 
-export function requireSubscriptionJudgeRegistry(registryPath: string): void {
-  const { model, effort, pool } = readRole(readJudgeRegistry({ MODELS_ENV: registryPath }), "JUDGE_SONNET");
-  if (model !== subscriptionJudgeIdentity.model || effort !== subscriptionJudgeIdentity.effort || pool !== subscriptionJudgeIdentity.pool) {
+function requireRegistryPins(registryPath: string, identity: (typeof subscriptionJudgeIdentities)[keyof typeof subscriptionJudgeIdentities]): void {
+  const { model, effort, pool } = readRole(readJudgeRegistry({ MODELS_ENV: registryPath }), identity.role);
+  if (model !== identity.model || effort !== identity.effort || pool !== identity.pool) {
     throw new Error("Subscription judge registry pins do not match");
   }
+}
+
+export function requireSubscriptionJudgeRegistry(registryPath: string): void {
+  requireRegistryPins(registryPath, subscriptionJudgeIdentities.JUDGE_SONNET);
+}
+
+export function requireCodexJudgeRegistry(registryPath: string): void {
+  requireRegistryPins(registryPath, subscriptionJudgeIdentities.JUDGE_CODEX);
 }
 
 export function resolveJudgeRoute(environment: NodeJS.ProcessEnv, tier: JudgeTier): CredentialProviderRoute {

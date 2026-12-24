@@ -24,3 +24,7 @@
 - 2026-12-24 | 10.28 | stalled | other | The judge's sign-in is at its weekly limit. The reason is now in waitsFor.
 - 2026-12-24 | 10.50 | stalled | operator | The gate wants one signed-in request on Windows before the build. The reason is now in waitsFor.
 - 2026-12-24 | 10.64 | stalled | operator | It waits for the operator's sign-in there. The reason is now in waitsFor.
+- 2026-12-24 | 10.99 | added | missed | #689 merged without a real round scored by the Codex judge; this row holds that proof and the switch.
+- 2026-12-24 | 10.100, 10.101 | added | bug | One full review wrote a 30 GB search index and filled the host Mac's disk; first the check, then the size.
+- 2026-12-24 | 10.102 | added | split | Split off 10.30 at its approach gate: the choice compares shared accounts, so the Claude judge must be able to use them first.
+- 2026-12-24 | 10.30 | dependency | split | It now waits for 10.102.

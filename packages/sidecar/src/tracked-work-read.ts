@@ -46,6 +46,8 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  /** False when the connection is gone, or its team list is read and lacks this team key. */
+  readsTeam?: (connectionId: string, teamKey: string) => boolean;
   /** Absent on a host that never watches lanes. */
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
@@ -398,6 +400,7 @@ export function createTrackedWorkDispositions(
         linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+        ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
         readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
           : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
         pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,

@@ -1,10 +1,55 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { requestProviderAccounts, type UsageProviderState } from "@cairn/contract";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState, type FormEvent } from "react";
+import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
+import { Button } from "../../../shared/ui/button.tsx";
+import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
 import { labels, reasonText, shown, type Shown } from "./CodexAccounts.tsx";
 
-/** TeamClaude's own list where this operator can read it, else the rows the Usage page shows. View only. */
+const queryKey = ["settings", "provider-accounts", "claude"];
+
+type Flow = Readonly<{ attemptId: string; url: string; title: string }>;
+
+/** Outcome of a sign-in step. A lost reply reads as not confirmed. */
+function notice(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): string | null {
+  if (result?.status === "link") return result.wrongAccount ? "Wrong account" : null;
+  if (result?.status === "done") return request.op === "sign-in-code" && result.handle !== undefined ? "Added" : "Signed in";
+  return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
+}
+
+/** Whether a step's answer means the connector no longer holds the sign-in. */
+function ended(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): boolean {
+  if (result?.status === "done" || result?.status === "unconfirmed") return true;
+  if (result?.status !== "unavailable") return false;
+  return result.reason === "sign-in-expired" || result.reason === "sign-in-failed"
+    || (result.reason === "unknown-account" && request.op === "sign-in-code");
+}
+
+/** The link and the pasted code. The code lives only in its field until it is sent. */
+function ClaudeSignIn({ flow, pending, onCode, onClose }: Readonly<{
+  flow: Flow; pending: boolean; onCode: (code: string) => void; onClose: () => void;
+}>): React.JSX.Element {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const value = new FormData(event.currentTarget).get("code");
+    const code = typeof value === "string" ? value.trim() : "";
+    event.currentTarget.reset();
+    if (code !== "") onCode(code);
+  };
+  return (
+    <section aria-label="Sign in" className="grid justify-items-start gap-2">
+      <p className="m-0 break-words">{flow.title}</p>
+      <a className="break-all underline" href={flow.url} target="_blank" rel="noreferrer noopener">Open Anthropic sign-in</a>
+      <form className="flex flex-wrap gap-2" onSubmit={submit}>
+        <Input key={flow.url} type="password" name="code" aria-label="Code" autoComplete="off" maxLength={2048} required />
+        <Button type="submit" variant="outline" disabled={pending}>Send code</Button>
+        <Button type="button" variant="outline" onClick={onClose}>Close</Button>
+      </form>
+    </section>
+  );
+}
+
+/** TeamClaude's own list where this operator can read it; otherwise the rows the Usage page shows. */
 export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   readonly snapshot: UsageProviderState | undefined;
   readonly listLabel: string;
@@ -12,8 +57,36 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   readonly operator: boolean;
 }): React.JSX.Element {
   const [shownLabels] = useState<Shown>(() => new Map());
+  const [flow, setFlow] = useState<Flow>();
+  const [told, setTold] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [pending, setPending] = useState(false);
+  // Set at the call, so a second click before the page redraws sends nothing.
+  const sending = useRef(false);
+  const client = useQueryClient();
+  // Sent without React Query, which would keep a pasted code among its variables.
+  const send = async (request: ClaudeAccountsSignIn, title: string) => {
+    if (sending.current) return;
+    sending.current = true;
+    setPending(true);
+    setTold(null);
+    let result: ProviderAccountsResult | undefined;
+    try {
+      result = await requestProviderAccounts(request);
+    } catch (error) {
+      // A lost or unreadable reply leaves the result unset, which reads "Not confirmed".
+      if (!(error instanceof Error)) throw error;
+    }
+    if (result?.status === "link") setFlow({ attemptId: result.attemptId, url: result.url, title });
+    else if (ended(request, result)) setFlow(undefined);
+    setTold(notice(request, result));
+    setAdding(false);
+    setPending(false);
+    sending.current = false;
+    if (request.op === "sign-in-code") void client.invalidateQueries({ queryKey });
+  };
   const live = useQuery({
-    queryKey: ["settings", "provider-accounts", "claude"],
+    queryKey,
     queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
     enabled: operator,
     retry: false,
@@ -21,26 +94,50 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
     refetchInterval: 60_000,
   });
   const read = live.isError ? undefined : live.data;
-  if (read?.status === "available") {
-    const now = Date.now();
-    const names = labels(read.accounts, shownLabels);
-    return read.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
-      <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
-        {read.accounts.map((account, index) => (
-          <AccountRow key={account.handle} account={{
-            provider: "claude", observedAt: read.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
-            fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
-          }} />
-        ))}
-      </ul>
-    );
-  }
+  const available = read?.status === "available" ? read : undefined;
+  const now = Date.now();
+  const names = available === undefined ? [] : labels(available.accounts, shownLabels);
   // A host without a Claude gateway is a normal setup and says nothing.
   const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
+  const sendCode = (held: Flow, code: string) => {
+    if (!claudeSignInCode.safeParse(code).success) return setTold(reasonText["paste-refused"] ?? null);
+    void send({ balancer: "claude", op: "sign-in-code", attemptId: held.attemptId, code }, held.title);
+  };
+  // The form keeps one place among its siblings, so a failed list read leaves a pasted code in it.
   return (
     <>
-      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
-      {snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
+      {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
+      {flow === undefined ? null : <ClaudeSignIn flow={flow} pending={pending} onClose={() => { setFlow(undefined); setTold(null); }}
+        onCode={(code) => sendCode(flow, code)} />}
+      {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
+      {available !== undefined ? (
+        <>
+        {available.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
+          <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
+            {available.accounts.map((account, index) => (
+              <AccountRow key={account.handle} account={{
+                provider: "claude", observedAt: available.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
+                fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
+              }}>
+                {account.accountState !== "sign-in-required" ? null : (
+                  <Button type="button" variant="outline" className="w-fit" disabled={pending}
+                    onClick={() => void send({ balancer: "claude", op: "sign-in", handle: account.handle }, `Sign in again: ${names[index] ?? ""}`)}>Sign in again</Button>
+                )}
+              </AccountRow>
+            ))}
+          </ul>
+        )}
+        {adding ? (
+          <div className="grid justify-items-start gap-2">
+            <p className="m-0">A listed account is refreshed</p>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" disabled={pending} onClick={() => void send({ balancer: "claude", op: "add" }, "Add account")}>Show link</Button>
+              <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+            </div>
+          </div>
+        ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => setAdding(true)}>Add account</Button>}
+        </>
+      ) : snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
     </>
   );
 }

@@ -4,6 +4,7 @@ import { useUnreachableCorpusHost } from "../../shared/fleet/source.ts";
 import { BackToAgents } from "../../app/layout/agentsView.tsx";
 
 import { AidbView } from "./aidb-view.tsx";
+import { useCanonicalInbox } from "./canonical-inbox.ts";
 import { claimLoaderAsk } from "./listing-wait.ts";
 import { NoCorpusConfigured } from "./no-corpus-configured.tsx";
 import { useRememberCorpusSearch, type CorpusRouteSearch } from "./adapters/corpus-session.tsx";
@@ -122,6 +123,7 @@ function CorpusBrowser({ nodeId, relativePath }: CorpusRouteSearch): React.JSX.E
   const navigate = useNavigate();
   const { openReader, readerDocPath } = useShell();
   const previousReaderPath = useRef<string | null>(null);
+  const inbox = useCanonicalInbox();
   useEffect(() => {
     if (relativePath === undefined || relativePath === previousReaderPath.current) {
       return;
@@ -143,7 +145,7 @@ function CorpusBrowser({ nodeId, relativePath }: CorpusRouteSearch): React.JSX.E
       replace: true,
     });
   }, [navigate, nodeId, readerDocPath, relativePath]);
-  return <AidbView />;
+  return <AidbView inbox={inbox} />;
 }
 
 export function CorpusPage(): React.JSX.Element {

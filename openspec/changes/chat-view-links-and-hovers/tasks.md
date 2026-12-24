@@ -82,7 +82,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [x] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
   No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
   Tests: the record gives no message; a message that only mentions the command stays.
-- [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
+- [x] 5.4 Show who started a lane as the sender of its brief (CAI-5979) (merged: #697)
   It uses the check of the pane from tasks 6.34 and 6.36 of the tracked-work-items change, both merged. The approach review of Dec 23, 2026 approved it; the requirements are on the ticket. It comes after 5.22, which rewrites the records of who sent a message.
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
 - [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
@@ -119,7 +119,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
 - [x] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811) (merged: #566)
   Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
-- [ ] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
+- [x] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
   The sixth bug with one cause, so a rewrite and not another special case. The approach review of Dec 23, 2026 approved it and split it: 5.23 reads and names the ids, 5.24 proves that every agent program keeps them, this task lets the browser make the id of its own send and deletes the comparison.
 - [x] 5.23 Read the id of every sent message from the agent's whole record, name it to the operator's page, and count records whose id cannot be read (CAI-6820) (merged: #578)
   Nothing on the page changes. Today only the strict first line of the shown text is read.
@@ -127,6 +127,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   A program that loses the line sends 5.22 back to its approach review.
 - [x] 5.25 On Windows, a lane brief left in Claude's input box is recognized also when Claude shows it as "[Pasted text]", and gets its one extra Enter (CAI-6849)
   Split from 5.4, whose sender line makes each brief longer. A capture of Dec 24, 2026 showed that the check never recognizes a brief of 4 or more lines. Tests: the placeholder with the right number of lines counts as held; another number, other text beside it or two placeholders do not.
+- [ ] 5.26 A link to a corpus document opens that document, or says why it can't, instead of showing the Docs list (CAI-6892)
+  A document that waits for approval is not in the Docs listing, so a link to it showed the list without a word. The page takes its text from the request that the page for waiting documents already uses. No change to who may read what. Tests: a waiting document, a live one that is not in the listing, a missing one, one that cannot be read.
 
 ## Keel
 
@@ -178,7 +180,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.22", "ticket": "CAI-6812", "noPr": null, "dependsOn": ["5.21", "5.23", "5.24"], "complexity": "judgment", "gate": "none" },
     { "task": "5.23", "ticket": "CAI-6820", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" },
     { "task": "5.24", "ticket": "CAI-6821", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.25", "ticket": "CAI-6849", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "5.25", "ticket": "CAI-6849", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.26", "ticket": "CAI-6892", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

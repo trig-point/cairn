@@ -506,6 +506,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.39 for size: the contract part, before its command.
 - [ ] 12.52 CAI-6878 After a Herdr restart the connector starts no agent while an upgrade runs or while it can't prove that Herdr's own restore is off, and says which agents are back
   - Split from 12.6 for size: the connector's part, still switched off.
+- [ ] 12.53 CAI-6894 A Codex start whose first text was taken is not reported as failed when Cairn has no picture of the screen from before
+  - Seen once in 12 starts of the setup check on Dec 24, on the build that has 4.38.
 
 ## Keel
 
@@ -725,7 +727,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.50", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
     { "task": "12.51", "ticket": "CAI-6858", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.52", "ticket": "CAI-6878", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "12.52", "ticket": "CAI-6878", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.53", "ticket": "CAI-6894", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

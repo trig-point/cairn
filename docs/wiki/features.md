@@ -20,7 +20,8 @@ messages instead of a terminal picture (`apps/web/src/features/chat/`).
   ask, on the right. Prompts from other agents sit on the left and read `Your director`,
   `Your orchestrator`, `Director`, `Orchestrator` or `Lane`, followed by the sender's name and,
   when it is on another machine, that machine. `Automation` marks a prompt from automation, and
-  `Unverified` one with no recorded sender. A prompt you just sent shows as
+  `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
+  `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
@@ -70,8 +71,11 @@ reply goes back to the agent's pane.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
   `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
   `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
-  groups orchestrators under it. The director gets a copy of each reply for crews listed in
-  `sidecar.directorCopyCrews`. See [Fleet grouping](fleet-grouping.md).
+  groups orchestrators under it. `sidecar.directorCopyCrews` lists the crews the director directs. The
+  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
+  for their projects, when no orchestrator can take it. A project with no named orchestrator counts when
+  its plan is in the same repository as a listed orchestrator's project. Without the setting, the director
+  gets neither. See [Fleet grouping](fleet-grouping.md).
 
 ### Running an ask's command
 
@@ -163,10 +167,11 @@ A project on the Tracked work page has two views, **Issues** and **Map**. Map dr
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
 
-- Each task shows **Done**, **In flight**, **Ready** or **Waiting**. In a section or wave view,
-  click a task with a linked ticket to open its panel.
+- Each task shows **Done**, **In flight**, **Ready**, **Waiting**, **Not read** or **Not found**
+  ([what they mean](tracked-work-states.md#tasks-whose-ticket-is-not-read-or-not-found)). In a
+  section or wave view, click a task with a linked ticket to open its panel.
 - **Show** picks **All sections and waves** (boxes per section and wave, each reading `N of M
-  done`), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
+  done`, with a count of tasks not read or not found), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
   are limited.
 - The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
 - Tasks with no dependency links sit in a **Not linked to other tasks** list.
@@ -289,6 +294,9 @@ unless it is set to resume agents after a Herdr restart.
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
 **Require my approval before agent docs are published** is on in Settings, new agent documents wait
 here. The inbox is open only to an operator signed in through Cloudflare Access.
+
+A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
+If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
 
 ## Settings
 
