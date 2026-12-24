@@ -583,3 +583,63 @@ void test("a Tracked Work map line routed beyond the outermost card stays inside
     await context.close();
   }
 });
+
+/** Two finished steps, then one open step on a long ticket title. */
+const foldingMap = (last: "waiting" | "done"): MapInput => {
+  const section = { id: "1", label: "1. Board" };
+  const step = (task: string, wave: number, state: "waiting" | "done", dependsOn: string[]): MapInput["tasks"][number] =>
+    ({ task, name: "Keep the scrollback after a reconnect", ticket: null, dependsOn, wave, state, section });
+  // The last step also depends on the first, so one line skips the open box between them.
+  return { criticalPath: last === "done" ? [] : ["1.3", "1.4"], tasks: [step("1.1", 1, "done", []), step("1.2", 2, "done", ["1.1"]), step("1.3", 3, last, ["1.2"]), step("1.4", 4, last, ["1.3", "1.1"])] };
+};
+
+const finishedCard = '.react-flow__node[data-id="fold:finished"]';
+
+void test("the finished box opens on a click and folds again, the keyboard following, and a refresh that finishes the work keeps the box in view", async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openMap(page, foldingMap("waiting"));
+    await page.locator(finishedCard).click();
+    const fold = page.getByRole("button", { name: "Fold 2 done" });
+    await page.locator('.react-flow__node[data-id="fold:1:1"]').waitFor();
+    assert.equal(await fold.evaluate((button) => button === document.activeElement), true);
+    await fold.click();
+    await page.locator(finishedCard).waitFor();
+    assert.equal(await page.locator("select").evaluate((select) => select === document.activeElement), true);
+    assert.match(await page.locator('[data-id="fold:1:3"] .diagram-card').getAttribute("title") ?? "", /^Wave 3 · 1\. Board\n0 of 1 done\n1\.3 Keep/u);
+    await page.evaluate(async ([origin, input]) => {
+      const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
+      harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as MapInput);
+    }, [sharedWebTestServerUrl(), JSON.stringify(foldingMap("done"))]);
+    await page.getByText("All 4 tasks done").waitFor();
+    await page.waitForFunction((selector) => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      const canvas = document.querySelector(".tracked-map__canvas")?.getBoundingClientRect();
+      return box !== undefined && canvas !== undefined && box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
+    }, finishedCard);
+  } finally {
+    await context.close();
+  }
+});
+
+void test("on a phone at 150 percent zoom the boxes run downwards and each fits inside the map", async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openMap(page, foldingMap("waiting"), 150);
+    await page.waitForFunction(() => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test(document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "translate(0px, 0px) scale(1)"));
+    const canvas = await page.locator(".tracked-map__canvas").boundingBox() ?? assert.fail("no canvas");
+    const finished = await page.locator(finishedCard).boundingBox() ?? assert.fail("no finished box");
+    const open = await page.locator('[data-id="fold:1:3"]').boundingBox() ?? assert.fail("no open box");
+    const last = await page.locator('[data-id="fold:1:4"]').boundingBox() ?? assert.fail("no last box");
+    assert.ok(last.y >= open.y + open.height && last.x >= canvas.x && last.x + last.width <= canvas.x + canvas.width, `last box at ${String(last.x)}`);
+    await capture(page, "tracked-work-map-phone-150");
+    assert.ok(open.y >= finished.y + finished.height, "the open box is below the finished one");
+    assert.ok(open.x >= canvas.x && open.x + open.width <= canvas.x + canvas.width, `box ${String(open.width)} in ${String(canvas.width)}`);
+  } finally {
+    await context.close();
+  }
+});

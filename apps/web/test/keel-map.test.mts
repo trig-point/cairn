@@ -54,6 +54,8 @@ void test("a box names its open tasks by ticket or number and title, says how ma
   const box = nodes.find((node) => node.id === "fold:alpha:2");
   assert.deepEqual(box?.description?.split("\n"), ["1.3 Step 1.3", "CAI-7 Extra 1", "5.2 Extra 2", "5.3 Extra 3", "+2 more"]);
   assert.match(box?.ariaLabel ?? "", /Extra 5/u);
+  assert.equal(box?.hover?.split("\n").slice(0, 2).join(" | "), "Wave 2 · Alpha | 0 of 6 done");
+  assert.match(box?.hover ?? "", /\nCAI-7 Extra 1\n[^]*Extra 5$/u);
   assert.equal(nodes.find((node) => node.id === "fold:alpha:1")?.description, undefined);
 });
 
@@ -63,6 +65,24 @@ void test("an open task that waits says for which tickets, events and unread tic
   assert.deepEqual(lines("fold:beta:3")?.slice(0, 3), ["2.2 Step 2.2", "  Waits for: CAI-1", "  Waits for: the operator"]);
   assert.equal(lines("fold:beta:3")?.[3], "  After 1.3 (not read)");
   assert.deepEqual(lines("fold:beta:2"), ["CAI-1 Step 2.1"]);
+});
+
+void test("a task whose direct dependencies are finished still says which open task further back holds it, each once", () => {
+  const states = new Map<string, MapInput["tasks"][number]["state"]>([["1.1", "ready"], ["1.3", "done"], ["2.1", "done"]]);
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: states.get(task.task) ?? task.state, dependsOn: task.task === "2.2" ? ["2.1", "1.3"] : task.dependsOn })) };
+  assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2), ["2.2 Step 2.2", "  Waits for: 1.1"]);
+});
+
+void test("one unread prerequisite is named once, also while this project's tickets are not read and it has no key on the map", () => {
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? { ...task, ticket: null, state: "not-read" as const }
+    : task.task === "2.2" ? { ...task, dependsOn: ["2.1"], afterUnread: [{ ticket: "CAI-9", state: "not-read" as const }] } : task)) };
+  assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2), ["2.2 Step 2.2", "  After CAI-9 (not read)"]);
+});
+
+void test("the map takes its marked path from the page's longest chain of open work", () => {
+  const detail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("no project");
+  const keel = { ...detail.keel!, criticalPath: ["9.1"], openCriticalPath: ["9.2", "9.3"] };
+  assert.deepEqual(mapInputOf({ ...detail, keel })?.criticalPath, ["9.2", "9.3"]);
 });
 
 void test("an open task without links stands on the map, and a section view keeps it in Not linked", () => {
@@ -76,13 +96,6 @@ void test("a group with an unread ticket never folds away, and a project with ev
   assert.ok(mapKeel(all("not-read", "1.2"), { kind: "folded" }).nodes.some((node) => node.id === "fold:alpha:1"));
   const done = mapKeel(all("done"), { kind: "folded" });
   assert.deepEqual([done.nodes.map((node) => node.label), done.edges, done.finished], [["6 done"], [], 6]);
-});
-
-void test("the critical path marks only links between open tasks", () => {
-  const map = mapKeel(mapFixture, { kind: "section", section: "beta" });
-  assert.deepEqual(edgesOf(map), [["task:2.1->task:2.2", true]]);
-  assert.deepEqual(edgesOf(mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? { ...task, state: "done" as const } : task)) }, { kind: "section", section: "beta" })), [["task:2.1->task:2.2", false]]);
-  assert.deepEqual(edgesOf(mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, state: "done" as const } : task)) }, { kind: "section", section: "beta" })), [["task:2.1->task:2.2", false]]);
 });
 
 void test("the wave view draws its tasks with their direct dependencies and dependents muted in their own columns, and only a task with a ticket opens", () => {

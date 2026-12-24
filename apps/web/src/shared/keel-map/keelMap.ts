@@ -38,7 +38,7 @@ export type MapTask = Readonly<{
 export type MapInput = Readonly<{
   /** In keel order. */
   tasks: readonly MapTask[];
-  /** The task numbers of the critical path, in order. */
+  /** The task numbers of the longest chain of open work, in order. */
   criticalPath: readonly string[];
 }>;
 
@@ -109,7 +109,7 @@ export function mapKeel(input: MapInput, view: KeelMapView, finishedOpen = false
   const onPath = new Set(path.slice(1).map((task, index) => `${path[index]!}->${task}`));
   // A dependency the keel does not hold draws nothing, so one bad row cannot take the page down.
   const links = input.tasks.flatMap((task) => task.dependsOn.filter((dependency) => tasks.has(dependency)).map((dependency): Link =>
-    ({ source: dependency, target: task.task, critical: task.state !== "done" && tasks.get(dependency)!.state !== "done" && onPath.has(`${dependency}->${task.task}`) })));
+    ({ source: dependency, target: task.task, critical: onPath.has(`${dependency}->${task.task}`) })));
   const linked = new Set(links.flatMap((link) => [link.source, link.target]));
   const inView = (task: MapTask): boolean =>
     view.kind === "folded" || (view.kind === "section" ? task.section.id === view.section : task.wave === view.wave && (view.part === undefined || task.part === view.part));
@@ -117,19 +117,22 @@ export function mapKeel(input: MapInput, view: KeelMapView, finishedOpen = false
   const drawn = [...input.tasks].sort((left, right) => left.wave - right.wave).filter((task) => (folded || linked.has(task.task)) && inView(task));
   const shape = folded ? foldedShape(drawn, links, tasks, finishedOpen) : { ...taskShape(drawn, links, tasks, view.kind === "wave"), finished: 0 };
   const next = path.find((task) => tasks.get(task)?.state !== "done");
-  // With the whole critical path done the folded view still opens on open work, at a size that can be read.
-  const first = folded && path.length > 0 ? drawn.find((task) => task.state !== "done")?.task : undefined;
-  const focus = (next === undefined ? undefined : shape.nodeOfTask.get(next)) ?? (first === undefined ? undefined : shape.nodeOfTask.get(first)) ?? null;
-  return { ...shape, tray: folded ? [] : input.tasks.filter((task) => !linked.has(task.task) && inView(task)), focus };
+  return { ...shape, tray: folded ? [] : input.tasks.filter((task) => !linked.has(task.task) && inView(task)), focus: next === undefined ? null : shape.nodeOfTask.get(next) ?? null };
 }
 
 /** What an open task waits for, from what the page says of it; empty when the page gives no reason. */
 function waitReasons(task: MapTask, tasks: ReadonlyMap<string, MapTask>): readonly string[] {
   const unread = new Set(task.afterUnread?.map(({ ticket }) => ticket));
-  const open = task.dependsOn.flatMap((id) => {
+  // The plan holds a task until its whole chain is finished, so the walk goes on through finished dependencies.
+  const reached = new Set(task.dependsOn);
+  for (const id of reached) if (tasks.get(id)?.state === "done") for (const earlier of tasks.get(id)!.dependsOn) reached.add(earlier);
+  const open = [...reached].flatMap((id) => {
     const dependency = tasks.get(id);
-    const key = dependency?.ticket ?? id;
-    return dependency === undefined || dependency.state === "done" || unread.has(key) ? [] : [key];
+    if (dependency === undefined || dependency.state === "done") return [];
+    // The unread note already names it, by a ticket key the map may not have.
+    const noted = task.afterUnread !== undefined && (dependency.state === "not-read" || dependency.state === "not-found");
+    const key = dependency.ticket ?? id;
+    return noted || unread.has(key) ? [] : [key];
   });
   return [
     ...(open.length === 0 ? [] : [MAP_STYLE.waitsFor(open.join(", "))]),
@@ -184,7 +187,7 @@ function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: R
     targets.set(id, { kind: "section", section: first.section.id });
     const label = `${MAP_STYLE.waveLabel(first.wave)} · ${first.section.label}`;
     return {
-      id, label, title: [label, ...all].join("\n"), ariaLabel: [label, count, ...unread.map(({ text }) => text), ...(all.length === 0 ? [] : [`open: ${all.join(", ")}`])].join(", "), column: first.wave, kind: "group",
+      id, label, hover: [label, count, ...unread.map(({ text }) => text), ...all].join("\n"), ariaLabel: [label, count, ...unread.map(({ text }) => text), ...(all.length === 0 ? [] : [`open: ${all.join(", ")}`])].join(", "), column: first.wave, kind: "group",
       ...(lines.length === 0 ? {} : { description: lines.join("\n") }),
       chips: [{ text: count, tone: done === members.length ? MAP_STYLE.states.done.tone : "neutral" }, ...unread],
     };

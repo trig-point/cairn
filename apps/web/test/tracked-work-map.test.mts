@@ -136,7 +136,7 @@ void test("the view of everything has no Not linked list, and says so when every
 void test("the map's boxes grow by the lines of open tasks they name", () => {
   const { nodeWidth, nodeHeight } = mapPreset(false, 100, 5);
   assert.deepEqual([nodeWidth, nodeHeight], [300, 141]);
-  assert.deepEqual([false, true].map((stacked) => mapPreset(false, 100, 5, stacked).elkOptions["elk.direction"]), ["RIGHT", "DOWN"]);
+  assert.deepEqual([false, true].map((stacked) => mapPreset(false, 100, 5, stacked ? 390 : undefined).elkOptions["elk.direction"]), ["RIGHT", "DOWN"]);
 });
 
 void test("a keel with no links says there is nothing to draw and still lists its tasks", () => {

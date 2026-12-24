@@ -18,7 +18,7 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
   const tickets = new Map(detail.taskMapping.map((entry) => [entry.task, members.get(refKey(entry.issueRef)) ?? null]));
   const splitting = freeLanes?.kind === "known" && freeLanes.count > 0;
   return {
-    criticalPath: keel.criticalPath,
+    criticalPath: keel.openCriticalPath,
     tasks: keel.tasks.map((task) => {
       const title = titles.get(task.section);
       const elsewhere = ticketElsewhere(task);

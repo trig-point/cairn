@@ -9,7 +9,7 @@ const task = (id: string, section: MapTask["section"], wave: number, state: MapT
  * dependency the keel does not hold, so it has no link; only 2.1 has a ticket.
  */
 export const mapFixture: MapInput = {
-  criticalPath: ["1.1", "2.1", "2.2"],
+  criticalPath: ["2.1", "2.2"],
   tasks: [
     task("1.1", alpha, 1, "done", []), task("1.2", alpha, 1, "done", []), task("1.3", alpha, 2, "in-flight", ["1.1"]),
     task("2.1", beta, 2, "ready", ["1.1", "1.2"], "CAI-1"), task("2.2", beta, 3, "waiting", ["2.1", "1.1"]), task("2.3", beta, 3, "waiting", ["9.9"]),
