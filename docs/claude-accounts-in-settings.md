@@ -8,12 +8,36 @@ The Claude row lists each account with its state and usage.
 
 With no account to show, the row can also read:
 
-- "No accounts": press Add account.
-- "Claude gateway not installed": rerun the host install with every kind in `--model-gateway-kinds`, as [the install reference](wiki/install/reference.md) describes.
+- "No accounts": press Add account. The button is missing unless you are signed in as the operator.
+- "Claude gateway not installed": see [below](#claude-gateway-not-installed).
 - "Waiting for usage": usage has not been read yet.
+
+Some names and states in the list need a word:
 
 - An account whose name is an email address or an account ID reads "Unnamed account" with a short code.
 - Two accounts with the same name read state unknown. Give them different names in TeamClaude.
+
+## "Claude gateway not installed"
+
+Run these on the host unless the step names another machine. If you installed with `cairn setup`, use the `cairn setup` steps: the `cairn install` gateway flags can stop your next upgrade.
+
+**The fleet has no model gateway.** See [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway).
+
+- Installed with `cairn setup`: run `cairn setup --add-gateway`.
+- Installed with `cairn install`: run the command below.
+
+**The gateway doesn't run Claude.** See [Member model routes](wiki/install/reference.md#member-model-routes) for what to rerun afterwards.
+
+- Installed with `cairn setup`: run `cairn setup`. Answer no to "Continue with host <node>?", yes to "Change the answers?", then yes to "Gateway for Claude Code?".
+- Installed with `cairn install`: run the command below.
+
+```text
+cairn install --role host --node-id <host node> --model-gateway-machine <gateway node> --relay-hostname <relay hostname> --model-gateway-kinds <kinds>
+```
+
+List every kind you want in `<kinds>`, separated by commas, for example `claude,codex`.
+
+**The gateway is a member that hasn't been rerun.** On that member, run `cairn setup` if you installed with it, else `cairn install --role member --node-id <gateway node> --model-gateway`.
 
 ## Add an account, or sign one in again
 

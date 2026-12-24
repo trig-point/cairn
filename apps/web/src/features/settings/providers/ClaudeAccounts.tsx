@@ -1,10 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow } from "../../usage/index.tsx";
-import { labels, reasonText, shown, UsageRows, type Shown } from "./CodexAccounts.tsx";
+import { labels, reasonText, shown, useListAfterChange, UsageRows, type Shown } from "./CodexAccounts.tsx";
 
 const queryKey = ["settings", "provider-accounts", "claude"];
 
@@ -63,7 +63,15 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   const [pending, setPending] = useState(false);
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
-  const client = useQueryClient();
+  const live = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
+    enabled: operator,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 60_000,
+  });
+  const { unread, readAgain } = useListAfterChange(queryKey, live);
   // Sent without React Query, which would keep a pasted code among its variables.
   const send = async (request: ClaudeAccountsSignIn, title: string) => {
     if (sending.current) return;
@@ -79,20 +87,13 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
     }
     if (result?.status === "link") setFlow({ attemptId: result.attemptId, url: result.url, title });
     else if (ended(request, result)) setFlow(undefined);
+    // Before the outcome shows, so it never stands beside the older list.
+    if (request.op === "sign-in-code") void readAgain();
     setTold(notice(request, result));
     setAdding(false);
     setPending(false);
     sending.current = false;
-    if (request.op === "sign-in-code") void client.invalidateQueries({ queryKey });
   };
-  const live = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
-    enabled: operator,
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 60_000,
-  });
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
   const now = Date.now();
@@ -111,7 +112,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
       {available !== undefined ? (
         <>
-        {available.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
+        {available.accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
             {available.accounts.map((account, index) => (
               <AccountRow key={account.handle} account={{
@@ -136,7 +137,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
           </div>
         ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => setAdding(true)}>Add account</Button>}
         </>
-      ) : <UsageRows kind="Claude" reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />}
+      ) : <UsageRows kind="Claude" unread={unread} reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />}
     </>
   );
 }

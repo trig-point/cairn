@@ -130,20 +130,36 @@ export function shown(window: ProviderAccount["fiveHour"], now: number) {
   return { ...window, stale: reset || old };
 }
 
+/**
+ * Reads the list again after a change. `unread` holds until a read after it lists the accounts, so that an older
+ * reading never says "No accounts".
+ */
+export function useListAfterChange(queryKey: readonly string[], list: Readonly<{ data: ProviderAccountsResult | undefined; dataUpdatedAt: number }>) {
+  const client = useQueryClient();
+  const [before, setBefore] = useState<number>();
+  const readAgain = useCallback(() => {
+    setBefore(client.getQueryState(queryKey)?.dataUpdatedAt);
+    return client.invalidateQueries({ queryKey });
+  }, [client, queryKey]);
+  const unread = before !== undefined && (list.data?.status !== "available" || list.dataUpdatedAt === before);
+  return { unread, readAgain };
+}
+
 /** The Usage rows, and why there is no live list when they hold no account. */
-export function UsageRows({ kind, reason, snapshot, listLabel }: Readonly<{
+export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonly<{
+  unread: boolean;
   kind: "Claude" | "Codex"; reason: ProviderAccountsUnavailable | undefined;
   snapshot: UsageProviderState | undefined; listLabel: string;
 }>): React.JSX.Element {
   const empty = snapshot?.status !== "fresh" || snapshot.accounts.length === 0;
   const lines = !empty ? undefined
-    : reason === "not-configured" ? [`${kind} gateway not installed`, "Rerun the host install with every kind in --model-gateway-kinds"]
+    : reason === "not-configured" ? [`${kind} gateway not installed`, `Setup: docs/${kind.toLowerCase()}-accounts-in-settings.md`]
     : reason === "no-login" ? ["No codex-lb login for Cairn", "Setup: docs/codex-accounts-in-settings.md"]
     : undefined;
   return (
     <>
       {lines?.map((line) => <p key={line} role="status" className="m-0 text-step--1 text-ink-2">{line}</p>)}
-      {snapshot === undefined || (lines !== undefined && snapshot.status === "unconfigured") ? null
+      {snapshot === undefined || (unread && empty && snapshot.status === "fresh") || (lines !== undefined && snapshot.status === "unconfigured") ? null
         : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
     </>
   );
@@ -160,7 +176,15 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
   const [shownLabels] = useState<Shown>(() => new Map());
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
-  const client = useQueryClient();
+  const live = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "codex", op: "list" }, signal),
+    enabled: operator,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 60_000,
+  });
+  const { unread, readAgain } = useListAfterChange(queryKey, live);
   const write = useMutation({
     mutationFn: (request: ProviderAccountsWrite) => requestProviderAccounts(request),
     retry: false,
@@ -169,7 +193,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     // The list is read again whatever the change came to.
     onSettled: async () => {
       setOpen(undefined);
-      await client.invalidateQueries({ queryKey });
+      await readAgain();
       sending.current = false;
     },
   });
@@ -208,8 +232,8 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     if (op === undefined) return;
     setFlow(undefined);
     setSignedIn({ op, result });
-    void client.invalidateQueries({ queryKey });
-  }, [op, client]);
+    void readAgain();
+  }, [op, readAgain]);
   const panel = (addedName: string | undefined) => start.isPending
     ? <p role="status" className="m-0 text-step--1 text-ink-2">Starting</p>
     : flow === undefined
@@ -221,14 +245,6 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     : <CodexSignIn key={flow.attemptId} flow={flow} onEnd={end} onClose={() => { setFlow(undefined); setSignedIn("closed"); }} />;
   const told = write.variables === undefined || write.isPending ? null
     : <p role="status" className="m-0 text-step--1 text-ink-2">{notice(write.variables, write.data)}</p>;
-  const live = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "codex", op: "list" }, signal),
-    enabled: operator,
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 60_000,
-  });
   const read = live.isError ? undefined : live.data;
   const now = Date.now();
   const names = read?.status === "available" ? labels(read.accounts, shownLabels) : [];
@@ -239,7 +255,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
       <>
         {told}
         {panel(addedName)}
-        {read.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
+        {read.accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
             {read.accounts.map((account, index) => (
               <AccountRow key={account.handle} account={{
@@ -270,7 +286,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
       {told}
       {panel(undefined)}
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
-      <UsageRows kind="Codex" reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />
+      <UsageRows kind="Codex" unread={unread} reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />
     </>
   );
 }
