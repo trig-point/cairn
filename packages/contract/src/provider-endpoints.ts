@@ -28,6 +28,11 @@ export const providerEndpointsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer, op: z.literal("off"), name, revision }),
   z.strictObject({ balancer, op: z.literal("remove"), name, revision }),
 ]);
+const renameRequest = providerEndpointsRequestSchema.options[1];
+/** The arguments of the director's tool, which has no remove. */
+export const providerEndpointChangeSchema = renameRequest.omit({ balancer: true })
+  .extend({ op: z.enum(["rename", "on", "off"]), newName: renameRequest.shape.newName.optional() });
+export type ProviderEndpointChange = z.infer<typeof providerEndpointChangeSchema>;
 export const providerEndpointsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("available"), endpoints: z.array(endpoint).max(MAX_PROVIDER_ENDPOINTS) }),
   z.strictObject({ status: z.literal("unavailable"), reason }),

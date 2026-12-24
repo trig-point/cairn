@@ -5,14 +5,12 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {MAX_USAGE_REPLY_BYTES, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointsRequestSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {MAX_USAGE_REPLY_BYTES, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
-
-import {z} from "zod";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -229,10 +227,7 @@ function gatewayEditAnswer(op: "list" | keyof typeof DONE) {
 const readGatewayList = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, ENDPOINTS_REPLY_MILLISECONDS,
 	{type: "director.gateway.request", requestId: randomUUID(), operation: {op: "list"}}, gatewayEditAnswer("list"));
 
-const [, renameRequest] = providerEndpointsRequestSchema.options;
-const endpointChange = renameRequest.omit({balancer: true}).extend({op: z.enum(["rename", "on", "off"]), newName: renameRequest.shape.newName.optional()});
-
-function changeEndpoint({op, name, revision, newName}: z.infer<typeof endpointChange>, options: SessionToolOptions) {
+function changeEndpoint({op, name, revision, newName}: ProviderEndpointChange, options: SessionToolOptions) {
 	if ((op === "rename") !== (newName !== undefined)) return failure("invalid-change");
 	const operation = newName === undefined ? {op: op as "on" | "off", name, revision} : {op: "rename" as const, name, revision, newName};
 	return askAsSession(paneId => ({type: "director.gateway.request", requestId: randomUUID(), operation: {...operation, paneId}}),
@@ -344,8 +339,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Rename a gateway endpoint or turn it on or off",
 		description: `Renames a gateway endpoint, or turns it on or off. ${FOR_WHOM} ` +
-			"name and revision are the ones gateway_endpoints_read gave. newName goes with rename only.",
-		inputSchema: endpointChange,
+			"name and revision are the ones gateway_endpoints_read gave. newName goes with rename only. " +
+			"After a rename, callers must use the new name/model. If no answer comes, read the list before trying again.",
+		inputSchema: providerEndpointChangeSchema,
 	}, change => changeEndpoint(change, options));
 	registrar.registerTool("startup_asks_read", {
 		roles: ROLES,

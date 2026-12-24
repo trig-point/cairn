@@ -392,6 +392,7 @@ void test("the endpoint tools read the list with no pane, send each change with 
 		[ENDPOINTS, {op: "list"}, gatewayReply({status: "unavailable", reason: "unreachable"}), "[unreachable] Gateway machine unreachable.", true],
 		[change("rename", {newName: "spare"}), {op: "rename", ...target, newName: "spare"}, gatewayReply({status: "done"}), "Renamed.", false],
 		[change("off"), {op: "off", ...target}, gatewayReply({status: "done"}), "Turned off.", false],
+		[change("on"), {op: "on", ...target}, gatewayReply({status: "done"}), "Turned on.", false],
 		[change("on"), {op: "on", ...target}, gatewayReply({status: "changed"}), "[changed] Not saved; read the list again.", true],
 		[change("on"), {op: "on", ...target}, gatewayReply({status: "unconfirmed"}), "[change-unconfirmed] Not confirmed; read the list before trying again.", true],
 		[change("on"), {op: "on", ...target}, {type: "error", code: "internal", message: "detail"}, "[change-unconfirmed] Not confirmed; read the list before trying again.", true],
@@ -409,7 +410,7 @@ void test("the endpoint tools read the list with no pane, send each change with 
 	for (const bad of [change("remove"), change("rename"), change("off", {newName: "spare"})]) assert.equal((await call(bad)).isError, true);
 	assert.equal(sidecar.connections.length, 0);
 	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
-	assert.match((await (await machine(context, lost.port)).call(change("off"))).text, /^\[change-unconfirmed\] /u);
+	assert.equal((await (await machine(context, lost.port)).call(change("off"))).text, "[change-unconfirmed] Not confirmed; read the list before trying again.");
 });
 
 void test("a write that takes the host's whole deadline is not reported as failed", async context => {

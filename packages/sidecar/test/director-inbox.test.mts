@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import {
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, LINEAR_WEB_ORIGIN, parseServerMessage,
-  type AskOperation, type DirectorGatewayRequestMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type ProviderEndpointsRequest, type TrackedWorkDirectorRequestMessage,
+  type AskOperation, type DirectorGatewayRequestMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type ProviderEndpointsRequest, type ProviderEndpointsResult, type TrackedWorkDirectorRequestMessage,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -72,6 +72,8 @@ async function fixture(context: TestContext) {
   }, { checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }) });
   const dispatched: ProviderEndpointsRequest[] = [];
   const recorded: string[] = [];
+  const gateway = { answer: (request: ProviderEndpointsRequest): Promise<ProviderEndpointsResult> =>
+    Promise.resolve(request.op === "list" ? { status: "available", endpoints: [] } : { status: "done" }) };
   const router = new MessageRouter({ nodeIdDefault: host, dispositions: {
     ...controller.createDispositionTable({ kind: "handler", handle: (message, caller) => inbox.handle(message, caller) }),
     "operator.ask.request": asks,
@@ -83,7 +85,7 @@ async function fixture(context: TestContext) {
       checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
       dispatch: request => {
         dispatched.push(request);
-        return Promise.resolve(request.op === "list" ? { status: "available", endpoints: [] } : { status: "done" });
+        return gateway.answer(request);
       },
       record: line => { recorded.push(line); }, onError: error => { failures.push(error); },
     }),
@@ -168,7 +170,7 @@ async function fixture(context: TestContext) {
   };
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
-  return { endpoints, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write };
+  return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write };
 }
 
 void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
@@ -617,4 +619,22 @@ void test("the named director renames and toggles an endpoint and each change is
   assert.equal(dispatched.length, 3);
   assert.equal(recorded.length, 3);
   assert.deepEqual(await answer({ op: "list" }, host), { kind: "answered", reply: JSON.stringify({ status: "available", endpoints: [] }) });
+});
+
+void test("an endpoint change that fails or is refused is logged with its outcome, and only a valid name is written", { timeout }, async context => {
+  const { endpoints, gateway, recorded, failures, asks, designation } = await fixture(context);
+  asks.openDatabase()!.prepare("DELETE FROM director_designation").run();
+  asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)").run(JSON.stringify({ ...designation, label: "lead" }));
+  const rename = async (newName: string) => {
+    const reply = await endpoints({ op: "rename", name: "local", newName, revision: "r".repeat(43), paneId: "pane-director" });
+    if (reply.type !== "director.gateway.result" || reply.result.kind !== "answered") assert.fail(JSON.stringify(reply));
+    return JSON.parse(reply.result.reply) as ProviderEndpointsResult;
+  };
+  gateway.answer = () => Promise.reject(new Error("lost"));
+  assert.deepEqual(await rename("spare"), { status: "unconfirmed" });
+  assert.equal(failures.length, 1);
+  gateway.answer = () => Promise.resolve({ status: "unavailable", reason: "name-invalid" });
+  await rename(["https:", "", "models.example.test", "v1"].join("/"));
+  assert.deepEqual(recorded, ['Director "lead": endpoint rename "local" to "spare": unconfirmed',
+    'Director "lead": endpoint rename "local" to (name not valid): unavailable (name-invalid)']);
 });
