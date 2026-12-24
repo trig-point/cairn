@@ -175,7 +175,8 @@ export interface DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string }>,
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string;
+      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> }>,
   ): Promise<void>;
 }
 
@@ -312,6 +313,8 @@ type SessionPromptContext = Readonly<{
   expectedTerminalId?: string;
   onWriteSent?: (() => void) | undefined;
   sender?: PromptSender | undefined;
+  /** An approved slash command from another agent: typed only over an idle, empty composer, and no turn follows. */
+  idleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> | undefined;
 }>;
 
 type OccurrencePromptContext = Readonly<{
@@ -988,7 +991,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -1982,7 +1985,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -1995,6 +1998,8 @@ export class SessionInputHandler {
       stopFeed: this.#watchPromptTarget(message, watch),
     }, sequence ?? this.#reservePromptSequence());
     const confirmWrite = () => {
+      // A command starts no turn, so no follow-up moves and no earlier prompt's start is given up.
+      if (idleEmpty !== undefined) return;
       if (occurrenceId !== undefined && kickoff !== true) this.#onFollowUpWritten?.(message.nodeId, occurrenceId, watch.started);
       this.#supersedePredecessors(tracked);
     };
@@ -2029,7 +2034,8 @@ export class SessionInputHandler {
           },
           message.attachments,
           // Reports and answers (automation to a named occurrence) are typed at once like herdr agent prompt, busy or not.
-          sendsAtOnce(admission) ? { requestId: message.requestId }
+          idleEmpty !== undefined ? { requireIdleEmpty: idleEmpty, requestId: message.requestId }
+            : sendsAtOnce(admission) ? { requestId: message.requestId }
             : { composerGuard: admission.origin !== "operator", requestId: message.requestId },
         );
       } catch (failure: unknown) {
@@ -2248,6 +2254,8 @@ export class SessionInputHandler {
 
   async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
     origin: InputOrigin, context: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
+    // The connector's strict read is the only screen check a command takes.
+    if (context.idleEmpty !== undefined) return { count: undefined };
     if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
     // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
     const slash = isSlashPrompt(message.prompt);

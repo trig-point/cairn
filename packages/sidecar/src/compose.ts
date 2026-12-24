@@ -149,6 +149,7 @@ import {
 } from "./directory/index.ts";
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
+import { agentCommandDisposition } from "./agent-command.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
@@ -1754,6 +1755,12 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       "operator.ruling.request": rulings,
+      "agent.command.request": agentCommandDisposition({ feed: consumer, identities: senderIdentity, asks, leases,
+        holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+        holdsOperatorView: (ownerId) => controller.ownsBrowserView(ownerId),
+        input: inputHandler, authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        diagnostics }),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],

@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
+
+import { agentCommandDisposition, type AgentCommandOptions } from "../src/agent-command.ts";
+import type { RouterHandlerContext } from "../src/router/router.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+
+const NODE = "laptop";
+const agent = (name: string, parent?: string) => ({ nodeId: NODE, message: {
+  type: "agent.state", nodeId: NODE, agentId: `agent-${name}`, occurrenceId: `occurrence-${name}`, name, paneId: `pane-${name}`,
+  agentKind: name === "codex-lane" ? "codex" : "claude", sessionId: `session-${name}`,
+  ...(parent === undefined ? {} : { parentRef: { kind: "session", node: NODE, value: JSON.stringify(["claude", `session-${parent}`]) } }),
+} as unknown as AgentStateMessage });
+const ROSTER = [agent("director"), agent("orch"), agent("lane", "orch"), agent("codex-lane", "orch"), agent("other-orch"),
+  agent("other-lane", "other-orch"), agent("stray")];
+const ref = (name: string) => ({ kind: "session", node: NODE, value: JSON.stringify(["claude", `session-${name}`]) }) as const;
+const DIRECTOR_REF = ref("director");
+
+type Setup = Readonly<{
+  crews?: string[];
+  holder?: Readonly<{ ownerId: string; epoch: number }>;
+  reply?: (dispatch: () => boolean) => ServerMessage | Promise<ServerMessage>;
+  proof?: unknown;
+  path?: string;
+}>;
+
+async function host(context: test.TestContext, setup: Setup = {}) {
+  let path = setup.path;
+  if (path === undefined) {
+    const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-agent-command-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    path = join(directory, "identity.sqlite");
+  }
+  const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => ({ ref: DIRECTOR_REF, label: "director" }) });
+  context.after(() => identities.close());
+  for (const name of ["orch", "other-orch"]) identities.setRole(ref(name), "orchestrator");
+  const typed: unknown[] = [];
+  const leases: string[] = [];
+  const options = {
+    feed: {
+      getRoster: () => ROSTER,
+      rosterTargets: () => ROSTER.map(({ message }) => ({ terminalId: `terminal-${message.name}`, occurrenceId: message.occurrenceId, sessionId: message.sessionId })),
+    },
+    identities,
+    asks: { readDirectorDesignation: () => ({ ref: DIRECTOR_REF, label: "director" }), readDirectedCrews: () => setup.crews ?? [] },
+    leases: {
+      claim: (_key: unknown, _owner: unknown, _request: unknown, claim: { takeover?: boolean }) => {
+        leases.push(claim.takeover === true ? "taken over" : "claimed");
+        return { type: "lease.granted", epoch: 4 };
+      },
+      release: () => { leases.push("released"); },
+    },
+    holderOf: () => setup.holder,
+    holdsOperatorView: (ownerId: string) => ownerId === "web-view",
+    input: { handleClientMessage: async (...args: unknown[]) => {
+      const dispatch = args[9] as { canDispatch: () => boolean; expectedTerminalId: string; idleEmpty: { onMark(mark: number): void } };
+      typed.push({ message: args[0], terminal: dispatch.expectedTerminalId });
+      const answer = await (setup.reply ?? (() => ({ type: "prompt.delivered", requestId: "r", sessionId: "s", epoch: 4 } as ServerMessage)))(dispatch.canDispatch);
+      if (answer.type === "prompt.delivered") dispatch.idleEmpty.onMark(17);
+      return answer;
+    } },
+    authority: { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({ settlement: setup.proof ?? { outcome: "ok", result: { state: "done", entryId: "entry" } } }) }) },
+    capabilitiesFor: () => ["agent.command.proof"],
+    diagnostics: (error: unknown) => { throw error; },
+  } as unknown as AgentCommandOptions;
+  const disposition = agentCommandDisposition(options);
+  const send = async (from: string, to: string, requestId = "send-1", pane = `pane-${from}`) => {
+    const sent: ServerMessage[] = [];
+    assert.equal(disposition.kind, "handler");
+    if (disposition.kind === "handler") {
+      await disposition.handle({ type: "agent.command.request", requestId, nodeId: NODE, occurrenceId: `occurrence-${to}`,
+        command: "reconnect-tools", senderRef: { kind: "pane", value: pane } },
+      { laneNodeId: NODE, laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true, send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
+    }
+    const [reply] = sent;
+    assert.ok(reply?.type === "agent.command.result");
+    return reply.reason === undefined ? reply.outcome : `${reply.outcome}: ${reply.reason}`;
+  };
+  return { send, typed, leases, path };
+}
+
+const NOT_DIRECTED = "refused: you do not direct this agent";
+
+void test("an orchestrator commands its own lane, and the host writes the text and pins the terminal", async context => {
+  const { send, typed, leases } = await host(context);
+  assert.equal(await send("orch", "lane"), "done");
+  assert.deepEqual(typed, [{ terminal: "terminal-lane", message: { type: "session.prompt", requestId: "send-1", nodeId: NODE,
+    sessionId: "session-lane", occurrenceId: "occurrence-lane", epoch: 4, prompt: "/mcp reconnect cairn-corpus" } }]);
+  assert.deepEqual(leases, ["claimed", "released"]);
+});
+
+void test("an agent the sender does not direct is refused with one line and nothing is typed", async context => {
+  for (const [from, to, crews] of [
+    ["orch", "other-lane", []],
+    ["lane", "stray", []],
+    ["director", "lane", []],
+    ["director", "stray", ["orch"]],
+    ["director", "other-lane", ["orch"]],
+    ["director", "lane", ["stray"]],
+  ] as const) {
+    const { send, typed } = await host(context, { crews: [...crews] });
+    assert.equal(await send(from, to), NOT_DIRECTED, `${from} to ${to}`);
+    assert.deepEqual(typed, []);
+  }
+  const { send, typed } = await host(context);
+  assert.equal(await send("orch", "lane", "send-1", "pane-elsewhere"), "refused: your pane does not hold exactly one agent");
+  assert.equal(await send("orch", "codex-lane"), "refused: codex has no reconnect command; start a new session");
+  assert.deepEqual(typed, []);
+});
+
+void test("the director commands a ticked crew's orchestrator and the agents under it", async context => {
+  const { send } = await host(context, { crews: ["orch"] });
+  assert.equal(await send("director", "orch", "send-1"), "done");
+  assert.equal(await send("director", "lane", "send-2"), "done");
+});
+
+void test("permission is asked again at dispatch, and a sender who lost it is refused by name", async context => {
+  const crews = ["orch"];
+  const { send } = await host(context, { crews, reply: dispatch => {
+    crews.length = 0;
+    return dispatch() ? { type: "error", requestId: "send-1", code: "internal", message: "typed" }
+      : { type: "error", requestId: "send-1", code: "operator-session-required", message: "unknown input state" };
+  } });
+  assert.equal(await send("director", "lane"), NOT_DIRECTED);
+});
+
+void test("a lease another sender holds refuses at once, and only the operator's web view is moved aside", async context => {
+  const held = await host(context, { holder: { ownerId: "report", epoch: 2 } });
+  assert.equal(await held.send("orch", "lane"), "refused: another sender is typing to this agent");
+  assert.deepEqual(held.typed, []);
+  const viewed = await host(context, { holder: { ownerId: "web-view", epoch: 2 } });
+  assert.equal(await viewed.send("orch", "lane"), "done");
+  assert.deepEqual(viewed.leases, ["taken over", "released"]);
+});
+
+void test("only an answer given before any key reads as refused; a lost one and a missing proof are not confirmed", async context => {
+  const refusal = (code: "operator-session-required" | "delivery-unconfirmed") =>
+    () => ({ type: "error", requestId: "send-1", code, message: "why" } as ServerMessage);
+  const noOutput = "not-confirmed: no output in time; the text may still be in the input box, or went out with what the operator typed";
+  for (const [setup, answer] of [
+    [{ reply: refusal("operator-session-required") }, "refused: why"],
+    [{ reply: refusal("delivery-unconfirmed") }, "not-confirmed: why"],
+    [{ proof: { outcome: "unknown", cause: "deadline" } }, noOutput],
+    [{ proof: { outcome: "ok", result: { state: "not-confirmed" } } }, noOutput],
+    [{ proof: { outcome: "ok", result: { state: "not-confirmed", reason: "Couldn't reconnect to cairn-corpus" } } }, "not-confirmed: Couldn't reconnect to cairn-corpus"],
+  ] as const) {
+    const { send, leases } = await host(context, setup);
+    assert.equal(await send("orch", "lane"), answer);
+    assert.deepEqual(leases, ["claimed", "released"]);
+  }
+});
+
+void test("a repeated send ID types nothing and answers the saved outcome, also after a restart", async context => {
+  const first = await host(context);
+  assert.equal(await first.send("orch", "lane"), "done");
+  assert.equal(await first.send("orch", "lane"), "done");
+  assert.equal(first.typed.length, 1);
+  const restarted = await host(context, { path: first.path });
+  assert.equal(await restarted.send("orch", "lane"), "done");
+  assert.equal(await restarted.send("orch", "codex-lane"), "refused: codex has no reconnect command; start a new session");
+  assert.equal(await restarted.send("orch", "orch"), NOT_DIRECTED);
+  assert.equal(await restarted.send("other-orch", "other-lane"), "refused: this send ID was used for something else");
+  assert.deepEqual(restarted.typed, []);
+});

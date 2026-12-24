@@ -41,7 +41,7 @@ const DELIVERY_ID_BYTES = 8;
 type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
 
-function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
+export function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
   return {
     nodeId, agentId: message.agentId, name: message.name, agentKind: message.agentKind,
     sessionId: message.sessionId, cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus,
@@ -75,6 +75,7 @@ function openDatabase(path: string): DatabaseSync {
       + "CREATE TABLE IF NOT EXISTS agent_roles (ref_key TEXT PRIMARY KEY, ref_json TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('director', 'orchestrator', 'lane')), updated_at TEXT NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
+      + "CREATE TABLE IF NOT EXISTS agent_commands (request_id TEXT PRIMARY KEY, sender_json TEXT NOT NULL, command TEXT NOT NULL, node_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, entry_id TEXT, recorded_at INTEGER NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
     );
     return db;
@@ -134,6 +135,13 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
     return own.length === 0 ? piece : { ...piece, sends: own.map(({ id }) => id) };
   });
 }
+
+export type AgentCommandOutcome = Readonly<{ outcome: "done" | "refused" | "not-confirmed"; reason?: string }>;
+/** `caller` is the machine and pane the host resolved, never a name from the message text. */
+export type AgentCommandRecord = Readonly<{
+  requestId: string; caller: Readonly<{ nodeId: string; paneId: string; sender: PromptSender }>;
+  command: string; nodeId: string; occurrenceId: string;
+}>;
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
 export class SenderIdentityStore {
@@ -313,6 +321,29 @@ export class SenderIdentityStore {
   }
 
   /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */
+  /**
+   * Saves a command before anything is typed, as not confirmed. A repeat by the same caller of the same command
+   * for the same agent answers the saved row; any other use of the ID is "taken". Throws when it cannot write.
+   */
+  public beginAgentCommand(record: AgentCommandRecord): "new" | "taken" | AgentCommandOutcome {
+    const db = this.#store();
+    const recordedAt = this.#nowMs();
+    db.prepare("DELETE FROM agent_commands WHERE recorded_at < ?").run(recordedAt - DELIVERY_RETENTION_MS);
+    const { requestId, caller, command, nodeId, occurrenceId } = record;
+    const inserted = db.prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, recorded_at) "
+      + "VALUES (?, ?, ?, ?, ?, 'not-confirmed', ?) ON CONFLICT (request_id) DO NOTHING")
+      .run(requestId, JSON.stringify(caller), command, nodeId, occurrenceId, recordedAt);
+    if (Number(inserted.changes) > 0) return "new";
+    const row = db.prepare("SELECT sender_json, command, node_id, occurrence_id, outcome, reason FROM agent_commands WHERE request_id = ?").get(requestId);
+    if (row?.sender_json !== JSON.stringify(caller) || row.command !== command || row.node_id !== nodeId || row.occurrence_id !== occurrenceId) return "taken";
+    return { outcome: row.outcome as AgentCommandOutcome["outcome"], ...(typeof row.reason === "string" ? { reason: row.reason } : {}) };
+  }
+
+  public finishAgentCommand(requestId: string, { outcome, reason }: AgentCommandOutcome, entryId?: string): void {
+    this.#store().prepare("UPDATE agent_commands SET outcome = ?, reason = ?, entry_id = ? WHERE request_id = ?")
+      .run(outcome, reason ?? null, entryId ?? null, requestId);
+  }
+
   public recordDelivery(record: DeliveryRecord): DeliveryClaim {
     if (this.#closed) return "failed";
     try {

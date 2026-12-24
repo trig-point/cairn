@@ -29,6 +29,7 @@ import { LANE_PARENT_USAGE } from "./lane-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
+import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
@@ -766,6 +767,12 @@ function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions)
   if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
   if (args[0] === "not-back") return runLaneNotBackCommand(args.slice(1), { ...options, connect });
   return undefined;
+}
+
+/** `agent command`, which sends through the same lane connection as the lane commands above. */
+export function runAgentCommand(args: readonly string[], options: LaneStartOptions): Promise<number> {
+  return runAgentCommandCommand(args, { ...options,
+    connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
 }
 
 export async function runLaneStartCommand(commandArgs: readonly string[], options: LaneStartOptions): Promise<number> {

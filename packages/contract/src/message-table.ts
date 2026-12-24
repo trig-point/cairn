@@ -1831,6 +1831,20 @@ export const wireMessageTable = {
       paneId: requiredIdentifier,
     },
   },
+  // One approved slash command for another agent. The host finds the session and writes the text itself.
+  "agent.command.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.command.request" },
+      // A repeat of the same ID answers what the first one did and types nothing.
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      occurrenceId: requiredIdentifier,
+      command: { kind: "enum", values: ["reconnect-tools"] },
+      senderRef: { ...promptSenderRefField, optional: false },
+    },
+  },
   "agent.restarts.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2931,6 +2945,16 @@ export const wireMessageTable = {
       text: { kind: "string" },
       truncated: { kind: "boolean" },
       coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
+    },
+  },
+  "agent.command.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.command.result" },
+      requestId: requestIdField,
+      // "refused" means nothing was typed.
+      outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "agent.restarts.result": {
