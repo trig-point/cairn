@@ -342,6 +342,26 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 - **THEN** the task is in flight and still shows the event
 - **AND** once the ticket is completed or canceled the task is done and shows no event
 
+### Requirement: The board names the blocking links that a plan does not have
+
+A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The blocker's state SHALL come from the newest read of a tracked project that has the ticket, otherwise from the link. Tickets SHALL be matched by the plan's rows, also when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
+
+#### Scenario: Only Linear has the dependency
+
+- **WHEN** a current read shows that CAI-1 blocks CAI-2, both are open, and the plan has no order between their tasks
+- **THEN** the page shows "CAI-1 blocks CAI-2 only in Linear"
+- **AND** the line goes once the plan has the dependency, the link is removed, or either ticket is finished
+
+#### Scenario: The plan has the reverse order
+
+- **WHEN** Linear says CAI-1 blocks CAI-2 and the task of CAI-1 depends on the task of CAI-2, directly or through other tasks
+- **THEN** the page shows "CAI-1 blocks CAI-2 in Linear, the plan has the reverse"
+
+#### Scenario: The plan reaches the blocker through a task without a ticket
+
+- **WHEN** Linear says CAI-1 blocks CAI-2, and the task of CAI-2 depends on a task without a ticket that depends on the task of CAI-1
+- **THEN** the page shows no line for the link
+
 ### Requirement: The operator names a project's orchestrator
 
 Cairn SHALL let the operator and the director named on the Operator asks page name the orchestrator of a tracked project, or none. It SHALL store the exact agent name, never a machine, without changing the item version. It SHALL refuse the write from every other lane, a setup host, automation, and a revoked or expired connection. The answer to the director SHALL give the name's state. Agents SHALL be able to read the name and its state. Cairn SHALL record who last set or cleared the name, keep that record when the name is cleared, and show it in the project's detail.

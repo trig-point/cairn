@@ -37,6 +37,7 @@ function member(id: string, state: string, blockedBy: Member["blockedBy"] = []):
     sourceChangedAt: iso(-10), completedAt, completion: completedAt === null ? null : { sourceChangedAt: completedAt, sequence: 1, startedAt: iso(-10) },
   };
 }
+const blockedByLink = (id: string): Member["blockedBy"][number] => ({ issueRef: ref(id), identifier: id, category: "unstarted", stateName: "Todo" });
 const project = (name = "Tracker") => row({ role: "project" }, { name, url: "https://linear.app/cai/project/tracker" });
 
 /** `linkList` pairs a completed member with its confirmed PR links; `mergeList` pairs a PR to its confirmed merge result. */
@@ -585,12 +586,11 @@ void test("CAI-6116: the completed list outside the keel and its count still inc
 });
 
 void test("CAI-5430: keel notes reach the page and the summary by name, encode, and leave the project status unchanged", () => {
-  const members = [member("CAI-1", "done"), member("CAI-2", "todo"), member("CAI-3", "dropped"), member("CAI-7", "todo")];
+  const members = [member("CAI-1", "done"), member("CAI-2", "todo", [blockedByLink("CAI-9")]), member("CAI-3", "dropped"), member("CAI-7", "todo")];
   const input = (entry: TrackedItem) => ({ request: ALL, evaluatedAt: T0, items: [{ item: entry, evidence: withKeel(members) }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
   const expected = [
-    { code: "dependency-disagrees", task: "1.2", subject: ref("CAI-2"), blocker: "CAI-1", edgeIn: "keel" },
+    { code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-9", planHasReverse: false },
     { code: "task-state-disagrees", task: "1.3", subject: ref("CAI-3"), checked: false },
-    { code: "dependency-disagrees", task: "1.3", subject: ref("CAI-3"), blocker: "CAI-2", edgeIn: "keel" },
     { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
     { code: "ticket-not-in-keel", subject: ref("CAI-7") },
   ];
@@ -602,6 +602,27 @@ void test("CAI-5430: keel notes reach the page and the summary by name, encode, 
   const unkeeled = buildTrackedWorkPage(input(item("a")));
   assert.deepEqual(detail(unkeeled).notes, []);
   assert.deepEqual(full.rail[0]!.status, unkeeled.rail[0]!.status, "the keel notes change no status");
+});
+
+void test("a ticket the plan calls ready while a link only Linear has holds it gets a line that names the link", () => {
+  const plan = row(keelScope, { ...KEEL_SNAPSHOT, tasks: KEEL_SNAPSHOT.tasks.slice(0, 2).map((task) => ({ ...task, checked: false, dependsOn: [] })) });
+  const body = keelOf([member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-1")])], [plan]);
+  assert.deepEqual([body.keel?.tasks[1]?.state, body.notes], ["ready", [{ code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: false }]]);
+});
+
+void test("two tickets of one plan in two tracked projects are compared by their keys, while the read that holds the link is current", () => {
+  const planned = (tickets: readonly string[], blockedBy: Member["blockedBy"] = []) => ({ item: keeled, evidence: crossKeel(tickets, evidence([member("CAI-1", "todo", blockedBy)])) });
+  const other = projectHolding("other", [member("CAI-2", "todo", [blockedByLink("CAI-3")]), member("CAI-3", "todo")]);
+  const lines = (...items: Parameters<typeof page>[0]) => detail(buildTrackedWorkPage(crossInput(items))).notes;
+  const reversed = (task: string, ticket: string, blocker: string) => [{ code: "dependency-disagrees", task, ticket, blocker, planHasReverse: true }];
+  assert.deepEqual(lines(planned(["CAI-1", "CAI-3", "CAI-2"]), other), [], "the plan has the order");
+  assert.deepEqual(lines(planned(["CAI-1", "CAI-3"], [blockedByLink("CAI-3")]), other), reversed("1.1", "CAI-1", "CAI-3"), "the blocker is elsewhere");
+  assert.deepEqual(lines(planned(["CAI-1", "CAI-2", "CAI-3"]), other), reversed("1.2", "CAI-2", "CAI-3"), "the blocked ticket is elsewhere");
+  const closedThere = projectHolding("other", [member("CAI-3", "done")]);
+  const later = { ...closedThere, evidence: { ...closedThere.evidence, membership: closedThere.evidence.membership.map((read) => ({ ...read, confirmed: { ...read.confirmed!, readAt: iso(1) } })) } };
+  assert.deepEqual(lines(planned(["CAI-1", "CAI-3"], [blockedByLink("CAI-3")]), later), [], "a newer read of the other project shows the blocker finished");
+  const failing = { ...other, evidence: { ...other.evidence, membership: other.evidence.membership.map((read) => ({ ...read, latest: { ...read.latest, outcome: "failed", failure: "timeout" } })) } };
+  assert.deepEqual(lines(planned(["CAI-1", "CAI-2", "CAI-3"]), failing), [], "the other project's last read failed");
 });
 
 void test("CAI-5729: a Keel link that does not parse shows its reason on the page, and a stored source or a readable link needs none", () => {

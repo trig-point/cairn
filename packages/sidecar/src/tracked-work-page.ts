@@ -28,7 +28,7 @@ import {
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
-import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot } from "./tracked-work-keel-notes.ts";
+import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
@@ -36,7 +36,7 @@ import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import { readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { closedSinceReader, projectStatus, type StatusInput } from "./tracked-work-status.ts";
+import { closedSinceReader, projectStatus, type ClosedSince, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -103,7 +103,7 @@ type Derived = Readonly<{ item: TrackedItem; evidence: ItemEvidence; result: Der
 type PresentMember = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type KeelEvidence = Pick<ItemEvidence, "project" | "membership" | "keel">;
 type KeelItem = Readonly<{ item: TrackedItem; evidence: KeelEvidence }>;
-type TicketHolder = Readonly<{ item: TrackedItem; projectName: string | null; member: PresentMember }>;
+type TicketHolder = Readonly<{ item: TrackedItem; projectName: string | null; member: PresentMember; membership: Observation<"membership"> }>;
 /** Who holds a ticket key: this project, another tracked project, two different issues, or no tracked project. */
 type TicketPlace = Readonly<{ where: "own" | "ambiguous" | "outside" }> | Readonly<{ where: "tracked"; holder: TicketHolder }>;
 type KeelTickets = Readonly<{ place: (identifier: string) => TicketPlace; namedElsewhere: ReadonlySet<string> }>;
@@ -132,7 +132,7 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
       const byIssue = holders.get(key) ?? new Map<string, TicketHolder[]>();
       const issue = refKey(member.issueRef);
       const matches = byIssue.get(issue) ?? [];
-      matches.push({ item, projectName, member });
+      matches.push({ item, projectName, member, membership: evidence.membership[0] ?? { outcome: "unread" } });
       byIssue.set(issue, matches);
       holders.set(key, byIssue);
     }
@@ -282,7 +282,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       ...(input.linearUpdatesPaused === undefined || input.linearUpdatesPaused.length === 0 ? {} : { linearUpdatesPaused: [...input.linearUpdatesPaused].sort(compareText) }),
       ...(input.freeLanes === undefined ? {} : { freeLanes: input.freeLanes }),
     },
-    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item)),
+    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), closedSince),
   };
 }
 
@@ -426,13 +426,13 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
 /** "No lane" needs a machine that reports, and no connected machine whose list of lanes is missing or old. */
 const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean => fleetReporting === true && !notReporting.some(({ reason }) => ROSTER_NOT_CURRENT.has(reason));
 
-function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets): Selected {
+function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, closedSince: ClosedSince): Selected {
   const { connectionId } = derived.item.projectRef;
   const answered = outsideCategories(input.outsideTickets?.(connectionId) ?? new Map(), input.evaluatedAt, input.policyFor(connectionId).staleAfterMs);
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answered);
   const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready: readyTicketRows(input.readyWaits?.get(derived.item.itemId), selection.keel, heldMembers),
-    keelCheck: keelCheck(derived, input, new Set(selection.resolvedTickets.keys()), tickets.namedElsewhere), failedReads: failedReadsOf(selection, derived, input) };
+    keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
@@ -458,11 +458,11 @@ function oneLine(failure: string | null): string | null {
 }
 
 /** The keel notes for an item with a keel source, checked against its connection's stale limit; none without a source. */
-function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, resolved: ReadonlySet<string>, namedElsewhere: ReadonlySet<string>): KeelNote[] {
+function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "closedSince" | "resolved" | "namedElsewhere">): KeelNote[] {
   const keel = keelObservation(item, evidence);
   if (keel === undefined) return [];
   const { staleAfterMs } = policyFor(item.projectRef.connectionId);
-  return checkKeel({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now: evaluatedAt, staleAfterMs, resolved, namedElsewhere });
+  return checkKeel({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now: evaluatedAt, staleAfterMs, ...tickets });
 }
 
 type PageNote = ProjectDetail["notes"][number];
@@ -474,13 +474,12 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
       return { ...note, failure: oneLine(note.failure) };
     case "task-without-ticket":
     case "keel-ticket-not-member":
+    case "dependency-disagrees":
       return note;
     case "ticket-not-in-keel":
       return { code: note.code, subject: note.issueRef };
     case "task-state-disagrees":
       return { code: note.code, task: note.task, subject: note.issueRef, checked: note.checked };
-    case "dependency-disagrees":
-      return { code: note.code, task: note.task, subject: note.issueRef, blocker: note.blocker, edgeIn: note.edgeIn };
   }
 }
 

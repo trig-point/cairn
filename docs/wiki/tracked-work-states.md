@@ -118,6 +118,20 @@ A keel task can name a ticket that another project holds. Its row, its panel and
 - **Canceled.** A canceled ticket finishes its task, and the status still reads Canceled.
 - **External.** A key that no tracked project holds reads "External" and opens nothing. Cairn asks Linear for such a ticket's status on a refresh, about every 30 minutes at most, so a finished or canceled one still finishes its task (`#askOutsideTickets`, `packages/sidecar/src/tracked-work-refresh.ts`).
 
+## Blocking links the plan does not have
+
+The plan owns the order of its tasks, and nobody copies its dependencies into Linear. A project's Notes list a Linear blocking link only when the plan disagrees with it (`compare`, `packages/sidecar/src/tracked-work-keel-notes.ts`).
+
+| Line | What it means |
+|---|---|
+| `CAI-1 blocks CAI-2 only in Linear` | The plan has no order between the two tickets. It can call CAI-2 ready while the link still holds it. |
+| `CAI-1 blocks CAI-2 in Linear, the plan has the reverse` | In the plan CAI-1 waits for CAI-2, directly or through other tasks. |
+
+- **What to do.** The crew that owns the project decides which side is right: put the dependency into the plan, or remove the link in Linear. Cairn changes neither.
+- **What gives no line.** A dependency that only the plan has, a link the plan already follows through other tasks (one without a ticket counts too), a link with a finished ticket at either end, and a link to a ticket that is not in the plan.
+- **Other projects.** Two tickets of one plan are compared even when another tracked project holds one of them. While the last read of the blocked ticket's project failed or is old, its links give no line.
+- **No current read.** While the plan or the project's own issue list has no current read, the Notes say "Keel check skipped" with the reason instead.
+
 ## Delivery stages
 
 A stage exists for every ticket, but only a Done ticket gets past `not-done`. The rule is `memberDelivery`, `packages/sidecar/src/tracked-work-page.ts`. "Linked PRs" are the pull requests Linear lists on the ticket.

@@ -50,7 +50,7 @@ const keelNoteSchemas = [
   zod.object({ code: zod.literal("task-without-ticket"), task: taskNumber }).strict(),
   zod.object({ code: zod.literal("keel-ticket-not-member"), task: taskNumber, ticket: label(200) }).strict(),
   zod.object({ code: zod.literal("task-state-disagrees"), task: taskNumber, subject: externalRefSchema, checked: zod.boolean() }).strict(),
-  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, subject: externalRefSchema, blocker: label(200), edgeIn: zod.enum(["keel", "linear"]) }).strict(),
+  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, ticket: label(200), blocker: label(200), planHasReverse: zod.boolean() }).strict(),
 ] as const;
 
 /** The largest reply the route sends and the browser accepts, in UTF-8 bytes of the JSON text. */

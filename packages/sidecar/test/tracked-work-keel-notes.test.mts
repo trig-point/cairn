@@ -34,7 +34,7 @@ function task(number: string, ticket: string | null, options: Partial<Pick<Task,
 const keelRead = (tasks: readonly Task[], readAt?: string) => observed({ role: "keel", ...KEEL_SOURCE }, { sections: [{ section: 1, title: "Build" }], tasks: [...tasks] }, readAt);
 const membershipRead = (members: readonly Present[], readAt?: string) => observed({ role: "membership" }, { members: [...members] }, readAt);
 const check = (tasks: readonly Task[], members: readonly Present[], overrides: Partial<KeelCheckInput> = {}) =>
-  checkKeel({ keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS, ...overrides });
+  checkKeel({ keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS, closedSince: () => false, ...overrides });
 const ref = (identifier: string) => ({ connectionId: "linear", externalId: `id-${identifier}` });
 
 /** A keel and project that agree on tickets, states and edges; each test breaks one thing. */
@@ -64,7 +64,7 @@ void test("CAI-5430: a keel ticket that is not a project member gives keel-ticke
 
 void test("CAI-6187: a resolved ticket skips membership, state and dependency notes while unavailable reads still warn", () => {
   const tasks = [task("1.1", "CAI-77", { checked: true }), task("1.2", "CAI-2", { dependsOn: ["1.1"] })];
-  const resolved = new Set(["CAI-77"]);
+  const resolved = new Map([["CAI-77", { member: member("CAI-77", "unstarted"), membership: membershipRead([]) }]]);
   assert.deepEqual(check(tasks, [member("CAI-2", "started")], { resolved }), []);
   assert.deepEqual(check(tasks, [], { resolved, membership: { outcome: "unread" } }),
     [{ code: "keel-check-unavailable", read: "membership", reason: "unread", failure: null }]);
@@ -85,14 +85,33 @@ void test("CAI-5430: task-state-disagrees for a ticked task whose ticket is canc
   }
 });
 
-void test("CAI-5430: dependency-disagrees names the edge each side lacks, and a blocker outside the project is not a disagreement", () => {
-  const tasks = [...AGREED_TASKS, task("1.3", "CAI-3", { dependsOn: ["1.2"] }), task("1.4", "CAI-4")];
-  const members = [...AGREED_MEMBERS, member("CAI-3", "unstarted", ["CAI-1", "OPS-40"]), member("CAI-4", "unstarted")];
-  assert.deepEqual(check(tasks, members), [
-    { code: "dependency-disagrees", task: "1.3", issueRef: ref("CAI-3"), blocker: "CAI-2", edgeIn: "keel" },
-    { code: "dependency-disagrees", task: "1.3", issueRef: ref("CAI-3"), blocker: "CAI-1", edgeIn: "linear" },
-  ]);
-  assert.equal(members[2]!.blockedBy.some(({ identifier }) => identifier === "OPS-40"), true, "the outside blocker stays on the member");
+const onlyInLinear = (number: string, ticket: string, blocker: string, planHasReverse = false): KeelNote => ({ code: "dependency-disagrees", task: number, ticket, blocker, planHasReverse });
+const dependencies = (...args: Parameters<typeof check>) => check(...args).filter(({ code }) => code === "dependency-disagrees");
+/** Four tasks in a chain through one without a ticket, and one task beside it. */
+const CHAIN = [task("1.1", "CAI-1"), task("1.2", null, { noPr: "OPS", dependsOn: ["1.1"] }), task("1.3", "CAI-3", { dependsOn: ["1.2"] }), task("1.4", "CAI-4", { dependsOn: ["1.3"] }), task("1.5", "CAI-5")];
+const linked = (blocked: string, blocker: string, categories: Readonly<Record<string, WorkflowCategory>> = {}) =>
+  ["CAI-1", "CAI-3", "CAI-4", "CAI-5"].map((identifier) => member(identifier, categories[identifier] ?? "unstarted", identifier === blocked ? [blocker] : []));
+
+void test("a Linear link gives a line only when the plan does not order its two tickets that way, directly or through other tasks", () => {
+  const cases: readonly (readonly [string, string, string, readonly KeelNote[]])[] = [
+    ["the plan has it directly, and its other dependencies are only in the plan", "CAI-4", "CAI-3", []],
+    ["the plan has it through two tasks, one without a ticket", "CAI-4", "CAI-1", []],
+    ["the plan has no order", "CAI-5", "CAI-1", [onlyInLinear("1.5", "CAI-5", "CAI-1")]],
+    ["the plan has the reverse", "CAI-3", "CAI-4", [onlyInLinear("1.3", "CAI-3", "CAI-4", true)]],
+    ["the plan has the reverse through other tasks", "CAI-1", "CAI-4", [onlyInLinear("1.1", "CAI-1", "CAI-4", true)]],
+    ["the blocker is not in the plan", "CAI-5", "OPS-40", []],
+  ];
+  for (const [name, blocked, blocker, expected] of cases) assert.deepEqual(check(CHAIN, linked(blocked, blocker)), expected, name);
+});
+
+void test("a finished ticket at either end of a Linear link gives no line, and the newest read of the blocker decides", () => {
+  for (const finished of ["completed", "canceled"] as const) {
+    assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1", { "CAI-1": finished })), [], `blocker ${finished}`);
+    assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1", { "CAI-5": finished })), [], `blocked ticket ${finished}`);
+  }
+  const closedAt = (readAt: number) => ({ closedSince: ({ identifier }: { identifier: string }, since: number) => identifier === "CAI-1" && readAt > since });
+  assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1"), closedAt(T0 + 1)), [], "a newer read shows the blocker closed");
+  assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1"), closedAt(T0)), [onlyInLinear("1.5", "CAI-5", "CAI-1")], "that read is not newer");
 });
 
 const failedAfter = <Role extends "keel" | "membership">(observation: Observation<Role>, failure: string): Observation<Role> =>
