@@ -485,24 +485,35 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   if (starting.length === 0) return;
   const gone = selectedContainers(plan).filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.name);
   const gateway: ModelGatewayInstallRecord = { resources: [], publicCaPath: plan.publicCaPath, ...inputs.record.modelGateway };
-  const { codexOnboarding, ...rest } = gateway;
   const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
+  // A login helper is left out: its entry can be stale, and must not replace the server's version.
+  const { codexOnboarding, ...rest } = selectedContainers(plan).reduce((saved, container) => {
+    const kind = BALANCER_OF[container.kind];
+    const entry = dropped.find((candidate) => candidate.name === container.name);
+    if (entry?.kind !== "container") return saved;
+    // An owner's codex-lb may run their own image, though its entry names Cairn's pin.
+    const ran = findGatewayPin(kind, entry.image) !== undefined && (kind !== "codex" || entry.created);
+    return withMissingImage(saved, kind, ran ? entry.image : undefined);
+  }, gateway);
   // The volume an owner's container leaves behind holds the owner's data.
-  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created
-    && (entry.containerId !== undefined || rememberedPin(entry).length === 0) ? [entry.volume] : []);
+  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
   inputs.record.modelGateway = { ...rest, ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
-    resources: gateway.resources.flatMap((entry) => dropped.includes(entry) ? rememberedPin(entry) : [entry])
+    resources: gateway.resources.filter((entry) => !dropped.includes(entry))
       .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry),
     unfinished: MODEL_BALANCER_IDS.filter((kind) => starting.includes(kind) || gateway.unfinished?.includes(kind)) };
   await inputs.persist();
 }
 
-/** Only its entry records an earlier pin, so that stays until a replacement is recorded. It says which version, never that a container is Cairn's. */
-function rememberedPin(entry: ModelGatewayResourceRecord): ModelGatewayResourceRecord[] {
-  if (entry.kind !== "container" || !MODEL_BALANCER_IDS.some((kind) => earlierGatewayPinLine(kind, entry.image) !== undefined)) return [];
-  const remembered = { ...entry, created: false };
-  delete remembered.containerId;
-  return [remembered];
+/** The kind of a server container; a login helper publishes no port. */
+function serverKind(container: ContainerPlan): ModelBalancerId | undefined {
+  return container.ports.length === 0 ? undefined : BALANCER_OF[container.kind];
+}
+
+function withMissingImage(gateway: ModelGatewayInstallRecord, kind: ModelBalancerId, image?: string): ModelGatewayInstallRecord {
+  const { missingImages, ...rest } = gateway;
+  const others = Object.entries(missingImages ?? {}).filter(([name]) => name !== kind);
+  const saved = Object.fromEntries(image === undefined ? others : [...others, [kind, image]]);
+  return Object.keys(saved).length === 0 ? rest : { ...rest, missingImages: saved };
 }
 
 function withoutUnfinished(gateway: ModelGatewayInstallRecord, kind: ModelBalancerId): ModelGatewayInstallRecord {
@@ -565,7 +576,10 @@ async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: 
   const named = recordedGemini(inputs.record, plan);
   if (plan.balancers.includes("gemini")) return undefined;
   if (named.container === undefined && named.volume === undefined) {
-    await recordFinished(inputs, "gemini");
+    const gateway = inputs.record.modelGateway;
+    if (gateway?.missingImages?.gemini !== undefined) inputs.record.modelGateway = withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini");
+    if (inputs.record.modelGateway === gateway) await recordFinished(inputs, "gemini");
+    else await inputs.persist();
     return undefined;
   }
   const stop = await installWait(inputs, "removing Gemini gateway", inputs.clock ?? admissionClock, async (endLine) => {
@@ -636,7 +650,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   if (state.volumeExists) await removeVolume(inputs.adapter, plan.cliproxy.volume, print, problems);
   if (problems[0] !== undefined) return volumeRemovalStop(inputs.adapter, plan.cliproxy.volume, problems[0]);
   const gateway = inputs.record.modelGateway!;
-  inputs.record.modelGateway = { ...withoutUnfinished(gateway, "gemini"), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
+  inputs.record.modelGateway = { ...withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini"), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
   await inputs.persist();
   return undefined;
 }
@@ -1571,7 +1585,7 @@ async function adoptUnrecordedContainers(inputs: Pick<ModelGatewayResourceInputs
       const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
       if (!await resolveInstalledGemini({ resources: [resource] }, inputs.adapter, cliproxyDeadline(inputs.signal), container.name)) continue;
     }
-    upsertResource(inputs.record, resource, inputs.record.modelGateway?.publicCaPath ?? plan.publicCaPath);
+    upsertResource(inputs.record, resource, inputs.record.modelGateway?.publicCaPath ?? plan.publicCaPath, serverKind(container));
   }
 }
 
@@ -1591,7 +1605,7 @@ async function inspectPlannedContainers(inputs: GatewayPreflightInputs, plan: Mo
     existingContainers.set(container.name, inspected);
     const recorded = findResource(inputs.record, "container", container.name);
     if (inspected.exists && recorded?.kind === "container" && recorded.containerId !== inspected.id) {
-      upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath);
+      upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath, serverKind(container));
     }
   }
   const { balancers, starting } = await balancersToProvision(inputs, plan, existingContainers, check);
@@ -1766,7 +1780,7 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
     await recordInstallWrite(inputs.receipt, { kind: "docker", object: "container", name: container.name }, creation.created ? "created" : "pre-existing");
   }
   const previous = inputs.record.modelGateway;
-  upsertResource(inputs.record, containerRecord(container, creation.created, creation.id), publicCaPath);
+  upsertResource(inputs.record, containerRecord(container, creation.created, creation.id), publicCaPath, serverKind(container));
   try { await inputs.persist(); }
   catch (error) {
     // An unconfirmed record may already name this container, so it stays.
@@ -1871,7 +1885,7 @@ async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, 
   if (!stopped.exists || stopped.running || stopped.settings.restarting) {
     return `TeamClaude server ${plan.teamClaude.name} is still running without an account.`;
   }
-  upsertResource(inputs.record, containerRecord(plan.teamClaude, true, current.settings.id), plan.publicCaPath);
+  upsertResource(inputs.record, containerRecord(plan.teamClaude, true, current.settings.id), plan.publicCaPath, serverKind(plan.teamClaude));
   await inputs.persist();
   return undefined;
 }
@@ -2123,9 +2137,14 @@ async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter
     }
     // An owner's named image is no pin, whatever the record holds for it.
     if (kind === "codex" && inputs.codexGatewayImage !== undefined) return containers[0].image;
-    const recorded = containers.map((container) => findResource(inputs.record, "container", container.name))
-      .find((entry) => entry?.kind === "container" && findGatewayPin(kind, entry.image) !== undefined);
-    return recorded?.kind === "container" ? recorded.image : containers[0].image;
+    const [server, ...helpers] = containers.map((container) => {
+      const entry = findResource(inputs.record, "container", container.name);
+      return entry?.kind === "container" ? entry.image : undefined;
+    });
+    // The server's saved version outranks a login helper's entry, which can be older.
+    const recorded = [server, inputs.record.modelGateway?.missingImages?.[kind], ...helpers]
+      .find((image) => findGatewayPin(kind, image) !== undefined);
+    return recorded ?? containers[0].image;
   };
   let resolved = plan;
   if (plan.balancers.includes("claude")) {
@@ -2489,7 +2508,8 @@ function containerRecord(plan: ContainerPlan, created: boolean, id: string): Mod
     ports: plan.ports.map((port) => port.hostPort), containerId: id, created };
 }
 
-function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string): void {
+/** `server` is set when a server container is saved, which ends that kind's missing version. */
+function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string, server?: ModelBalancerId): void {
   const resources = record.modelGateway?.resources ?? [];
   const replaced = resources.find((entry) => resourceKey(entry) === resourceKey(resource));
   const updated = resources.some((entry) => resourceKey(entry) === resourceKey(resource))
@@ -2499,7 +2519,7 @@ function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRec
   const moved = replaced?.kind === "container" && !replaced.created && replaced.containerId === confirmed?.containerId
     && resource.kind === "container" && !resource.created ? resource.containerId : undefined;
   const onboarding = confirmed === undefined || moved === undefined ? confirmed : { ...confirmed, containerId: moved };
-  const previous = { ...record.modelGateway };
+  const previous = { ...(server === undefined || record.modelGateway === undefined ? record.modelGateway : withMissingImage(record.modelGateway, server)) };
   delete previous.codexOnboarding;
   record.modelGateway = { ...previous, resources: updated, publicCaPath,
     ...(onboarding !== undefined && updated.some((entry) => entry.kind === "container"
