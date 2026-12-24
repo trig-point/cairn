@@ -1229,7 +1229,7 @@
         "actionExecutor.endProcesses"
       ],
       "arguments": "launch",
-      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches FleetConnector; stores a PowerShell value callers can reach"
+      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches claudeSessionStatusReaderFor; stores a PowerShell value callers can reach"
     },
     "packages/connector/src/bin.ts#closeOperationStore": {
       "value": [
