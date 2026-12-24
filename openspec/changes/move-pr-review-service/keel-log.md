@@ -22,3 +22,5 @@
 - 2026-12-24 | 10.98 | added | bug | The macOS job cut the test file at its time limit twice on one pull request.
 - 2026-12-24 | 10.29 | dependency | other | It no longer waits for the live Sonnet judge of 10.28; it needs 10.96 and 10.97.
 - 2026-12-24 | 10.28 | stalled | other | The judge's sign-in is at its weekly limit. The reason is now in waitsFor.
+- 2026-12-24 | 10.50 | stalled | operator | The gate wants one signed-in request on Windows before the build. The reason is now in waitsFor.
+- 2026-12-24 | 10.64 | stalled | operator | It waits for the operator's sign-in there. The reason is now in waitsFor.

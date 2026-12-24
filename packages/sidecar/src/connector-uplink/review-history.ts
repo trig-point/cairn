@@ -6,7 +6,7 @@ import {
   MAX_REVIEW_HISTORY_IN_FLIGHT,
   parseReviewHistoryConnectorFrame,
   parseReviewHistoryControl,
-  prepareReviewHistoryRelay,
+  prepareReviewHistoryRelay, hostReviewReportRequest,
   REVIEW_HISTORY_ATTEMPT_MS,
   REVIEW_HISTORY_SERVE_OVERHEAD,
   ReviewHistoryTransfer,
@@ -30,7 +30,8 @@ type LegState = {
 };
 
 type Pending = {
-  requester: ReviewHistoryControlLeg;
+  requester: ReviewHistoryLeg;
+  answer: (result: ReviewHistoryResult, failed: boolean, deadline: number) => void;
   dataHost: ReviewHistoryControlLeg;
   relay: ReviewHistoryRelay;
   timer: ReturnType<typeof setTimeout>;
@@ -39,7 +40,7 @@ type Pending = {
 };
 
 export class ReviewHistoryRouter {
-  private readonly legs = new WeakMap<ReviewHistoryControlLeg, LegState>();
+  private readonly legs = new WeakMap<ReviewHistoryLeg, LegState>();
   private readonly pending = new Map<string, Pending>();
   private sendingReplies = 0;
 
@@ -90,16 +91,38 @@ export class ReviewHistoryRouter {
       void this.reply(leg, reply, relay.outcome === "forward" ? reviewHistoryDeliveryFailure(false) : relay);
       return;
     }
+    state.pending = relay.frame.requestId;
+    this.forward(relay, host, (result, failed, deadline) => {
+      delete state.pending;
+      this.sendingReplies++;
+      void this.reply(leg, reply, result, relay.frame.largeReply === true, failed ? undefined : deadline)
+        .finally(() => { this.sendingReplies--; });
+    });
+  }
+
+  /** The host's one read, on the data host connection with a connector request's reply checks and time limit. */
+  readReport(hostNodeId: string, date: string): Promise<ReviewHistoryResult> {
+    const dataHost = this.dataHostNodeId;
+    const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
+    if (dataHost === undefined || host === undefined || this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
+      return Promise.resolve(reviewHistoryDeliveryFailure(false));
+    }
+    const requester: ReviewHistoryLeg = { nodeId: hostNodeId, role: "control", current: true, protocolVersion: host.protocolVersion };
+    const relay = prepareReviewHistoryRelay(hostReviewReportRequest(randomUUID(), dataHost, date), randomUUID(), dataHost, requester, host);
+    if (relay.outcome !== "forward") return Promise.resolve(relay);
+    return new Promise((resolve) => { this.forward(relay, host, resolve); });
+  }
+
+  private forward(relay: ReviewHistoryRelay, host: ReviewHistoryControlLeg, answer: Pending["answer"]): void {
     const forwardedId = relay.frame.requestId;
-    state.pending = forwardedId;
     const deadline = performance.now() + REVIEW_HISTORY_ATTEMPT_MS;
     const timer = setTimeout(() => this.fail(forwardedId), REVIEW_HISTORY_ATTEMPT_MS);
     timer.unref();
-    const pending: Pending = { requester: leg, dataHost: host, relay, timer, deadline, dispatched: false };
+    const pending: Pending = { requester: relay.requester, answer, dataHost: host, relay, timer, deadline, dispatched: false };
     this.pending.set(forwardedId, pending);
     void host.sender.send(relay.text, deadline, {
       overhead: relay.frame.largeReply === true ? REVIEW_HISTORY_SERVE_OVERHEAD : 0,
-      active: () => leg.current && this.pending.has(forwardedId),
+      active: () => relay.requester.current && this.pending.has(forwardedId),
       onFinal: () => { pending.dispatched = true; },
     }).then((sent) => {
       if (!sent) this.fail(forwardedId);
@@ -149,17 +172,8 @@ export class ReviewHistoryRouter {
     this.pending.delete(id);
     pending.dataHost.sender.discardInactive();
     clearTimeout(pending.timer);
-    const state = this.legs.get(pending.requester);
-    if (state !== undefined) delete state.pending;
-    const { relay } = pending;
     this.legs.get(pending.dataHost)?.transfer.discardReply(id);
-    this.sendingReplies++;
-    void this.reply(pending.requester, {
-      requestId: relay.requestId,
-      name: relay.frame.operation.name,
-      operationId: reviewHistoryOperationId(relay.frame.operation),
-    }, result, relay.frame.largeReply === true, failed ? undefined : pending.deadline)
-      .finally(() => { this.sendingReplies--; });
+    pending.answer(result, failed, pending.deadline);
   }
 
   private async reply(
