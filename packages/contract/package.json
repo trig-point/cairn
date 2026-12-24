@@ -88,6 +88,10 @@
       "types": "./dist/keel.d.ts",
       "import": "./dist/keel.js"
     },
+    "./keel-log": {
+      "types": "./dist/keel-log.d.ts",
+      "import": "./dist/keel-log.js"
+    },
     "./tracked-work-page": {
       "types": "./dist/tracked-work-page.d.ts",
       "import": "./dist/tracked-work-page.js"
