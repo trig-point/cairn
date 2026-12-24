@@ -595,6 +595,7 @@ const actionCapabilitiesField = {
       "agent.parent.set",
       "agent.ticket.set",
       "agent.sessions.list",
+      "agent.restarts",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
@@ -1760,6 +1761,17 @@ export const wireMessageTable = {
   // A follow whose anchor is gone is refused as cursor-stale.
   // The past conversations one machine stores for one working directory (browser protocol 30). It
   // holds no lease and changes nothing; the machine answers only list fields, never a path.
+  "agent.restarts.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+      // Needs nodeId; the host refuses one without it.
+      dismiss: { ...nonEmptyStringField, optional: true },
+    },
+  },
   "agent.sessions.list": {
     direction: "client-to-server",
     fields: {
@@ -2838,6 +2850,41 @@ export const wireMessageTable = {
   },
   // Newest first, at most 20. olderCount counts conversations found beyond entries; complete is
   // false when a bound stopped the scan, so olderCount is then a lower bound.
+  "agent.restarts.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.result" },
+      requestId: requestIdField,
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["off", "waiting", "listed", "no-answer"] },
+            since: { ...utcMillisecondTimestampField, optional: true },
+            reason: { ...nonEmptyStringField, optional: true },
+            entries: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  cairnAgentId: nonEmptyStringField,
+                  name: { kind: "string", optional: true },
+                  kind: nonEmptyStringField,
+                  paneId: { ...requiredIdentifier, optional: true },
+                  reason: nonEmptyStringField,
+                  working: { kind: "boolean" },
+                  command: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
   "agent.sessions.listed": {
     direction: "server-to-client",
     fields: {

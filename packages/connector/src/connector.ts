@@ -779,6 +779,7 @@ export class FleetConnector {
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+          agentRestarts: async (dismiss) => await this.restartSweep?.answer(dismiss) ?? { state: "off" },
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           ...processTableOptions(options),
@@ -1059,6 +1060,7 @@ export class FleetConnector {
       allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,
+      wallClock: () => new Date(),
       log: (message, error) => this.onDiagnostic(message, error),
     });
   }
@@ -1978,7 +1980,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -1994,6 +1996,7 @@ export class FleetConnector {
       ...terminals,
       ...agentParentSet,
       ...this.ticketHello(),
+      ...this.restartsHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2101,6 +2104,10 @@ export class FleetConnector {
       },
       refresh: () => feedSource.refresh?.(),
     };
+  }
+
+  private restartsHello(): Readonly<{ agentRestarts?: true }> {
+    return this.actionExecutor === undefined ? {} : { agentRestarts: true };
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {

@@ -1,7 +1,7 @@
-import { isValidAgentName } from "@cairn/contract";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
-import type { UplinkRefusalCode } from "@cairn/contract/fleet";
+import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
+import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
+import { shellCommandLine } from "@cairn/host-service/shell-command";
 
 import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
@@ -40,6 +40,7 @@ export type RestartSweepOptions = Readonly<{
   allowBypass: boolean;
   platform: NodeJS.Platform;
   now(): number;
+  wallClock(): Date;
   log(message: string, error?: unknown): void;
 }>;
 
@@ -95,6 +96,11 @@ export class RestartSweep {
   private readonly logged = new Set<string>();
   private readonly refusedIds = new Set<string>();
   private readonly listedTerminals = new Set<string>();
+  /** Missing agents no reason can be worked out for while Herdr's restore check refuses. */
+  private unassessed: readonly RestartEntry[] = [];
+  /** True once a list from this connection was worked through, so an empty result means none. */
+  private worked = false;
+  private firstSeen: Readonly<{ generation: number; at: string }> | undefined;
 
   public constructor(options: RestartSweepOptions) {
     this.options = options;
@@ -102,6 +108,55 @@ export class RestartSweep {
 
   public entries(): readonly RestartEntry[] {
     return [...this.current.values()];
+  }
+
+  /** The list as `cairn lane not-back` shows it, after dropping the dismissed entry. */
+  public async answer(dismiss?: string): Promise<AgentRestartsResult> {
+    if (!this.worked) return { state: "waiting" };
+    if (dismiss !== undefined) await this.dismiss(dismiss);
+    const store = await this.readWritten();
+    if (store.kind !== "ok") throw new Error(`restart sweep: agents unread: ${store.reason}`);
+    const { lists, firstSeen } = this;
+    // The connection can change during the read.
+    if (!this.worked || lists === undefined || firstSeen === undefined) return { state: "waiting" };
+    const entries = this.notBack().flatMap((entry): AgentNotBack[] => {
+      const record = store.records.find((candidate) => candidate.cairnAgentId === entry.cairnAgentId);
+      if (record?.attached === undefined) return [];
+      const pane = lists.panes.find((candidate) => candidate.paneId === entry.paneId);
+      const command = pane === undefined ? undefined : resumeCommand(record, pane, this.options.platform);
+      return [{
+        cairnAgentId: entry.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }),
+        kind: record.agentKind, ...(entry.paneId === undefined ? {} : { paneId: entry.paneId }), reason: entry.reason,
+        working: record.attached.working === true, ...(command === undefined ? {} : { command }),
+      }];
+    });
+    return { state: "listed", since: firstSeen.at, entries };
+  }
+
+  private notBack(): readonly RestartEntry[] {
+    return [...this.current.values(), ...this.unassessed.filter((entry) => !this.current.has(entry.cairnAgentId))];
+  }
+
+  /** Removes a listed agent's mark; one that is back keeps it. Throws unless the store reads back without it. */
+  private async dismiss(cairnAgentId: string): Promise<void> {
+    await this.idle();
+    if (!this.notBack().some((entry) => entry.cairnAgentId === cairnAgentId)) return;
+    const marked = async () => {
+      const store = await this.readWritten();
+      if (store.kind !== "ok") throw new Error(`restart sweep: agents unread: ${store.reason}`);
+      return store.records.find((record) => record.cairnAgentId === cairnAgentId && record.attached !== undefined);
+    };
+    const record = await marked();
+    if (record === undefined) return;
+    const lists = this.lists;
+    const bound = lists?.panes.find((candidate) => candidate.terminalId === record.lastBoundTerminalId);
+    // A person may have resumed it since the last pass.
+    if (lists !== undefined && bound !== undefined && await this.isBack(record, bound, lists)) return;
+    this.options.write(() => [{ cairnAgentId, attached: null }]);
+    if (await marked() !== undefined) throw new Error("restart sweep: the dismissal could not be recorded");
+    this.current.delete(cairnAgentId);
+    this.attempts.delete(cairnAgentId);
+    this.unassessed = this.unassessed.filter((entry) => entry.cairnAgentId !== cairnAgentId);
   }
 
   /** A new connection to Herdr, or none: nothing decided before it still holds. */
@@ -114,6 +169,8 @@ export class RestartSweep {
     this.logged.clear();
     this.refusedIds.clear();
     this.listedTerminals.clear();
+    this.unassessed = [];
+    this.worked = false;
     this.gateAskAfter = 0;
   }
 
@@ -124,6 +181,10 @@ export class RestartSweep {
   public listed(lists: RestartLists): void {
     if (this.lists !== undefined && this.lists.generation !== lists.generation) this.reset();
     this.lists = lists;
+    // Kept through a reset, which a lost host link also causes without Herdr having restarted.
+    if (this.firstSeen?.generation !== lists.generation) {
+      this.firstSeen = { generation: lists.generation, at: this.options.wallClock().toISOString() };
+    }
     for (const pane of lists.panes) this.listedTerminals.add(pane.terminalId);
     this.run();
   }
@@ -167,7 +228,15 @@ export class RestartSweep {
       record.herdrSession === this.options.herdrSession && this.isMissing(record, lists);
     // Asking the gate runs Herdr's config check in a new process, so only a missing agent asks.
     if (store.records.some(missing)) {
-      if (!await this.restoreOff(lists.generation)) return;
+      if (!await this.restoreOff(lists.generation)) {
+        if (epoch !== this.epoch) return;
+        this.unassessed = store.records.filter((record) => missing(record)
+          && !lists.panes.some((pane) => pane.terminalId === record.lastBoundTerminalId))
+          .map((record) => ({ cairnAgentId: record.cairnAgentId, reason: "waiting",
+            paneId: lists.panes.find((pane) => pane.paneId === record.lastBoundPaneId)?.paneId }));
+        this.worked = true;
+        return;
+      }
       // The check takes long enough for the records to have moved.
       store = await this.readWritten();
       if (store.kind !== "ok" || epoch !== this.epoch) return;
@@ -182,6 +251,8 @@ export class RestartSweep {
       this.report(entry);
     }
     for (const cairnAgentId of this.current.keys()) if (!seen.has(cairnAgentId)) this.current.delete(cairnAgentId);
+    this.unassessed = [];
+    this.worked = true;
   }
 
   private async readWritten(): Promise<AgentIdentityStoreRead> {
@@ -295,7 +366,7 @@ export class RestartSweep {
   private async isBack(record: AgentIdentityRecord, pane: ListedPane, lists: RestartLists): Promise<boolean> {
     if (!lists.agents.some((agent) => agent.terminal_id === pane.terminalId)) return false;
     try {
-      return argvNamesSession("claude", await this.options.processInfo(pane.paneId), record.tuple.value);
+      return argvNamesSession(resumableKind(record.agentKind) ?? "claude", await this.options.processInfo(pane.paneId), record.tuple.value);
     } catch (error) {
       this.logOnce(`restart sweep: pane ${pane.paneId}: processes unread`, error);
       return false;
@@ -407,6 +478,20 @@ export class RestartSweep {
     const record = store.kind === "ok" ? store.records.find((candidate) => candidate.cairnAgentId === cairnAgentId) : undefined;
     return record?.attached !== undefined && record.attached.tried === tried;
   }
+}
+
+function resumableKind(agentKind: string): "claude" | "codex" | "gemini" | undefined {
+  return agentKind === "claude" || agentKind === "codex" || agentKind === "gemini" ? agentKind : undefined;
+}
+
+/** The one owner of the by-hand resume line; absent where `cairn lane resume` would have to be given a guess. */
+function resumeCommand(record: AgentIdentityRecord, pane: ListedPane, platform: NodeJS.Platform): string | undefined {
+  const kind = resumableKind(record.agentKind);
+  const { lastName, attached, tuple } = record;
+  if (kind === undefined || attached === undefined || lastName === undefined || !isValidAgentName(lastName)
+    || !isResumeSessionId(tuple.value)) return undefined;
+  return shellCommandLine(platform, ["cairn", "lane", "resume", lastName, "--kind", kind, "--pane", pane.paneId,
+    "--terminal", pane.terminalId, "--cwd", attached.cwd, "--session", tuple.value]);
 }
 
 /** The Windows shell's pid, while it alone is in front. */

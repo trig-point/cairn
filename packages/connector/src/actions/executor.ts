@@ -99,6 +99,7 @@ import {
   type AcceptedActionResult,
   type AgentForgetActionResult,
   type AgentRenameActionResult,
+  type AgentRestartsResult,
   type AgentSessionsListActionResult,
   type AgentStartActionResult,
   type PaneOccupant,
@@ -412,6 +413,8 @@ export type ActionExecutorOptions = Readonly<{
    * neither offered nor run; it also needs a configured root, since the directory is resolved first.
    */
   sessionLister?: SessionLister;
+  /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
+  agentRestarts?: (dismiss: string | undefined) => Promise<AgentRestartsResult>;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -534,6 +537,7 @@ type ActionResult =
   | DirectoryListActionResult
   | DirectoryResolveActionResult
   | AgentSessionsListActionResult
+  | AgentRestartsResult
   | TerminalOpenActionResult
   | TerminalListActionResult
   | TerminalCloseActionResult
@@ -732,6 +736,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "transcript.item.read": new Map(),
   // A list reads session stores, never the daemon.
   "agent.sessions.list": new Map(),
+  // The restart list reads the connector's marks and its last agent list.
+  "agent.restarts": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
@@ -882,6 +888,7 @@ export class ActionExecutor {
   private readonly transcriptTails = new Map<string, PendingAction>();
   private readonly promptAttachments: PromptAttachmentPort | undefined;
   private readonly sessionLister: SessionLister | undefined;
+  private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
     link: ActionControlLink; generation: number; terminalId: string; cwd: string; expiresAt: number;
@@ -971,6 +978,7 @@ export class ActionExecutor {
     this.seedTrust = options.seedTrust;
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
+    this.agentRestarts = options.agentRestarts;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
@@ -1006,7 +1014,7 @@ export class ActionExecutor {
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
-        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save"
+        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -1394,6 +1402,10 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.restarts":
+        if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
+        this.assertRunnable(entry);
+        return await this.agentRestarts(entry.request.payload.dismiss);
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":

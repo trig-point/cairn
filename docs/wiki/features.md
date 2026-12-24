@@ -229,6 +229,12 @@ start still holds the machine's launch slot, its row reads `Launch slot is still
 buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
 lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
 
+After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
+each with its reason and, where one can be given, the command that resumes it on that machine. Add
+`--machine <node>` for another machine or `--all` for every machine.
+`cairn lane not-back dismiss <agent id>` drops an entry. A machine reads `Off` unless it is set to
+resume agents after a Herdr restart.
+
 ## Corpus and agent documents
 
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens

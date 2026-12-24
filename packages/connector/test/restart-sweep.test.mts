@@ -20,6 +20,7 @@ import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 
 const FOLDER = "/work/one";
+const FIRST_SEEN = "2026-12-23T12:00:00.000Z";
 const idOf = (index: number) => `7b0e3c1a-4d5f-4a6b-8c7d-${String(index).padStart(12, "0")}`;
 const sessionOf = (index: number) => `2186538d-088b-422f-986e-${String(index).padStart(12, "0")}`;
 const tupleOf = (index: number) => ({ agent: "claude", source: "herdr:claude", kind: "id", value: sessionOf(index) });
@@ -103,6 +104,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     allowBypass: true,
     platform: "darwin",
     now: () => state.now,
+    wallClock: () => new Date(FIRST_SEEN),
     log: (message) => state.lines.push(message),
     ...changes,
   });
@@ -576,4 +578,138 @@ void test("a connection that changes while a pane is read raises no error", asyn
   await made.list([pane(1)], agents);
   assert.deepEqual(made.reasons(), []);
   assert.deepEqual(made.state.lines.filter((line) => line.includes("failed")), []);
+});
+
+const listed = async (made: Rig, dismiss?: string) => {
+  const answer = await made.sweep.answer(dismiss);
+  assert.equal(answer.state, "listed");
+  return answer.state === "listed" ? answer.entries : [];
+};
+const marked = async (made: Rig, index: number) => {
+  const store = await readAgentIdentities(made.path);
+  assert.equal(store.kind, "ok");
+  return store.kind === "ok" && store.records.find((entry) => entry.cairnAgentId === idOf(index))?.attached !== undefined;
+};
+const commandFor = (name: string, kind: string, folder = `${FOLDER}`, terminal = "new-1") =>
+  `cairn lane resume ${name} --kind ${kind} --pane w1:p1 --terminal ${terminal} --cwd ${folder} --session ${sessionOf(1)}`;
+
+type Text = Readonly<{
+  reason: string;
+  records?: readonly AgentIdentityRecord[];
+  panes?: readonly ListedPane[];
+  options?: Partial<RestartSweepOptions>;
+  answer?: () => Promise<unknown>;
+  kind?: string;
+  name?: string | null;
+  paneId?: string | null;
+  command: boolean;
+}>;
+
+const TEXTS: readonly Text[] = [
+  { reason: "restarting", answer: () => new Promise(() => undefined), command: true },
+  { reason: "waiting", options: { ready: () => false }, command: true },
+  { reason: "no pane", panes: [], paneId: null, command: false },
+  { reason: "folder gone", options: { folderExists: () => Promise.resolve(false) }, command: true },
+  { reason: "another folder", panes: [pane(1, { cwd: "/work/two" })], command: true },
+  { reason: "another session", panes: [pane(1, { agent: "claude" })], command: true },
+  { reason: "held by two panes", panes: [pane(1), pane(2, { session: tupleOf(1) })], command: true },
+  { reason: "no name or settings recorded", records: [without("lastName")], name: null, command: false },
+  { reason: "bypass not allowed", answer: refusal("bypass-not-allowed"), command: true },
+  { reason: "no login route", answer: refusal("claude-signed-out"), command: true },
+  { reason: "pinned profile", options: { checkProfile: () => Promise.reject(new Error("pinned")) }, command: true },
+  { reason: "started but not seen", answer: () => Promise.reject(new Error("unconfirmed")), command: true },
+  { reason: "not supported yet", records: [record(1, { agentKind: "codex" })], kind: "codex", command: true },
+  { reason: "not supported yet", records: [record(1, { agentKind: "muse" })], kind: "muse", command: false },
+  { reason: "no saved conversation", answer: refusal("session-not-found"), command: true },
+  { reason: "start refused", answer: refusal("name-taken"), command: true },
+];
+
+for (const row of TEXTS) {
+  void test(`the not-back list gives the reason and the command: ${row.reason}${row.kind === undefined ? "" : ` (${row.kind})`}`, async (context) => {
+    const made = await rig(context, row.records ?? [record(1)], row.options);
+    if (row.answer !== undefined) made.state.answer = row.answer;
+    made.sweep.listed({ generation: 1, panes: row.panes ?? [pane(1)], agents: [] });
+    await made.sweep.idle();
+    // A start that has already answered is only named by the pass after it.
+    if (row.reason !== "restarting") await made.sweep.settled();
+    const kind = row.kind ?? "claude";
+    assert.deepEqual(await listed(made), [{
+      cairnAgentId: idOf(1), ...(row.name === null ? {} : { name: "lane-1" }), kind, ...(row.paneId === null ? {} : { paneId: "w1:p1" }),
+      reason: row.reason, working: true, ...(row.command ? { command: commandFor("lane-1", kind) } : {}),
+    }]);
+  });
+}
+
+void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {
+  const made = await rig(context, [record(1)]);
+  assert.deepEqual(await made.sweep.answer(), { state: "waiting" });
+  await made.list([pane(1, { terminalId: "old-1", agent: "claude" })], [agent(1, "old-1")]);
+  assert.deepEqual(await made.sweep.answer(), { state: "listed", since: FIRST_SEEN, entries: [] });
+  made.sweep.reset();
+  assert.deepEqual(await made.sweep.answer(), { state: "waiting" });
+});
+
+void test("a missing agent is listed as waiting while Herdr may still restore agents, and can be dismissed", async (context) => {
+  const made = await rig(context, [record(1)], {}, "");
+  await made.list([pane(1)]);
+  assert.deepEqual((await listed(made)).map((entry) => entry.reason), ["waiting"]);
+  assert.deepEqual(await listed(made, idOf(1)), []);
+  assert.equal(await marked(made, 1), false);
+});
+
+void test("a dismissal removes the listed agent's mark, and a second one or an unknown ID changes nothing", async (context) => {
+  const made = await rig(context, [record(1), record(2)]);
+  made.state.ready = false;
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual((await listed(made, idOf(9))).map((entry) => entry.cairnAgentId), [idOf(1), idOf(2)]);
+  for (const _ of [1, 2]) assert.deepEqual((await listed(made, idOf(1))).map((entry) => entry.cairnAgentId), [idOf(2)]);
+  assert.deepEqual([await marked(made, 1), await marked(made, 2)], [false, true]);
+  made.state.ready = true;
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual(made.state.started.map((target) => target.paneId), ["w1:p2"]);
+});
+
+void test("dismissing an agent that has come back keeps its mark, before and after a list shows it back", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = refusal("session-not-found");
+  await made.list([pane(1)]);
+  await made.list([pane(1)], [agent(1)]);
+  await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" }]);
+  made.state.processes.set("w1:p1", resumed(sessionOf(1)));
+  await made.sweep.answer(idOf(1));
+  assert.equal(await marked(made, 1), true);
+  await made.list([pane(1)], [agent(1)]);
+  assert.deepEqual(await listed(made, idOf(1)), []);
+  assert.equal(await marked(made, 1), true);
+});
+
+void test("a Codex agent resumed by hand leaves the not-back list", async (context) => {
+  const made = await rig(context, [record(1, { agentKind: "codex" })]);
+  await made.list([pane(1)]);
+  await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" }]);
+  made.state.processes.set("w1:p1", {
+    shell_pid: 10, foreground_process_group_id: 20,
+    foreground_processes: [{ pid: 20, name: "codex", argv: ["codex", "resume", sessionOf(1)] }],
+  });
+  await made.list([pane(1)], [agent(1)]);
+  assert.deepEqual(await listed(made), []);
+});
+
+void test("a dismissal the store does not keep, and an unreadable store, are errors and not a list", async (context) => {
+  const made = await rig(context, [record(1)], { write: () => undefined });
+  await made.list([pane(1)]);
+  await assert.rejects(made.sweep.answer(idOf(1)), /the dismissal could not be recorded/u);
+  await writeFile(made.path, "{");
+  await assert.rejects(made.sweep.answer(), /agents unread/u);
+});
+
+void test("the resume command quotes a folder with a space and a quote for the machine's own shell", async (context) => {
+  for (const [platform, cwd, quoted] of [
+    ["darwin", "/work/it's here", "'/work/it'\\''s here'"],
+    ["win32", "C:\\work\\it's here", "'C:\\work\\it''s here'"],
+  ] as const) {
+    const made = await rig(context, [record(1, { attached: { cwd } })], { platform, ready: () => false });
+    await made.list([pane(1, { cwd })]);
+    assert.deepEqual((await listed(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
+  }
 });

@@ -12,6 +12,10 @@
       "types": "./dist/cliproxy-management.d.ts",
       "import": "./dist/cliproxy-management.js"
     },
+    "./shell-command": {
+      "types": "./dist/shell-command.d.ts",
+      "import": "./dist/shell-command.js"
+    },
     "./plane-client": {
       "types": "./dist/plane-client.d.ts",
       "import": "./dist/plane-client.js"

@@ -6,6 +6,9 @@ import { checkInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite 
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "./setup-tool-registry.ts";
 import { runToolProcess } from "./setup-tool-process.ts";
 import { SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupToolContext } from "./setup-tool-spec.ts";
+import { quotePowerShell } from "@cairn/host-service/shell-command";
+
+export { quotePowerShell, shellCommandLine } from "@cairn/host-service/shell-command";
 
 /** Setup's receipt; it is named by the environment and platform alone. */
 export const setupSite = (context: SetupToolContext): ReceiptSite => receiptSite(context.environment, context.platform, "setup");
@@ -28,14 +31,6 @@ export function runToolPowerShell(context: SetupToolContext, source: string, opt
   const root = context.environment.SystemRoot ?? context.environment.SYSTEMROOT;
   if (root === undefined || !win32.isAbsolute(root)) throw new Error("SystemRoot missing");
   return withPowerShellScript(`$ErrorActionPreference='Stop'; $global:ProgressPreference='SilentlyContinue'; ${source}`, (argumentList) => runToolProgram(context, win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argumentList, context.environment, options));
-}
-
-export function quotePowerShell(value: string): string { return `'${value.replaceAll("'", "''")}'`; }
-
-export function shellCommandLine(platform: NodeJS.Platform, words: readonly string[]): string {
-  const bareWord = platform === "win32" ? /^[\w@%+=:,./\\-]+$/u : /^[\w@%+=:,./-]+$/u;
-  return words.map(word => bareWord.test(word) ? word
-    : platform === "win32" ? quotePowerShell(word) : `'${word.replaceAll("'", "'\\''")}'`).join(" ");
 }
 
 async function writableProfileTarget(profile: string): Promise<string> {
