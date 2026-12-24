@@ -144,6 +144,7 @@ export {
   SIGN_IN_START_REFUSALS,
   type AgentNotBack,
   type AgentRestartsResult,
+  type AgentCommandProof,
   type AgentSessionsListActionResult,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,

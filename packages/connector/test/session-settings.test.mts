@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { recordAgentIdentity, readAgentIdentities, registerAgentIdentity } from "../src/agent-identities.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
+import { createCommandProofReader } from "../src/claude-command-proof.ts";
 import { createSessionSettingsReader, readSessionSettingsWithin, SUCCESS, type SessionSettingsReader } from "../src/session-settings.ts";
 
 const SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
@@ -159,4 +160,36 @@ void test("a record that moves to a new session takes the old session's changes 
       assert.deepEqual(await stored(), [NEXT_SESSION, kept], `registered with effort ${effort}`);
     }
   }
+});
+
+/** As Claude 2.1.358 wrote a reconnect: the caveat, the command, then its output as the command's child. */
+const reconnect = (result: string): Entry[] => [
+  { ...user("<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"), isMeta: true },
+  command("mcp", "reconnect cairn-corpus"),
+  output(result),
+];
+
+void test("a command's proof is the one later entry whose own output says it worked", async context => {
+  const { directory, project } = await home(context);
+  const reader = createCommandProofReader(directory);
+  const path = join(project, `${SESSION}.jsonl`);
+  assert.equal(await reader.mark(SESSION), 0);
+  const earlier = lines(reconnect("Reconnected to cairn-corpus"));
+  await writeFile(path, earlier);
+  const mark = await reader.mark(SESSION);
+  const after = async (entries: readonly Entry[]) => {
+    const added = entries.map((entry, index) => `${JSON.stringify({ timestamp: AT, uuid: `n${index}`, parentUuid: `n${index - 1}`, ...entry })}\n`).join("");
+    await writeFile(path, earlier + added);
+    return await reader.read(SESSION, "reconnect-tools", mark);
+  };
+  assert.equal(await after([]), undefined);
+  assert.equal(await after(reconnect("x").slice(0, 2)), undefined);
+  assert.deepEqual(await after(reconnect("Reconnected to cairn-corpus")), { state: "done", entryId: "n1" });
+  for (const failure of ["Couldn't reconnect to cairn-corpus", `MCP server "cairn-corpus" not found`]) {
+    assert.deepEqual(await after(reconnect(failure)), { state: "not-confirmed", entryId: "n1", reason: failure });
+  }
+  assert.deepEqual(await after([...reconnect("Reconnected to cairn-corpus"), ...reconnect("Reconnected to cairn-corpus")]),
+    { state: "not-confirmed", reason: "the command appears twice" });
+  // Another server's reconnect, typed by the operator in the same seconds, proves nothing.
+  assert.equal(await after([command("mcp", "reconnect other"), output("Reconnected to cairn-corpus")]), undefined);
 });
