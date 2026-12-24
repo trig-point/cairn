@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import {
   REVIEW_ROUND_DEADLINE_MS, operatorAskRequestSchema, type AskOperation, type AskResult, type ErrorMessage,
 } from "@cairn/contract";
-import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
+import { ASK_COMMAND_DEADLINE_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import { admissionClock } from "./admission-probe.ts";
 import { ASK_RECEIPT_EXIT, ASK_RECEIPT_WRITE_FAILED, askReceiptDirectory, paneFolderName, parseSince, probeReceiptDirectory, readAskReceipts, writeAskReceipt } from "./ask-receipts.ts";
@@ -239,7 +239,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     const deliveryOnly = command === "ask" && args[0] === "get" && args[2] === "--delivery";
     const reviewPost = operation?.action === "post" && operation.reviewRound !== undefined;
     // The request keeps its 10 s after a restarting plane used the connect retry's budget.
-    const signal = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + 10_000);
+    const signal = AbortSignal.timeout(ASK_COMMAND_DEADLINE_MILLISECONDS);
     const reply = await installWait(askProgress(progress, signal, reviewPost), "Contacting the host", admissionClock, async endLine => {
       const endpoint = await loadLanePlaneEndpoint(process.env, signal, 256 * 1024).catch(() => {
         throw new Error("Could not load the Cairn connection");

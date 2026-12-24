@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -190,6 +191,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...["review-admission", ...(await directoryNames(accountState)).filter((name) => /^\.review-admission-[A-Za-z0-9]{6}$/u.test(name))]
       .map((name) => ({ path: join(accountState, name), kind: "tree" as const })),
     { path: resolveNotificationLockPath(home), kind: "file" },
+    { path: alertStatePath(home), kind: "file" },
     ...platform === "darwin" ? [{ path: resolveHerdrSigningStateDirectory(home), kind: "tree" as const }] : [],
     ...[...CONFIG_FILES, ...configCopies].map((name) => ({ path: join(config, name), kind: "file" as const })),
     ...CONFIG_TREES.map((name) => ({ path: join(config, name), kind: "tree" as const })),
