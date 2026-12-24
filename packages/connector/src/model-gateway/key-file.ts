@@ -15,16 +15,22 @@ export type ClientKeyWriteOptions = Readonly<{
  * directory's ACL, the directory is first given a protected DACL naming this user alone and read
  * back, and the temp file is created owned by this user with that DACL, read back before any key
  * byte is written. True only when the file then reads back, through
- * the checks a spawn uses, as exactly this key; on any failure both the temp and the key file are
- * removed, so a failed store leaves no key behind.
+ * the checks a spawn uses, as exactly this key.
+ *
+ * A failure before the rename leaves what was at the path, a file or nothing, untouched: the
+ * balancers decide whether a key there still works, and removing it would leave the machine with
+ * none. A check that fails after the rename removes the new file, if it can.
  */
 export async function writeClientKey(path: string, key: string, options: ClientKeyWriteOptions = {}): Promise<boolean> {
   const platform = options.platform ?? process.platform;
   const directory = dirname(path);
   const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
-  const removeBoth = (): false => {
-    rmSync(temporary, { force: true });
-    rmSync(path, { force: true });
+  const discard = (file: string): false => {
+    try {
+      rmSync(file, { force: true });
+    } catch (error) {
+      process.emitWarning("Gateway key cleanup could not remove a file.", { detail: (error as Error).message });
+    }
     return false;
   };
   const windowsPrivacy = options.windowsPrivacy;
@@ -35,7 +41,7 @@ export async function writeClientKey(path: string, key: string, options: ClientK
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (platform === "win32") {
       // An elevated process would otherwise leave the key owned by Administrators.
-      if (windowsPrivacy === undefined || !await windowsPrivacy.writePrivateFile(temporary, `${key}\n`)) return removeBoth();
+      if (windowsPrivacy === undefined || !await windowsPrivacy.writePrivateFile(temporary, `${key}\n`)) return discard(temporary);
     } else {
       const descriptor = openSync(temporary, "wx", 0o600);
       try {
@@ -47,11 +53,11 @@ export async function writeClientKey(path: string, key: string, options: ClientK
     }
     renameSync(temporary, path);
   } catch {
-    return removeBoth();
+    return discard(temporary);
   }
   if (platform === "win32" && options.windowsPrivacy?.fileIsPrivate !== undefined && !await options.windowsPrivacy.fileIsPrivate(path)) {
-    return removeBoth();
+    return discard(path);
   }
   const reading = readClientKey(path, platform);
-  return reading.kind === "read" && reading.key === key ? true : removeBoth();
+  return reading.kind === "read" && reading.key === key ? true : discard(path);
 }

@@ -1,3 +1,4 @@
+import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import type { ProgressContext } from "./install-progress.ts";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
@@ -106,6 +107,8 @@ export type ReplayPlan = Readonly<{
   lines: readonly Entry<"line">[]; segments: readonly Entry<"path-segment">[]; settings: readonly Entry<"git-config">[]; trust: readonly TrustUndo[];
   /** User-level values that still hold what install recorded; the value is read again just before the delete. */
   environment: readonly Entry<"windows-user-env">[];
+  /** Set when this plan, and not the install record, removes the Gemini volume. */
+  endpointLine?: string;
   state: StatePlan; agentClis: readonly Entry<"agent-cli">[]; remotes: readonly Entry<"remote">[];
   /** Left by design and printed for the person to act on; they never keep the receipt. */
   named: readonly string[];
@@ -128,6 +131,8 @@ export async function planReplay(loaded: LoadedReceipt, base: ReplayBase, contex
   const entries = loaded.receipt?.entries ?? [];
   const notes: Notes = { named: [], failures: [] };
   const docker = await planDocker(entries, base, context, notes);
+  const named = base.recordedDocker?.some(({ name }) => name === GEMINI_VOLUME) === true;
+  const endpointLine = !named && removesGeminiVolume(docker) ? await geminiVolumeEndpointLine(context.docker) : undefined;
   const lines = await planLines(entries, base, context, notes);
   const segments = await planSegments(entries, base, context, notes);
   const environment = await planUserEnvironment(entries, context, notes);
@@ -136,7 +141,8 @@ export async function planReplay(loaded: LoadedReceipt, base: ReplayBase, contex
   const services = await planServices(entries, base, context, notes);
   return { loaded, services, docker, lines, segments, environment, settings, trust,
     state: await planPaths(loaded, base, entries, notes.named, context.platform),
-    agentClis: created<Entry<"agent-cli">>(entries, ["agent-cli"]), remotes: entries.filter((entry): entry is Entry<"remote"> => entry.kind === "remote"), ...notes };
+    agentClis: created<Entry<"agent-cli">>(entries, ["agent-cli"]), remotes: entries.filter((entry): entry is Entry<"remote"> => entry.kind === "remote"), ...notes,
+    ...(endpointLine === undefined ? {} : { endpointLine }) };
 }
 
 async function planDocker(entries: readonly ReceiptEntry[], base: ReplayBase, context: ReplayContext, { named, failures }: Notes): Promise<ReplayPlan["docker"]> {
@@ -334,6 +340,7 @@ export function previewReplay(plan: ReplayPlan, removeAgentClis: boolean): strin
   return [...plan.loaded.notices, ...plan.named, ...plan.failures,
     ...plan.services.map((entry) => `Would remove service ${serviceLabel(entry)} if it is still there.`),
     ...plan.docker.map(({ object, name }) => `Would remove Docker ${object} ${name}.`),
+    ...(plan.endpointLine === undefined ? [] : [plan.endpointLine]),
     ...plan.lines.map(({ path, text }) => `Would remove the line Cairn added to ${path}: ${text}`),
     ...plan.segments.map(({ segment }) => `Would remove ${segment} from your user Path.`),
     ...plan.environment.map(({ name }) => `Would remove ${name} from your user environment variables.`),
@@ -409,7 +416,12 @@ async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<Rep
   return true;
 }
 
+const removesGeminiVolume = (docker: ReplayPlan["docker"]): boolean =>
+  docker.some(({ object, name }) => object === "volume" && name === GEMINI_VOLUME);
+
 async function removeDocker(docker: ReplayPlan["docker"], adapter: ReplayContext["docker"], print: (line: string) => void, left: (line: string) => void): Promise<void> {
+  const endpoints = removesGeminiVolume(docker) ? await geminiVolumeEndpointLine(adapter) : undefined;
+  if (endpoints !== undefined) print(endpoints);
   for (const object of ["container", "volume", "image"] as const) for (const entry of docker.filter((item) => item.object === object)) {
     if (object === "volume" && !await volumeStillCairn(entry, adapter, print, left)) continue;
     const removed = await adapter.run(object === "container" ? ["container", "rm", "--force", entry.target] : [object, "rm", entry.target]).catch(() => undefined);

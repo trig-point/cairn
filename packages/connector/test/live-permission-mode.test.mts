@@ -6,6 +6,8 @@ import fc from "fast-check";
 import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 import test from "node:test";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
+import { createPaneReaders } from "../src/agent-readings.ts";
+import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { CLAUDE_PERMISSION_MODES, CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
 
 void test("the Claude mapping contains every supported harness mode and nothing else", () => {
@@ -205,4 +207,75 @@ void test("a Gemini read that settles after its lane left does not set the live 
   assert.equal(firstLiveMode(reader.apply(geminiList)), "default");
   answers[2]?.(paneInfo("pane", ["agy"]));
   await reader.settled();
+});
+
+/** The connector's own chain: a session file names the running process, and the transcript holds the records. */
+async function resumedSession(run: (lane: Readonly<{
+  startProcess: (startedAt: string) => void;
+  record: (line: Record<string, unknown>) => Promise<void>;
+  listedMode: () => Promise<string | undefined>;
+}>) => Promise<void>): Promise<void> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "permission-resume-")));
+  const sessionId = "0066eac2-e21b-4d02-aa7d-3cfd95fa2661";
+  const project = join(root, "projects", "test-project");
+  const path = join(project, `${sessionId}.jsonl`);
+  await mkdir(project, { recursive: true });
+  await writeFile(path, "");
+  let pid = 100;
+  let startedAt = 0;
+  const status = new ClaudeSessionStatusReader({ source: {
+    listFileNames: () => Promise.resolve([`${pid}.json`]),
+    readFile: () => Promise.resolve(JSON.stringify({ pid, sessionId, procStart: "Thu Dec 24 07:00:00 2026", status: "idle", statusUpdatedAt: startedAt, startedAt })),
+    readProcessStartTimes: () => Promise.resolve(new Map([[pid, Date.parse("2026-12-24T07:00:00Z")]])),
+    isAlive: () => true,
+  } });
+  const { livePermissionMode } = createPaneReaders({
+    transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node",
+    claudeReader: new ClaudeTranscriptReader({ claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
+    claudeProcesses: status, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+  });
+  const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
+    agent_status: "idle", agent: "claude", permission_mode: "bypass", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } }] };
+  const list = () => livePermissionMode.apply(status.apply(event));
+  try {
+    await run({
+      startProcess: (at) => { pid += 1; startedAt = Date.parse(at); },
+      record: (line) => appendFile(path, `${JSON.stringify(line)}\n`),
+      listedMode: async () => {
+        list();
+        await livePermissionMode.settled();
+        const listed = list();
+        await livePermissionMode.settled();
+        return listed.event === "agent.list" ? listed.agents[0]?.live_permission_mode : "wrong-event";
+      },
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+const turn = (permissionMode: string, timestamp: string) => ({ type: "user", permissionMode, timestamp, message: { content: "ok" } });
+const undatedMode = (permissionMode: string) => ({ type: "permission-mode", permissionMode });
+
+void test("a session resumed in a new process sends no live mode until that process records one", async () => {
+  await resumedSession(async ({ startProcess, record, listedMode }) => {
+    startProcess("2026-12-24T07:00:00Z");
+    await record(turn("auto", "2026-12-24T07:01:00Z"));
+    assert.equal(await listedMode(), "auto");
+    // Exit writes the mode again, undated, before the resume.
+    await record(undatedMode("auto"));
+    startProcess("2026-12-24T07:05:00Z");
+    assert.equal(await listedMode(), undefined);
+    await record(turn("bypassPermissions", "2026-12-24T07:06:00Z"));
+    assert.equal(await listedMode(), "bypass");
+  });
+});
+
+void test("a mode recorded after the process started wins over the launched mode", async () => {
+  await resumedSession(async ({ startProcess, record, listedMode }) => {
+    startProcess("2026-12-24T07:00:00Z");
+    await record(turn("default", "2026-12-24T07:01:00Z"));
+    assert.equal(await listedMode(), "default");
+    await record({ type: "system", timestamp: "2026-12-24T07:02:00Z" });
+    await record(undatedMode("plan"));
+    assert.equal(await listedMode(), "plan");
+  });
 });

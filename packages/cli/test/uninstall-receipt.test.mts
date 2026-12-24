@@ -19,7 +19,7 @@ import { createModelGatewayDockerAdapter, TEAMCLAUDE_IMAGE } from "../src/model-
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import type { UninstallContext } from "../src/uninstall-plan.ts";
 import { qualifyDefinitions } from "../src/uninstall-services.ts";
-import { applyReplay, loadReceipt, planReplay, removeReceipt, type ReplayBase, type ReplayContext } from "../src/uninstall-receipt.ts";
+import { previewReplay, applyReplay, loadReceipt, planReplay, removeReceipt, type ReplayBase, type ReplayContext } from "../src/uninstall-receipt.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { removalGuard } from "../src/uninstall-state.ts";
 import { GH_HELPER_KEYS, gitGlobalConfig } from "../src/uninstall-bootstrap.ts";
@@ -465,6 +465,28 @@ void test("CAI-6752: a volume only the receipt names is left without Cairn's lab
   assert.deepEqual(plan.named, ["Left Docker volume teamclaude-data: it does not carry Cairn's label. Remove it with: docker volume rm teamclaude-data"]);
   assert.equal(await applyReplay(plan, base, context), true, printed.join("\n"));
   assert.ok(theirs.has("volume:teamclaude-data"));
+}));
+
+void test("a receipt replay names the endpoints in its preview and before it removes the Gemini volume", async () => bareHome(async (_root, home) => {
+  await writeReceipt(home, [{ kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
+  const printed: string[] = [];
+  const plain = fakeDocker(new Set(["volume:cliproxyapi-data"]));
+  const geminiDocker: ModelGatewayDockerAdapter = { ...plain,
+    run: (args) => args[1] === "ls" ? Promise.resolve({ exitCode: 0, stdout: "cliproxyapi-data" }) : plain.run(args),
+    runWithInput: (_args, _input, _signal, output) => {
+      output?.(`\0${JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } })}`, "stdout");
+      return Promise.resolve({ exitCode: 0, stdout: "" });
+    } };
+  const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
+  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
+  const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: geminiDocker,
+    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+  const plan = await planReplay(loaded, base, context);
+  const line = "Endpoints and their keys are deleted too: local.";
+  assert.ok(previewReplay(plan, false).includes(line), previewReplay(plan, false).join("\n"));
+  await applyReplay(plan, base, context);
+  const warned = printed.indexOf(line);
+  assert.ok(warned >= 0 && warned < printed.indexOf("Removed Docker volume cliproxyapi-data."), printed.join("\n"));
 }));
 
 void test("CAI-6555: a receipt that names a container and a volume that are gone plans nothing and fails nothing", async () => bareHome(async (_root, home) => {
