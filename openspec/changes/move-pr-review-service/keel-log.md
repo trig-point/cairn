@@ -5,3 +5,4 @@
 - 2026-12-23 | 10.83 | added | bug | Three seats refused a patch that did not fit while five others ran and were paid for.
 - 2026-12-23 | 10.84 | added | operator | The operator wants Neon back in the reviews.
 - 2026-12-23 | 10.85 | added | operator | A 2 to 1 round without a critical finding passes.
+- 2026-12-23 | 10.86 | added | missed | The launcher has its own copy of the check that 10.72 corrects in Cairn.
