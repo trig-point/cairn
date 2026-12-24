@@ -146,6 +146,13 @@ async function memberAdmission(plan: MemberConfigPlan, context: ResolvedMemberCo
   return admissionOnly ? { state: "done-and-ours" } : checkAppliedMember(plan, admitted, gateway, request.gatewayClientPorts);
 }
 
+// A host that names no gateway leaves the saved ports in place, so a different requested port cannot be applied.
+function checkKeptPorts(block: Parameters<typeof gatewayClientPorts>[0], requested: MemberInstallRequest["gatewayClientPorts"]): SetupCheck {
+  const saved = gatewayClientPorts(block);
+  const applied = Object.entries(requested ?? {}).every(([kind, port]) => saved[kind as keyof typeof saved] === port);
+  return applied ? { state: "done-and-ours" } : { state: "conflicting", reason: "Gateway port not changed: the host names no gateway." };
+}
+
 function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionResult, { kind: "admitted" }>,
   gateway: Exclude<MemberGatewayDecision, { kind: "refuse" }>, ports: MemberInstallRequest["gatewayClientPorts"]): SetupCheck {
   const config = configSchema.parse(plan.config);
@@ -158,7 +165,7 @@ function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionR
     if (gateway.kind === "keep" && mode.record.gatewayNodeId !== undefined) return { state: "conflicting", reason: `Spawns held for gateway ${mode.record.gatewayNodeId}; the host names no gateway.` };
     return { state: "absent" };
   }
-  if (gateway.kind === "keep") return { state: "done-and-ours" };
+  if (gateway.kind === "keep") return checkKeptPorts(connector.modelGateway, ports);
   const record = gateway.kind === "own-logins" ? { mode: "own-logins" }
     : { mode: "gateway", gatewayNodeId: gateway.kind === "client" ? gateway.gatewayNodeId : plan.nodeId, relayUrl: gateway.relayUrl };
   if (mode.kind !== "record" || !isDeepStrictEqual(mode.record, record)) return { state: "absent" };

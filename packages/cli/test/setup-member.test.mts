@@ -386,6 +386,26 @@ await test("member setup moves off a held saved gateway port to a free override"
   assert.equal((await checkSetupMember(request, setupContext, signal())).state, "done-and-ours");
 });
 
+for (const [title, gatewayClientPorts, expected] of [
+  ["member setup refuses a new gateway port when the host names no gateway", { codex: 23_456 },
+    { state: "conflicting", reason: "Gateway port not changed: the host names no gateway." }],
+  ["member setup stays done when the host names no gateway and no port is asked", undefined, { state: "done-and-ours" }],
+] as const) {
+  await test(title, { ...options, skip: process.platform === "win32" }, async context => {
+    const input = await memberFixture("darwin");
+    context.after(() => input.close());
+    const modelGateway = { mode: "gateway" as const, gatewayNodeId: "host", relayUrl: "wss://relay.example.test", balancers: ["codex" as const] };
+    input.control.admission = { kind: "admitted", nodeId: answers.nodeId, modelGateway };
+    const installed = { ...memberRequest, gatewayClientPorts: { codex: 23_455 } };
+    assert.equal((await runMemberInstall(installed, input.context)).status, "written");
+    assert.equal((await checkSetupMember(installed, input.context, signal())).state, "done-and-ours");
+    // A host that cannot read its install record sends no gateway choice.
+    input.control.admission = { kind: "admitted", nodeId: answers.nodeId };
+    const request = gatewayClientPorts === undefined ? memberRequest : { ...memberRequest, gatewayClientPorts };
+    assert.deepEqual(await checkSetupMember(request, input.context, signal()), expected);
+  });
+}
+
 await test("member setup accepts its own macOS connector holding the planned port", { ...options, skip: process.platform !== "darwin" }, async context => {
   const input = await memberFixture("darwin");
   context.after(() => input.close());
