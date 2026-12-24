@@ -2820,8 +2820,8 @@
       "reason": "claudeRegistrationDrift in registerInstalledCorpus; finish in runInstallOperation (2); registerInstalledCorpus in finish; runHostInstall in runInstallOperation (3); runInstallOperation in prepareHostInstallConfig; runInstallOperation in runInstall; runInstallOperation in runInstallCommand; runMcpCommand in registerInstalledCorpus; runMemberInstall in runInstallOperation"
     },
     "packages/cli/src/lane-direct-runtime.ts": {
-      "count": 4,
-      "reason": "createCodexAppServer in startCodexThreadServer; createWindowsAgentCliResolver in resolveExecutable; powershellPrivacy in prepareStart; resolveExecutable in prepareStart"
+      "count": 6,
+      "reason": "createCodexAppServer in startCodexThreadServer; createWindowsAgentCliResolver in resolveExecutable; powershellPrivacy in prepareStart; readPosixProcessStartedAtMs in startedAtMs; readWindowsProcessStartedAtMs in startedAtMs; resolveExecutable in prepareStart"
     },
     "packages/cli/src/lane-direct.ts": {
       "count": 2,
