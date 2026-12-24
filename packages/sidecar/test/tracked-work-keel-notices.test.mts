@@ -138,7 +138,8 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const sent: Sent[] = [];
   const counts = { fleet: 0, director: 0 };
   const diagnostics: unknown[] = [];
-  const state = { clock: startedAt, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading };
+  const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading };
+  state.clock = startedAt;
   const reads = { policy: POLICY, asks: [] as readonly TicketAskState[] | undefined, asksRead: 0 };
   const waits = new ReadyWaits({ store, fleet: () => state.fleet, now: () => state.clock });
   const notices = new KeelNotices({
