@@ -83,6 +83,8 @@ type ModelGatewayResourceInputs = Readonly<{
   confirmTeamClaudeLogin?: () => Promise<boolean>;
   confirmTeamClaudeCompany?: () => Promise<boolean>;
   confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  /** A sign-in that reads ready now counts without a person's saved confirmation. */
+  acceptLiveCodexSignIn?: true;
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   onLoginIncomplete?: () => void;
@@ -381,6 +383,8 @@ export async function installModelGateway(inputs: Readonly<{
   confirmTeamClaudeLogin?: () => Promise<boolean>;
   confirmTeamClaudeCompany?: () => Promise<boolean>;
   confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  /** A sign-in that reads ready now counts without a person's saved confirmation. */
+  acceptLiveCodexSignIn?: true;
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   onLoginIncomplete?: () => void;
@@ -1439,6 +1443,8 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
+  /** A Codex account that needs a new sign-in does not count. */
+  signedInAccountsOnly?: true;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1510,7 +1516,7 @@ async function inspectGatewayAccounts(inputs: GatewayInspectionInputs, adapter: 
   const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
   if (inputs.balancer === "claude") return inspectTeamClaudeGateway(adapter, plan, containerId);
   const deadline = admissionClock.now() + 5_000;
-  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal);
+  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal, inputs.signedInAccountsOnly);
   if (account === "unavailable") return unavailable;
   if (account === "missing") return { state: "absent" };
   const dashboard = await readCodexDashboardSetup(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal);
@@ -2594,8 +2600,11 @@ function canConfirmCodexLogin(outcome: CodexOutcome["kind"]): boolean {
 async function confirmedCodexLoginReady(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome["kind"],
   dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
   const onboarding = inputs.record.modelGateway?.codexOnboarding;
-  if (outcome !== "configured" || onboarding?.confirmed !== true || onboarding.containerId !== containerId) return "not-ready";
-  return installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
+  const confirmed = onboarding?.confirmed === true && onboarding.containerId === containerId;
+  if (outcome !== "configured" || !confirmed && inputs.acceptLiveCodexSignIn !== true) return "not-ready";
+  const readiness = await installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
+  if (readiness === "ready" && !confirmed) await saveCodexConfirmation(inputs, containerId, signal);
+  return readiness;
 }
 
 async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
@@ -2672,10 +2681,11 @@ async function codexLoginReady(inputs: ModelGatewayResourceInputs, dashboardPort
     inputs.print("Dashboard password state could not be checked.");
     return "unverified";
   }
-  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal);
+  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal, inputs.acceptLiveCodexSignIn);
   signal.throwIfAborted();
   if (account === "present") return "ready";
-  inputs.print(account === "missing" ? "No ChatGPT account yet: add one under Accounts at the top." : "codex-lb account state could not be checked.");
+  const missing = inputs.acceptLiveCodexSignIn === true ? "No signed-in ChatGPT account: add one under Accounts at the top." : "No ChatGPT account yet: add one under Accounts at the top.";
+  inputs.print(account === "missing" ? missing : "codex-lb account state could not be checked.");
   return account === "missing" ? "not-ready" : "unverified";
 }
 

@@ -108,7 +108,7 @@ Nobody works on these. Each ticket names what has to happen first.
 - [ ] 6.9 CAI-4099 SPIKE (no PR): verify that install runs on the Mac test host touch nothing of the Cairn that is in use there
 - [ ] 6.10 CAI-4157 OPS (no PR): the Mac test host's install runner runs as its own macOS user and needs no login after a restart
 - [ ] 6.11 CAI-4313 The install run's browser check signs in through Access with an email code, the way a person does
-- [ ] 6.12 CAI-4541 Answers-mode setup installs a gateway with verified existing sign-ins
+- [x] 6.12 CAI-4541 Answers-mode setup installs a gateway with verified existing sign-ins
 - [ ] 6.13 CAI-4596 A cancelled Install run still uninstalls and releases its test machine
 - [ ] 6.14 CAI-3730 The test machines' sign-in status notices a refused Claude refresh token
 - [ ] 6.15 CAI-3826 The Windows install nightly fails when any process the install starts shows a visible window on the guest desktop

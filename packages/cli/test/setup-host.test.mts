@@ -14,6 +14,7 @@ import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/con
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest, setupHostConfigStep, setupHostSteps } from "../src/setup-host.ts";
+import { checkLocalSetupGateway } from "../src/setup-gateway.ts";
 import { createSetupHostRuntime, checkSetupHost, checkSetupHostConfig, checkHostReachability, waitForHostNames } from "../src/setup-host-runtime.ts";
 import { createSetupCliResolver } from "../src/setup-command-runner.ts";
 import { recordInstalledAgentKinds } from "../src/installed-agent-commands.ts";
@@ -490,4 +491,69 @@ await test("deferred host setup names the installer when Herdr restart consent i
     withoutCloudflare: true, runtime: () => runtime });
   await assert.rejects(steps.find(step => step.id === "host-install")!.action(context, {} as never, signal),
     /Rerun install\.ps1 with --restart-herdr\.$/u);
+});
+
+const signInRows: readonly { name: string; readings: Partial<Record<"claude" | "codex", "done-and-ours" | "absent" | "unknown">>; installs: boolean; mode?: "interactive"; refused?: true }[] = [
+  { name: "a signed-in Claude gateway installs", readings: { claude: "done-and-ours" }, installs: true },
+  { name: "a signed-in Codex gateway installs", readings: { codex: "done-and-ours" }, installs: true },
+  { name: "both gateways signed in install", readings: { claude: "done-and-ours", codex: "done-and-ours" }, installs: true },
+  { name: "one missing sign-in stops", readings: { claude: "done-and-ours", codex: "absent" }, installs: false },
+  { name: "a failed sign-in probe stops", readings: { claude: "unknown" }, installs: false },
+  { name: "a refused unattended install fails though the host reads installed", readings: { claude: "done-and-ours" }, installs: true, refused: true },
+  { name: "interactive setup keeps the terminal sign-in without probing first", readings: { claude: "done-and-ours" }, installs: true, mode: "interactive" },
+];
+for (const row of signInRows) await test(`local gateway setup: ${row.name}`, options, async () => {
+  const kinds = Object.keys(row.readings) as ("claude" | "codex")[];
+  const selected = { ...answers, gatewayKinds: kinds, destination: { ...answers.destination, modelGatewayMachine: "host" },
+    cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } satisfies SetupAnswers;
+  const context = { answers: selected, environment: { HOME: tmpdir() }, platform: "darwin" as const, repositoryRoot: "/checkout" };
+  const lines: string[] = [];
+  const probed: string[] = [];
+  const prompts: unknown[] = [];
+  let installed = false;
+  let acceptsLiveCodex: boolean | undefined;
+  let strict: boolean | undefined;
+  const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: (line) => lines.push(line), printJoin: () => undefined,
+    runtime: () => createSetupHostRuntime({ ...context, docker: ABSENT_DOCKER }, () => undefined, {
+      hostCheck: () => Promise.resolve({ state: installed ? "done-and-ours" : "absent" }),
+      gatewayCheck: (_context, _request, probeSignal, unattended) => (strict = unattended, checkLocalSetupGateway({ selection: { nodeId: "host", balancers: kinds },
+        installedHost: { state: "done-and-ours" }, signal: probeSignal,
+        record: { balancers: kinds, resources: [{ kind: "volume", name: "gateway-data", created: true }], publicCaPath: join(tmpdir(), "ca.pem") },
+        inspect: (_record, balancer) => { probed.push(balancer); const state = row.readings[balancer as "claude" | "codex"]!;
+          return Promise.resolve(state === "unknown" ? { state, reason: "Cannot check gateway accounts." } : { state }); } })),
+      install: async (_request, installContext) => {
+        installed = true;
+        acceptsLiveCodex = installContext.modelGatewayRuntime?.acceptLiveCodexSignIn;
+        // The interactive prompt reads this process's stdin, so only an answers run is asked.
+        if (row.mode === undefined) prompts.push(await installContext.modelGatewayRuntime?.loginPrompt?.("Add a company Claude account? [y/N] "));
+        if (row.refused) return { status: "refused", reason: "The gateway port is taken." };
+        return { status: "written", configPath: "/fixture", role: "host", nodeId: "host" };
+      },
+    }) });
+  const mode = row.mode ?? "answers";
+  // The handoffs a terminal gives: the sign-in task runs and nothing is probed.
+  if (mode === "interactive") {
+    const handoffs = { unattended: false, human: () => Promise.resolve(), terminal: () => Promise.resolve(), secret: () => Promise.resolve(),
+      terminalTask: async (instruction: string, operation: () => Promise<void>) => { lines.push(instruction); probed.push("terminal"); await operation(); } };
+    await steps[0]!.action(context, handoffs, signal);
+    assert.deepEqual(probed, ["terminal"]);
+    assert.equal(acceptsLiveCodex, undefined);
+    return;
+  }
+  const result = await runSetupSteps([steps[0]!], context, { mode, isTTY: true, print: (line) => lines.push(line) });
+  assert.equal(installed, row.installs, JSON.stringify(result));
+  if (row.refused) {
+    assert.equal(result.exitCode, 1, JSON.stringify(result));
+    assert.match(String(result.reason), /The gateway port is taken\./u);
+  } else if (row.installs) {
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.deepEqual(prompts, ["no"]);
+    assert.equal(acceptsLiveCodex, true);
+    assert.equal(strict, true);
+    assert.deepEqual(probed.toSorted(), kinds.toSorted());
+  } else {
+    assert.equal(result.exitCode, 3, JSON.stringify(result));
+    assert.equal(result.reason, "Complete gateway sign-in in this terminal.");
+    assert.ok(probed.length > 0, "the stop came from a probe reading");
+  }
 });
