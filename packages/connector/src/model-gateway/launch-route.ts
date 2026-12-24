@@ -10,7 +10,7 @@ import { writeFileDurably } from "../durable-write.ts";
 import { geminiChildEnvironment } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { readClientKey, type ClientKeyRead } from "./client-key.ts";
-import type { WindowsPrivacy } from "./windows-privacy.ts";
+import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
@@ -31,7 +31,9 @@ export type ReviewClaudeRoute =
   | Readonly<{ env: Readonly<Record<string, string>>; release: () => void }>
   | Readonly<{ refusal: string }>;
 
-export type ReviewClaudeRouteOptions = Readonly<{ platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number }>;
+export type ReviewClaudeRouteOptions = Readonly<{
+  platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number; windowsPrivacy?: WindowsPrivacy;
+}>;
 
 /** One Codex review seat's way to the pool: its launch flags, or why there is none. */
 export type ReviewCodexRoute =
@@ -60,9 +62,11 @@ export async function openReviewClaudeRoute(
 ): Promise<ReviewClaudeRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.claude === undefined) return { refusal: "This machine's config has no Claude gateway route" };
+  const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
+    ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
     ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath,
-    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform: options.platform ?? process.platform,
+    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openReviewClaudeRoute(options);
 }
 
@@ -331,11 +335,15 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   public async openReviewClaudeRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewClaudeRoute> {
-    if (this.gatewayPlatform === "win32") return { refusal: "Pool review seats are unavailable on Windows" };
     const upstreamPort = this.gatewayOptions.ports.claude;
     const unusable = this.unusable("claude");
     if (upstreamPort === undefined || unusable !== undefined) {
       return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
+    }
+    // The listener hands out the key only once a verdict is cached, so judge the file before the tunnel is tried.
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    if (key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity)) {
+      return { refusal: "The pool route is unusable: gateway-key-unsafe" };
     }
     let ingress: LaneIngress;
     let unreachable = false;
