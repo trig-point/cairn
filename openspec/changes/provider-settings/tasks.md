@@ -248,6 +248,10 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Split from 4.28. The cairn half: 4.28 reads the number from the file. Lane ports do not change.
 
+- [x] 4.50 Cairn reads a gateway container that has no temporary folder, instead of refusing every one (CAI-6839)
+
+  Fault of 4.47. Docker leaves an empty field out of its answer, and the whole question then failed.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -398,7 +402,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 7.1. Uses the snapshot and the account row of the Usage page. View only; 7.2 and 7.3 add the actions.
 
-- [ ] 7.24 One command moves a TeamClaude container that Cairn runs to the pinned version, and a failed move puts the previous container back (CAI-6727)
+- [x] 7.24 One command moves a TeamClaude container that Cairn runs to the pinned version, and a failed move puts the previous container back (CAI-6727)
 
   Starts after 7.26. The command `cairn model-gateway update` runs after a yes; a Cairn upgrade never runs it. Cairn makes no copy of the data volume and restores none: a copy could overwrite the only sign-ins that still work, and user-config-resolution forbids copying provider credentials. Only this command continues a stopped move. codex-lb and the Gemini balancer are not moved by it. The approach gate of Dec 23 set this.
 
@@ -410,7 +414,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Comes before 7.24. Today Cairn knows only the current pin, so after a new pin it refuses the container it made. It gets a list of its earlier versions, and the upgrade prints one line with the 7.24 command.
 
-- [ ] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
+- [x] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
 
   Comes before 7.4. Today the entry of a missing container on an earlier version looks like the entry of a container that its owner made. An uninstall then keeps Cairn's own volume, sign-ins included. A container on the current version is not remembered at all, so after a later version change the new version would start on the old volume. A test fails when a version changes and the old one is not listed.
 
@@ -436,7 +440,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   No lane reaches an endpoint of 9.4 yet: the connector's Gemini port lets only Gemini model paths through. The operator decides whether Codex lanes get a way to 9.4's endpoints or use codex-lb's own list, and how a lane chooses one. Other kinds of lanes are not planned.
 
-- [ ] 9.4 The gateway stores OpenAI-compatible endpoints in its Gemini balancer, and a request reaches one only by that endpoint's own name (CAI-6765)
+- [x] 9.4 The gateway stores OpenAI-compatible endpoints in its Gemini balancer, and a request reaches one only by that endpoint's own name (CAI-6765)
 
   With a command on the gateway machine, the only place where an endpoint's key is entered or replaced. The spec gets the rules first, then an approach gate. Every write carries `If-Match`, and a stored key never leaves the gateway machine. An endpoint needs at least one model in its list; without one the balancer answers 400. The rules also cover taking Gemini out of the gateway: it deletes the endpoints and their keys, and the warning before it names them.
 
@@ -517,11 +521,12 @@ Their numbers are not used again.
     { "task": "4.42", "ticket": "CAI-6731", "noPr": null, "dependsOn": [], "waitsFor": "A setup reports a gateway kind that is not there afterwards.", "complexity": "standard", "gate": "none" },
     { "task": "4.43", "ticket": "CAI-6742", "noPr": "OPS", "dependsOn": ["4.38"], "waitsFor": "The operator says yes, and the connector on the gateway machine restarts for another reason.", "complexity": "standard", "gate": "none" },
     { "task": "4.44", "ticket": "CAI-6751", "noPr": null, "dependsOn": ["4.39"], "complexity": "standard", "gate": "none" },
-    { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
+    { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47", "4.50"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
     { "task": "4.46", "ticket": "CAI-6755", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.47", "ticket": "CAI-6764", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.48", "ticket": "CAI-6824", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

@@ -1,4 +1,4 @@
-import { win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import type { SavedLaunchSettings } from "./agent-identities.ts";
 import {
@@ -10,6 +10,7 @@ import {
   supportedAgentKindFor,
   type SupportedAgentKind,
 } from "@cairn/contract";
+import { isInsideRoot } from "@cairn/herdr-client";
 import {
   type RawAgentSnapshot,
   type RawFeedEvent,
@@ -41,7 +42,7 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
 
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
 
-type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true }>;
+type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true; homeFolder?: true }>;
 
 const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}\/plugin$/u;
 
@@ -361,11 +362,17 @@ export function readLegacyLaunchSettings(kind: LegacyKind, processInfo: unknown,
 
 /**
  * The names of the Claude flags a permission-mode switch would not pass on (CAI-2354): the relaunch
- * writes model, effort, mode, session and a launch route's settings file itself. Values are never
+ * writes model, effort, mode, session and a launch route's settings file itself, which is one of
+ * `cairnSettings` or inside one. Values are never
  * reported, since one can hold a key; anything off the flag list is one OTHER_ARGUMENTS_ENTRY.
  * Undefined for another harness, or when the names would pass the wire's cap.
  */
-export function relaunchOtherFlags(agentKind: SupportedAgentKind, argv: readonly string[]): readonly string[] | undefined {
+export function relaunchOtherFlags(
+  agentKind: SupportedAgentKind,
+  argv: readonly string[],
+  cairnSettings: readonly string[] = [],
+  platform: NodeJS.Platform = process.platform,
+): readonly string[] | undefined {
   if (agentKind !== "claude") {
     return undefined;
   }
@@ -383,8 +390,9 @@ export function relaunchOtherFlags(agentKind: SupportedAgentKind, argv: readonly
       continue;
     }
     const value = equalsAt > 0 ? token.slice(equalsAt + 1) : argv[index + 1];
-    // A settings file is a launch route's and is written again; an inline object is the operator's.
-    const routeSettings = flag === "--settings" && value !== undefined && !value.trimStart().startsWith("{");
+    // A launch route's settings file is written again; any other file, or an inline object, is the operator's.
+    const routeSettings = flag === "--settings" && value !== undefined && (platform === "win32" ? win32 : posix).isAbsolute(value)
+      && cairnSettings.some(own => isInsideRoot(own, value, platform));
     if (!CLAUDE_REBUILT_FLAGS.has(flag) && !routeSettings && !dropped.includes(flag)) {
       dropped.push(flag);
     }
@@ -402,6 +410,10 @@ export type LaunchReadbackOptions = Readonly<{
   /** The daemon's `pane.process_info` result for one pane. */
   readProcessInfo: (paneId: string) => Promise<unknown>;
   readProfilePin?: (sessionId: string) => Promise<boolean>;
+  /** Whether a Claude start in this folder would be refused as the home folder. */
+  readHomeFolder?: (cwd: string) => Promise<boolean>;
+  /** The settings files and folders Cairn's launch routes pass, which a relaunch passes again. */
+  cairnSettings?: readonly string[];
   /**
    * The model and effort a Claude session's transcript last answered with: the model an alias such
    * as `sonnet` resolved to, and the effort Claude ran at whatever argv and settings say.
@@ -540,7 +552,8 @@ export class LaunchReadback {
   async #readLaunch(target: ReadTarget): Promise<CacheEntry> {
     const processInfo = await this.#options.readProcessInfo(target.paneId);
     const argv = harnessArgv(processInfo);
-    const otherFlags = argv === undefined ? undefined : relaunchOtherFlags(target.agentKind, argv);
+    const otherFlags = argv === undefined ? undefined
+      : relaunchOtherFlags(target.agentKind, argv, this.#options.cairnSettings, this.#options.platform);
     if (target.agentKind === "claude") {
       return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
@@ -634,11 +647,19 @@ export class LaunchReadback {
     }
     const profilePinned = flagValues(argv, ["--plugin-dir"]).some(path => PROFILE_PLUGIN_PATH.test(path)) ||
       target.sessionId !== undefined && await this.#options.readProfilePin?.(target.sessionId) === true;
+    // The pane's folder, not the harness's: it is the one a switch relaunches in.
+    let homeFolder = false;
+    try {
+      homeFolder = target.cwd !== undefined && await this.#options.readHomeFolder?.(target.cwd) === true;
+    } catch (error: unknown) {
+      this.#options.onDiagnostic?.(`pane ${target.paneId} folder unreadable; home check skipped`, error);
+    }
     const launch: ReadLaunch = {
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(otherFlags === undefined ? {} : { otherFlags }),
       ...(profilePinned ? { profilePinned: true } : {}),
+      ...(homeFolder ? { homeFolder: true } : {}),
     };
     // Until the session answers, argv and settings are guesses, so a list after the file changes looks again.
     const settled = !transcriptReadable || recorded.model !== undefined;
@@ -661,6 +682,7 @@ function withObservedLaunch(
     ...(launch.effort === undefined ? {} : { effort: launch.effort }),
     ...(launch.otherFlags === undefined ? {} : { otherFlags: launch.otherFlags }),
     ...(launch.profilePinned === undefined ? {} : { profilePinned: launch.profilePinned }),
+    ...(launch.homeFolder === undefined ? {} : { homeFolder: launch.homeFolder }),
   };
   return { ...snapshot, observed_launch: observed };
 }

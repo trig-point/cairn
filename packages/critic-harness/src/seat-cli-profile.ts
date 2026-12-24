@@ -535,7 +535,10 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
       check = "bundled model catalog";
       const catalog = JSON.parse(await inspect(["debug", "models", "--bundled"])) as { models: Json[] };
       const selected = catalog.models.find(({ slug }) => slug === model);
-      if (!selected) throw new Error();
+      if (!selected) {
+        check = `bundled model catalog for ${model}`;
+        throw new Error();
+      }
       check = "model catalog setup";
       writeFileSync(join(profile.scratch, "models.json"), JSON.stringify({ models: [{
         ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,

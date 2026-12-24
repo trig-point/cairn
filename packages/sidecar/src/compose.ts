@@ -80,6 +80,7 @@ import {
   stampLaneTickets,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
+import { createProviderAccountsDispatch } from "./provider-accounts.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -110,7 +111,7 @@ import {
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
-import { readFleet, stampCheck } from "./tracked-work-owners.ts";
+import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
@@ -367,7 +368,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
 type PaneReaders = ReturnType<typeof createPaneReaders>;
 
 // A machine with no connector section has no connector to restart an agent, so it reads neither.
-function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void): PaneReaders | undefined {
+function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void,
+  claudeProcesses: ClaudeSessionStatusReader | undefined): PaneReaders | undefined {
   const connector = config.connector;
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
@@ -380,7 +382,10 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     transcript: connector.transcript,
     stateRoot: connector.paths.stateRoot,
     nodeId,
+    spawnRoot: connector.paths.spawnRoot,
+    agentRoutes: connector.agentRoutes,
     claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
@@ -417,7 +422,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
   });
   const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
   const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
-  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics);
+  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus);
   const paneReaders = readers === undefined ? {} : { paneReaders: readers };
   const activeRuns = new ActiveRunReader({
     directory: activeRunDirectory(process.env, homedir()),
@@ -1709,13 +1714,13 @@ async function composeStartedSidecar(
   const vaultDirectory = cairnStateDirectory;
   const linearVault = linearConnectionsVault(vaultDirectory);
   const linearQuota = new LinearQuota(() => new Date());
-  const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
+  const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const lookupsStopping = new AbortController();
-  const repositorySources = { fleet: () => readFleet(consumer, stampsTickets, machineNameFor), tracked: () => trackedWork.access };
+  const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
     stopping: lookupsStopping.signal, diagnostics };
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
@@ -1766,7 +1771,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
-        diagnostics, fleet: () => readFleet(consumer, stampsTickets, machineNameFor),
+        diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
@@ -1878,6 +1883,15 @@ async function composeStartedSidecar(
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerSettingsPaths: options.providerSettingsPaths,
+      providerAccounts: {
+        dispatch: createProviderAccountsDispatch({
+          relay: config.modelRelay,
+          usage: config.sidecar.providerUsage?.codex,
+          authority: () => machineAuthority,
+          uplink: () => uplink,
+        }),
+        onDiagnostic: diagnostics,
+      },
       railGroupsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),

@@ -14,8 +14,9 @@ export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string; readon
       readonly temperature?: number | "omit" }
 );
 
-function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool): ReviewPanelSeat {
-  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: signedInReviewSeatPins[kind].model };
+function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool,
+  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight">> = {}): ReviewPanelSeat {
+  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: signedInReviewSeatPins[kind].model, ...extra };
 }
 
 function api(id: string, callerId: string, displayName: string, route: {
@@ -27,6 +28,8 @@ function api(id: string, callerId: string, displayName: string, route: {
 
 export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "codex-cap"),
+  // Outside the panel's majority, so a round needs the same reviews with or without it.
+  cli("codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "codex-cap", { model: "gpt-6.1-terra", voteWeight: 0 }),
   api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
     { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
   api("glm-gw", "glm-5.3", "GLM-5.3 (gateway)",
@@ -46,7 +49,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
 ];
 
-/** Seats that run only when a caller names them; the full panel leaves them out. */
+/** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
 const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
 
 /** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
