@@ -44,7 +44,10 @@ An update that died has no receipt, so start from its claim:
 ```powershell
 $runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
 $digest  = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name
-$go      = Get-Content "$runner\go-$digest.json" -Raw | ConvertFrom-Json
+$goFile  = "$runner\go-$digest.json"
+if (-not (Test-Path $goFile)) { $goFile = "$runner\go.json" }
+$go      = $null
+if ((Get-FileHash $goFile -Algorithm SHA256).Hash -eq $digest) { $go = Get-Content $goFile -Raw | ConvertFrom-Json } else { 'STOP: this go file belongs to another update' }
 $go.target.sha
 $go.rollback.sha
 $backup  = "$runner\private\$digest.stores"
@@ -53,6 +56,7 @@ Test-Path $backup, $release
 Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
 ```
 
+- At `STOP`, or an error instead of a SHA, stop here.
 - `$go.target.sha` must begin with the release named in the alert. If it does not, stop.
 - `$go.rollback.sha` is the old release.
 - Both paths must be `True`.
