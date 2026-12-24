@@ -46,7 +46,7 @@ export function AskLink({ askId, ...props }: LinkProps & { readonly askId: strin
   return <Link {...props} to={askDetailPath} params={{ askId }} />;
 }
 
-/** Opens Linear or the PR review screen in a new tab through the app's opener; the contract admits only https links. */
+/** Opens Linear, a pull request's checks or the PR review screen in a new tab through the app's opener; the contract admits only https links. */
 export function ExternalLink({ url, ...props }: LinkProps & { readonly url: string }): React.JSX.Element {
   return (
     <a
