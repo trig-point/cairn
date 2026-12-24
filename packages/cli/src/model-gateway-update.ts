@@ -45,7 +45,7 @@ const operation = process.argv[1];
   if (operation !== "status") return process.stdout.write(JSON.stringify({ ok: reply.ok && body.ok === true }));
   if (!reply.ok || !Array.isArray(body.accounts)) process.exit(2);
   process.stdout.write(JSON.stringify({ draining: body.drain?.draining, inFlight: body.drain?.inFlight,
-    accounts: body.accounts.map((account) => ({ name: String(account.name), state: String(account.status), type: String(account.type), disabled: account.disabled === true })) }));
+    accounts: body.accounts.map((account) => ({ name: String(account.name), state: String(account.status), type: String(account["type"]), disabled: account.disabled === true })) }));
 })().catch(() => process.exit(2));
 `;
 
