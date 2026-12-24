@@ -79,8 +79,8 @@ void test("Blocked tickets also lists a ticket that only the plan holds, with it
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const [first] = tracker.members ?? [];
   assert.ok(first);
-  const open = { ...first, category: "unstarted", blockedBy: [] } as const;
-  const shown = (earlierTasks?: { task: string; ticket?: string }[]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
+  const open = { ...first, category: "unstarted" as const, blockedBy: [] };
+  const shown = (earlierTasks?: NonNullable<ProjectDetail["members"]>[number]["earlierTasks"]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
   assert.ok(shown([{ task: "4.1", ticket: "CAI-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for Task 4.1 · CAI-7 Task 4.12`));
   assert.match(shown(), /Blocked tickets 0 No blocked tickets/u);
 });

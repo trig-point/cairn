@@ -32,7 +32,7 @@ export type PlanReading = Readonly<{
 }>;
 /** What a ticket or a task waits for. `key` is the `refKey` of a ticket, or the task's own key when it has no ticket. */
 type Wait = Readonly<{ key: string; name: string }>;
-export type EarlierTask = Wait & Readonly<{ task: string; ticket: string | null }>;
+type EarlierTask = Wait & Readonly<{ task: string; ticket: string | null }>;
 /** What the plan holds. An old plan holds nothing, but a task without a ticket that is ready there can still move. */
 export type PlanHolds = Readonly<{
   readyTask: boolean;
