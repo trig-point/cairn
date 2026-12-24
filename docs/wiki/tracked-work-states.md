@@ -42,7 +42,7 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 ## Ready tickets with nobody on them
 
-A ready ticket waits when no lane and no open pull request is on it. The host stores when it first saw that, so the time is "seen", and a restart keeps it. The page and `cairn tracked-work show` print the same answer (`ReadyWaits.answer`, `packages/sidecar/src/tracked-work-ready-waits.ts`), and `--json` carries it as `readyWaits` and `readyTickets`.
+A ready ticket waits when no lane and no open pull request is on it. The host stores when it first saw that, so the time is "seen", and a restart keeps it. The page and `cairn tracked-work show` print the same answer (`readyWaits`, `packages/sidecar/src/tracked-work-ready-waits.ts`), and `--json` carries it as `readyWaits` and `readyTickets`.
 
 - **The ticket.** `Ready, no lane, seen since <time>`, on its row under "Ready" in "Other open issues" and as "Lane" in its panel.
 - **The project.** Its row in the project list says how many tickets wait and the oldest time: `3 ready, no lane, oldest seen <time>`. A started ticket is never counted.

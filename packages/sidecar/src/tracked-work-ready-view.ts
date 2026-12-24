@@ -1,8 +1,14 @@
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
-import type { ProjectDetail, RailEntry, ReadyTicket } from "@cairn/contract/tracked-work-page";
+import type { ProjectDetail, RailEntry, ReadyDoubt, ReadyTicket } from "@cairn/contract/tracked-work-page";
 import type { FleetReading } from "./tracked-work-owners.ts";
-import type { ReadyWaitsAnswer } from "./tracked-work-ready-waits.ts";
 import { refKey } from "./tracked-work-state.ts";
+
+/** What `ReadyWaits.answer` gives, written here because importing that module would close an import cycle; the compiler compares the two where they meet. */
+export type ReadyWaitsAnswer = Readonly<{
+  waits: readonly Readonly<{ issueRef: ExternalRef; since: string }>[];
+  cannotTell: readonly Readonly<{ issueRef: ExternalRef; reason: ReadyDoubt }>[];
+  switchedOff: readonly string[];
+}>;
 
 type Member = Pick<Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>, "issueRef" | "identifier">;
 
