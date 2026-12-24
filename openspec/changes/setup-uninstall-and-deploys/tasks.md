@@ -21,11 +21,11 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 2.1 CAI-6650 A finished host update publishes its GitHub release again
   - Every update since the repository became public ends with this failed step.
-- [ ] 2.2 CAI-5676 The deploy watchdog goes back by running the old release's own install
-  - Its script cannot work today: it needs a file that the update tool no longer writes. `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.
-- [ ] 2.3 CAI-6258 The deploy watchdog reads the FAILED receipt of an update and alerts at once (depends on: 2.2)
-  - Today it stays silent for up to 20 minutes.
-- [ ] 2.4 CAI-5963 The deploy watchdog runs on a fleet machine that is always on, not on a VM that is updated itself (depends on: 2.2)
+- [ ] 2.2 CAI-5676 The host update drops the watchdog's broken way back and refuses to start without a live watchdog (depends on: 2.3)
+  - Its way back needs files that the update tool no longer writes: `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.
+- [ ] 2.3 CAI-6258 The deploy watchdog lives in the repository, only alerts, and alerts at once
+  - The way back by hand is `docs/wiki/install/go-back.md`.
+- [ ] 2.4 CAI-5963 The deploy watchdog runs on a fleet machine that is always on, not on a VM that is updated itself (depends on: 2.3)
   - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
 - [ ] 2.5 CAI-5964 No new lane is started on the host during a host update, and the hold ends on every outcome (depends on: 2.4)
   - Waits for a lane that is started during an update and harmed by it.
@@ -39,6 +39,14 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 2.10 CAI-6702 Deleting old releases reads all three launchers, and old Codex hook files no longer keep a release (depends on: 2.8)
   - Waits for a Mac that keeps more than two release folders after an upgrade, or a process that lost its release folder.
 - [x] 2.11 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
+- [ ] 2.12 CAI-6763 The deploy watchdog puts the previous release back by itself (depends on: 2.3)
+  - Waits for a host that stayed broken because nobody could go back.
+- [ ] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
+  - Seen on Dec 24 on the Windows test machine: Cairn stayed down until the lock file was deleted.
+- [x] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
+  - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
+- [ ] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
+  - First show which of the two really restarts it.
 
 ## 3. Setup and install say what is wrong
 
@@ -55,7 +63,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Seen on Dec 23: the check refuses there, because only a full setup writes the record it asks for.
   - Ticked after the check has run on the live host.
 - [x] 3.8 CAI-6760 `cairn setup check` says no agent was started when a start was refused, and shows its progress with `--machine-only`
-- [ ] 3.9 CAI-6771 `cairn setup check` says what an agent waits for instead of waiting 9 minutes
+- [x] 3.9 CAI-6771 `cairn setup check` says what an agent waits for instead of waiting 9 minutes
 
 ## 4. The install pages
 
@@ -118,8 +126,8 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
 - [ ] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
 - [x] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
-- [ ] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
-- [ ] 7.11 CAI-4508 cairn uninstall on a member whose join approval never completed exits 1 and leaves Cairn's tools and bin behind
+- [x] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
+- [x] 7.11 CAI-4508 cairn uninstall on a member whose join approval never completed exits 1 and leaves Cairn's tools and bin behind
 - [ ] 7.12 CAI-4496 A Mac connector update keeps the old plist until the new job is confirmed, and reports a cleanup failure without undoing the install
 - [ ] 7.13 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
 - [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
@@ -128,6 +136,8 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [x] 7.17 CAI-6380 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
 - [ ] 7.18 CAI-6427 On `windows-latest`, find who holds the folder of the connector's concurrent Corepack test when its removal fails with `EBUSY`
   - The case already waits for its child processes, so they are not the holder.
+- [ ] 7.19 CAI-6818 `cairn tracked-work restore` refuses a backup file that holds no Cairn data
+  - Seen on Dec 23 on scratch stores: an empty file replaced a live store, and the command ended with 0.
 
 ## 8. Features that wait
 
@@ -172,23 +182,27 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "1.5", "ticket": "CAI-5025", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
     { "task": "1.6", "ticket": "CAI-4997", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-6650", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-5676", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "2.3", "ticket": "CAI-6258", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": "none" },
-    { "task": "2.4", "ticket": "CAI-5963", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5676", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6258", "noPr": null, "dependsOn": [], "waitsFor": "One alert, marked as a test, reaches the operator's phone, and the new watchdog does cycles where the old one runs.", "complexity": "standard", "gate": "none" },
+    { "task": "2.4", "ticket": "CAI-5963", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-5964", "noPr": null, "dependsOn": ["2.4"], "complexity": null, "gate": "none" },
     { "task": "2.6", "ticket": "CAI-5999", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "waitsFor": "The next update of the live host.", "complexity": "standard", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
     { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "complexity": "standard", "gate": "none" },
     { "task": "2.11", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.12", "ticket": "CAI-6763", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.13", "ticket": "CAI-6844", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.4", "ticket": "CAI-3494", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "waitsFor": "A Mac install run that fails.", "complexity": "judgment", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6705", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
-    { "task": "3.7", "ticket": "CAI-6740", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.7", "ticket": "CAI-6740", "noPr": null, "dependsOn": [], "waitsFor": "The next update of the live host, then the check there.", "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6771", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -235,8 +249,9 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "7.14", "ticket": "CAI-3731", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.15", "ticket": "CAI-3723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.16", "ticket": "CAI-6752", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "7.17", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "waitsFor": "A Windows member really loses its gateway key after a store that ran out of time.", "complexity": "judgment", "gate": "none" },
+    { "task": "7.17", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.18", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
+    { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

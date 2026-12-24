@@ -1,0 +1,331 @@
+#!/usr/bin/env node
+/**
+ * Watches the Windows host after a host update and only alerts. It runs from a machine that is not the host,
+ * reads the state file host-deploy-go.mts writes, and never changes that file or the host.
+ *
+ * node scripts/deploy-watchdog.mts --config <machine file>
+ */
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { parseArgs } from "node:util";
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
+import { REPOSITORY } from "./archive-names.mts";
+import { heldPath, hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
+import { isMainModule } from "./main-module.mts";
+
+const UPDATE_WINDOW_MS = 20 * 60_000;
+const HOST_TIMEOUT_MS = 45_000;
+const ADDRESS_TIMEOUT_MS = 15_000;
+const SEND_TIMEOUT_MS = 30_000;
+const REPORTED_KEPT = 50;
+const WAY_BACK = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/blob/main/docs/wiki/install/go-back.md`;
+export type Machine = { sshHost: string; origin: string; stateFile: string; folder: string; alertCommand: string[]; accessFile?: string };
+type Deploy = { release: string; previous: string; mode: string; goDigest?: string; startedAt?: string };
+type State = { expected: string; deploy: Deploy | null };
+/** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
+export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null };
+export type AddressReading = { status: number; open: boolean };
+export type Deps = {
+  now: () => number;
+  readHost: (digest: string | undefined) => HostReading;
+  readAddress: () => Promise<AddressReading>;
+  send: (text: string) => Promise<void>;
+};
+/** One thing that is wrong. `key` names the incident, so the same one alerts once. */
+type Incident = { key: string; what: string; release?: string | undefined };
+type Update = { digest: string; release: string };
+/**
+ * `open` holds the conditions that stand and were alerted, `reported` the update events already alerted,
+ * which never come back, `pending` the alerts not yet accepted, and `update` one still without a result.
+ */
+type Outbox = { open: string[]; reported: string[]; pending: string[]; update?: Update };
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
+const isDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+const isMissing = (error: unknown): boolean => record(error)?.code === "ENOENT";
+
+export function parseMachine(value: unknown): Machine {
+  const fields = record(value) ?? {};
+  const text = (name: string, valid: (found: string) => boolean, shape: string): string => {
+    const found = fields[name];
+    if (typeof found !== "string" || found === "") throw new Error(`machine file is missing ${name}`);
+    if (!valid(found)) throw new Error(`machine file field ${name} must be ${shape}`);
+    return found;
+  };
+  const command = fields.alertCommand;
+  if (command === undefined) throw new Error("machine file is missing alertCommand");
+  if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string" && part !== "")) {
+    throw new Error("machine file field alertCommand must be a list: the program, then its arguments");
+  }
+  return {
+    // A leading dash would reach ssh as an option.
+    sshHost: text("sshHost", (found) => !found.startsWith("-"), "an ssh host name"),
+    origin: text("origin", (found) => URL.parse(found)?.protocol === "https:", "an https address"),
+    stateFile: text("stateFile", isAbsolute, "an absolute path"),
+    folder: text("folder", isAbsolute, "an absolute path"),
+    alertCommand: command as string[],
+    ...(fields.accessFile === undefined ? {} : { accessFile: text("accessFile", isAbsolute, "an absolute path") }),
+  };
+}
+
+function parseState(value: unknown): State {
+  const fields = record(value);
+  const deploy = fields?.deploy === null ? null : record(fields?.deploy);
+  if (!fields || !isSha(fields.expected) || deploy === undefined) throw new Error("state file is not a deploy record");
+  if (deploy === null) return { expected: fields.expected, deploy };
+  if (!isSha(deploy.release) || !isSha(deploy.previous) || typeof deploy.mode !== "string"
+    || (deploy.goDigest !== undefined && !isDigest(deploy.goDigest))
+    || (deploy.mode === "installing" && !Number.isFinite(Date.parse(String(deploy.startedAt))))) {
+    throw new Error("state file holds an invalid deploy");
+  }
+  return { expected: fields.expected, deploy: deploy as Deploy };
+}
+
+async function readJson(path: string): Promise<unknown> {
+  try { return JSON.parse(await readFile(path, "utf8")) as unknown; }
+  catch (error) { if (isMissing(error)) return undefined; throw error; }
+}
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+  const temporary = `${path}.${String(process.pid)}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600, flush: true });
+  await rename(temporary, path);
+}
+
+const result = (digest: string, outcome: string, release: string): Incident =>
+  ({ key: `result:${digest}`, what: `Cairn update ended ${outcome}`, release });
+
+/** A held update removes the deploy from the state file, so its outcome is in the go script's hold file. */
+async function heldResult(machine: Machine, state: State): Promise<Incident | undefined> {
+  if (state.deploy !== null) return undefined;
+  const hold = record(await readJson(heldPath(machine.stateFile)));
+  if (hold === undefined || hold.target !== state.expected || !isDigest(hold.digest) || typeof hold.outcome !== "string") return undefined;
+  return result(hold.digest, hold.outcome, state.expected);
+}
+
+/** A receipt the go script would not call live, or would call live with a failing exit, is not good. */
+function isGood(outcome: string): boolean {
+  const plan = receiptPlan("run", "confirmed", outcome);
+  return plan.watchdog === "live" && plan.exitCode === 0;
+}
+
+/** What one reading settles. `unjudged` names standing conditions it could not look at, so they stay. */
+type Look = { events: Incident[]; conditions: Incident[]; unjudged: (key: string) => boolean; settled?: boolean; outcome?: string | undefined };
+const nothing = (events: Incident[] = [], conditions: Incident[] = []): Look => ({ events, conditions, unjudged: () => true });
+
+/** The update to ask the host about: one still without a result, else the one the state file records. */
+function updateToRead(state: State, remembered: Update | undefined): Update | undefined {
+  const { deploy } = state;
+  return remembered ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
+}
+
+/** What happened to the update itself. `running` means it is inside its window, so nothing else is judged. */
+function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | undefined {
+  if (host.receipt) {
+    const outcome = receiptOutcome(host.receipt);
+    return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release) : undefined;
+  }
+  if (!installing) return undefined;
+  const lost = (kind: string, what: string): Incident =>
+    ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release });
+  if (host.claimed === true && isStopped(host.taskState)) return lost("dead", "Cairn update runner died without a result");
+  if (now - Date.parse(String(installing.startedAt)) < UPDATE_WINDOW_MS) return "running";
+  return lost("unfinished", `Cairn update has not finished after ${String(UPDATE_WINDOW_MS / 60_000)} min`);
+}
+
+/** Which builds may be served: the receipt settles an installing record the go script has not rewritten. */
+function acceptedBuilds(expected: string, installing: Deploy | undefined, outcome: string | undefined): string[] {
+  if (!installing) return [expected];
+  const plan = outcome === undefined ? undefined : receiptPlan("run", "confirmed", outcome).watchdog;
+  if (plan === "live") return [installing.release];
+  if (plan === "restore") return [installing.previous];
+  return [installing.release, installing.previous];
+}
+
+/** The public address and its sign-in, or why they could not be checked. */
+async function judgeAddress(machine: Machine, up: boolean, release: string, deps: Deps): Promise<Incident[]> {
+  let address: AddressReading;
+  try { address = await deps.readAddress(); }
+  catch (error) {
+    return [{ key: "address-unchecked", what: `The deploy watchdog cannot check ${machine.origin}: ${message(error).slice(0, 80)}`, release }];
+  }
+  if (address.open) return [{ key: "open", what: `${machine.origin} answers without sign-in`, release }];
+  if (!up || address.status === 200) return [];
+  const failure = address.status === 0 ? "no answer" : `HTTP ${String(address.status)}`;
+  return [{ key: "address", what: `Cairn is healthy on the host but ${machine.origin} fails (${failure})`, release }];
+}
+
+/** Not working and serving another build are two incidents, and neither hides what the public address shows. */
+async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps): Promise<Incident[]> {
+  const found: Incident[] = [];
+  const up = host.health === "ok";
+  if (!up) found.push({ key: "down", what: host.health === "unhealthy" ? "Cairn is unhealthy" : "Cairn does not answer on the host", release });
+  const served = isSha(host.served) ? host.served : undefined;
+  if (served === undefined ? up : !accepted.includes(served)) {
+    found.push({ key: "build", what: `Cairn serves the wrong build (${served?.slice(0, 8) ?? "unreadable"})`, release });
+  }
+  // Without an access file the address is not behind a sign-in, so there is none to miss.
+  if (up && machine.accessFile !== undefined && host.signIn === "off") found.push({ key: "sign-in-off", what: "Cairn's sign-in check is off", release });
+  return [...found, ...await judgeAddress(machine, up, release, deps)];
+}
+
+/** Changes nothing: the caller saves what it settles only if the state file held still. */
+async function look(machine: Machine, state: State, deps: Deps, remembered: Update | undefined): Promise<Look> {
+  const { deploy, expected } = state;
+  const held = await heldResult(machine, state);
+  const installing = deploy?.mode === "installing" ? deploy : undefined;
+  const updated = updateToRead(state, remembered);
+  const release = updated?.release ?? expected;
+  let host: HostReading;
+  try { host = deps.readHost(updated?.digest); }
+  catch (error) {
+    console.error(`host unreadable: ${message(error)}`);
+    return nothing(held ? [held] : [], [{ key: "unreachable", what: "Cannot reach the host", release }]);
+  }
+  const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
+  const judged = judgeUpdate(installing, updated, host, deps.now());
+  // The host was read, so an earlier outage is over even though nothing else is judged yet.
+  if (judged === "running") return { events: [], conditions: [], unjudged: (key) => key !== "unreachable" && key !== "blind" };
+  const event = judged ?? held;
+  const up = host.health === "ok";
+  const conditions = await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps);
+  const addressUnread = conditions.some((incident) => incident.key === "address-unchecked");
+  return {
+    events: event ? [event] : [],
+    conditions,
+    unjudged: (key) => (addressUnread && (key === "address" || key === "open"))
+      || (!up && (key === "address" || key === "sign-in-off" || (key === "build" && !isSha(host.served)))),
+    // A result, or an update that never reached the runner, ends the wait.
+    settled: outcome !== undefined || (!installing && host.claimed === false),
+    outcome,
+  };
+}
+
+/** One message for all of a cycle's new incidents, so none is hidden and the phone rings once. */
+function alertText(incidents: Incident[], now: number): string {
+  const since = new Date(now).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const named = incidents.find((incident) => incident.release !== undefined)?.release;
+  const release = named === undefined ? "" : `, release ${named.slice(0, 8)}`;
+  return [...incidents.map((incident) => `${incident.what}.`), `Since ${since} ET${release}.`,
+    `What to do (going back loses data written since the backup): ${WAY_BACK}`].join("\n");
+}
+
+export async function runCycle(machine: Machine, deps: Deps) {
+  await mkdir(machine.folder, { recursive: true, mode: 0o700 });
+  const outboxFile = join(machine.folder, "alerts.json");
+  const outbox = { reported: [], ...(await readJson(outboxFile) ?? { open: [], pending: [] }) as Partial<Outbox> } as Outbox;
+  if (!Array.isArray(outbox.open) || !Array.isArray(outbox.reported) || !Array.isArray(outbox.pending)) {
+    throw new Error(`${outboxFile} is not an alert queue`);
+  }
+
+  let seen: Look;
+  try {
+    const before = await readFile(machine.stateFile, "utf8");
+    const state = parseState(JSON.parse(before));
+    // The go script restores the state file as soon as an update is refused or rolled back, so its digest is kept here.
+    const { deploy } = state;
+    if (deploy?.mode === "installing" && deploy.goDigest !== undefined) outbox.update = { digest: deploy.goDigest, release: deploy.release };
+    seen = await look(machine, state, deps, outbox.update);
+    // A state file that changed during the reading makes it stale; the next cycle reads the new record.
+    if (await readFile(machine.stateFile, "utf8") !== before) seen = nothing();
+  } catch (error) {
+    console.error(`cannot check: ${message(error)}`);
+    seen = nothing([], [{ key: "blind", what: `The deploy watchdog cannot check: ${message(error).slice(0, 80)}` }]);
+  }
+
+  const events = seen.events.filter((incident) => !outbox.reported.includes(incident.key));
+  const added = seen.conditions.filter((incident) => !outbox.open.includes(incident.key));
+  outbox.open = [...new Set([...seen.conditions.map((incident) => incident.key), ...outbox.open.filter(seen.unjudged)])];
+  outbox.reported = [...outbox.reported, ...events.map((incident) => incident.key)].slice(-REPORTED_KEPT);
+  if (seen.settled) delete outbox.update;
+  const alerts = [...events, ...added];
+  if (alerts.length > 0) outbox.pending.push(alertText(alerts, deps.now()));
+  // Saved before sending, so a cycle that dies while sending keeps the alert.
+  await writeJson(outboxFile, outbox);
+
+  let sendFailure: string | undefined;
+  for (const text of [...outbox.pending]) {
+    try { await deps.send(text); }
+    catch (error) { sendFailure = message(error); break; }
+    outbox.pending.shift();
+    await writeJson(outboxFile, outbox);
+  }
+  await writeJson(join(machine.folder, "last-cycle.json"), { finishedAt: new Date(deps.now()).toISOString() });
+  return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome, unsent: outbox.pending.length, sendFailure };
+}
+
+function readHost(sshHost: string, digest: string | undefined): HostReading {
+  const script = String.raw`$served=$null; $health='unanswered'; $signIn=$null
+try {
+${SERVED_BUILD}
+$body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz')
+$health=if($body.status -eq 'ok'){'ok'}else{'unhealthy'}
+$signIn=$body.accessVerification
+} catch { $health=if($_.Exception.Response){'unhealthy'}else{'unanswered'} }
+Emit ([pscustomobject]@{served=$served;health=$health;signIn=$signIn})`;
+  // The receipt is read first: an update that ends between the two calls must not look like an outage.
+  const update = digest === undefined ? {} : hostJson(sshHost, "deploy-watchdog-update", pollScript(digest), HOST_TIMEOUT_MS);
+  return { ...update, ...hostJson(sshHost, "deploy-watchdog-health", script, HOST_TIMEOUT_MS) } as HostReading;
+}
+
+async function accessHeaders(accessFile: string | undefined): Promise<Record<string, string>> {
+  if (accessFile === undefined) return {};
+  const lines = (await readFile(accessFile, "utf8")).split(/\r?\n/u);
+  const value = (name: string): string => {
+    const found = lines.find((line) => line.startsWith(`${name}=`))?.slice(name.length + 1).trim();
+    if (!found) throw new Error(`access file is missing ${name}`);
+    return found;
+  };
+  return { "CF-Access-Client-Id": value("CF_ACCESS_CLIENT_ID"), "CF-Access-Client-Secret": value("CF_ACCESS_CLIENT_SECRET") };
+}
+
+/** Status 0 means no answer. `open` means a request without credentials got the page instead of the sign-in. */
+async function readAddress(machine: Machine): Promise<AddressReading> {
+  const headers = await accessHeaders(machine.accessFile);
+  const status = async (sent: Record<string, string>): Promise<number> => {
+    try {
+      const reply = await fetch(new URL("/healthz", machine.origin), { headers: sent, redirect: "manual", signal: AbortSignal.timeout(ADDRESS_TIMEOUT_MS) });
+      await reply.body?.cancel();
+      return reply.status;
+    } catch (error) {
+      console.error(`${machine.origin} unanswered: ${message(error)}`);
+      return 0;
+    }
+  };
+  const open = machine.accessFile !== undefined && await status({}) === 200;
+  return { status: await status(headers), open };
+}
+
+/** The alert counts as sent only when the command exits 0. */
+function sendAlert(command: string[], text: string): Promise<void> {
+  const [program = "", ...args] = command;
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { stdio: ["pipe", "ignore", "ignore"], timeout: SEND_TIMEOUT_MS, windowsHide: true });
+    child.on("error", reject);
+    child.on("close", (code) => { if (code === 0) resolve(); else reject(new Error(`alert command exited ${String(code)}`)); });
+    child.stdin.on("error", (error) => { console.error(`alert command closed its input: ${error.message}`); });
+    child.stdin.end(text);
+  });
+}
+
+async function main(): Promise<number> {
+  const { values } = parseArgs({ options: { config: { type: "string" } } });
+  if (values.config === undefined) throw new Error("usage: deploy-watchdog.mts --config <machine file>");
+  const machine = parseMachine(JSON.parse(await readFile(values.config, "utf8")));
+  const result = await runCycle(machine, {
+    now: Date.now,
+    readHost: (digest) => readHost(machine.sshHost, digest),
+    readAddress: () => readAddress(machine),
+    send: (text) => sendAlert(machine.alertCommand, text),
+  });
+  console.log(JSON.stringify({ at: new Date().toISOString(), ...result }));
+  return result.incidents.length === 0 && result.unsent === 0 ? 0 : 1;
+}
+
+if (isMainModule(process.argv[1], import.meta.url)) {
+  try { process.exitCode = await main(); }
+  catch (error) { console.error(message(error)); process.exitCode = 2; }
+}

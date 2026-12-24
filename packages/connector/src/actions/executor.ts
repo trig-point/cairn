@@ -566,9 +566,9 @@ const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
 const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
-// The one ceiling for each GitHub lane shell step: finding the shell, sending its setup, and waiting for the
-// ready marker. Windows PowerShell setup measured 0.7 to 1.4 s, and once took more than 2 s (CAI-5669).
-export const GITHUB_LANE_SHELL_CEILING_MS = { win32: 10_000, posix: 2_000 } as const;
+// Bounds finding the lane shell, sending its setup and waiting for the ready marker (Windows: the wait has its own).
+// Setup measured 0.7 to 1.4 s and once over 2 s on Windows (CAI-5669), 1.7 to 2.4 s in Mac login shells.
+export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -1323,16 +1323,14 @@ export class ActionExecutor {
         return await this.executeTerminalRun(entry, entry.request.payload);
       case "terminal.run.read":
         return await this.executeTerminalRunRead(entry, entry.request.payload);
-      case "pane.input":
-        await this.requestDaemon(
-          entry,
-          "pane.send_text",
-          { pane_id: entry.request.payload.paneId, text: entry.request.payload.text },
-          "ok",
-          undefined,
-          this.typingCheck(entry, entry.request.payload.paneId, entry.request.payload.expectedTerminalId),
-        );
+      case "pane.input": {
+        const { paneId, text, expectedTerminalId } = entry.request.payload;
+        // Only a plain terminal's page names a terminal here, and its typing stutters without this.
+        const writeWithConnect = expectedTerminalId !== undefined;
+        await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text }, "ok", undefined,
+          { ...this.typingCheck(entry, paneId, expectedTerminalId, writeWithConnect), writeWithConnect });
         return { accepted: true };
+      }
       case "agent.prompt":
         return await this.executePrompt(entry, entry.request.payload);
       case "pane.keys":
@@ -1837,10 +1835,10 @@ export class ActionExecutor {
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
   }
 
-  private async requireExpectedTerminal(entry: PendingAction, paneId: string, expected: string): Promise<void> {
+  private async requireExpectedTerminal(entry: PendingAction, paneId: string, expected: string, writeWithConnect = false): Promise<void> {
     let current: string;
     try {
-      current = await this.readPaneTerminalId(entry, paneId);
+      current = await this.readPaneTerminalId(entry, paneId, undefined, writeWithConnect);
     } catch (error: unknown) {
       if (error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found") {
         throw new ActionRefusalError("not-found", "The terminal's pane is gone");
@@ -1850,14 +1848,14 @@ export class ActionExecutor {
     if (current !== expected) throw new ActionRefusalError("not-found", "Another terminal holds this pane");
   }
 
-  private typingCheck(entry: PendingAction, paneId: string, expected: string | undefined): Readonly<{ beforeWrite: () => Promise<void> }> | undefined {
+  private typingCheck(entry: PendingAction, paneId: string, expected: string | undefined, writeWithConnect = false): Readonly<{ beforeWrite: () => Promise<void> }> | undefined {
     const checked = `${entry.request.daemonGeneration} ${expected}`;
     if (expected === undefined || this.checkedTerminals.get(paneId) === checked) return undefined;
     return { beforeWrite: async () => {
       // A pane that ends during the read drops this marker, so its result is not kept.
       const reading = `reading ${entry.request.requestId}`;
       this.checkedTerminals.set(paneId, reading);
-      await this.requireExpectedTerminal(entry, paneId, expected);
+      await this.requireExpectedTerminal(entry, paneId, expected, writeWithConnect);
       if (this.checkedTerminals.get(paneId) === reading) this.checkedTerminals.set(paneId, checked);
     } };
   }
@@ -2628,13 +2626,14 @@ export class ActionExecutor {
   ): Promise<PromptSubmission> {
     const nowMs = this.clock();
     const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
-    const insideReplyReserve = nowMs >= replyCutoffMs;
-    // A late daemon reply leaves time for one immediate check before the action expires.
-    const deadline = insideReplyReserve ? entry.deadline
+    const checkDelaysMs = [100, 200, 400] as const;
+    // When the first wait cannot fit before the reply reserve, one immediate check still can before the action expires.
+    const readAtOnce = replyCutoffMs - nowMs <= checkDelaysMs[0];
+    const deadline = readAtOnce ? entry.deadline
       : Deadline.at(Math.min(nowMs + TEXT_PROMPT_VERIFY_LIMIT_MS, replyCutoffMs), this.clock);
     let reading: PromptScreenReading = "unclear";
     try {
-      for (const delayMs of insideReplyReserve ? [0] : [100, 200, 400]) {
+      for (const delayMs of readAtOnce ? [0] : checkDelaysMs) {
         if (deadline.remainingMs() <= delayMs) break;
         if (delayMs > 0) {
           const pauseStarted = this.clock();
@@ -2655,7 +2654,7 @@ export class ActionExecutor {
       this.onDiagnostic("Could not verify text prompt submission", error);
       return "unconfirmed";
     }
-    return !insideReplyReserve && reading === "held" ? "held" : "unconfirmed";
+    return !readAtOnce && reading === "held" ? "held" : "unconfirmed";
   }
 
   /**
@@ -4465,8 +4464,7 @@ export class ActionExecutor {
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
-    const ceilingMs = this.platform === "win32" ? GITHUB_LANE_SHELL_CEILING_MS.win32 : GITHUB_LANE_SHELL_CEILING_MS.posix;
-    const deadline = Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
+    const deadline = Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
@@ -4485,7 +4483,7 @@ export class ActionExecutor {
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
       cause = "GitHub lane shell did not confirm setup.";
       awaitingMarker = true;
-      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
+      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
       while (!readyDeadline.expired()) {
         if (await stat(ready).then(() => true, () => false)) { awaitingMarker = false; return; }
         await this.waitForLaunchPoll(readyDeadline);
@@ -5326,8 +5324,9 @@ export class ActionExecutor {
     });
   }
 
-  private async readPaneTerminalId(entry: PendingAction, paneId: string, observe?: (pane: Record<string, unknown>) => void): Promise<string> {
-    const result = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined, { readOnly: true });
+  private async readPaneTerminalId(entry: PendingAction, paneId: string, observe?: (pane: Record<string, unknown>) => void,
+    writeWithConnect = false): Promise<string> {
+    const result = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined, { readOnly: true, writeWithConnect });
     const pane = requireRecord(result.pane, "pane.get pane");
     observe?.(pane);
     return requireString(pane, "terminal_id", "pane.get pane");
@@ -5855,6 +5854,7 @@ export class ActionExecutor {
       requireGitHubLane?: boolean;
       /** A read the launch depends on, which leaves the action cancellable and unsent. */
       readOnly?: boolean;
+      writeWithConnect?: boolean;
     }>,
   ): Promise<Readonly<Record<string, unknown>>> {
     this.assertRunnable(entry);
@@ -5866,6 +5866,7 @@ export class ActionExecutor {
       expectedGeneration: entry.request.daemonGeneration,
       deadline: daemonDeadline,
       ...(hooks?.beforeWrite === undefined ? {} : { beforeWrite: hooks.beforeWrite }),
+      ...(hooks?.writeWithConnect === true ? { writeWithConnect: true } : {}),
       admission: {
         admit: () => {
           const verdict = this.admit(entry);

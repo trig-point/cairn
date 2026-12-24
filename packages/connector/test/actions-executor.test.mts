@@ -855,7 +855,7 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  const world = actionWorld(client, { platform: "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
+  const world = actionWorld(client, { platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
     list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true),
   }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
@@ -961,17 +961,20 @@ void test("native Windows fallback refuses pane input while the shell has a chil
   }
 });
 
-for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
-  void test(`a Windows GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+for (const [system, shell, scenario] of [
+  ["Windows", "powershell.exe", "confirms after 4 s"], ["Windows", "powershell.exe", "never confirms"],
+  ["macOS", "-zsh", "confirms after 4 s"], ["macOS", "-zsh", "never confirms"],
+] as const) {
+  void test(`a ${system} GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
     const diagnostics: string[] = [];
-    const world = windowsGitHubStart("C:\\private bin", "powershell.exe", undefined, undefined, undefined, 60_000, true, diagnostics);
+    const world = windowsGitHubStart("C:\\private bin", shell, undefined, undefined, undefined, 60_000, true, diagnostics);
     const setupLines = () => diagnostics.filter(line => /setup (confirmed|refused)/u.test(line));
     const input = () => world.client.calls.find(call => call.method === "pane.send_input");
     await until(() => input() !== undefined || replies(world.link).length > 0, context.signal);
     const call = input() ?? assert.fail("No shell setup was sent");
     call.admit();
     await until(() => call.written, context.signal);
-    const ready = /WriteAllText\('([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
+    const ready = /(?:WriteAllText\(|: > )'([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
     context.after(() => rmSync(dirname(ready), { recursive: true, force: true }));
     // Time spent before the marker wait starts, which the logged total must include.
     world.clock.advance(1_000);
@@ -999,7 +1002,7 @@ for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
     assert.deepEqual(setupLines(), [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: GitHub lane shell did not confirm setup.`]);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
       { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane shell did not confirm setup." } });
-    assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS.win32, `Refused after ${world.clock.nowMs} ms`);
+    assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS, `Refused after ${world.clock.nowMs} ms`);
     assert.equal(existsSync(dirname(ready)), true, "A late marker write would land on a missing folder");
   });
 }
@@ -5161,6 +5164,31 @@ void test("a pane that ends while its terminal is read is read again", async () 
     await flushActionWork();
   }
   assert.equal(client.calls.filter(call => call.method === "pane.get").length, 2);
+});
+
+void test("only a key that names a terminal is written with the connect, with its terminal check", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  const world = actionWorld(client);
+  for (const request of [
+    actionRequest("pane.input", { paneId: "pane-a", text: "a" }, "agent"),
+    actionRequest("pane.input", { paneId: "pane-t", text: "a", expectedTerminalId: "term-a" }, "plain"),
+    actionRequest("pane.keys", { paneId: "pane-k", keys: ["ctrl+c"], expectedTerminalId: "term-a" }, "keys"),
+  ]) {
+    world.executor.receive(request, world.link);
+    await flushActionWork();
+  }
+  assert.deepEqual(client.calls.map(call => [call.method, call.options.writeWithConnect === true]), [
+    ["pane.send_text", false],
+    ["pane.send_text", true],
+    ["pane.get", true],
+    ["pane.send_keys", false],
+    ["pane.get", false],
+  ]);
 });
 
 const runPayload = { paneId: "pane-t", expectedTerminalId: "term-a", folder: "/work", command: "echo SECRET", nonce: "abc123def456" };

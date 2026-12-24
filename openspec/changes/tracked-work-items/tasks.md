@@ -69,7 +69,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.21 Define the started-ticket PR evidence roles and read check status from GitHub (CAI-6312) (merged: #13)
 - [x] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316) (merged: #20)
   An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
-- [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
+- [x] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286) (merged: #593)
 - [x] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188) (merged: #391)
 - [x] 3.25 Show a task without a ticket with its title on the map (CAI-6174) (merged: #409)
 - [x] 3.26 Say on a task that it waits for an outside event (CAI-6069) (merged: #363)
@@ -175,7 +175,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Until then such a host keeps the pane ID as its rule, and tools that start an agent or cannot be undone refuse there by name. Tests: two sessions behind the shared process, one of them moved; the moved one is refused and the other is accepted.
 - [x] 6.38 The host reads the pull requests of ready tickets too, not only of started ones (CAI-6787)
   Not every Linear team moves a ticket to started when its pull request opens, so such work would count as forgotten. It uses the reader and budgets of started tickets, and asks for a ready ticket's links every half hour. Tests: a ready ticket's open pull request is read, a waiting one's is not; one hour with 13 projects stays inside the shares; a refused read is not "none".
-- [ ] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788)
+- [x] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788) (merged: #609)
   The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
 - [ ] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
   Read only, for the director only, over the answer of 6.22. Tests: another role does not see it; an unreachable host is an error, not an empty list.
@@ -204,6 +204,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   `cairn tracked-work may-start KEY`: ready, already started, waits for a named task or event, not in the plan, or not read. It never answers from the stored copy, which is up to an hour old. The host half of 6.6.
 - [ ] 6.52 A notice about a tracked project of a crew the director does not direct never goes to the director (CAI-6819)
   The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 4.2 follows the same rule.
+- [ ] 6.53 The board's Linear reads stay inside their hourly budget: a refused read does not make the next one read everything, and tickets that came from another team are reused (CAI-6843)
+  Tests: a refused read, then a good one that reads only what changed; a project whose content could not be read is still read in full; tickets moved from another team are reused; the page shows the newest reason.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -282,7 +284,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.27", "ticket": "CAI-6641", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.28", "ticket": "CAI-6644", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.29", "ticket": "CAI-6668", "noPr": null, "dependsOn": ["3.27"], "waitsFor": "A saved key is revoked on a host, or the next change to GitHub keys in Settings.", "complexity": "standard", "gate": "none" },
-    { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "waitsFor": "The operator picks the report up again; he set it aside on Dec 11, 2026, until the page works.", "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "4.5", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-6840", "noPr": null, "dependsOn": ["6.4", "6.52"], "complexity": "judgment", "gate": "none" },
@@ -343,6 +345,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.50", "ticket": "CAI-6806", "noPr": null, "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.51", "ticket": "CAI-6816", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
     { "task": "6.52", "ticket": "CAI-6819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.53", "ticket": "CAI-6843", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
