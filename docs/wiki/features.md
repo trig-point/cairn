@@ -76,7 +76,8 @@ reply goes back to the agent's pane.
   change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects: a day after the crew was told, or at once when no orchestrator can take it.
-  A project with no named orchestrator counts when its plan is in the same repository as a listed orchestrator's project. With no directed crew, the director
+  Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
+  in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
 
 ### Running an ask's command
