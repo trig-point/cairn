@@ -2164,16 +2164,22 @@ export class FleetConnector {
     const store = identities.cache.current();
     const processes = identities.processes;
     processes?.reader.observe(event, store, identities.port.herdrSession);
-    if (panes !== undefined && this.daemonGeneration !== undefined) this.herdrRun.observe(this.daemonGeneration, panes);
+    const generation = this.daemonGeneration;
+    if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
+      this.herdrRun.observe(generation, panes, event.agents, this.restartSweep === undefined || store.kind !== "ok" ? undefined
+        : store.records.filter((record) => record.herdrSession === identities.port.herdrSession));
+    }
     const stamped = stampFeedEvent(
       event,
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, runPanes: this.herdrRun.panes, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, run: this.herdrRun, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
-    const queue = identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0;
+    // A write before the run is decided would move the records its missing agents are read from.
+    const early = this.restartSweep !== undefined && generation !== undefined && !this.herdrRun.decided(generation);
+    const queue = !early && (identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0);
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.

@@ -1976,9 +1976,12 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   let asked = 0;
   harness.daemon.runStart = () => ++asked === 1
     ? Promise.reject(new HerdrDaemonResponseError("agent_pane_busy", "busy")) : Promise.resolve();
+  const run = new HerdrRun();
+  const stored = await readAgentIdentities(harness.path);
+  assert.ok(stored.kind === "ok");
   const sweep = new RestartSweep({
     gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
-    run: new HerdrRun(),
+    run,
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -1995,6 +1998,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     log: () => undefined,
   });
   const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
+  run.observe(lists.generation, lists.panes, lists.agents, stored.records);
   for (const at of [0, 2_000]) {
     now = at;
     sweep.listed(lists);

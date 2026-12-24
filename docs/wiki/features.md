@@ -232,8 +232,8 @@ After a Herdr restart, `cairn lane not-back` lists the agents on this machine th
 each with its reason and, where one can be given, the command that resumes it on that machine. Add
 `--machine <node>` for another machine or `--all` for every machine.
 `cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
-whose pane Herdr did not bring back stays listed until it is seen again or dismissed. A machine reads
-`Off` unless it is set to resume agents after a Herdr restart.
+stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
+unless it is set to resume agents after a Herdr restart.
 
 ## Corpus and agent documents
 
