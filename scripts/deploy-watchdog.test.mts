@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { parseMachine, type Machine } from "./deploy-watchdog-machine.mts";
+import { parseMachine, watchdogProblems, type Machine } from "./deploy-watchdog-machine.mts";
 import { runCycle, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
 
 const previous = "a".repeat(40);
@@ -239,4 +239,59 @@ void test("a machine file with a missing field is refused by name", () => {
   for (const name of Object.keys(whole)) {
     assert.throws(() => parseMachine({ ...whole, [name]: undefined }), { message: `machine file is missing ${name}` });
   }
+});
+
+void test("an update needs a watchdog that finished a cycle in the last 10 minutes on the same state file", async (context) => {
+  const { machine, world, cycle } = await setup(context, live);
+  const { folder, stateFile } = machine;
+  const machinePath = join(folder, "machine.json"), cyclePath = join(folder, "last-cycle.json"), alertsPath = join(folder, "alerts.json");
+  await writeFile(machinePath, JSON.stringify(machine));
+  const minute = 60_000, finishedAt = world.now;
+  await cycle();
+  const [finished, quiet] = [await readFile(cyclePath, "utf8"), await readFile(alertsPath, "utf8")];
+  const problems = async (changed: { cycle?: string | null; alerts?: string | null; age?: number; state?: string }) => {
+    for (const [path, text] of [[cyclePath, changed.cycle === undefined ? finished : changed.cycle], [alertsPath, changed.alerts === undefined ? quiet : changed.alerts]] as const) {
+      if (text === null) await rm(path); else await writeFile(path, text);
+    }
+    return watchdogProblems(machinePath, changed.state ?? stateFile, finishedAt + (changed.age ?? minute));
+  };
+  assert.deepEqual({
+    fresh: await problems({ age: 10 * minute }),
+    tooOld: await problems({ age: 10 * minute + 1 }),
+    future: await problems({ age: -11 * minute }),
+    missing: await problems({ cycle: null }),
+    unreadable: await problems({ cycle: "secret" }),
+    noTime: await problems({ cycle: "{}" }),
+    otherState: await problems({ state: join(folder, "other.json") }),
+    alertsMissing: await problems({ alerts: null }),
+    alertsUnreadable: await problems({ alerts: "secret" }),
+    alertsMisshapen: await problems({ alerts: "{}" }),
+  }, {
+    fresh: [],
+    tooOld: ["the watchdog's last cycle finished 11 min ago; the limit is 10 min"],
+    future: ["the watchdog's last cycle finished 11 min in the future; the limit is 10 min"],
+    missing: ["the watchdog's last cycle cannot be read (ENOENT)"],
+    unreadable: ["the watchdog's last cycle cannot be read (not JSON)"],
+    noTime: ["the watchdog's last cycle has no finish time"],
+    otherState: ["the watchdog watches another state file"],
+    alertsMissing: ["the watchdog's alerts cannot be read (ENOENT)"],
+    alertsUnreadable: ["the watchdog's alerts cannot be read (not JSON)"],
+    alertsMisshapen: ["the watchdog's alerts are not an alert queue"],
+  });
+  await writeFile(machinePath, "secret");
+  assert.deepEqual(await problems({}), ["machine file cannot be read (not JSON)"]);
+});
+
+void test("a live watchdog that cannot send or cannot check stops an update, and an alerted host does not", async (context) => {
+  const { machine, world, cycle } = await setup(context, live);
+  const machinePath = join(machine.folder, "machine.json");
+  await writeFile(machinePath, JSON.stringify(machine));
+  const after = async () => { await cycle(); return watchdogProblems(machinePath, machine.stateFile, world.now); };
+  world.host = "unreachable";
+  world.sending = false;
+  assert.deepEqual(await after(), ["the watchdog has an alert it could not send"]);
+  world.sending = true;
+  assert.deepEqual(await after(), [], "the host is still unreachable, and that alert was sent");
+  await writeFile(machine.stateFile, "{}");
+  assert.deepEqual(await after(), ["the watchdog cannot check"]);
 });

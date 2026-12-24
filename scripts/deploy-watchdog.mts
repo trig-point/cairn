@@ -7,11 +7,10 @@
  */
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { REPOSITORY } from "./archive-names.mts";
-import { lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
+import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
 import { heldPath, hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
 import { isMainModule } from "./main-module.mts";
 
@@ -162,7 +161,7 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
   const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
   const judged = judgeUpdate(installing, updated, host, deps.now());
   // The host was read, so an earlier outage is over even though nothing else is judged yet.
-  if (judged === "running") return { events: [], conditions: [], unjudged: (key) => key !== "unreachable" && key !== "blind" };
+  if (judged === "running") return { events: [], conditions: [], unjudged: (key) => key !== "unreachable" && key !== BLIND };
   const event = judged ?? held;
   const up = host.health === "ok";
   const conditions = await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps);
@@ -189,7 +188,7 @@ function alertText(incidents: Incident[], now: number): string {
 
 export async function runCycle(machine: Machine, deps: Deps) {
   await mkdir(machine.folder, { recursive: true, mode: 0o700 });
-  const outboxFile = join(machine.folder, "alerts.json");
+  const outboxFile = alertsPath(machine.folder);
   const outbox = { reported: [], ...(await readJson(outboxFile) ?? { open: [], pending: [] }) as Partial<Outbox> } as Outbox;
   if (!Array.isArray(outbox.open) || !Array.isArray(outbox.reported) || !Array.isArray(outbox.pending)) {
     throw new Error(`${outboxFile} is not an alert queue`);
@@ -207,7 +206,7 @@ export async function runCycle(machine: Machine, deps: Deps) {
     if (await readFile(machine.stateFile, "utf8") !== before) seen = nothing();
   } catch (error) {
     console.error(`cannot check: ${message(error)}`);
-    seen = nothing([], [{ key: "blind", what: `The deploy watchdog cannot check: ${message(error).slice(0, 80)}` }]);
+    seen = nothing([], [{ key: BLIND, what: `The deploy watchdog cannot check: ${message(error).slice(0, 80)}` }]);
   }
 
   const events = seen.events.filter((incident) => !outbox.reported.includes(incident.key));

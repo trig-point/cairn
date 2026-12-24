@@ -1,4 +1,4 @@
-/** The watchdog's machine file and its last finished cycle, read by the watchdog and by the host update that needs it alive. */
+/** The watchdog's machine file, last finished cycle and alerts, read by the watchdog and by the host update that needs it alive. */
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
@@ -6,6 +6,9 @@ import { isAbsolute, join } from "node:path";
 const LAST_CYCLE_LIMIT_MS = 10 * 60_000;
 export type Machine = { sshHost: string; origin: string; stateFile: string; folder: string; alertCommand: string[]; accessFile?: string };
 export const lastCyclePath = (folder: string): string => join(folder, "last-cycle.json");
+export const alertsPath = (folder: string): string => join(folder, "alerts.json");
+/** The open condition of a watchdog that cannot check at all. */
+export const BLIND = "blind";
 export const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
@@ -43,6 +46,13 @@ function readPrivateJson(path: string, name: string): unknown {
 
 export const readMachine = (path: string): Machine => parseMachine(readPrivateJson(path, "machine file"));
 
+/** Other open conditions pass: the update may be their repair. Every cycle writes this file, so a missing one is a fault. */
+function alertProblems(folder: string): string[] {
+  const { open, pending } = record(readPrivateJson(alertsPath(folder), "the watchdog's alerts")) ?? {};
+  if (!Array.isArray(open) || !Array.isArray(pending)) return ["the watchdog's alerts are not an alert queue"];
+  return [...(pending.length > 0 ? ["the watchdog has an alert it could not send"] : []), ...(open.includes(BLIND) ? ["the watchdog cannot check"] : [])];
+}
+
 /** Why an update must not start: nobody would alert if it failed. The machine file is read again on each call. */
 export function watchdogProblems(machinePath: string, statePath: string, now: number): string[] {
   try {
@@ -51,7 +61,7 @@ export function watchdogProblems(machinePath: string, statePath: string, now: nu
     const finishedAt = Date.parse(String(record(readPrivateJson(lastCyclePath(folder), "the watchdog's last cycle"))?.finishedAt));
     if (Number.isNaN(finishedAt)) return ["the watchdog's last cycle has no finish time"];
     const age = now - finishedAt;
-    if (Math.abs(age) <= LAST_CYCLE_LIMIT_MS) return [];
+    if (Math.abs(age) <= LAST_CYCLE_LIMIT_MS) return alertProblems(folder);
     return [`the watchdog's last cycle finished ${String(Math.ceil(Math.abs(age) / 60_000))} min ${age > 0 ? "ago" : "in the future"}; the limit is ${String(LAST_CYCLE_LIMIT_MS / 60_000)} min`];
   } catch (error) { return [error instanceof Error ? error.message : String(error)]; }
 }

@@ -7,7 +7,6 @@ import { pathToFileURL } from "node:url";
 import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
 import { parseGo, sha256 } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
-import { watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
 import * as hostDeploy from "./host-deploy-go.mts";
 
@@ -328,38 +327,6 @@ const machineFile = (folder: string): string => {
   writeFileSync(path, JSON.stringify({ sshHost: "host", origin: "https://[::1]", stateFile: join(folder, "state.json"), folder, alertCommand: ["unused"] }));
   return path;
 };
-
-void test("an update needs a watchdog that finished a cycle in the last 10 minutes on the same state file", (context) => {
-  const folder = mkdtempSync(join(tmpdir(), "deploy-live-watchdog-"));
-  context.after(() => rmSync(folder, { recursive: true, force: true }));
-  const machinePath = machineFile(folder), statePath = join(folder, "state.json"), cyclePath = join(folder, "last-cycle.json");
-  const finishedAt = "2026-12-09T05:00:00.000Z", minute = 60_000;
-  const problems = (cycle: string | undefined, age = minute, state = statePath) => {
-    rmSync(cyclePath, { force: true });
-    if (cycle !== undefined) writeFileSync(cyclePath, cycle);
-    return watchdogProblems(machinePath, state, Date.parse(finishedAt) + age);
-  };
-  const finished = JSON.stringify({ finishedAt });
-  assert.deepEqual({
-    fresh: problems(finished, 10 * minute),
-    tooOld: problems(finished, 10 * minute + 1),
-    future: problems(finished, -11 * minute),
-    missing: problems(undefined),
-    unreadable: problems("secret"),
-    noTime: problems("{}"),
-    otherState: problems(finished, minute, join(folder, "other.json")),
-  }, {
-    fresh: [],
-    tooOld: ["the watchdog's last cycle finished 11 min ago; the limit is 10 min"],
-    future: ["the watchdog's last cycle finished 11 min in the future; the limit is 10 min"],
-    missing: ["the watchdog's last cycle cannot be read (ENOENT)"],
-    unreadable: ["the watchdog's last cycle cannot be read (not JSON)"],
-    noTime: ["the watchdog's last cycle has no finish time"],
-    otherState: ["the watchdog watches another state file"],
-  });
-  writeFileSync(machinePath, "secret");
-  assert.deepEqual(problems(finished), ["machine file cannot be read (not JSON)"]);
-});
 
 void test("an update starts from a state file that still has receiptDir and drops the field", (context) => {
   const folder = mkdtempSync(join(tmpdir(), "deploy-old-state-"));
