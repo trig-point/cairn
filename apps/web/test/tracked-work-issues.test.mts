@@ -191,9 +191,9 @@ void test("CAI-5714: an ask on a started ticket opens the oldest ask over its bl
 type MemberPullRequest = NonNullable<PageMember["pullRequests"]>[number];
 const ready = (number: number, checks: MemberPullRequest["checks"], fields: Partial<MemberPullRequest> = {}): MemberPullRequest => ({
   prRef: { connectionId: "github", externalId: `trig-point/cairn#${number}` }, name: `trig-point/cairn#${number}`,
-  url: `https://github.com/trig-point/cairn/pull/${number}`, state: "open", draft: false, checks, ...fields,
+  url: `https://pulls.example.com/${number}`, state: "open", draft: false, checks, ...fields,
 });
-const checksOf = (number: number) => `https://github.com/trig-point/cairn/pull/${number}/checks`;
+const checksOf = (number: number) => `https://pulls.example.com/${number}/checks`;
 
 /** The chip and its link for the sample's CAI-5410, read from a decoded summary; `lane` is its lane's state, or null for no lane. */
 function decodedChip(lane: RowState | null, fields: Partial<PageMember>, asked = false): readonly [string | undefined, string | undefined] {
