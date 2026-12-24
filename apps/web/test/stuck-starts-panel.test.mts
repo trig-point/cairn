@@ -48,9 +48,8 @@ async function mountPanel(releaseKeepsSlot: boolean): Promise<{ page: Page; pane
       stuckStarts: (command) => new Promise((resolve) => { resolve(answer(command)); }),
     })));
   }, { harnessOrigin: sharedWebTestServerUrl(), releaseKeepsSlot, message: HELD });
-  await page.getByText("Stuck starts", { exact: true }).first().click();
   const panel = page.getByRole("region", { name: /^Stuck starts on / }).first();
-  await panel.getByRole("button", { name: "Check starts" }).click();
+  await panel.getByRole("listitem").waitFor();
   return { page, panel };
 }
 
