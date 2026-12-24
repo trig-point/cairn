@@ -5054,18 +5054,19 @@ void test("CAI-6886 a host install that may ask nobody makes every gateway ready
   assert.deepEqual([containerChanges(docker), record, host.asked()], [[], before, []]);
 }));
 
-for (const { label, change } of ([
+const TEAMCLAUDE_UP = "TeamClaude is running.", TEAMCLAUDE_ACCOUNTLESS = "TeamClaude is running without a Claude account.", TEAMCLAUDE_UNREAD = "TeamClaude is running. Its accounts could not be checked.";
+for (const { label, change, line = TEAMCLAUDE_UP } of ([
   { label: "a rejected Claude account", change: ({ adapter }) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; } },
-  { label: "a Claude account that cannot be read", change: ({ adapter }) => { adapter.accountConfig = "not readable"; } },
-  { label: "a Claude row that cannot sign in", change: ({ adapter }) => { adapter.accountConfig = JSON.stringify({ accounts: [{ name: "old", type: "apikey" }] }); } },
-  { label: "an owner's TeamClaude without a usable account", change: ({ adapter, record }) => {
+  { label: "a Claude account that cannot be read", line: TEAMCLAUDE_UNREAD, change: ({ adapter }) => { adapter.accountConfig = "not readable"; } },
+  { label: "a Claude row that cannot sign in", line: TEAMCLAUDE_ACCOUNTLESS, change: ({ adapter }) => { adapter.accountConfig = JSON.stringify({ accounts: [{ name: "old", type: "apikey" }] }); } },
+  { label: "an owner's TeamClaude without a usable account", line: TEAMCLAUDE_ACCOUNTLESS, change: ({ adapter, record }) => {
     adapter.accountConfig = JSON.stringify({ accounts: [{ name: "old", type: "apikey" }] });
     record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) => entry.name === "teamclaude" ? { ...entry, created: false } : entry) };
   } },
   { label: "a codex-lb without an account", change: ({ adapter }) => { adapter.codexPresence = { exitCode: 0, stdout: "0\n" }; } },
   { label: "a codex-lb whose accounts cannot be read", change: ({ adapter }) => { adapter.codexPresence = new Error("unreadable"); } },
   { label: "a codex-lb sign-in that nobody confirmed", change: ({ record }) => { delete (record.modelGateway as { codexOnboarding?: unknown }).codexOnboarding; } },
-] satisfies readonly { label: string; change: (host: HostRun) => void }[])) void test(`CAI-6886 ${label} neither stops nor changes a host install, and its check passes`, async () => withTemporaryDirectory(async (directory) => {
+] satisfies readonly { label: string; line?: string; change: (host: HostRun) => void }[] as readonly { label: string; line?: string; change: (host: HostRun) => void }[])) void test(`CAI-6886 ${label} neither stops nor changes a host install, and its check passes`, async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   const record = emptyRecord();
   assert.equal(await install(adapter, directory, record, []), undefined);
@@ -5076,6 +5077,7 @@ for (const { label, change } of ([
   assert.equal(await checkModelGatewayResources({ adapter, record, stateDirectory: directory, askForSignIn: false }), undefined);
   assert.equal(await host.run(), undefined);
   assert.deepEqual([containerChanges(adapter), adapter.accountConfig, host.asked()], [[], accountConfig, []]);
+  assert.deepEqual(host.output.filter((entry) => entry.startsWith("TeamClaude is ")), [line]);
   assert.equal(host.output.at(-1), "Gateways running. Add accounts with: cairn model-gateway login");
 }));
 
@@ -5128,6 +5130,14 @@ void test(`CAI-6886 a crash loop on ${version} version seen ${seen} is repaired 
   assert.deepEqual([server.running, server.restarting, accountRows(adapter), host.asked()], [true, false, [PLACEHOLDER_ROW], []]);
 }));
 
+function leaveLoginContainer({ adapter, record }: HostRun, state: Readonly<{ running: boolean; status?: string }>): void {
+  const containerId = fakeContainerId("teamclaude-login");
+  adapter.containers.set("teamclaude-login", { ...adapter.containers.get("teamclaude")!, name: "teamclaude-login", containerId, restart: "no", ports: {}, effectivePorts: {},
+    command: ["/bin/sleep", "infinity"], entrypoint: ["/usr/local/bin/docker-entrypoint.sh"], ...state });
+  record.modelGateway = { ...record.modelGateway!, resources: [...record.modelGateway!.resources,
+    { kind: "container", name: "teamclaude-login", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], containerId, created: true }] };
+}
+
 for (const helper of ["", ", also beside a left login container"]) void test(`CAI-6886 a stopped TeamClaude whose accounts cannot be told is started${helper}`, async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
@@ -5135,16 +5145,54 @@ for (const helper of ["", ", also beside a left login container"]) void test(`CA
   const server = adapter.containers.get("teamclaude")!;
   server.running = false;
   adapter.accountConfig = JSON.stringify({ accounts: [{ name: "imported", type: "oauth", importFrom: "elsewhere" }] });
-  if (helper !== "") {
-    const containerId = fakeContainerId("teamclaude-login");
-    adapter.containers.set("teamclaude-login", { ...server, name: "teamclaude-login", containerId, running: true, restart: "no", ports: {}, effectivePorts: {},
-      command: ["/bin/sleep", "infinity"], entrypoint: ["/usr/local/bin/docker-entrypoint.sh"] });
-    record.modelGateway = { ...record.modelGateway!, resources: [...record.modelGateway!.resources,
-      { kind: "container", name: "teamclaude-login", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], containerId, created: true }] };
-  }
+  if (helper !== "") leaveLoginContainer({ adapter, record, directory }, { running: true });
   const host = unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] });
   assert.equal(await host.run(), undefined);
   assert.deepEqual([server.running, adapter.containers.has("teamclaude-login"), host.asked()], [true, false, []]);
+  assert.ok(host.output.includes(TEAMCLAUDE_UNREAD), host.output.join("\n"));
+}));
+
+for (const status of ["dead", "removing"]) for (const asks of [false, true])
+void test(`CAI-6731 a login container that Docker reports as ${status} does not end ${asks ? "a sign-in" : "a host install"}`, async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  leaveLoginContainer({ adapter, record, directory }, { running: false, status });
+  const run = adapter.run.bind(adapter);
+  // Docker refuses to remove a container whose removal is under way, and then finishes that removal.
+  if (status === "removing") adapter.run = async (argumentsList, mode) => {
+    const result = await run(argumentsList, mode);
+    return argumentsList[1] === "rm" ? { exitCode: 1, stdout: "" } : result;
+  };
+  assert.equal(await (asks ? install(adapter, directory, record, []) : unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] }).run()), undefined);
+  assert.deepEqual([adapter.containers.has("teamclaude-login"), record.modelGateway?.resources.some(({ name }) => name === "teamclaude-login")], [false, false]);
+}));
+
+for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? "running" : "stopped"} TeamClaude with no account is left as it is`, async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) => entry.name === "teamclaude" ? { ...entry, created: false } : entry) };
+  const server = adapter.containers.get("teamclaude")!;
+  Object.assign(server, { running, restart: "unless-stopped" });
+  adapter.accountConfig = JSON.stringify({ accounts: [] });
+  adapter.calls.length = 0;
+  const host = unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] });
+  assert.equal(await host.run(), undefined);
+  assert.deepEqual([accountRows(adapter), server.running, server.restart, containerChanges(adapter).filter(([, verb]) => verb !== "rm")], [[], running, "unless-stopped", []]);
+  assert.equal(adapter.calls.some(({ argumentsList }) => argumentsList.some((word) => word.startsWith("cairn-teamclaude-prepare-"))), false);
+  assert.deepEqual([record.modelGateway?.unfinished, host.output.at(-1)], [undefined, `Gateways ${running ? "running" : "installed"}. Add accounts with: cairn model-gateway login`]);
+  assert.equal(host.output.includes("teamclaude is stopped. Start it with: docker container start teamclaude"), !running);
+}));
+
+void test("CAI-6886 a running gateway that this run did not check is not called running", async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude", "codex"] };
+  assert.equal(await unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] }).run(), undefined);
+  const host = unaskedInstall({ adapter, record, directory }, { balancers: ["claude", "codex"] });
+  assert.equal(await host.run(), undefined);
+  assert.ok(host.output.includes("Left Docker container teamclaude unchanged."));
+  assert.equal(host.output.at(-1), "Gateways installed. Add accounts with: cairn model-gateway login");
 }));
 
 for (const kind of ["claude", "codex"] as const) void test(`CAI-6886 a ${kind} gateway on an earlier version is left alone when its account is missing`, async (testContext) => withTemporaryDirectory(async (directory) => {
@@ -5158,6 +5206,7 @@ for (const kind of ["claude", "codex"] as const) void test(`CAI-6886 a ${kind} g
   const host = unaskedInstall({ adapter, record, directory }, { balancers: [kind] });
   assert.equal(await host.run(), undefined);
   assert.deepEqual([containerChanges(adapter), host.asked()], [[], []]);
+  assert.equal(host.output.at(-1), "Gateways installed. Add accounts with: cairn model-gateway login");
 }));
 
 void test("CAI-6886 a stopped gateway on an earlier version stays stopped, and the last lines say how to start it", async (testContext) => withTemporaryDirectory(async (directory) => {
@@ -5169,14 +5218,17 @@ void test("CAI-6886 a stopped gateway on an earlier version stays stopped, and t
   assert.deepEqual(host.output.slice(-2), ["teamclaude is stopped. Start it with: docker container start teamclaude", "Gateways installed. Add accounts with: cairn model-gateway login"]);
 }));
 
-for (const status of ["removing", "dead"]) void test(`CAI-6731 a container that Docker reports as ${status} is not installed`, async () => withTemporaryDirectory(async (directory) => {
+for (const [status, reason] of [
+  ["removing", "Docker is still removing container codex-lb. The volume with the accounts stays. Try again in a moment."],
+  ["dead", "Docker could not remove container codex-lb. The volume with the accounts stays. Remove the container, then try again: docker container rm --force codex-lb"],
+] as const) void test(`CAI-6731 a container that Docker reports as ${status} is not installed`, async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   const record = emptyRecord();
   assert.equal(await install(adapter, directory, record, []), undefined);
   Object.assign(adapter.containers.get("codex-lb")!, { running: false, status });
   adapter.calls.length = 0;
   const host = unaskedInstall({ adapter, record, directory });
-  assert.equal(await host.run(), "Docker is still removing container codex-lb.");
+  assert.equal(await host.run(), reason);
   assert.deepEqual(containerChanges(adapter), []);
 }));
 
