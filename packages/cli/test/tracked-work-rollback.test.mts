@@ -52,9 +52,9 @@ async function fixture(context: TestContext) {
   return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
 }
 
-void test("the restore exclusion list contains only the five approved refresh entries", () => {
+void test("the restore exclusion list contains only the six approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "observations", "outside_tickets", "ready_waits", "refresh_counter", "tracked_items.canonical_project_id",
+    "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "tracked_items.canonical_project_id",
   ]);
 });
 
@@ -68,9 +68,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /10 !== 1/u);
+  assert.throws(previousReleaseOpens, /11 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 10 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 11 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
@@ -146,6 +146,19 @@ void test("CAI-5428: guarded restore refuses to drop an orchestrator named after
   assert.deepEqual(live(), before);
 });
 
+void test("CAI-6840: guarded restore puts a backup of the old schema back after the update stored tickets outside the plan", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const opened = TrackedWorkStore.open(storePath);
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  const outsideSince = "2026-12-24T12:00:00.000Z";
+  try {
+    assert.equal(opened.store.saveKeelNotices("item-1", [{ issueId: "issue-1", outsideSince, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null }]).kind, "saved");
+  } finally { opened.store.close(); }
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.deepEqual(live(), ["tracked-work", "operator-asks"].map(name => sha256(join(folder, name))));
+});
+
 void test("guarded restore refuses an asks write held only in the WAL", async (context) => {
   const { run, asksPath, folder, live } = await fixture(context);
   assert.equal((await run("backup", folder)).code, 0);
@@ -208,6 +221,16 @@ void test("guarded restore names a rulings table created after backup", async (c
     code: 2, lines: ["Restore blocked by changes in operator-rulings.ruling_store."],
   });
   assert.deepEqual([...live(), sha256(rulingsPath)], before);
+});
+
+void test("CAI-6891: guarded restore accepts an asks store whose directed list nobody changed", async (context) => {
+  const { run, asksPath, folder } = await fixture(context);
+  // The store as the previous release left it.
+  withDatabase(asksPath, database => database.exec("DROP TABLE directed_crews"));
+  assert.equal((await run("backup", folder)).code, 0);
+  const asks = operatorAskDisposition(asksPath, undefined, true, undefined, undefined, undefined, undefined, { configured: ["build"] });
+  try { assert.deepEqual(asks.readDirectedCrews(), ["build"]); } finally { asks.close(); }
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
 });
 
 void test("guarded restore replaces a missing live store from the backup", async (context) => {

@@ -22,6 +22,7 @@ async function route(context: TestContext, verifier: Verifier | undefined,
   answer: () => unknown = () => available, logged: string[] = [],
   create: typeof createProviderAccountsHandler = createProviderAccountsHandler, path: string = PROVIDER_ACCOUNTS_PATH) {
   const reached: unknown[] = [];
+  const replies: string[] = [];
   const handle = create(config, (request) => { reached.push(request); return Promise.resolve(answer() as never); }, verifier, (message) => logged.push(message));
   const server = createServer((request, response) => { handle(request, response); });
   context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
@@ -31,15 +32,20 @@ async function route(context: TestContext, verifier: Verifier | undefined,
   assert.ok(address && typeof address === "object");
   const call = (headers: Record<string, string>, method = "POST", text = body) => new Promise<number>((resolve, reject) => {
     const outgoing = send({ host: "127.0.0.1", port: address.port, path, method, agent: false,
-      headers: { "content-type": "application/json", ...headers } }, (response) => { response.resume(); resolve(response.statusCode ?? 0); });
+      headers: { "content-type": "application/json", ...headers } }, (response) => {
+        let text = "";
+        response.on("data", (chunk: Buffer) => { text += chunk.toString("utf8"); });
+        response.on("end", () => { replies.push(text); resolve(response.statusCode ?? 0); });
+      });
     outgoing.on("error", reject);
     outgoing.end(method === "GET" ? undefined : text);
   });
-  return { reached, call };
+  return { reached, replies, call };
 }
 
 void test("only an Access operator on the exact origin reaches the accounts action", async (context) => {
-  const { reached, call } = await route(context, operator());
+  const logged: string[] = [];
+  const { reached, replies, call } = await route(context, operator(), undefined, logged);
   assert.equal(await call({ origin }, "GET"), 403);
   assert.equal(await call({}), 403);
   assert.equal(await call({ origin: "https://localhost:9443" }), 403);
@@ -49,8 +55,12 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   assert.equal(await call({}, "POST", write), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", write), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", JSON.stringify({ balancer: "claude", op: "list" })), 403);
-  // TeamClaude's accounts can only be listed.
-  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "add" })), 400);
+  const paste = (code: string) => JSON.stringify({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code });
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", paste("made-up")), 403);
+  assert.equal(await call({}, "POST", paste("made-up")), 403);
+  assert.equal(await call({ origin }, "POST", paste("Zq9 vKx")), 400);
+  assert.doesNotMatch(JSON.stringify([replies, logged]), /Zq9|vKx/u);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "remove", handle: "a".repeat(43) })), 400);
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }), 200);
   assert.deepEqual(reached, [JSON.parse(body)]);
@@ -66,6 +76,7 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
   const sent: string[] = [];
   const dispatch = (usageNodeId: string | undefined, capabilities: readonly string[], balancers = ["codex"]) => createProviderAccountsDispatch({
     relay: { gatewayNodeId: "gateway-node", balancers } as never, usage: usageNodeId === undefined ? undefined : { mode: "explicit", nodeId: usageNodeId },
+    onAccountsAdded: () => undefined,
     authority: () => ({ dispatch: (nodeId: string) => { sent.push(nodeId); throw new Error("unexpected send"); } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
@@ -85,12 +96,13 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
 
 void test("a change whose reply never settles is unconfirmed, and a list is read as failed", async () => {
   const dispatch = createProviderAccountsDispatch({
-    relay: { gatewayNodeId: "gateway-node", balancers: ["codex"] } as never, usage: undefined,
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined, onAccountsAdded: () => undefined,
     authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement: { outcome: "unknown" } }) }) }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
   });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true), { status: "unconfirmed" });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "add" }, () => true), { status: "unconfirmed" });
+  assert.deepEqual(await dispatch({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never, () => true), { status: "unconfirmed" });
   // A lost poll changed nothing, so the page may ask again.
   assert.deepEqual(await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true),
     { status: "unavailable", reason: "read-failed" });
@@ -131,4 +143,51 @@ void test("an endpoint request needs a Gemini gateway, and a change that never s
   assert.deepEqual(await dispatch(["gemini"], ["balancer.accounts"])(list, () => true), { status: "unavailable", reason: "unsupported" });
   const remove = { balancer: "endpoints", op: "remove", name: "local", revision: "a".repeat(43) } as const;
   assert.deepEqual(await dispatch(["gemini"], ["balancer.gatewayEndpoints"])(remove, () => true), { status: "unconfirmed" });
+});
+
+void test("only a finished add or sign-in reports an added account", async () => {
+  let result: object = { status: "done" };
+  const added: string[] = [];
+  const dispatch = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement: { outcome: "ok", result } }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+    onAccountsAdded: balancer => added.push(balancer),
+  });
+  await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true);
+  await dispatch({ balancer: "codex", op: "rename", handle: "a".repeat(43), label: "work" }, () => true);
+  assert.deepEqual(added, []);
+  await dispatch({ balancer: "codex", op: "add" }, () => true);
+  await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true);
+  result = { status: "pending" };
+  await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true);
+  assert.deepEqual(added, ["codex", "codex"]);
+  // Claude's add and sign-in end on the pasted code, not on a poll.
+  result = { status: "done" };
+  await dispatch({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never, () => true);
+  assert.deepEqual(added, ["codex", "codex", "claude"]);
+});
+
+void test("an add or sign-in that ends unconfirmed counts as an added account, and a refusal does not", async () => {
+  let settlement: object = { outcome: "ok", result: { status: "unconfirmed" } };
+  const added: string[] = [];
+  const dispatch = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+    onAccountsAdded: balancer => added.push(balancer),
+  });
+  const paste = { balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never;
+  const poll = { balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) } as const;
+  await dispatch(paste, () => true);
+  await dispatch(poll, () => true);
+  assert.deepEqual(added, ["claude", "codex"]);
+  settlement = { outcome: "unknown" };
+  await dispatch(paste, () => true);
+  assert.deepEqual(added, ["claude", "codex", "claude"]);
+  await dispatch(poll, () => true);
+  await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true);
+  settlement = { outcome: "ok", result: { status: "unavailable", reason: "paste-refused" } };
+  await dispatch(paste, () => true);
+  assert.deepEqual(added, ["claude", "codex", "claude"]);
 });

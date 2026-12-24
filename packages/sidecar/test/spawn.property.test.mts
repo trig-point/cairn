@@ -318,7 +318,7 @@ void test("property: every generated start and daemon failure respects the bound
       const fakeClock = new PropertyFakeClock();
       const port = new FullBehaviorPropertyPort(scenario, fakeClock.clock);
       const diagnostics: string[] = [];
-      const handler = new SpawnHandler({
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
         machines: new PropertyMachineDirectory(),
         port,
         directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,

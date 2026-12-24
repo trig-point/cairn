@@ -486,7 +486,7 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 ### Requirement: Agent delivery uses the store-first channel
 
-The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, next-step notices, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path.
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan, SHALL be typed into the recipient's pane instead.
 
 #### Scenario: The recipient reads later
 
