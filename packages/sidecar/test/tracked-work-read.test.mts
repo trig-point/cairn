@@ -61,7 +61,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const connections = options.connections ?? new Set(["linear"]);
   const diagnostics: unknown[] = [];
   const access: TrackedWorkAccess = {
-    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], ...(options.readsTeam === undefined ? {} : { readsTeam: options.readsTeam }),
+    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [], readsTeam: options.readsTeam ?? (() => true),
     get connections() {
       return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
     },

@@ -37,11 +37,8 @@ export function sectionGroups(keel: Keel, state: KeelTask["state"]): TaskGroup[]
 export const inFlightElsewhere = (keel: Keel): TaskGroup[] =>
   sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task) !== null) }, "in-flight");
 
-/** The keel states listed under Other open issues, in order. */
-const LISTED_STATES = ["ready", "waiting", "not-read", "not-found"] as const;
-type ListedGroups = Readonly<Record<(typeof LISTED_STATES)[number], TaskGroup[]>>;
-
-export const listedGroups = (keel: Keel | null): ListedGroups => {
+/** The keel tasks listed under Other open issues whatever project holds their ticket. */
+export const listedGroups = (keel: Keel | null) => {
   const groups = (state: KeelTask["state"]) => (keel === null ? [] : sectionGroups(keel, state));
   return { ready: groups("ready"), waiting: groups("waiting"), "not-read": groups("not-read"), "not-found": groups("not-found") };
 };

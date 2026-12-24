@@ -484,9 +484,9 @@ void test("CAI-6173: a started task with an open prerequisite warns and names th
 void test("CAI-6173: a started task with no live lane and no open PR warns", () => {
   assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], []), ["in-flight", { reason: "no-lane-or-pr" }]);
   assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [{ ...laneOn("CAI-2"), live: false }]), ["in-flight", { reason: "no-lane-or-pr" }]);
-  // 1.1 is done with no lane and 1.3 waits on 1.2; neither is in flight, so neither warns.
+  // 1.1 is done with no lane and the other two name tickets nobody holds; none is in flight, so none warns.
   assert.deepEqual(keelTasks([member("CAI-1", "done"), member("CAI-2", "doing")], []).filter(({ task }) => task !== "1.2").map(({ task, state, warning }) => [task, state, warning]),
-    [["1.1", "done", undefined], ["1.3", "waiting", undefined], ["1.4", "not-read", undefined]]);
+    [["1.1", "done", undefined], ["1.3", "not-read", undefined], ["1.4", "not-read", undefined]]);
 });
 
 void test("open PRs rank ahead of closed PRs at the started member's row cap", () => {
