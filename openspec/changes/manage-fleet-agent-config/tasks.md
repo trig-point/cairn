@@ -100,7 +100,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.19", "ticket": "CAI-6747", "noPr": null, "dependsOn": ["5.18"], "complexity": "standard", "gate": "none" },
     { "task": "5.20", "ticket": "CAI-6748", "noPr": null, "dependsOn": ["5.19"], "complexity": "standard", "gate": "none" },
     { "task": "5.21", "ticket": "CAI-6769", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.22", "ticket": "CAI-6772", "noPr": null, "dependsOn": ["5.21"], "complexity": "standard", "gate": "none" }
+    { "task": "5.22", "ticket": "CAI-6772", "noPr": null, "dependsOn": ["5.21"], "complexity": "mechanical", "gate": "none" }
   ]
 }
 ```
