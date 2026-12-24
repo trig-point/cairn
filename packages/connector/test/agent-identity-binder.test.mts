@@ -12,6 +12,7 @@ import {
   type AgentIdentityRecord,
 } from "../src/agent-identities.ts";
 import { label, sessionRotations, stamp, stampFeedEvent } from "../src/agent-identity-binder.ts";
+import { HerdrRun } from "../src/herdr-run.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { mergeDispatchRoster } from "../src/dispatch-roster.ts";
 import { fakeSockets } from "./support/fake-socket.mts";
@@ -428,7 +429,13 @@ type Row = Readonly<{
   /** How often the store file changed after the first list was written. */
   rewrites?: number;
   stored?: readonly Record<string, unknown>[];
+  /** The connector restarts agents, so it keeps the set of those not back. */
+  restart?: true;
 }>;
+
+/** The list after a Herdr restart: the pane is back with a new terminal. */
+const restored = (...agents: readonly RawAgentSnapshot[]): Step => ({ list: agents, panes: [paneOf("w1:p1", "term-2")] });
+const EXITED_A_MINUTE: readonly Step[] = [restored(), { wait: 60_000 }, restored()];
 
 const marked = { attached: { cwd: FOLDER }, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" };
 
@@ -444,6 +451,23 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, { list: [], panes: [] }, { wait: 59_999 }, { list: [], panes: [] }], marks: [FOLDER] },
   { name: "a pane closed for 60 seconds removes the mark",
     steps: [SEEN, { list: [], panes: [] }, { wait: 60_000 }, { list: [], panes: [] }], marks: [undefined] },
+  { name: "a pane Herdr did not bring back keeps the mark", restart: true,
+    steps: [SEEN, { generation: 2 }, { list: [], panes: [paneOf("w9:p1", "term-9")] }, { wait: 60_000 },
+      { list: [], panes: [paneOf("w9:p1", "term-9")] }], marks: [FOLDER] },
+  { name: "a pane closed across a feed gap within one Herdr run removes the mark after 60 seconds", restart: true,
+    steps: [SEEN, { list: [], panes: [paneOf(), paneOf("w9:p1", "term-9")] }, { generation: undefined }, { generation: 2 },
+      { list: [], panes: [paneOf("w9:p1", "term-9")] }, { wait: 60_000 }, { list: [], panes: [paneOf("w9:p1", "term-9")] }],
+    marks: [undefined] },
+  { name: "with nothing restarted, a pane closed while the connector was stopped loses its mark after 60 seconds",
+    steps: [SEEN, { generation: 2 }, { list: [], panes: [paneOf("w9:p1", "term-9")] }, { wait: 60_000 },
+      { list: [], panes: [paneOf("w9:p1", "term-9")] }], marks: [undefined] },
+  { name: "an agent not back keeps its mark after the old session listed on its new terminal exits", restart: true,
+    steps: [SEEN, { generation: 2 }, restored(running("term-2")), ...EXITED_A_MINUTE], marks: [FOLDER] },
+  { name: "a new run's list without panes moves no record before the missing agents are read", restart: true,
+    steps: [SEEN, { generation: 2 }, { list: [running("term-2")], panes: null }, restored(running("term-2")), ...EXITED_A_MINUTE],
+    marks: [FOLDER] },
+  { name: "another record bound on the pane of an agent not back takes no mark away", restart: true,
+    steps: [SEEN, { generation: 2 }, restored(running("term-2", "w1:p1", OTHER_SESSION))], marks: [FOLDER, FOLDER] },
   { name: "another record bound on the pane takes the mark at once",
     steps: [SEEN, { list: [running("term-1", "w1:p1", OTHER_SESSION)] }], marks: [undefined, FOLDER] },
   { name: "an unproven record on the pane takes no mark away",
@@ -520,7 +544,7 @@ void test("a session change the record follows is not noted as another session",
   const followed = record(CLAUDE_ID, "claude", CLAUDE_SESSION, { ...marked, launchTerminalId: "term-1", launchProcess: process });
   const { attachments, sessionRotations: rotations } = stampFeedEvent({ event: "agent.list", agents: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] },
     { kind: "ok", records: [followed] }, "default", () => ({ process, listedSession: UNFOLLOWED_SESSION }),
-    { panes: [paneOf()], counts: { since: new Map() }, nowMs: 0 });
+    { panes: [paneOf()], run: new HerdrRun(), counts: { since: new Map() }, nowMs: 0 });
   assert.equal(rotations.length, 1);
   assert.deepEqual(attachments, []);
 });
@@ -579,6 +603,10 @@ for (const row of ROWS) {
       socketFactory: sockets.factory, reconnectDelayTimer: timer, actionClock: () => now,
       feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; } },
       agentIdentities: { ...identities, hintWriter },
+      ...(row.restart === undefined ? {} : {
+        restartResume: { executable: join(directory, "herdr"), configPath: join(directory, "config.toml"), installConfigDirectory: directory },
+        daemonClient: { request: () => Promise.reject(new Error("no daemon")) },
+      }),
     });
     context.after(async () => await connector.stop());
     connector.start();
@@ -640,6 +668,6 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
   });
   const unread = { ...agent("term-1", "w1:p1", "claude", CLAUDE_SESSION), agent_status: "unknown" as const, cwd: "/work/two" };
   const stamped = stampFeedEvent({ event: "agent.list", agents: [unread] }, { kind: "ok", records: [marked] }, "default",
-    () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], counts: { since: new Map() }, nowMs: 0 });
+    () => undefined, { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: new HerdrRun(), counts: { since: new Map() }, nowMs: 0 });
   assert.deepEqual(stamped.attachments, [{ cairnAgentId: CLAUDE_ID, attached: { cwd: "/work/two", working: true, tried: "term-1" } }]);
 });

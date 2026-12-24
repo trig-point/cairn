@@ -1,4 +1,4 @@
-import { lstatSync, type BigIntStats } from "node:fs";
+import { lstatSync, writeSync, type BigIntStats } from "node:fs";
 import { createConnection } from "node:net";
 import { performance } from "node:perf_hooks";
 import {
@@ -17,7 +17,7 @@ export type DaemonSocket = {
   once(event: "error", listener: (error: Error) => void): DaemonSocket;
   once(event: "close", listener: () => void): DaemonSocket;
   on(event: "data", listener: (chunk: string) => void): DaemonSocket;
-  write(data: string): boolean;
+  write(data: string | Uint8Array): boolean;
   destroy(): DaemonSocket;
 };
 
@@ -40,6 +40,8 @@ export type HerdrDaemonClientOptions = Readonly<{
   protocolLayoutResolver?: ((protocolVersion: number) => DaemonProtocolLayout) | undefined;
   /** Injectable so tests can drive expiry; production takes the monotonic default. */
   clock?: MonotonicClock;
+  /** A `writeWithConnect` call found no descriptor on its socket. Told once per process. */
+  onDescriptorMissing?: () => void;
 }>;
 
 export type HerdrDaemonClientErrorKind =
@@ -158,7 +160,7 @@ export class Deadline {
 
 export type DaemonRequestOptions = Readonly<{
   admission?: DaemonAdmission;
-  /** Runs after connect and before synchronous admission and the write. */
+  /** Runs before synchronous admission and the write: after connect, or before it with `writeWithConnect`. */
   beforeWrite?: () => Promise<void>;
   /**
    * Refuses the call before any socket work when the feed has moved past this generation. Herdr
@@ -172,10 +174,15 @@ export type DaemonRequestOptions = Readonly<{
    */
   deadline?: Deadline;
   /**
-   * Admission is not rechecked between this synchronous callback and the write it precedes, so a
-   * callback that moves the generation would send the frame under a generation the feed has left behind.
+   * Runs once, when the request counts as sent: before the write, or after it when `writeWithConnect`
+   * has already handed bytes to the socket. Before the write, it must not move the feed generation.
    */
   onAdmitted?: (generation: number) => void;
+  /**
+   * Writes the request in the same tick as connect, on the descriptor. Herdr sleeps about 100 ms or
+   * more when a new connection's first line is not there yet. Ignored for a Windows pipe.
+   */
+  writeWithConnect?: boolean;
 }>;
 
 type DaemonResult = Readonly<Record<string, unknown> & { type: string }>;
@@ -195,6 +202,7 @@ type RequestAdmission = Readonly<{
   admit?: () => DaemonAdmissionVerdict;
   beforeWrite?: () => Promise<void>;
   onAdmitted?: (generation: number) => void;
+  writeWithConnect?: boolean;
 }>;
 
 type PendingUnsentRequest = Readonly<{
@@ -210,6 +218,7 @@ export class HerdrDaemonClient {
   private readonly socketFactory: DaemonSocketFactory;
   private readonly protocolLayoutResolver: (protocolVersion: number) => DaemonProtocolLayout;
   private readonly clock: MonotonicClock;
+  private readonly onDescriptorMissing: (() => void) | undefined;
   private requestSequence = 0;
   private feedGeneration: number | undefined;
   private compatibleGeneration: number | undefined;
@@ -235,6 +244,7 @@ export class HerdrDaemonClient {
       createConnection({ path: socketPath }));
     this.protocolLayoutResolver = options.protocolLayoutResolver ?? getDaemonProtocolLayout;
     this.clock = options.clock ?? monotonicNowMs;
+    this.onDescriptorMissing = options.onDescriptorMissing;
   }
 
   public readSocketIdentity(): string | undefined {
@@ -300,6 +310,7 @@ export class HerdrDaemonClient {
       ...(options.admission === undefined ? {} : { admit: options.admission.admit }),
       ...(options.beforeWrite === undefined ? {} : { beforeWrite: options.beforeWrite }),
       ...(options.onAdmitted === undefined ? {} : { onAdmitted: options.onAdmitted }),
+      ...(options.writeWithConnect === undefined ? {} : { writeWithConnect: options.writeWithConnect }),
     }, deadline);
   }
 
@@ -418,14 +429,18 @@ export class HerdrDaemonClient {
     const requestId = this.nextRequestId(method);
     const deadline = sharedDeadline ?? Deadline.after(this.callDeadlineMs, this.clock);
     return new Promise<DaemonResult>((resolve, reject) => {
-      let socket: DaemonSocket;
-      try {
-        socket = this.socketFactory(this.socketPath);
-      } catch (error: unknown) {
-        reject(transportError(method, error));
-        return;
-      }
-      socket.setEncoding("utf8");
+      const withConnect = admission?.writeWithConnect === true && !WINDOWS_PIPE_PATH.test(this.socketPath);
+      let socket: DaemonSocket | undefined;
+      const openSocket = (): DaemonSocket | undefined => {
+        try {
+          return socket = this.socketFactory(this.socketPath);
+        } catch (error: unknown) {
+          reject(transportError(method, error));
+          return undefined;
+        }
+      };
+      // With `writeWithConnect` the socket opens only at the write, so a call refused before it opens none.
+      if (!withConnect && openSocket() === undefined) return;
       let settled = false;
       let responseBuffer = "";
       let pendingUnsentRequest: PendingUnsentRequest | undefined;
@@ -455,7 +470,7 @@ export class HerdrDaemonClient {
           this.pendingUnsentRequests.delete(pendingUnsentRequest);
           pendingUnsentRequest = undefined;
         }
-        socket.destroy();
+        socket?.destroy();
         if (failure === undefined && result !== undefined) {
           resolve(result);
         } else {
@@ -475,9 +490,11 @@ export class HerdrDaemonClient {
         };
         this.pendingUnsentRequests.add(pendingUnsentRequest);
       }
-      const write = () => {
+      const frame = (): string => `${JSON.stringify({ id: requestId, method, params })}\n`;
+      /** The last checks before the first byte. False leaves the call settled and unsent. */
+      const admitted = (): boolean => {
         if (settled) {
-          return;
+          return false;
         }
         // A scheduled timer cannot replace the pre-write check: connect can win the race against
         // its own timeout callback and write after the deadline passes.
@@ -486,7 +503,7 @@ export class HerdrDaemonClient {
             "deadline-exceeded",
             `Herdr ${method} reached its ${String(boundMs)}ms deadline before the socket write`,
           ));
-          return;
+          return false;
         }
         if (admission?.admit !== undefined) {
           let admissionVerdict: DaemonAdmissionVerdict;
@@ -497,7 +514,7 @@ export class HerdrDaemonClient {
               "admission-refused",
               `Herdr ${method} admission validation failed before write on node ${this.nodeId}: ${failure instanceof Error ? failure.message : String(failure)}`,
             ));
-            return;
+            return false;
           }
           if (admissionVerdict.kind !== "ok") {
             settle(new HerdrDaemonClientError(
@@ -506,66 +523,143 @@ export class HerdrDaemonClient {
               undefined,
               admissionVerdict,
             ));
-            return;
+            return false;
           }
         }
+        return true;
+      };
+      const markSent = (): void => {
         if (pendingUnsentRequest !== undefined) {
           this.pendingUnsentRequests.delete(pendingUnsentRequest);
           pendingUnsentRequest = undefined;
         }
+        admission?.onAdmitted?.(admission.generation);
+      };
+      const write = (open: DaemonSocket): void => {
+        if (!admitted()) return;
         try {
-          admission?.onAdmitted?.(admission.generation);
-          socket.write(`${JSON.stringify({ id: requestId, method, params })}\n`);
+          markSent();
+          open.write(frame());
         } catch (error: unknown) {
           settle(transportError(method, error));
         }
       };
-      socket.once("connect", admission?.beforeWrite === undefined ? write : () => {
-        if (settled || deadline.expired()) { write(); return; }
-        void Promise.resolve().then(admission.beforeWrite).then(write, (failure: unknown) => {
+      const afterCheck = (next: () => void): void => {
+        if (admission?.beforeWrite === undefined || settled || deadline.expired()) { next(); return; }
+        void Promise.resolve().then(admission.beforeWrite).then(next, (failure: unknown) => {
           settle(failure instanceof Error ? failure : new Error(String(failure)));
         });
-      });
-      socket.on("data", (chunk: string) => {
-        if (settled) {
-          return;
-        }
-        responseBuffer += chunk;
-        const newlineIndex = responseBuffer.indexOf("\n");
-        const frameText = newlineIndex < 0
-          ? responseBuffer
-          : responseBuffer.slice(0, newlineIndex);
-        if (Buffer.byteLength(frameText, "utf8") > this.maxReplyFrameBytes) {
+      };
+      const listen = (open: DaemonSocket): void => {
+        open.setEncoding("utf8");
+        open.on("data", (chunk: string) => {
+          if (settled) {
+            return;
+          }
+          responseBuffer += chunk;
+          const newlineIndex = responseBuffer.indexOf("\n");
+          const frameText = newlineIndex < 0
+            ? responseBuffer
+            : responseBuffer.slice(0, newlineIndex);
+          if (Buffer.byteLength(frameText, "utf8") > this.maxReplyFrameBytes) {
+            settle(new HerdrDaemonClientError(
+              "reply-too-large",
+              `Herdr ${method} reply exceeded ${String(this.maxReplyFrameBytes)} bytes`,
+            ));
+            return;
+          }
+          if (newlineIndex < 0) {
+            return;
+          }
+          try {
+            settle(undefined, parseDaemonResponse(frameText, requestId, expectedResultType));
+          } catch (error: unknown) {
+            settle(error instanceof Error ? error : new Error(String(error)));
+          }
+        });
+        open.once("error", (error: Error) => {
+          settle(transportError(method, error));
+        });
+        open.once("close", () => {
           settle(new HerdrDaemonClientError(
-            "reply-too-large",
-            `Herdr ${method} reply exceeded ${String(this.maxReplyFrameBytes)} bytes`,
+            "transport",
+            `Herdr ${method} socket closed before a reply`,
           ));
-          return;
+        });
+      };
+      if (!withConnect) {
+        const open = socket!;
+        open.once("connect", () => afterCheck(() => write(open)));
+        listen(open);
+        return;
+      }
+      const data = Buffer.from(frame());
+      const writeFirstLine = (): void => {
+        if (!admitted()) return;
+        const open = openSocket();
+        if (open === undefined) return;
+        // Nothing slow from here to the write: Herdr looks for the line about 20 microseconds after connect.
+        const descriptor = descriptorOf(open);
+        const expired = deadline.expired();
+        const taken = expired || descriptor === undefined ? 0 : bytesTaken(descriptor, data);
+        const sent = typeof taken === "number" && taken > 0;
+        let failure: unknown;
+        if (sent) {
+          try { markSent(); } catch (error: unknown) { failure = error; }
         }
-        if (newlineIndex < 0) {
-          return;
+        listen(open);
+        if (failure !== undefined) {
+          settle(transportError(method, failure));
+        } else if (expired) {
+          admitted(); // settles the expired deadline, unsent
+        } else if (!sent) {
+          if (descriptor === undefined) this.reportDescriptorMissing();
+          open.once("connect", () => afterCheck(() => write(open)));
+        } else if (taken < data.length) {
+          open.once("connect", () => {
+            if (settled) return;
+            if (deadline.expired()) {
+              settle(new HerdrDaemonClientError(
+                "deadline-exceeded",
+                `Herdr ${method} reached its ${String(boundMs)}ms deadline with the request partly written`,
+              ));
+              return;
+            }
+            try { open.write(data.subarray(taken)); }
+            catch (error: unknown) { settle(transportError(method, error)); }
+          });
         }
-        try {
-          settle(undefined, parseDaemonResponse(frameText, requestId, expectedResultType));
-        } catch (error: unknown) {
-          settle(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-      socket.once("error", (error: Error) => {
-        settle(transportError(method, error));
-      });
-      socket.once("close", () => {
-        settle(new HerdrDaemonClientError(
-          "transport",
-          `Herdr ${method} socket closed before a reply`,
-        ));
-      });
+      };
+      afterCheck(writeFirstLine);
     });
+  }
+
+  private reportDescriptorMissing(): void {
+    if (descriptorMissingReported) return;
+    descriptorMissingReported = true;
+    this.onDescriptorMissing?.();
   }
 
   private nextRequestId(method: string): string {
     this.requestSequence += 1;
     return `cairn-${method}-${String(this.requestSequence)}`;
+  }
+}
+
+let descriptorMissingReported = false;
+
+/** Node keeps the descriptor on an undocumented handle; a connect to a socket file has set it on return. */
+function descriptorOf(socket: DaemonSocket): number | undefined {
+  const descriptor = (socket as { _handle?: { fd?: unknown } | null })._handle?.fd;
+  return typeof descriptor === "number" && Number.isInteger(descriptor) && descriptor >= 0 ? descriptor : undefined;
+}
+
+/** A returned error means the socket took nothing. */
+function bytesTaken(descriptor: number, data: Buffer): number | Readonly<{ refused: unknown }> {
+  try {
+    return writeSync(descriptor, data);
+  } catch (error: unknown) {
+    return { refused: error };
   }
 }
 

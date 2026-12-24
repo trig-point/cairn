@@ -270,7 +270,7 @@ void test("Windows leaves a hard-killed holder unresolved after a launch", windo
   const admission = await ReviewAdmission.open(fixture.directory, host);
   try {
     assert.deepEqual(admission.admit("second", "fixture", "next-round"), { kind: "queued" });
-    await assert.rejects(admission.grant("second", context.signal), /Review ownership unknown/u);
+    await assert.rejects(admission.grant("second", context.signal), /^Error: Review held by run first \(process \d+\); restart this machine to clear it$/u);
     assert.equal(readPhase(fixture.directory, "first"), "unresolved");
     assert.equal(readPhase(fixture.directory, "second"), undefined);
   } finally { admission.close(); }

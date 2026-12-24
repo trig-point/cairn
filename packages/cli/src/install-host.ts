@@ -1014,14 +1014,22 @@ async function stagedHostBaseline(path: string, operations: ConfigWriteOperation
   return baseline;
 }
 
-function pinInstallRecordWrites(path: string, expected: ConfigFileBaseline, operations: ConfigWriteOperations): ConfigWriteOperations {
+export function pinInstallRecordWrites(path: string, expected: ConfigFileBaseline, operations: ConfigWriteOperations): ConfigWriteOperations {
   return {
     ...operations,
     async commitReplacing(source, target, baseline) {
       if (target !== path) return operations.commitReplacing(source, target, baseline);
       const staged = await stagedHostBaseline(source, operations);
-      if (expected === null) await operations.commitWithoutReplacing(source, target, expected);
-      else await operations.commitReplacing(source, target, expected);
+      try {
+        if (expected === null) await operations.commitWithoutReplacing(source, target, expected);
+        else await operations.commitReplacing(source, target, expected);
+      } catch (error) {
+        // A write can land and still throw; the next save has to replace what is there now.
+        const found = await stagedHostBaseline(target, operations).catch((unread: unknown) => unread instanceof Error ? unread : new Error(String(unread)));
+        if (!(found instanceof Error)) { if (found.identity === staged.identity && found.digest === staged.digest) expected = found; }
+        else if (error instanceof Error) error.message += `. The record could not be read back: ${found.message}`;
+        throw error;
+      }
       expected = staged;
     },
   };

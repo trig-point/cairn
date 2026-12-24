@@ -11,6 +11,7 @@ import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
+import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
@@ -90,7 +91,7 @@ import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-pr
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
 import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
-import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
@@ -170,6 +171,18 @@ export function createTrustSeeder(
     }
     return outcome;
   };
+}
+
+/** Only the gateway machine of a codex-lb serves its accounts, and always on the port it installed. */
+export function providerAccountOptions(
+  config: CairnConfig, onDiagnostic: (message: string) => void, open: typeof createCodexLbAccounts = createCodexLbAccounts,
+) {
+  const gateway = config.connector?.modelGateway;
+  if (gateway?.mode !== "gateway" || gateway.codex === undefined) return {};
+  const usage = config.connector?.providerUsage?.codex;
+  return { providerAccounts: open({
+    installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic,
+  }) };
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
@@ -367,6 +380,7 @@ export async function buildConnector(
     stateFeedUrl: config.daemon.stateFeedUrl,
     callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
+    onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
   });
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
@@ -413,7 +427,7 @@ export async function buildConnector(
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
   const claudeSettingsFiles = new ClaudeSettingsFiles({
-    routeDirectory: resolve(connectorConfig.paths.stateRoot, "claude-settings"),
+    routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
   });
   claudeSettingsFiles.recover();
@@ -745,6 +759,7 @@ export async function buildConnector(
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...providerAccountOptions(config, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {
@@ -782,6 +797,8 @@ export async function buildConnector(
       transcript: connectorConfig.transcript,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
+      spawnRoot: connectorConfig.paths.spawnRoot,
+      agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
       claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,

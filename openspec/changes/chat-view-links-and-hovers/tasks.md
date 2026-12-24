@@ -83,7 +83,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
-  It uses the check of the pane from tasks 6.34 and 6.36 of the tracked-work-items change, both merged. An approach review comes first.
+  It uses the check of the pane from tasks 6.34 and 6.36 of the tracked-work-items change, both merged. The approach review of Dec 23, 2026 approved it; the requirements are on the ticket. It comes after 5.22, which rewrites the records of who sent a message.
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
 - [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
@@ -125,6 +125,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Nothing on the page changes. Today only the strict first line of the shown text is read.
 - [x] 5.24 OPS (no PR): capture how Codex, Antigravity and Claude Code record a message sent by Cairn, with and without pictures (CAI-6821)
   A program that loses the line sends 5.22 back to its approach review.
+- [ ] 5.25 On Windows, a lane brief left in Claude's input box is recognized also when Claude shows it as "[Pasted text]", and gets its one extra Enter (CAI-6849)
+  Split from 5.4, whose sender line makes each brief longer. A capture of Dec 24, 2026 showed that the check never recognizes a brief of 4 or more lines. Tests: the placeholder with the right number of lines counts as held; another number, other text beside it or two placeholders do not.
 
 ## Keel
 
@@ -155,7 +157,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6698: a Codex session on a Mac has its own process, so its pane can be proven.", "complexity": "judgment", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": ["5.22", "5.25"], "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The operator asks for the button, or still copies commands from the chat.", "complexity": "judgment", "gate": "none" },
@@ -175,7 +177,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.21", "ticket": "CAI-6811", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.22", "ticket": "CAI-6812", "noPr": null, "dependsOn": ["5.21", "5.23", "5.24"], "complexity": "judgment", "gate": "none" },
     { "task": "5.23", "ticket": "CAI-6820", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.24", "ticket": "CAI-6821", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "5.24", "ticket": "CAI-6821", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.25", "ticket": "CAI-6849", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
