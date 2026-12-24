@@ -43,7 +43,7 @@ import {
   type SessionPromptMessage,
   isSetupCheckAgentName,
 } from "@cairn/contract";
-import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
+import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
@@ -572,6 +572,9 @@ function unseenPromptFailure(reading: "left" | "unseen"): Error {
 function submittedTranscript(paneText: string): string | undefined {
   const lines = paneText.replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "").replace(C1_CSI_SEQUENCE_PATTERN, "").split(/\r?\n/u);
   while (lines.at(-1)?.trim() === "") lines.pop();
+  // Codex's ruled box can show the same shortcuts hint as Claude, so it is looked for first. Its draft is below the cut.
+  const codexBox = codexRuledBox(lines);
+  if (codexBox !== undefined) return lines.slice(0, codexBox.promptRow - 1).join("\n");
   const footer = lines.at(-1)?.trim() ?? "";
   const bareRule = (line: string): boolean => /^─{10,}\s*$/u.test(line);
   const upperRule = (line: string): boolean => /^─{10,}(?: [■-◿] (?:low|medium|high|xhigh|max) · \/effort ─+)?\s*$/u.test(line);
@@ -1377,7 +1380,7 @@ export class SessionInputHandler {
       : { sequence: prompt.sequence, paneId: occurrence.paneId, leaseKey: key });
     try {
       const baseline = startWatch !== undefined && promptText !== undefined && !isSlashPrompt(promptText)
-        ? await this.#readOccurrenceBaseline(message.nodeId, occurrence.paneId, promptText)
+        ? await this.#readPromptBaseline(message, occurrence.paneId, promptText, prompt)
         : undefined;
       const observation = promptText === undefined ? undefined : promptTextObservation({ nodeId: message.nodeId, prompt: promptText }, occurrence.paneId, baseline?.count);
       // A fresh agent can finish before its working state reaches the feed.
@@ -2213,11 +2216,18 @@ export class SessionInputHandler {
     });
   }
 
+  async #readPromptBaseline(message: Readonly<{ nodeId: string; occurrenceId?: string | undefined }>, paneId: string, prompt: string,
+    { kickoff, signal }: Readonly<{ kickoff?: boolean | undefined; signal: AbortSignal | undefined }>) {
+    return this.#isFirstPrompt(message, kickoff)
+      ? await this.#readFirstPromptBaseline(message.nodeId, paneId, prompt, signal)
+      : await this.#readOccurrenceBaseline(message.nodeId, paneId, prompt);
+  }
+
   /**
    * The spawn relay marks a lane's first brief; the setup check's frame has no mark, only its agent's reserved name.
    * Only a Claude or Codex screen can be recognised, so reading another kind's again would only delay it.
    */
-  #isFirstPrompt(message: SessionPromptMessage, kickoff: boolean | undefined): boolean {
+  #isFirstPrompt(message: Readonly<{ nodeId: string; occurrenceId?: string | undefined }>, kickoff: boolean | undefined): boolean {
     if (message.occurrenceId === undefined) return false;
     const agent = this.#occurrenceLocator?.locateOccurrence(message.nodeId, message.occurrenceId);
     if (agent?.agentKind !== "claude" && agent?.agentKind !== "codex") return false;
@@ -2230,20 +2240,22 @@ export class SessionInputHandler {
     let read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
     while (read.count === undefined && read.menuOpen !== true && this.#now() < deadline && signal?.aborted !== true) {
       await this.#waitFor(Math.min(this.#pollIntervalMs, deadline - this.#now()));
-      read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
+      // Each read gets what is left of the wait, never a whole timeout of its own.
+      read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt, Math.max(0, deadline - this.#now()));
     }
     return read;
   }
 
   async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
-    origin: InputOrigin, { sender, kickoff, signal }: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
+    origin: InputOrigin, context: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
     if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
     // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
     const slash = isSlashPrompt(message.prompt);
+    const { sender } = context;
     if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
-    const { menuOpen, ...baseline } = !slash && this.#isFirstPrompt(message, kickoff)
-      ? await this.#readFirstPromptBaseline(message.nodeId, paneId, deliveryText, signal)
-      : await this.#readOccurrenceBaseline(message.nodeId, paneId, deliveryText);
+    const { menuOpen, ...baseline } = slash
+      ? await this.#readOccurrenceBaseline(message.nodeId, paneId, deliveryText)
+      : await this.#readPromptBaseline(message, paneId, deliveryText, context);
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
     if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
       return { count: createError(message.requestId, "operator-session-required",
@@ -2398,10 +2410,10 @@ export class SessionInputHandler {
     return this.#activity?.watchSession(message.nodeId, message.sessionId, watch.observe, occurrence);
   }
 
-  async #readOccurrenceBaseline(nodeId: string, paneId: string, prompt: string): Promise<{ count: number | undefined; note?: string; menuOpen?: true }> {
+  async #readOccurrenceBaseline(nodeId: string, paneId: string, prompt: string, timeoutMs = this.#deliveryTimeoutMs): Promise<{ count: number | undefined; note?: string; menuOpen?: true }> {
     try {
       let menuOpen = false;
-      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { menuOpen = readComposer(screen) === "menu"; });
+      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { menuOpen = readComposer(screen) === "menu"; }, timeoutMs);
       const menu = menuOpen ? { menuOpen: true as const } : {};
       return count === undefined ? { count, note: `could not establish a prompt text baseline in pane ${paneId}`, ...menu } : { count, ...menu };
     } catch (failure: unknown) {
@@ -2416,11 +2428,12 @@ export class SessionInputHandler {
     deliveryText: string,
     requireSubmitted = false,
     onScreen?: (screen: string) => void,
+    timeoutMs = this.#deliveryTimeoutMs,
   ): Promise<number | undefined> {
     const baselineRead = this.#startPaneRead(nodeId, paneId);
     const baselineResult = await this.#readRecentWithTimeout(
       baselineRead,
-      this.#deliveryTimeoutMs,
+      timeoutMs,
     );
     if (
       baselineResult.lateFailure ||

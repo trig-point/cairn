@@ -232,6 +232,7 @@ export function startOccurrenceHandler(options: PromptRunOptions = {}): Occurren
         agentId: OCCURRENCE_AGENT_ID,
         sessionId: null,
         agentStatus: "idle",
+        agentKind: options.agentKind ?? "claude",
       }),
     },
     port: {
@@ -241,6 +242,7 @@ export function startOccurrenceHandler(options: PromptRunOptions = {}): Occurren
         if (options.refuseWrite === true || (refuseSessionWrite && paneId === "pane-moved")) {
           return Promise.reject(new Error("daemon refused the prompt"));
         }
+        options.onSubmit?.();
         writes.push(text);
         return Promise.resolve();
       },
@@ -271,6 +273,8 @@ export function startOccurrenceHandler(options: PromptRunOptions = {}): Occurren
         frames.push(delivered);
       },
       signal,
+      undefined, undefined, undefined, undefined, undefined,
+      options.kickoff === undefined ? {} : { kickoff: options.kickoff },
     ).then((message) => {
       frames.push(message);
       settled = message;
