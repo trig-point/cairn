@@ -3741,6 +3741,7 @@ function earlierTeamClaude(t: TestContext, directory: string) {
   const server = { ...expectedContainer("teamclaude", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]), image: pin.reference };
   adapter.containers.set("teamclaude", server);
   adapter.volumes.add("teamclaude-data");
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"], modelGateway: { balancers: ["claude"], publicCaPath: teamClaudeCaPath(directory),
     resources: [{ kind: "volume", name: "teamclaude-data", created: true },
       { kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], containerId: server.containerId, created: true }] } };
@@ -4018,6 +4019,8 @@ async function movable(t: TestContext) {
   const resources = record.modelGateway!.resources.map((entry) => entry.kind === "container" ? { ...entry, containerId: server.containerId } : entry);
   record.modelGateway = { ...record.modelGateway!, resources };
   adapter.caFileExists = true;
+  // The record says Cairn created this volume, and Cairn creates one with its label.
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
   await mkdir(dirname(teamClaudeCaPath(paths.cairnState)), { recursive: true });
   await writeFile(teamClaudeCaPath(paths.cairnState), PUBLIC_CA_FIXTURE);
   await writeInstallRecord(paths.recordPath, record);

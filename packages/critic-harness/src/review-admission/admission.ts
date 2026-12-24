@@ -80,6 +80,7 @@ const requestSchema = `
   PRAGMA user_version=1;
 `;
 const activationNeeded = "Review admission needs activation; run cairn review-panel activate";
+export const reviewAdmissionNotSetUp = "Review admission is not set up on this machine; run cairn review-panel activate";
 
 type Authority = { id: string; node: string; boot: string; stamp: number | null; spacing: number };
 type Owner = { boot: string; pid: number; birth: string };
@@ -266,6 +267,8 @@ export class ReviewAdmission {
     node: string | undefined, mode: AdmissionOpenMode): Promise<ReviewAdmission> {
     const readOnly = mode === "read";
     try {
+      // Only the folder's own absence: an unreadable parent throws here and keeps the ownership text.
+      if (!lstatSync(directory, { throwIfNoEntry: false })) throw new AdmissionRefusal(reviewAdmissionNotSetUp);
       directory = platform.privateDirectory(directory);
       const marker = join(directory, markerName);
       platform.file(marker);
@@ -315,7 +318,11 @@ export class ReviewAdmission {
     checkPaidReviewTime(window, signal);
     if (platform.windows || service.uid !== process.geteuid?.()) throw new Error(unknownOwnership);
     const admission = await retryWhileContended(window, signal,
-      () => ReviewAdmission.openDatabase(service.directory, undefined, false, service.nodeId, "paid"));
+      () => ReviewAdmission.openDatabase(service.directory, undefined, false, service.nodeId, "paid")).catch((error: unknown) => {
+        // The subscription judge drops this reason, so the connector log gets it here.
+        if (error instanceof Error && error.message === reviewAdmissionNotSetUp) process.stderr.write(`${error.message}\n`);
+        throw error;
+      });
     const reservation = `@paid:${id}`;
     const reported = new Set<string>();
     try {
