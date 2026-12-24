@@ -163,12 +163,12 @@ void test("the server's environment names one config, or nothing is proved", asy
   assert.deepEqual(read("HOME=/u", "API_KEY=secret"), { path: join("/u", ".config", "herdr", "config.toml") });
   assert.deepEqual(read("HOME=/u", "XDG_CONFIG_HOME=/x"), { path: join("/x", "herdr", "config.toml") });
   assert.deepEqual(read("HERDR_CONFIG_PATH=/c.toml", "HOME=/u"), { path: "/c.toml" });
-  for (const entries of [["HOME=/Users/a", "b"], ["HERDR_CONFIG_PATH=relative", "HOME=/u"], ["HOME=/u", "HOME=/v"], ["PATH=/bin"]]) {
+  for (const entries of [["HOME=/opt/a", "b"], ["HERDR_CONFIG_PATH=relative", "HOME=/u"], ["HOME=/u", "HOME=/v"], ["PATH=/bin"]]) {
     const found = read(...entries);
     assert.ok("problem" in found, entries.join(" "));
-    assert.doesNotMatch(found.problem, /Users|relative|secret/u);
+    assert.doesNotMatch(found.problem, /opt|relative|secret/u);
   }
-  assert.deepEqual(herdrConfigFromEnvironment(["HOME=/Users/a b"], "linux"), { path: join("/Users/a b", ".config", "herdr", "config.toml") });
+  assert.deepEqual(herdrConfigFromEnvironment(["HOME=/opt/a b"], "linux"), { path: join("/opt/a b", ".config", "herdr", "config.toml") });
   const locate = (platform: NodeJS.Platform, command: string) => herdrConfigLocator({
     platform, shellPid: () => Promise.resolve(7), parentOf: () => Promise.resolve({ pid: 6, command }),
     environmentOf: () => Promise.resolve(["HOME=/u"]),

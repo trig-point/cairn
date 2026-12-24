@@ -524,6 +524,8 @@ void test("the host check reads Herdr restore coverage without changing files or
   const config = join(fixture.paths.herdr, "config.toml");
   await mkdir(fixture.paths.herdr, { recursive: true });
   await writeFile(config, "[session]\nresume_agents_on_restore = true\n");
+  // A kept backup stays for uninstall and must not read as an unfinished upgrade.
+  await writeFile(join(fixture.paths.herdr, "config.toml.cairn-member-restore.json"), JSON.stringify({ kept: true }), { mode: 0o600 });
   const before = await treeBytes(fixture.root);
   const stops = herdrStopCount(fixture);
   assert.deepEqual(await runHostInstall(upgrade, context, "check"), { status: "checked" });
@@ -694,14 +696,6 @@ void test("host check says to rerun install when a Herdr restore backup is pendi
     status: "refused", reason: "Rerun the install to recover the Herdr restore backup.",
   });
   assert.deepEqual(await treeBytes(fixture.root), before);
-}));
-
-void test("a kept Herdr backup does not make the host check refuse", () => sandbox(async fixture => {
-  const context = await installedGatewayHost(fixture);
-  const { backupPath } = await writePendingHerdrBackup(fixture);
-  await writeFile(backupPath, JSON.stringify({ ...JSON.parse(await readFile(backupPath, "utf8")) as object, kept: true }), { mode: 0o600 });
-  const outcome = await runHostInstall(await hostHerdrUpgrade(fixture), context, "check");
-  assert.notEqual(outcome.status === "refused" ? outcome.reason : "", "Rerun the install to recover the Herdr restore backup.");
 }));
 
 void test("host services recover a pending Herdr config without a restore handler", () => sandbox(async fixture => {

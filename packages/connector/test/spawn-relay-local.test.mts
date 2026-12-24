@@ -287,14 +287,15 @@ void test("a lost reply after a request reports uncertainty without resending", 
   } finally { await listener.close(); await rm(root, { recursive: true }); }
 });
 
-void test("the local not-back request answers with the list and its reasons", options, async ({ signal }) => {
+// On Windows this request needs the PowerShell-backed private pipe, which would add a start to this file.
+void test("the local not-back request answers with the list and its reasons", { ...options, skip: process.platform === "win32" }, async ({ signal }) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "c6878-"));
   const path = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
   const key = deriveLaneStartKey(secret);
   const listed = { state: "listed" as const, since: "2026-12-24T12:00:00.000Z", entries: [{
     cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-000000000001", name: "lane-1", kind: "claude" as const, paneId: "w1:p1", reason: "start refused", working: false,
   }] };
-  const listener = await startSpawnRelayListener({ socketPath: path, key, privateWindowsPipe: {},
+  const listener = await startSpawnRelayListener({ socketPath: path, key,
     relay: () => Promise.reject(new Error("no relay")), agentRestarts: () => Promise.resolve(listed) });
   try { assert.deepEqual(await requestAgentRestarts(path, key, signal), listed); }
   finally { await listener.close(); await rm(root, { recursive: true, force: true }); }

@@ -70,6 +70,11 @@ export async function requestSpawnRelay(socketPath: string, key: Buffer, request
     throw error;
   }
 }
+/** The type of a request that carries nothing else. */
+function bareRequestType(value: unknown): unknown {
+  return typeof value === "object" && value !== null && "type" in value && Object.keys(value).length === 1 ? value.type : undefined;
+}
+
 export async function startSpawnRelayListener(options: Readonly<{
   socketPath: string; key: Buffer; relay(request: SpawnRelayRequest): Promise<SpawnRelayReply>;
   resumeInPane?: ResumeInPane;
@@ -104,9 +109,9 @@ export async function startSpawnRelayListener(options: Readonly<{
       let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | SpawnReadiness | ResumeReply;
       if (resume !== undefined) {
         reply = await replyToLocalResume(resume, resumeInPane);
-      } else if (typeof value === "object" && value !== null && "type" in value && value.type === LOCAL_RESUME_READY && Object.keys(value).length === 1) {
+      } else if (bareRequestType(value) === LOCAL_RESUME_READY) {
         reply = { ready: resumeInPane !== undefined && options.resumeReady?.() === true };
-      } else if (typeof value === "object" && value !== null && "type" in value && value.type === SPAWN_READINESS_REQUEST && Object.keys(value).length === 1) {
+      } else if (bareRequestType(value) === SPAWN_READINESS_REQUEST) {
         reply = await options.checkSpawnReadiness?.() ?? { ready: false, reason: "Spawn readiness check unavailable" };
       } else if (tokenRequest.success) {
         if (!canAccessPrivateRequests || options.readGitHubToken === undefined) { socket.destroy(); return; }
@@ -114,8 +119,7 @@ export async function startSpawnRelayListener(options: Readonly<{
       } else if (laneAttempts.success) {
         if (!canAccessPrivateRequests) { socket.destroy(); return; }
         reply = await options.readLaneAttempts?.(laneAttempts.data.after, signal) ?? { kind: "unsupported" };
-      } else if (typeof value === "object" && value !== null && "type" in value && value.type === AGENT_RESTARTS_REQUEST && Object.keys(value).length === 1) {
-        if (!canAccessPrivateRequests || options.agentRestarts === undefined) { socket.destroy(); return; }
+      } else if (bareRequestType(value) === AGENT_RESTARTS_REQUEST && canAccessPrivateRequests && options.agentRestarts !== undefined) {
         reply = await options.agentRestarts();
       } else {
         const request = parseSpawnRelayRequest(text);
