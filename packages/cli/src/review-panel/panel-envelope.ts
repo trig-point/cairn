@@ -37,6 +37,8 @@ interface SeatResultPayload extends Omit<PanelSeatResult, "seat" | "outcome" | "
   readonly displayName: string;
   readonly model: string;
   readonly metered: boolean;
+  /** Set only on a seat that does not vote. */
+  readonly voteWeight?: 0;
   readonly outcome: SeatOutcome & {
     readonly verdict: ReviewVerdict | null;
     readonly routeKind?: SeatRoute["kind"];
@@ -127,6 +129,7 @@ function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
     displayName: seat.displayName,
     model: seat.model,
     metered: seat.metered,
+    ...(seat.voteWeight === 0 && { voteWeight: 0 as const }),
     startedAt: result.startedAt,
     durationMs: result.durationMs,
     durationSource: result.durationSource,

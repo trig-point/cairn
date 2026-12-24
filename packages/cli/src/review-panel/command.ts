@@ -7,7 +7,7 @@ import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
@@ -126,7 +126,7 @@ async function billingFor(options: PanelOptions, git: ReturnType<typeof reviewGi
   const underWorkRoot = Boolean(workRoot) && workPath !== ".." && !workPath.startsWith(`..${sep}`) && !isAbsolute(workPath);
   const detected = workRemote || underWorkRoot ? "work" : "personal";
   const chargedPools = git === undefined ? [] : [...new Set(options.seats.filter(seat => (seat.kind !== "muse" || museBound) &&
-    (seat.kind !== "gateway" && seat.kind !== "direct" || routes[seat.kind])).map(seat => seat.pool))];
+    (seat.kind !== "gateway" && seat.kind !== "direct" || routes[seat.kind])).flatMap(seat => seat.pool ?? []))];
   const warnings = override === "personal" && chargedPools.includes("gateway-budget")
     ? ["Gateway-only seats still draw the work budget."] : [];
   for (const warning of warnings) process.stderr.write(`${warning}\n`);
@@ -161,6 +161,8 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
   operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
   if (login.refusal !== undefined) return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
+  // The operator's shared rules are left off the personal account on purpose.
+  if (seat.kind === "neon") return launchNeonReviewSeat(context);
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, expectedLauncher,
@@ -405,8 +407,8 @@ type SeatSetup = Awaited<ReturnType<typeof readSeatSetup>>;
 
 async function patchRefusal(options: PanelOptions, prompt: string, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
   seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal) {
-  // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone.
-  const seats = options.seats.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" ||
+  // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
+  const seats = options.seats.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
     profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
   const { head, base } = commits ?? {};
   if (!seats.length || !head || !base) return undefined;
@@ -680,7 +682,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       if (result.status === "rejected") throw result.reason;
       return result.value.seatResult;
     });
-    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" ? [seat.value] : []));
+    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
     const stopReason = roundStopReason(signal);
     const envelope = buildPanelEnvelope(results, {

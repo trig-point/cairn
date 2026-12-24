@@ -105,6 +105,19 @@ void test("blocks a ledger row that would overwrite a retired published row", ()
   }]);
 });
 
+void test("the Neon CLI seat keeps its own scorecard row beside the old Gemini row", () => {
+  const labels = ["Gemini", "Gemini 4 Neon (agy)"];
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath, retired: [],
+    previousDocument: ["## Running totals", ...labels.map(label => `| **${label}** | 1 | 1 | 0 | 0 | 0 | 0 | |`)].join("\n"),
+    scorecard: { rounds: [], seats: ["gemini", "neon-agy"].map((seat, index) => ({
+      ...rowOracle.baseSeat, seat, reviewedRounds: index + 2, hits: index + 2,
+    })) },
+  });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.diff.map(({ row, change }) => [row, change]), labels.map(label => [label, "updated"]));
+});
+
 void test("the Terra seat is costed in the Codex pool apart from Sol", () => {
   const roster = scorecardRosterSeatIds(true);
   for (const id of ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra"]) {
