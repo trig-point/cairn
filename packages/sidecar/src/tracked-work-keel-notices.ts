@@ -1,5 +1,6 @@
-import { KEEL_CHANGES_PATH, type ExternalRef, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
+import { KEEL_CHANGES_PATH, KEEL_NOT_FOUND, scopeKey, type ExternalRef, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { TicketAskState } from "./operator-asks.ts";
+import { keelFilePath } from "./tracked-work-github.ts";
 import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
 import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.ts";
 import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
@@ -29,6 +30,12 @@ const SESSIONLESS_ROUNDS = 2;
 const TITLE_MAX = 80;
 const PROJECT_NAME_MAX = 120;
 const ORCHESTRATOR_NAME_MAX = 80;
+/** How long a plan may go without a good read before the director hears. */
+const PLAN_UNREADABLE_AFTER_MS = 24 * HOUR_MS;
+const PLAN_NOTICE_GAP_MS = HOUR_MS;
+/** How long rounds must have seen a plan fail: a host that wakes without a network fails its first reads. */
+const PLAN_SEEN_FAILING_MS = HOUR_MS;
+const PLAN_NOTICE_NAMED_MAX = 10;
 /** After a restart, machines reconnect and resend rosters; until then a missing orchestrator proves nothing. */
 export const KEEL_NOTICE_STARTUP_GRACE_MS = 5 * 60_000;
 
@@ -69,6 +76,11 @@ export type KeelNoticePass = { fleet?: FleetReading | null; asks?: readonly Tick
 /** A ticket a notice can name, with its row; a ready ticket nobody was told of has one that is not stored. `title` is null when another project holds the ticket. */
 type NoticeTicket = Readonly<{ row: KeelNoticeRow; key: string; title: string | null }>;
 
+/** A project whose plan could not be read, as the message names it. `since` is its last good read. */
+type Unreadable = Readonly<{ reason: string; since: string; readFailedAt: string; projectName: string; plan: string | null }>;
+
+type UnreadableDue = Readonly<{ input: KeelNoticeInput; failure: Unreadable; row: KeelNoticeRow }>;
+
 /** A project's orchestrator. `named` marks the one stored for the project; otherwise it is the one its lanes have now. */
 type Crew = Readonly<{ name: string; named: boolean }>;
 
@@ -107,7 +119,8 @@ function isDue(row: KeelNoticeRow, audience: Audience, now: number, copyFloors?:
 
 /** The tickets a notice to `audience` has to name at `now`; none within an hour of the project's last notice. Reads nothing and changes nothing. */
 function dueTickets(tickets: readonly NoticeTicket[], rows: readonly KeelNoticeRow[], audience: Audience, now: number, copyFloors?: CopyFloors): readonly NoticeTicket[] {
-  if (!rows.every(({ lastNoticeAt, directorToldAt }) => [lastNoticeAt, directorToldAt].every((at) => past(at, KEEL_NOTICE_PROJECT_GAP_MS, now)))) return [];
+  // Messages about plans have an hour of their own.
+  if (!rows.every(({ kind, lastNoticeAt, directorToldAt }) => kind === "plan" || [lastNoticeAt, directorToldAt].every((at) => past(at, KEEL_NOTICE_PROJECT_GAP_MS, now)))) return [];
   return tickets.filter(({ row }) => isDue(row, audience, now, copyFloors));
 }
 
@@ -140,9 +153,60 @@ function memoryRows(): NoticeRows {
   };
 }
 
-/** The row after a notice that was typed, or may have been: only a typed one counts as told. The director's, stored only when typed, leaves the crew's day alone. */
+/**
+ * The failed reads that keep a plan from being read, the longest unread first; none when none failed. An old good read
+ * alone is none, since a host that slept has only old ones. Only a good project read without a link means no plan.
+ */
+function unreadablePlan(item: TrackedItem, evidence: ItemEvidence): readonly Unreadable[] {
+  const projectRow = evidence.project[0];
+  // A project that is not found any more, or whose read fails, keeps the plan of its last good read.
+  const good = projectRow !== undefined && "latest" in projectRow ? projectRow.lastGood?.snapshot : undefined;
+  const source = item.keelSource ?? good?.keelSource ?? null;
+  const linkUnreadable = item.keelSource == null && good?.keelLinkUnreadable === true;
+  if (source === null && good !== undefined && !linkUnreadable) return [];
+  const keel = source === null ? undefined : evidence.keel?.find((row) => scopeKey(row.scope) === scopeKey({ role: "keel", ...source }));
+  if (keel !== undefined && "latest" in keel && keel.latest.failure === KEEL_NOT_FOUND && keel.lastGood === null) return [];
+  const anyPlanRead = (evidence.keel ?? []).flatMap((row) => "lastGood" in row && row.lastGood !== null ? [row.lastGood.readAt] : []).sort().at(-1);
+  const projectName = good?.name ?? item.words;
+  const plan = source === null ? null : `${source.repository} ${keelFilePath(source)}${source.ref === undefined ? "" : ` on ${source.ref}`}`;
+  const failed = (reason: string, lastGood: string | undefined, readFailedAt: string): Unreadable =>
+    ({ reason, since: lastGood ?? item.registeredAt, readFailedAt, projectName, plan });
+  const link = linkUnreadable && projectRow !== undefined && "latest" in projectRow ? [failed("Keel link is not an OpenSpec change on GitHub", anyPlanRead, projectRow.latest.readAt)] : [];
+  // The words are the page's, which only the web app holds.
+  const reads = [["Keel", keel], ["Issue list", evidence.membership[0]], ["Project", projectRow]] as const;
+  return [...link, ...reads.flatMap(([words, row]) => {
+    if (row === undefined || !("latest" in row) || row.latest.outcome === "read") return [];
+    const reason = row.latest.outcome === "absent" ? "not found" : "not read";
+    return [failed(`${words} ${reason}${row.latest.failure === null ? "" : `: ${row.latest.failure}`}`, // Another plan's read stands in for the plan's own only: it would start the day of the other reads again each round.
+      row.lastGood?.readAt ?? (words === "Keel" ? anyPlanRead : undefined), row.latest.readAt)];
+  })].sort((left, right) => Date.parse(left.since) - Date.parse(right.since));
+}
+
+/** When the director was last told, or may have been, that the project's plan could not be read. */
+const planToldAt = (row: KeelNoticeRow): string => row.directorToldAt ?? row.lastNoticeAt!;
+
+/** Once for each failure: a good read after the telling makes the next one new. */
+function planDue(row: KeelNoticeRow | undefined, since: string, now: number): boolean {
+  if (row === undefined || Date.parse(since) > Date.parse(planToldAt(row))) return true;
+  return row.directorToldAt === null && past(row.lastNoticeAt, KEEL_NOTICE_AGAIN_AFTER_MS, now);
+}
+
+function unreadableText(due: readonly UnreadableDue[]): string {
+  const named = due.slice(0, PLAN_NOTICE_NAMED_MAX);
+  const groups = [...Map.groupBy(named, ({ failure }) => failure.reason)].map(([reason, projects]) => `${reason}, for ${projects
+    .map(({ failure: { projectName, plan } }) => `${bounded(projectName, PROJECT_NAME_MAX)}${plan === null ? "" : ` (${plan})`}`).join(", ")}.`);
+  const more = due.length - named.length;
+  return `Automated notice: Cairn could not read the plan of ${due.length} ${due.length === 1 ? "project" : "projects"} for a day. ${groups.join(" ")}`
+    + (more > 0 ? ` ${more} more ${more === 1 ? "is" : "are"} named in a later notice.` : "");
+}
+
+/**
+ * The row after a notice that was typed, or may have been: only a typed one counts as told. The director's, stored only when typed, leaves the crew's day alone.
+ * A plan row (no ticket, `outsideSince` the last good read) is the director's alone and holds either time.
+ */
 function noticed(row: KeelNoticeRow, audience: Audience, at: string, typed: boolean): KeelNoticeRow {
-  if (audience.to === "director") return { ...row, directorToldAt: at };
+  // Only a plan row is stored for a director's notice that may not have been typed.
+  if (audience.to === "director") return typed ? { ...row, directorToldAt: at } : { ...row, lastNoticeAt: at };
   return { ...row, lastNoticeAt: at, crew: audience.crew.name, toldTimes: (newTo(row, audience.crew) ? 0 : row.toldTimes) + (typed ? 1 : 0) };
 }
 
@@ -170,6 +234,11 @@ export class KeelNotices {
   readonly #copyFloors = new Map<string, CopyFloors>();
   readonly #itemFloors = new Map<string, number>();
   readonly #targetFloors = new Map<string, number>();
+  /** By project, when a round first saw its plan failing; a restart starts that wait again. */
+  readonly #planFailingSince = new Map<string, number>();
+  /** One message about unreadable plans at a time, and none before the floor. */
+  #planPending = false;
+  #planFloor = -Infinity;
   readonly #rows: NoticeRows;
   /** Tells of ready tickets only, and only to the log. */
   readonly #logOnly: boolean;
@@ -200,6 +269,77 @@ export class KeelNotices {
     if (this.#stopped || input.item.abandonment !== null) return;
     this.#evaluate(input, pass);
     this.#readyLog?.evaluate(input, pass);
+  }
+
+  /** Once a round, with every project: one message to the director about the plans that could not be read for a day. */
+  tellUnreadable(inputs: readonly KeelNoticeInput[], pass: KeelNoticePass): void {
+    const now = this.#now();
+    if (this.#stopped || now - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return;
+    const due: UnreadableDue[] = [];
+    for (const input of inputs) {
+      const { item: { itemId, abandonment }, evidence } = input;
+      const stored = this.#rows.keelNotices(itemId).find(({ kind }) => kind === "plan");
+      const failures = abandonment === null ? unreadablePlan(input.item, evidence) : [];
+      if (failures.length === 0) {
+        this.#planFailingSince.delete(itemId);
+        if (stored !== undefined && abandonment === null) this.#rows.saveKeelNotices(itemId, [], [stored.issueId]);
+        continue;
+      }
+      const seenSince = this.#planFailingSince.get(itemId) ?? now;
+      this.#planFailingSince.set(itemId, seenSince);
+      // Each read on its own: it failed a day after its last good one, and an hour after the failing was first seen.
+      const failure = failures.find(({ readFailedAt, since }) => Date.parse(readFailedAt) - Date.parse(since) >= PLAN_UNREADABLE_AFTER_MS
+        && Date.parse(readFailedAt) - seenSince >= PLAN_SEEN_FAILING_MS);
+      if (failure === undefined) continue;
+      if (!planDue(stored, failure.since, now) || !this.#directedPlan(input, pass)) continue;
+      due.push({ input, failure, row: { kind: "plan", issueId: "", outsideSince: failure.since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null } });
+    }
+    if (due.length === 0 || this.#planPending || now < this.#planFloor) return;
+    const target = this.#directorPane();
+    if (target === undefined || (this.#targetFloors.get(targetKey(target)) ?? -Infinity) > now) return;
+    this.#sendUnreadable(target, due);
+  }
+
+  /** False also while the project's crew cannot be told, so the message waits. */
+  #directedPlan(input: KeelNoticeInput, pass: KeelNoticePass): boolean {
+    const { item, evidence } = input;
+    if (item.orchestratorName !== undefined) return this.#directed(item, evidence, null);
+    const reading = this.#crewOf(input, pass);
+    return reading !== undefined && this.#directed(item, evidence, reading.crew);
+  }
+
+  /** False when a named project's plan or its crew is no longer what the waiting message says. */
+  #planStillUnreadable({ input, failure }: UnreadableDue): boolean {
+    const item = this.#options.store.item(input.item.itemId);
+    if (item === undefined || item.abandonment !== null) return false;
+    const now = { ...input, item, evidence: loadItemEvidence(this.#options.store, item), evaluatedAt: Math.max(input.evaluatedAt, this.#now()) };
+    const unchanged = unreadablePlan(item, now.evidence).some(({ since, reason, plan }) => since === failure.since && reason === failure.reason && plan === failure.plan);
+    return unchanged && this.#directedPlan(now, this.pass());
+  }
+
+  #sendUnreadable(target: NoticeTarget, due: readonly UnreadableDue[]): void {
+    const named = due.slice(0, PLAN_NOTICE_NAMED_MAX);
+    const record = (typed: boolean) => {
+      for (const { input, row } of named) this.#record(input.item.itemId, { to: "director", of: null }, [{ row, key: "", title: null }], typed);
+    };
+    let withdrawn = false;
+    this.#planPending = true;
+    sendKeelNotice(this.#options.reports, target, unreadableText(due), {
+      wanted: () => {
+        const pane = this.#directorPane();
+        withdrawn = pane === undefined || targetKey(pane) !== targetKey(target) || !named.every((entry) => this.#planStillUnreadable(entry));
+        return !withdrawn;
+      },
+      written: this.#guarded(() => record(true)),
+      settled: this.#guarded((outcome: ReportOutcome) => {
+        this.#planPending = false;
+        if (outcome === "written" || withdrawn) return;
+        const floor = this.#now() + named[0]!.input.refreshIntervalMs;
+        this.#planFloor = Math.max(floor, this.#planFloor);
+        this.#targetFloors.set(targetKey(target), Math.max(floor, this.#targetFloors.get(targetKey(target)) ?? floor));
+        if (outcome === "possibly-written") record(false);
+      }),
+    });
   }
 
   #evaluate(input: KeelNoticeInput, pass: KeelNoticePass): void {
@@ -294,7 +434,7 @@ export class KeelNotices {
     const stored = this.#rows.keelNotices(itemId);
     const outside = new Set(members.map(({ issueRef }) => issueRef.externalId));
     const waits = new Map(stored.some(({ kind }) => kind === "ready") ? store.readyWaits(itemId).map(({ issueRef, since }) => [issueRef.externalId, since]) : []);
-    const kept = stored.filter(({ kind, issueId, outsideSince }) => outside.has(issueId) ? kind === undefined : kind === "ready" && waits.get(issueId) === outsideSince);
+    const kept = stored.filter(({ kind, issueId, outsideSince }) => kind === "plan" || (outside.has(issueId) ? kind === undefined : kind === "ready" && waits.get(issueId) === outsideSince));
     const known = new Set(kept.map(({ issueId }) => issueId));
     const added = [...outside].filter((issueId) => !known.has(issueId))
       .map((issueId): KeelNoticeRow => ({ issueId, outsideSince: new Date(at).toISOString(), crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null }));
@@ -463,10 +603,12 @@ export class KeelNotices {
 
   #record(itemId: string, audience: Audience, named: readonly NoticeTicket[], typed: boolean): void {
     if (this.#stopped) return;
-    // Kept beside the stored time, which is dropped when the told tickets enter the keel.
-    this.#holdItem(itemId, this.#now() + KEEL_NOTICE_PROJECT_GAP_MS);
     const at = new Date(this.#now()).toISOString();
-    if (audience.to === "director" && !typed) {
+    const plan = named.some(({ row }) => row.kind === "plan");
+    // Kept beside the stored time, which is dropped when the told tickets enter the keel. A plan's message holds no ticket back.
+    if (!plan) this.#holdItem(itemId, this.#now() + KEEL_NOTICE_PROJECT_GAP_MS);
+    if (plan) this.#planFloor = Math.max(this.#now() + PLAN_NOTICE_GAP_MS, this.#planFloor);
+    if (audience.to === "director" && !typed && !plan) {
       const waiting = [...this.#copyFloors.get(itemId) ?? []].filter(([, until]) => until > this.#now());
       this.#copyFloors.set(itemId, new Map([...waiting, ...named.map(({ row }) => [floorKey(row), this.#now() + KEEL_NOTICE_AGAIN_AFTER_MS] as const)]));
       return;
@@ -474,7 +616,8 @@ export class KeelNotices {
     const stored = new Map(this.#rows.keelNotices(itemId).map((row) => [row.issueId, row]));
     const rows = named.flatMap(({ row }) => {
       // A ready ticket's first row is written here; an outside one that is gone was resolved while the notice waited.
-      const current = stored.get(row.issueId) ?? (row.kind === "ready" ? row : undefined);
+      // A plan's row replaces the one of an earlier failure.
+      const current = row.kind === "plan" ? row : stored.get(row.issueId) ?? (row.kind === "ready" ? row : undefined);
       return current === undefined || !sameSubject(current, row) ? [] : [noticed(current, audience, at, typed)];
     });
     if (this.#rows.saveKeelNotices(itemId, rows).kind === "busy") this.#diagnostics(`Tracked work: keel notice for ${itemId} was sent but not recorded: the store was busy.`);

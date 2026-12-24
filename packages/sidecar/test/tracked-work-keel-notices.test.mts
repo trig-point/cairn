@@ -93,9 +93,13 @@ type Reads = Readonly<{
   keel?: readonly string[];
   keelFails?: boolean;
   membershipFails?: boolean;
+  /** No membership read was ever good. */
+  membershipNeverRead?: true;
   readAt?: number;
   keelAt?: number;
   keelLinkUnreadable?: true;
+  /** The project read names the plan, as a Keel link does. */
+  linked?: true;
   /** Extra keel fields by ticket. */
   keelRows?: Readonly<Record<string, object>>;
 }>;
@@ -105,8 +109,9 @@ function observe(store: TrackedWorkStore, projectId: string, reads: Reads): void
   const projectRef = { connectionId: "linear", externalId: projectId };
   const readAt = reads.readAt ?? NOW;
   commit(store, projectRef, { role: "project" }, { outcome: "read", snapshot: { name: `Board ${projectId}`, url: `${LINEAR}/cai/project/${projectId}`,
-    ...reads.keelLinkUnreadable === undefined ? {} : { keelLinkUnreadable: true } } }, readAt);
-  commit(store, projectRef, { role: "membership" }, { outcome: "read", snapshot: { members: reads.members } }, readAt);
+    ...reads.keelLinkUnreadable === undefined ? {} : { keelLinkUnreadable: true },
+    ...reads.linked === undefined ? {} : { keelSource: KEEL_SOURCE } } }, readAt);
+  if (reads.membershipNeverRead === undefined) commit(store, projectRef, { role: "membership" }, { outcome: "read", snapshot: { members: reads.members } }, readAt);
   if (reads.membershipFails === true) commit(store, projectRef, { role: "membership" }, { outcome: "failed", failure: "source-error" }, readAt + 1);
   const keelAt = reads.keelAt ?? readAt;
   if (reads.keel !== undefined) {
@@ -134,11 +139,12 @@ function directedSibling(store: TrackedWorkStore, projectId = "directed"): strin
 }
 
 /** A notifier over the store, its sends and reads counted; `fleet` and `clock` may change between passes. */
-function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, writesAtOnce = false, crews: readonly string[] | null = ["providers-orch"], ready?: "log" | "send" | "unset") {
+function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, writesAtOnce = false, crews: readonly string[] | null = ["providers-orch"], ready?: "log" | "send" | "unset", startedAt = NOW) {
   const sent: Sent[] = [];
   const counts = { fleet: 0, director: 0 };
   const diagnostics: unknown[] = [];
   const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading };
+  state.clock = startedAt;
   const reads = { policy: POLICY, asks: [] as readonly TicketAskState[] | undefined, asksRead: 0 };
   const waits = new ReadyWaits({ store, fleet: () => state.fleet, now: () => state.clock });
   const notices = new KeelNotices({
@@ -1493,4 +1499,258 @@ void test("CAI-5281: a ticket that waits in two plans is told by the project tha
     const tellers = items.flatMap((itemId, index) => store.keelNotices(itemId).some(({ kind, issueId }) => kind === "ready" && issueId === "id-CAI-2") ? [index] : []);
     assert.deepEqual([tellers, run.sent.filter(({ text }) => text.includes("CAI-2")).length], [[teller], 1]);
   });
+});
+
+const PLAN_FILE = "trig-point/cairn openspec/changes/tracked-work-items/tasks.md";
+
+/** What the host does while it runs: each project is read again at `time`, and a read that failed fails again. */
+function readAgain(store: TrackedWorkStore, time: number): void {
+  for (const { projectRef } of store.listItems()) {
+    const project = store.readObservation(projectRef, { role: "project" });
+    if ("latest" in project) {
+      const { outcome, failure } = project.latest;
+      const again = outcome === "failed" ? { outcome, failure } : { outcome, ...project.confirmed?.outcome === "read" ? { snapshot: project.confirmed.snapshot } : {} };
+      commit(store, projectRef, { role: "project" }, again, time);
+    }
+    const planRead = !("latest" in project) || project.latest.outcome !== "absent";
+    for (const scope of [{ role: "membership" } as const, ...planRead ? [{ role: "keel", ...KEEL_SOURCE } as const] : []]) {
+      const row = store.readObservation(projectRef, scope);
+      if ("latest" in row && row.latest.outcome === "failed") commit(store, projectRef, scope, { outcome: "failed", failure: row.latest.failure }, time);
+    }
+  }
+}
+
+/** One round's message about unreadable plans, at `run.state.clock`. */
+function planRound(store: TrackedWorkStore, run: ReturnType<typeof harness>): void {
+  run.notices.tellUnreadable(store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item), evaluatedAt: run.state.clock, policy: run.reads.policy, refreshIntervalMs: INTERVAL })), run.notices.pass());
+}
+
+/** A directed project per ID whose keel read failed at NOW after one good read; `hour` runs the round that long after NOW. */
+function brokenPlans(context: TestContext, projects = ["project-1"], options: Readonly<{ typed?: boolean; reads?: Reads; crews?: string[]; named?: boolean }> = {}) {
+  const { typed = true, reads = { members: [member("CAI-2")], keel: ["CAI-2"], keelFails: true }, crews = ["providers-orch"], named = true } = options;
+  const store = storeFor(context);
+  const items = projects.map((projectId) => named ? directedSibling(store, projectId) : register(store, projectId));
+  for (const projectId of projects) observe(store, projectId, reads);
+  const start = (startedAt = NOW) => {
+    const started = harness(store, { roster: [LONER] }, typed, crews, undefined, startedAt);
+    started.reads.policy = LASTING;
+    return started;
+  };
+  const board = { run: start() };
+  const hour = (hours: number) => {
+    const before = board.run.sent.length;
+    board.run.state.clock = NOW + hours * HOUR;
+    readAgain(store, board.run.state.clock);
+    planRound(store, board.run);
+    return board.run.sent.slice(before).map(({ text }) => text);
+  };
+  hour(1);
+  return Object.assign(board, { store, items, hour, restart: (startedAt?: number) => { board.run = start(startedAt); } });
+}
+
+/** A project is tracked at the real time, so one never read well counts from then, not from NOW. */
+const trackedAt = (store: TrackedWorkStore, itemId: string) => (Date.parse(store.item(itemId)!.registeredAt) - NOW) / HOUR;
+
+void test("CAI-6921: the director hears of a plan that could not be read a day after its last good read, once, also after a restart", (context) => {
+  const board = brokenPlans(context);
+  assert.deepEqual(board.hour(24 - 1 / 60), []);
+  assert.deepEqual(board.hour(24), [`Automated notice: Cairn could not read the plan of 1 project for a day. Keel not read: source-error, for Board project-1 (${PLAN_FILE}).`]);
+  assert.deepEqual(board.run.sent[0]!.target, DIRECTOR);
+  assert.deepEqual([board.hour(26), board.hour(300)], [[], []]);
+  board.restart();
+  assert.deepEqual([board.hour(301), board.hour(303)], [[], []]);
+});
+
+void test("CAI-6921: after a good read the next failure is a new one, seen by a round or not", async (context) => {
+  for (const seen of [true, false]) await context.test(seen ? "seen" : "not seen", (inner) => {
+    const board = brokenPlans(inner);
+    board.hour(24);
+    observe(board.store, "project-1", { members: [member("CAI-2")], keel: ["CAI-2"], readAt: NOW + 30 * HOUR });
+    if (seen) assert.deepEqual([board.hour(30), board.store.keelNotices(board.items[0]!)], [[], []]);
+    observe(board.store, "project-1", { members: [member("CAI-2")], keel: ["CAI-2"], keelFails: true, readAt: NOW + 31 * HOUR });
+    assert.deepEqual([board.hour(32), board.hour(54).length, board.hour(55).length], [[], 0, 1]);
+  });
+});
+
+void test("CAI-6921: which plans count, since when and with which reason", async (context) => {
+  const members = [member("CAI-2")];
+  const cases: readonly Readonly<{ name: string; reads: Reads; reason?: string; plan?: false; neverRead?: true; asleep?: true; change?: (store: TrackedWorkStore, itemId: string) => void }>[] = [
+    { name: "never read well", reads: { members, keelFails: true }, reason: "Keel not read: source-error", neverRead: true },
+    { name: "the issue list failed", reads: { members, keel: ["CAI-2"], membershipFails: true }, reason: "Issue list not read: source-error" },
+    { name: "the issue list never read, the plan read well", reads: { members, keel: ["CAI-2"], membershipNeverRead: true, membershipFails: true }, reason: "Issue list not read: source-error", neverRead: true },
+    { name: "a plan link that makes no sense", reads: { members, keelLinkUnreadable: true }, reason: "Keel link is not an OpenSpec change on GitHub", plan: false, neverRead: true },
+    { name: "failed just before the host slept through the day", reads: { members, keel: ["CAI-2"], keelFails: true }, reason: "Keel not read: source-error", asleep: true },
+    { name: "a readable plan", reads: { members, keel: ["CAI-2"] } },
+    { name: "no plan", reads: { members, membershipFails: true } },
+    { name: "the project is not found any more", reads: { members, keel: ["CAI-2"], linked: true }, reason: "Project not found",
+      change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "absent" }, NOW + 1) },
+    { name: "the project is gone after its plan read failed", reads: { members, keel: ["CAI-2"], linked: true, keelFails: true }, reason: "Project not found",
+      change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "absent" }, NOW + 2) },
+    { name: "a failure stored before a second sleep", reads: { members, keel: ["CAI-2"] }, reason: "Keel not read: source-error", asleep: true,
+      change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "source-error" }, NOW + 30 * HOUR) },
+    { name: "the project read failed", reads: { members, keel: ["CAI-2"], linked: true }, reason: "Project not read: source-error",
+      change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "failed", failure: "source-error" }, NOW + 1) },
+    { name: "a plan that is not merged", reads: { members }, change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-not-found" }, NOW) },
+    { name: "abandoned", reads: { members, keelFails: true }, change: (store, itemId) => assert.equal(store.updateInputs(itemId, store.item(itemId)!.version, { abandoned: true }).kind, "updated") },
+  ];
+  for (const { name, reads, reason, plan, neverRead, asleep, change } of cases) await context.test(name, (inner) => {
+    const keeled = name !== "no plan" && reads.keelLinkUnreadable === undefined && reads.linked === undefined;
+    const store = storeFor(inner);
+    const itemId = register(store, "project-1", keeled);
+    assert.equal(store.setOrchestratorName(itemId, "providers-orch").kind, "saved");
+    observe(store, "project-1", reads);
+    change?.(store, itemId);
+    const run = harness(store);
+    const from = neverRead ? trackedAt(store, itemId) : 0;
+    run.reads.policy = LASTING;
+    const round = (hours: number, reading = true) => {
+      run.state.clock = NOW + hours * HOUR;
+      if (reading) readAgain(store, run.state.clock);
+      planRound(store, run);
+    };
+    const day = Math.max(from, 0) + 24;
+    if (asleep) { round(48, false); round(50, false); assert.equal(run.sent.length, 0); }
+    else { round(day - 3); round(day - 1); assert.equal(run.sent.length, 0); }
+    round(asleep ? 51 : day);
+    assert.deepEqual(run.sent.map(({ text }) => text), reason === undefined ? []
+      : [`Automated notice: Cairn could not read the plan of 1 project for a day. ${reason}, for Board project-1${plan === false ? "" : ` (${PLAN_FILE})`}.`]);
+  });
+});
+
+void test("CAI-6921: only a project of a directed crew is told of, and none while the host has just started or the crew cannot be told", (context) => {
+  assert.deepEqual(brokenPlans(context, ["project-1"], { crews: ["other-orch"] }).hour(24), []);
+  const unnamed = brokenPlans(context, ["project-1"], { named: false });
+  unnamed.run.state.fleet = { ...unnamed.run.state.fleet, notReporting: STALE };
+  assert.deepEqual(unnamed.hour(24), []);
+  const fresh = brokenPlans(context);
+  fresh.restart(NOW + 24 * HOUR - KEEL_NOTICE_STARTUP_GRACE_MS + MINUTE);
+  assert.deepEqual(fresh.hour(24), []);
+  assert.deepEqual([fresh.hour(24.1), fresh.hour(25).length, fresh.hour(25.1).length], [[], 0, 1]);
+});
+
+void test("CAI-6921: the projects of one round share a message by reason, ten at most, one message an hour", (context) => {
+  const ids = Array.from({ length: 12 }, (_, index) => `project-${index + 10}`);
+  const board = brokenPlans(context, ids);
+  // Six of each reason, so whichever ten are named, both reasons are among them.
+  for (const projectId of ids.slice(6)) observe(board.store, projectId, { members: [member("CAI-2")], keel: ["CAI-2"], membershipFails: true, readAt: NOW + 1 });
+  const [first, ...rest] = board.hour(25);
+  assert.equal(rest.length, 0);
+  assert.match(first!, /^Automated notice: Cairn could not read the plan of 12 projects for a day\. /u);
+  assert.equal(first!.match(/Keel not read: source-error/gu)!.length, 1);
+  assert.equal(first!.match(/Issue list not read: source-error/gu)!.length, 1);
+  assert.equal(first!.match(/Board project-/gu)!.length, 10);
+  assert.ok(first!.endsWith(" 2 more are named in a later notice."), first);
+  assert.deepEqual(board.hour(25.9), []);
+  assert.equal(board.hour(26)[0]!.match(/Board project-/gu)!.length, 2);
+});
+
+void test("CAI-6921: a waiting message is withdrawn when a named project's plan is readable, abandoned or no longer directed", async (context) => {
+  const crews = ["providers-orch"];
+  const cases: readonly Readonly<{ name: string; change: (board: ReturnType<typeof brokenPlans>) => void; wanted: boolean }>[] = [
+    { name: "as it was", change: () => {}, wanted: true },
+    { name: "read again", change: ({ store }) => observe(store, "project-2", { members: [member("CAI-2")], keel: ["CAI-2"], readAt: NOW + 24 * HOUR }), wanted: false },
+    { name: "abandoned", change: ({ store, items }) => assert.equal(store.updateInputs(items[1]!, store.item(items[1]!)!.version, { abandoned: true }).kind, "updated"), wanted: false },
+    { name: "not directed", change: ({ store, items }) => assert.equal(store.setOrchestratorName(items[1]!, "other-orch").kind, "saved"), wanted: false },
+  ];
+  for (const { name, change, wanted } of cases) await context.test(name, (inner) => {
+    const board = brokenPlans(inner, ["project-1", "project-2"], { typed: false, crews });
+    board.hour(24);
+    change(board);
+    assert.equal(board.run.sent[0]!.receipts.wanted!(), wanted);
+  });
+});
+
+void test("CAI-6921: possibly typed is due again a day later, also after a restart, and refused changes nothing", (context) => {
+  const possibly = brokenPlans(context, ["project-1"], { typed: false });
+  possibly.hour(24);
+  possibly.run.sent[0]!.receipts.settled("possibly-written");
+  possibly.restart();
+  assert.deepEqual([possibly.hour(46).length, possibly.hour(47.9).length, possibly.hour(48).length], [0, 0, 1]);
+  const refused = brokenPlans(context, ["project-1"], { typed: false });
+  refused.hour(24);
+  refused.run.sent[0]!.receipts.settled("not-written");
+  assert.deepEqual(refused.store.keelNotices(refused.items[0]!), []);
+  assert.deepEqual([refused.hour(24).length, refused.hour(24.25).length], [0, 1]);
+});
+
+void test("CAI-6921: the rounds about tickets keep the record of a told plan", (context) => {
+  const board = brokenPlans(context, ["project-1"], { reads: { members: [member("CAI-2")], keel: [] } });
+  const itemId = board.items[0]!;
+  assert.equal(board.store.saveKeelNotices(itemId, [{ kind: "plan", issueId: "", outsideSince: at(NOW), crew: null, toldTimes: 0, directorToldAt: at(NOW + DAY), lastNoticeAt: null }]).kind, "saved");
+  board.run.round(READY);
+  assert.deepEqual(board.store.keelNotices(itemId).map(({ kind }) => kind), ["plan", undefined]);
+});
+
+void test("CAI-6921: a message about plans that throws is logged, and the sweep goes on", async (context) => {
+  const store = storeFor(context);
+  directedSibling(store, "project-1");
+  const refuse = () => Promise.reject(new Error("no read in this sweep"));
+  const registry = new TrackerDriverRegistry(new Map<string, TrackerDriver>([["linear", { refreshIntervalMs: INTERVAL, readMembership: refuse, readLinks: refuse, readInitiative: refuse }]]));
+  const policies = new Map([["linear", POLICY]]);
+  const timers: { delayMs: number; callback: () => void }[] = [];
+  const diagnostics: unknown[] = [];
+  const throwing = Object.assign(Object.create(KeelNotices.prototype) as KeelNotices, { pass: () => ({}), evaluate: () => {}, tellUnreadable: () => { throw new Error("boom"); } });
+  const refresher = new TrackedWorkRefresher({ store, registry, policies, now: () => new Date(READY), notices: throwing, diagnostics: (message) => diagnostics.push(message),
+    schedule: (delayMs, callback) => { timers.push({ delayMs, callback }); return () => {}; } });
+  refresher.reconcile(registry, policies);
+  timers.splice(0).filter(({ delayMs }) => delayMs === INTERVAL / SWEEP_TICKS_PER_INTERVAL).forEach(({ callback }) => callback());
+  await refresher.idle();
+  await refresher.stop();
+  assert.deepEqual(diagnostics.filter((line) => String(line).includes("boom")), ["Tracked work: notice about unreadable plans failed: boom"]);
+});
+
+void test("CAI-6921: the round that a sweep starts ends with the message about unreadable plans", async (context) => {
+  const store = storeFor(context);
+  directedSibling(store, "project-1");
+  observe(store, "project-1", { members: [member("CAI-2")], keel: ["CAI-2"], keelFails: true });
+  const run = harness(store);
+  run.state.clock = NOW + DAY - HOUR;
+  planRound(store, run);
+  assert.equal(run.sent.length, 0);
+  readAgain(store, NOW + DAY);
+  run.state.clock = NOW + DAY;
+  const refuse = () => Promise.reject(new Error("no read in this sweep"));
+  const registry = new TrackerDriverRegistry(new Map<string, TrackerDriver>([["linear", { refreshIntervalMs: INTERVAL, readMembership: refuse, readLinks: refuse, readInitiative: refuse }]]));
+  const policies = new Map([["linear", POLICY]]);
+  const timers: { delayMs: number; callback: () => void }[] = [];
+  const refresher = new TrackedWorkRefresher({ store, registry, policies, now: () => new Date(NOW + DAY), notices: run.notices,
+    schedule: (delayMs, callback) => { timers.push({ delayMs, callback }); return () => {}; } });
+  refresher.reconcile(registry, policies);
+  timers.splice(0).filter(({ delayMs }) => delayMs === INTERVAL / SWEEP_TICKS_PER_INTERVAL).forEach(({ callback }) => callback());
+  await refresher.idle();
+  await refresher.stop();
+  assert.deepEqual(run.sent.map(({ target, text }) => [target, text.includes("could not read the plan of 1 project")]), [[DIRECTOR, true]]);
+});
+
+void test("CAI-6921: a failure is told only after rounds have seen it for an hour, after a wake and again after a restart", async (context) => {
+  for (const name of ["wake", "restart"] as const) await context.test(name, (inner) => {
+    const board = brokenPlans(inner, ["project-1"], { reads: { members: [member("CAI-2")], keel: ["CAI-2"] } });
+    board.hour(2);
+    commit(board.store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "source-error" }, NOW + 30 * HOUR);
+    assert.deepEqual([board.hour(30), board.hour(30.9)], [[], []]);
+    if (name === "restart") board.restart(NOW + 30.8 * HOUR);
+    assert.equal(board.hour(31).length, name === "wake" ? 1 : 0);
+    if (name === "restart") assert.equal(board.hour(32).length, 1);
+  });
+});
+
+void test("CAI-6921: a changed link counts from the newest good read of any plan of the project", (context) => {
+  const board = brokenPlans(context, ["project-1"], { reads: { members: [member("CAI-2")], keel: ["CAI-2"] } });
+  observe(board.store, "project-1", { members: [member("CAI-2")], keel: ["CAI-2"], readAt: NOW + 100 * HOUR });
+  const itemId = board.items[0]!;
+  const changed = { ...KEEL_SOURCE, changeId: "another-change" };
+  assert.equal(board.store.updateInputs(itemId, board.store.item(itemId)!.version, { keelSource: changed }).kind, "updated");
+  commit(board.store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...changed }, { outcome: "failed", failure: "source-error" }, NOW + 101 * HOUR);
+  assert.deepEqual([board.hour(101), board.hour(103)], [[], []]);
+  commit(board.store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...changed }, { outcome: "failed", failure: "source-error" }, NOW + 124 * HOUR);
+  assert.equal(board.hour(124).length, 1);
+});
+
+void test("CAI-6921: a message about a plan holds back no notice about the project's tickets", (context) => {
+  const board = brokenPlans(context, ["project-1"], { reads: { members: [member("CAI-2")], keel: [], membershipFails: false } });
+  commit(board.store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "failed", failure: "source-error" }, NOW + 25 * HOUR);
+  assert.deepEqual([board.hour(25).length, board.hour(26).length], [0, 1]);
+  observe(board.store, "project-1", { members: [member("CAI-2")], keel: [], readAt: NOW + 26 * HOUR });
+  board.run.evaluate(NOW + 26 * HOUR + MINUTE);
+  assert.equal(board.run.sent.length, 2);
 });
