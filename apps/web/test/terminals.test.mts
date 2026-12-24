@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import test, { after, before } from "node:test";
+import test, { before } from "node:test";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { chromium, type Browser, type Page } from "playwright";
+import type { Page } from "playwright";
 
-import { clientMessageSchema, parseServerMessage, type ClientMessage, type TerminalListMessage } from "@cairn/contract";
+import { clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
 
 import { createTerminalTransport } from "../src/features/transport/terminals.ts";
 import type { TerminalClient } from "../src/shared/fleet/terminals.ts";
@@ -14,6 +14,8 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { LAYOUT_VIEWPORTS } from "./support/layout-viewports.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { browser, launchBrowser } from "./support/launched-browser.mts";
+import { answerAttach, emit, mountTerminalPage, nthSent, ROW, sentOf, typedOf, typingPage, type Wire } from "./support/terminal-page.mts";
 
 let formModule!: { TerminalForm: ComponentType<TerminalFormProps> };
 let groupModule!: typeof import("../src/features/fleet/components/TerminalGroup.tsx");
@@ -26,9 +28,6 @@ before(async function loadTerminalComponents() {
     "/src/shared/fleet/terminals.ts",
   ]) as [typeof formModule, typeof groupModule, typeof contextModule];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
-
-const ROW = { id: "one", nodeId: "mac", folder: "/work/build", label: "build", openedAt: 1, state: "open",
-  paneId: "p1", terminalId: "t1" } as const;
 
 function connected() {
   const sent: ClientMessage[] = [];
@@ -209,9 +208,7 @@ void test("a pending or unconfirmed reply ends nothing, and after thirty seconds
   assert.equal(ended, "Not confirmed. Check Terminals first.");
 });
 
-let browser: Browser;
-before(async () => { browser = await chromium.launch({ headless: true }); }, { timeout: WEB_TEST_HANG_CEILING_MS });
-after(async () => { await browser.close(); });
+launchBrowser();
 
 interface PageWire {
   readonly sent: ClientMessage[];
@@ -373,350 +370,6 @@ void test("a scrollback read names the terminal and lands in the terminals' own 
   assert.deepEqual(read?.kind === "rows" ? read.rows : read, ["first", "second"]);
 });
 
-type TerminalRows = TerminalListMessage["terminals"];
-type Wire = Readonly<{ type: string; requestId: string; [field: string]: unknown }>;
-declare global {
-  interface Window {
-    terminalAskedRows?: number;
-    terminalPage: Readonly<{
-      sent: Wire[];
-      closed: () => number;
-      asked: () => boolean;
-      drop: () => void;
-      reconnect: () => void;
-      machine: (fields: Partial<MachineFeed>) => void;
-      emit: (message: Record<string, unknown>) => void;
-      list: (...terminals: unknown[]) => void;
-      deny: () => void;
-    }>;
-  }
-}
-
-/** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
-async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 } }:
-    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
-  const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
-  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, touch }) => {
-    const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
-    const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
-      LeaseStateStore: typeof import("../src/features/lease/index.ts").LeaseStateStore;
-      createElement: typeof import("react").createElement;
-      createRoot: typeof import("react-dom/client").createRoot;
-      createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
-    }>;
-    const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
-    const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
-    const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
-    const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
-    const { installFakePaneSocket } = await load("/test/support/fake-pane-socket.mts") as typeof import("./support/fake-pane-socket.mts");
-    const socket = installFakePaneSocket();
-    const sent: Wire[] = socket.sent;
-    let listRequestId = "";
-    const transport = createTerminalTransport((text: string) => {
-      const message = JSON.parse(text) as Wire;
-      if (message.type === "terminal.list.subscribe") listRequestId = message.requestId;
-      if (message.type === "terminal.recent.read") {
-        sent.push(message);
-        const text = Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n");
-        queueMicrotask(() => transport.receive({ type: "terminal.recent", requestId: message.requestId, id: "one", text, truncated: false }));
-      }
-      return true;
-    });
-    transport.connect();
-    const fleetWith = (fields: Partial<MachineFeed>): FleetSnapshot => ({ agents: [], departures: [],
-      transport: { state: "live", since: null, reason: null },
-      feeds: [{ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields }] });
-    const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
-      ...createFixtureSnapshot("allLive"),
-      // Kill names the launch it ends, so the agent needs one.
-      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
-    });
-    window.terminalPage = {
-      reconnect: () => { transport.disconnect(); transport.connect(); },
-      machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
-      sent,
-      closed: socket.closed,
-      asked: () => listRequestId !== "",
-      drop: socket.drop,
-      emit: socket.emit,
-      list: (...terminals) => {
-        transport.receive({ type: "terminal.list", requestId: listRequestId, terminals: terminals as TerminalRows });
-      },
-      deny: () => { transport.receive({ type: "error", requestId: listRequestId, code: "unauthorized", message: "Operator sign-in required" }); },
-    };
-    const host = document.createElement("div");
-    // A fixed desktop box; a touch screen is as wide as it is, so nothing overflows it.
-    host.style.cssText = touch ? "height:100vh" : "height:600px;width:1000px";
-    document.body.append(host);
-    // The agent page offers Kill only to the holder of the agent's lease.
-    const leases = new LeaseStateStore();
-    leases.setConnectionIdentity("operator");
-    const key = { nodeId: "orbit", sessionId: "session-invoice-retry" };
-    leases.beginClaim(key, "claim-1");
-    leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
-    createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
-      fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
-      paneRecentTransport: answeringRecentTransport(() => {
-        sent.push({ type: "agent.recent", requestId: "" });
-        return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
-      }),
-      // An agent's keys leave through the send path, not the pane's socket.
-      sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
-        sent.push({ type: "agent.keys", requestId: "", keys });
-        return true;
-      }, sendInput: (...input: unknown[]) => {
-        sent.push({ type: "agent.paste", requestId: "", input });
-        return true;
-      } },
-    })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch });
-  // The page asks for the list once it has rendered; an answer before that is ignored.
-  await page.waitForFunction(() => window.terminalPage.asked());
-  return page;
-}
-
-const sentOf = (page: Page, type: string) => page.evaluate((wanted) => window.terminalPage.sent.filter((message) => message.type === wanted), type);
-const nthSent = async (page: Page, type: string, count: number): Promise<Wire> => {
-  await page.waitForFunction(({ wanted, needed }) => window.terminalPage.sent.filter((message) => message.type === wanted).length >= needed,
-    { wanted: type, needed: count });
-  return (await sentOf(page, type))[count - 1] as Wire;
-};
-const emit = (page: Page, message: Record<string, unknown>) => page.evaluate((reply) => window.terminalPage.emit(reply), message);
-
-/** Answers the page's nth attach the way the sidecar does, with a screen that reads `text`. */
-async function answerAttach(page: Page, nth: number, text = "ready", width = 80, height = 24): Promise<Wire> {
-  const attach = await nthSent(page, "pane.attach", nth);
-  await emit(page, { type: "pane.attached", requestId: attach.requestId, operatorTerminalId: "one", sequence: 1 });
-  await emit(page, { type: "pane.snapshot", requestId: attach.requestId, operatorTerminalId: "one", epoch: nth, sequence: 1,
-    truncated: false, full: true, epochReason: "resubscribe", geometry: { width, height }, data: Buffer.from(text).toString("base64") });
-  await page.getByText(text.split("\r\n").at(-1) as string).first().waitFor();
-  return attach;
-}
-
-async function attachedPage(): Promise<Page> {
-  const page = await mountTerminalPage();
-  await page.evaluate((row) => window.terminalPage.list(row), ROW);
-  await answerAttach(page, 1);
-  return page;
-}
-
-const answerResize = (page: Page, resize: Wire) => emit(page,
-  { type: "pane.resized", requestId: resize.requestId, operatorTerminalId: "one", outcome: "applied", geometry: resize.geometry });
-
-void test("a terminal page attaches by its ID with no size, then sends its size once", async () => {
-  const page = await mountTerminalPage();
-  await page.evaluate((row) => window.terminalPage.list(row), ROW);
-  const attach = await answerAttach(page, 1);
-  assert.deepEqual(attach, { type: "pane.attach", requestId: attach.requestId, operatorTerminalId: "one" });
-  const first = await nthSent(page, "pane.resize", 1);
-  assert.deepEqual(Object.keys(first).sort(), ["geometry", "operatorTerminalId", "requestId", "type"]);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  assert.equal(await page.locator('a[href^="/agents/on/"], a[href*="view=terminal"]').count(), 0);
-  assert.equal(await page.getByText(/control|lease/iu).count(), 0);
-  await page.close();
-});
-
-/** A page whose size was applied and drawn, as the frame it saw last. */
-async function sizedPage(): Promise<Readonly<{ page: Page; size: { width: number; height: number } }>> {
-  const page = await attachedPage();
-  const first = await nthSent(page, "pane.resize", 1);
-  const size = first.geometry as { width: number; height: number };
-  await answerResize(page, first);
-  await emit(page, { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: true,
-    epochReason: "resize", geometry: size, data: Buffer.from("sized").toString("base64") });
-  await page.getByText("sized").first().waitFor();
-  return { page, size };
-}
-
-void test("a re-attach at the size the page saw last sends nothing", async () => {
-  const { page, size } = await sizedPage();
-  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 1, sequence: 2,
-    epochReason: "overflow", reason: "slow-consumer" });
-  await answerAttach(page, 2, "quiet", size.width, size.height);
-  await page.evaluate(() => window.terminalPage.drop());
-  await answerAttach(page, 3, "reconnected", size.width, size.height);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await page.close();
-});
-
-void test("a focused page after a sidecar restart sends its size once", async () => {
-  const { page, size } = await sizedPage();
-  await page.evaluate(() => window.terminalPage.drop());
-  await answerAttach(page, 2, "restarted", 40, 10);
-  assert.deepEqual((await nthSent(page, "pane.resize", 2)).geometry, size);
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
-});
-
-const unfocus = (page: Page) => page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event("blur")); });
-const focus = (page: Page) => page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event("focus")); });
-
-void test("a background page whose shell changed its size sends nothing", async () => {
-  const { page } = await sizedPage();
-  await unfocus(page);
-  await page.evaluate(() => window.terminalPage.drop());
-  await answerAttach(page, 2, "elsewhere", 40, 10);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await page.close();
-});
-
-void test("a focus that has ended by the time the page attaches puts no size on the wire", async () => {
-  const { page, size } = await sizedPage();
-  await unfocus(page);
-  await page.evaluate(() => window.terminalPage.drop());
-  await nthSent(page, "pane.attach", 2);
-  await focus(page);
-  await unfocus(page);
-  await answerAttach(page, 2, "missed", size.width, size.height);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await focus(page);
-  assert.deepEqual((await nthSent(page, "pane.resize", 2)).geometry, size);
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
-});
-
-void test("a page that gets the focus during its re-attach sends once, after the first frame", async () => {
-  const { page, size } = await sizedPage();
-  await unfocus(page);
-  await page.evaluate(() => window.terminalPage.drop());
-  await nthSent(page, "pane.attach", 2);
-  await focus(page);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await answerAttach(page, 2, "unlocked", 200, 50);
-  assert.deepEqual((await nthSent(page, "pane.resize", 2)).geometry, size);
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
-});
-
-void test("a reverted answer shows the pane's size and is not answered with another resize", async () => {
-  const page = await attachedPage();
-  const resize = await nthSent(page, "pane.resize", 1);
-  await emit(page, { type: "pane.resized", requestId: resize.requestId, operatorTerminalId: "one", outcome: "reverted",
-    geometry: { width: 50, height: 12 }, requested: resize.geometry });
-  await answerAttach(page, 2, "held", 50, 12);
-  await page.waitForFunction(() => document.querySelector(".xterm-rows")?.childElementCount === 12);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await page.close();
-});
-
-void test("a refused or unconfirmed size is not sent again by itself", async () => {
-  for (const code of ["internal", "delivery-unconfirmed"]) {
-    const page = await attachedPage();
-    const first = await nthSent(page, "pane.resize", 1);
-    await emit(page, { type: "error", requestId: first.requestId, code, message: "Terminal resize failed" });
-    // Output after the refusal proves the page has taken it, with nothing to say about it.
-    await emit(page, { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: false,
-      epochReason: "resubscribe", geometry: { width: 80, height: 24 }, data: Buffer.from("still").toString("base64") });
-    await page.getByText("still").first().waitFor();
-    assert.equal(await page.getByRole("alert").count(), 0);
-    await page.evaluate(() => window.terminalPage.drop());
-    await answerAttach(page, 2, "again");
-    assert.equal((await sentOf(page, "pane.resize")).length, 1);
-    assert.equal(await page.getByRole("alert").count(), 0);
-    await page.close();
-  }
-});
-
-/** Ends the newest attach the way the sidecar does when its stream stops. */
-const endStream = async (page: Page, code: string, message: string): Promise<void> => {
-  const attach = (await sentOf(page, "pane.attach")).at(-1) as Wire;
-  await emit(page, { type: "error", requestId: attach.requestId, code, message });
-};
-
-void test("a stream that ends after the attach stops the page and keeps the reason", async () => {
-  const page = await attachedPage();
-  await endStream(page, "feed-unavailable", "The terminal's pane is gone");
-  await page.getByRole("alert").filter({ hasText: "The terminal's pane is gone" }).waitFor();
-  await page.waitForFunction(() => window.terminalPage.closed() > 0);
-  await page.getByRole("button", { name: "Retry" }).waitFor();
-  await page.evaluate(() => window.terminalPage.list());
-  await page.getByRole("button", { name: "Retry" }).waitFor({ state: "detached" });
-  await page.getByRole("alert").filter({ hasText: "The terminal's pane is gone" }).waitFor();
-  assert.equal((await sentOf(page, "pane.attach")).length, 1);
-  await page.close();
-  const signedOut = await attachedPage();
-  await endStream(signedOut, "unauthorized", "Operator sign-in required");
-  await signedOut.getByRole("alert").filter({ hasText: "Sign in again" }).waitFor();
-  assert.equal(await signedOut.getByRole("button", { name: "Retry" }).count(), 0);
-  await signedOut.close();
-});
-
-void test("a terminal that left the list says it is gone, never an older fault, with no Retry", async () => {
-  const page = await attachedPage();
-  await endStream(page, "feed-unavailable", "Machine mac has no connector connection");
-  await page.evaluate(() => window.terminalPage.machine({ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }));
-  await page.getByRole("alert").filter({ hasText: "m1 is offline" }).waitFor();
-  await page.evaluate(() => window.terminalPage.list());
-  await page.getByRole("alert").filter({ hasText: "Terminal is gone" }).waitFor();
-  await page.evaluate(() => window.terminalPage.reconnect());
-  await page.getByRole("alert").filter({ hasText: "Terminal is gone" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0);
-  await page.close();
-});
-
-void test("a machine that goes away keeps the output, and the page attaches again when it is back", async () => {
-  const page = await attachedPage();
-  await endStream(page, "feed-unavailable", "Machine mac has no connector connection");
-  await page.evaluate(() => window.terminalPage.machine({ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }));
-  await page.getByRole("alert").filter({ hasText: "m1 is offline" }).waitFor();
-  await page.getByText("ready").first().waitFor();
-  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0);
-  await page.evaluate(() => window.terminalPage.machine({}));
-  await answerAttach(page, 2, "back");
-  assert.equal(await page.getByRole("alert").count(), 0);
-  await page.close();
-});
-
-void test("a page that gets the focus sends its size once, and one without it sends none", async () => {
-  const { page, size } = await sizedPage();
-  await unfocus(page);
-  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 1, sequence: 2,
-    epochReason: "overflow", reason: "slow-consumer" });
-  await answerAttach(page, 2, "quiet", size.width, size.height);
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await focus(page);
-  await nthSent(page, "pane.resize", 2);
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
-});
-
-void test("a terminal that cannot be attached says why, and loading says none of it", async () => {
-  const reasons = /Terminal is gone|still opening|is offline|Update Cairn|Sign in again/u;
-  const gone = await mountTerminalPage();
-  await gone.getByRole("status").filter({ hasText: "Loading" }).waitFor();
-  assert.equal(await gone.getByText(reasons).count(), 0);
-  await gone.evaluate(() => window.terminalPage.list());
-  await gone.getByText("Terminal is gone").waitFor();
-  await gone.evaluate(() => window.terminalPage.deny());
-  await gone.getByText("Sign in again").waitFor();
-  assert.equal((await sentOf(gone, "pane.attach")).length, 0);
-  await gone.close();
-  for (const [machine, row, shown] of [
-    [{ terminals: true, actionCapabilities: ["pane.input"] }, { id: "one", nodeId: "mac", folder: "/w", label: "w", openedAt: 1, state: "pending" }, "Terminal is still opening"],
-    [{ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }, ROW, "m1 is offline"],
-    [{ actionCapabilities: ["pane.input"] }, ROW, "Update Cairn on m1"],
-    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 3, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on m1"],
-    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 5, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on the host"],
-  ] as const) {
-    const page = await mountTerminalPage(machine);
-    await page.evaluate((listed) => window.terminalPage.list(listed), row);
-    await page.getByText(shown).waitFor();
-    assert.equal((await sentOf(page, "pane.attach")).length, 0);
-    await page.close();
-  }
-});
-
-const typedOf = async (page: Page): Promise<unknown[]> => (await sentOf(page, "terminal.keys")).map((message) => message.data);
-/** An attached page with the terminal's own text box focused, as a click leaves it. */
-async function typingPage(): Promise<Page> {
-  const page = await attachedPage();
-  await answerResize(page, await nthSent(page, "pane.resize", 1));
-  await page.locator(".xterm-helper-textarea").focus();
-  return page;
-}
 const paste = (page: Page, text: string) => page.locator(".xterm-helper-textarea").evaluate((textarea, pasted) => {
   const clipboardData = new DataTransfer();
   clipboardData.setData("text/plain", pasted);
@@ -821,68 +474,6 @@ void test("an answer that xterm gives by itself is not sent", async () => {
   await page.keyboard.press("z");
   await nthSent(page, "terminal.keys", 1);
   assert.deepEqual(await typedOf(page), ["z"]);
-  await page.close();
-});
-
-void test("a click or a key takes the size when the shell has another one, and only then", async () => {
-  for (const act of [(page: Page) => page.getByLabel("Terminal output").click(), (page: Page) => page.keyboard.press("q")]) {
-    const page = await typingPage();
-    const size = (await nthSent(page, "pane.resize", 1)).geometry as { width: number; height: number };
-    const frame = async (sequence: number, geometry: { width: number; height: number }, text: string) => {
-      await emit(page, { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence, full: true,
-        epochReason: "resize", geometry, data: Buffer.from(text).toString("base64") });
-      await page.getByText(text).first().waitFor();
-    };
-    await frame(2, { width: 40, height: 10 }, "phone");
-    await act(page);
-    const again = await nthSent(page, "pane.resize", 2);
-    assert.deepEqual(again.geometry, size);
-    await answerResize(page, again);
-    await frame(3, size, "mine");
-    await act(page);
-    // A later frame and key prove the second act has been handled.
-    await frame(4, size, "still");
-    await page.locator(".xterm-helper-textarea").focus();
-    await page.keyboard.press("e");
-    await page.waitForFunction(() => window.terminalPage.sent.some((message) => message.type === "terminal.keys" && message.data === "e"));
-    assert.equal((await sentOf(page, "pane.resize")).length, 2);
-    await page.close();
-  }
-});
-
-/** Draws a full frame of another size, as another page's or a desktop window's size arrives. */
-async function drawAt(page: Page, sequence: number, width: number, height: number, text: string): Promise<void> {
-  await emit(page, { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence, full: true,
-    epochReason: "resize", geometry: { width, height }, data: Buffer.from(text).toString("base64") });
-  await page.getByText(text).first().waitFor();
-}
-
-void test("several keys before the answer send one size, and every key goes out in order", async () => {
-  const page = await typingPage();
-  await drawAt(page, 2, 40, 10, "phone");
-  await page.keyboard.type("abc");
-  await nthSent(page, "terminal.keys", 3);
-  assert.deepEqual(await typedOf(page), ["a", "b", "c"]);
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
-});
-
-void test("after a reverted answer clicks and keys send no size, and the next focus sends one", async () => {
-  const page = await typingPage();
-  await drawAt(page, 2, 40, 10, "phone");
-  await page.keyboard.press("a");
-  const asked = await nthSent(page, "pane.resize", 2);
-  await emit(page, { type: "pane.resized", requestId: asked.requestId, operatorTerminalId: "one", outcome: "reverted",
-    geometry: { width: 40, height: 10 }, requested: asked.geometry });
-  await answerAttach(page, 2, "held", 40, 10);
-  await page.getByLabel("Terminal output").click();
-  await page.locator(".xterm-helper-textarea").focus();
-  await page.keyboard.press("b");
-  await nthSent(page, "terminal.keys", 2);
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await unfocus(page);
-  await focus(page);
-  await nthSent(page, "pane.resize", 3);
   await page.close();
 });
 
@@ -1281,34 +872,4 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
     assert.equal(await dialog.getByText("This closes terminal build").count(), inside ? 1 : 0);
     await page.close();
   }
-});
-
-void test("a frame wider and taller than the page is drawn whole, and sends no size of its own", async () => {
-  const page = await attachedPage();
-  await nthSent(page, "pane.resize", 1);
-  await emit(page, { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: true,
-    epochReason: "resize", geometry: { width: 150, height: 50 }, data: Buffer.from("winner").toString("base64") });
-  await page.getByText("winner").first().waitFor();
-  const overflow = await page.getByLabel("Terminal output").evaluate((host) => {
-    const screen = host.querySelector(".xterm-screen")!.getBoundingClientRect();
-    return { width: screen.width - host.clientWidth, height: screen.height - host.clientHeight };
-  });
-  assert.ok(overflow.width <= 0 && overflow.height <= 0, JSON.stringify(overflow));
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await page.close();
-});
-
-void test("a machine not yet back ends nothing, and saying so takes no rows from the shell", async () => {
-  const { page } = await sizedPage();
-  const height = () => page.getByLabel("Terminal output").evaluate((host) => host.getBoundingClientRect().height);
-  const before = await height();
-  await page.evaluate(() => window.terminalPage.drop());
-  const attach = await nthSent(page, "pane.attach", 2);
-  await emit(page, { type: "error", requestId: attach.requestId, code: "machine-not-connected", message: "Machine unavailable" });
-  const retry = page.getByRole("button", { name: "Retry" });
-  await retry.waitFor();
-  assert.equal(await height(), before);
-  await retry.click();
-  await nthSent(page, "pane.attach", 3);
-  await page.close();
 });
