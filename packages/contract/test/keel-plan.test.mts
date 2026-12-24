@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { planKeel, type KeelMember } from "../src/keel-plan.ts";
-import { splitWaves } from "../src/keel.ts";
+import { earlierTasks, splitWaves } from "../src/keel.ts";
 
 const task = (id: string, dependsOn: readonly string[] = [], ticket: string | null = null, checked = false) => ({ task: id, checked, ticket, dependsOn });
 const graph = [
@@ -104,4 +104,10 @@ await test("part letters are bijective past Z: AA follows Z and BA follows AZ", 
   const letters = [...splitWaves(wide(53), 1).values()];
   assert.deepEqual([letters[0], letters[25], letters[26], letters[51], letters[52]], ["A", "Z", "AA", "AZ", "BA"]);
   assert.equal(new Set(letters).size, 53);
+});
+
+void test("the earlier tasks of a task are its whole chain in plan order, each after its own dependencies, without the task itself", () => {
+  const tasks = Object.entries({ "1.1": ["2.1"], "1.2": [], "1.3": [], "2.1": [], "3.1": ["1.2", "1.1"], "3.2": ["3.1"] }).map(([task, dependsOn]) => ({ task, dependsOn }));
+  const earlier = (task: string) => earlierTasks(tasks, task).map((entry) => entry.task);
+  assert.deepEqual([earlier("3.1"), earlier("3.2"), earlier("1.3")], [["2.1", "1.1", "1.2"], ["2.1", "1.1", "1.2", "3.1"], []]);
 });
