@@ -257,6 +257,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - After 10.80, 10.87 and 10.89.
 - [x] 10.91 agent-config: the review launcher says why it could not read the last round (CAI-6833, trig-point/agent-config#728 merged, 5b5e960b5)
 - [ ] 10.92 A review on a machine without review admission says that it is not set up and names the command (CAI-6847)
+- [ ] 10.93 `cairn review-request` waits for its turn when another review request runs on the machine, instead of failing at once with "busy" (CAI-6850)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85 and 10.87 to 10.89.
 
@@ -444,7 +445,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.89", "ticket": "CAI-6827", "noPr": null, "dependsOn": ["10.84"], "complexity": "standard", "gate": "none"},
     {"task": "10.90", "ticket": "CAI-6830", "noPr": null, "dependsOn": ["10.80", "10.87", "10.89"], "complexity": "standard", "gate": "none"},
     {"task": "10.91", "ticket": "CAI-6833", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.92", "ticket": "CAI-6847", "noPr": null, "dependsOn": ["10.46"], "complexity": "standard", "gate": "none"}
+    {"task": "10.92", "ticket": "CAI-6847", "noPr": null, "dependsOn": ["10.46"], "complexity": "standard", "gate": "none"},
+    {"task": "10.93", "ticket": "CAI-6850", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```

@@ -13,3 +13,4 @@
 - 2026-12-24 | 10.90 | added | missed | 10.80 leaves the seat launcher alone because 10.87 and 10.89 change it now.
 - 2026-12-24 | 10.91 | added | bug | The launcher named no reason when it could not read the last round.
 - 2026-12-24 | 10.92 | added | bug | Two machines had never set up review admission, and the refusal did not say so.
+- 2026-12-24 | 10.93 | added | bug | The bot sweep on one machine made two review starts there fail with "busy".
