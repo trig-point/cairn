@@ -537,6 +537,7 @@ On a member, a confirmed revoke prints `Registry revoked: <node>` and
 If the host refuses or doesn't answer, local removal proceeds, exits 1 and prints
 `On the host: cairn revoke <node>`. With a gateway key, it also warns that host cleanup is
 unconfirmed. Follow [Revoke recovery](troubleshooting.md#revoke-recovery).
+If the host does not recognize the member's credential, uninstall says so, finishes and exits 0.
 
 A rerun with nothing left prints `Nothing to remove.` If only manual cleanup remains, it
 prints `Nothing else to remove; remove the items above by hand.`

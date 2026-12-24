@@ -101,6 +101,7 @@ covers shared tools, optional CLI removal and incomplete cleanup.
 On a member, uninstall asks the host to revoke it. Run the host command it prints to
 check cleanup. If the host refuses or doesn't answer, uninstall still cleans up this machine
 and exits 1 with the revoke command to run on the host yourself.
+If the host does not recognize the member's credential, uninstall says so, finishes and exits 0.
 A reinstalled member needs a new node ID.
 
 ## Revoke a member

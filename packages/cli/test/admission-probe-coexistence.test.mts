@@ -207,6 +207,12 @@ void test("the CLI hello-only probe preserves the existing control socket, fence
     assert.equal(uplink.feedGenerationFor(nodeId), generation);
     assert.deepEqual(uplink.offeredCapabilitiesFor(nodeId), capabilities);
     assert.deepEqual(controlFrames.messages.filter((frame) => frame.type === connectorFenceType), originalFences);
+    // Uninstall reads a denial as "the host does not know this credential" (CAI-4508).
+    for (const probed of ["never-admitted-member", nodeId]) {
+      const unknown = await probeAdmission({ url, nodeId: probed, secret: randomBytes(32).toString("base64url"),
+        forkCommit: "cca4af8dfad1", daemonProtocolVersion: 22, signal: context.signal });
+      assert.deepEqual(unknown, { kind: "denied" }, probed);
+    }
   } finally {
     sockets.forEach((socket) => socket.terminate());
     await sidecar?.close();

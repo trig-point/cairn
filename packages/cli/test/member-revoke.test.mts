@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseExistingConfig } from "@cairn/contract/config";
+import { parseMachineCredential } from "@cairn/contract/fleet";
+import type { AdmissionProbeInputs, AdmissionResult } from "../src/admission-probe.ts";
+import type { UninstallContext } from "../src/uninstall.ts";
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { once } from "node:events";
@@ -161,4 +166,53 @@ for (const [kind, elapsed, status] of [
     assert.ok(fixture.output.includes(`On the host: cairn revoke member-node${status === "revoked" ? " --restart-sidecar" : ""}`));
     assert.match(progress.join(""), new RegExp(`Revoking member \\(${Math.floor(elapsed / 1_000)}s\\)`, "u"));
   } finally { await new Promise<void>((resolve) => server.close(() => resolve())); await fixture.close(); }
+});
+
+/** A Windows member run from the bootstrap's own Node, so a finished uninstall has folders to remove after it exits. */
+async function uninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>) {
+  const fixture = await installedMember("win32");
+  const tools = join(fixture.context.environment.LOCALAPPDATA!, "Cairn", "tools");
+  const node = join(tools, "node-v22.23.4", "node.exe");
+  await mkdir(join(tools, "node-v22.23.4"), { recursive: true });
+  await writeFile(node, "bundled node");
+  const config = parseExistingConfig(await readFile(fixture.paths.configPath, "utf8"), fixture.paths.configPath);
+  const { secret } = parseMachineCredential(JSON.parse(await readFile(fixture.paths.credentialPath, "utf8")));
+  const server = await replyPeer(fixture, (socket, requestId, key) => socket.end(`${JSON.stringify(signedReply(requestId,
+    selfRevoke === "refused" ? { kind: "refused", reason: "gateway-role" } : { kind: "unconfirmed" }, key))}\n`));
+  const probes: AdmissionProbeInputs[] = [];
+  const scripts: string[] = [];
+  const context: UninstallContext = { ...memberUninstallContext(fixture), clock: fixture.clock, runningProgram: node, runningProcess: { pid: 4321, parent: 99 },
+    removeAfterExit: script => { scripts.push(script); return Promise.resolve(); }, admission: inputs => { probes.push(inputs); return answer(); } };
+  try { return { code: await runUninstallCommand(["--yes"], context), output: fixture.output, probes, scripts, config, secret }; }
+  finally { await new Promise<void>(resolve => server.close(() => resolve())); await fixture.close(); }
+}
+
+void test("member uninstall finishes when the host does not recognize the credential", async () => {
+  const run = await uninstallAfterSelfRevoke("unconfirmed", () => Promise.resolve({ kind: "denied" }));
+  assert.equal(run.code, 0, run.output.join("\n"));
+  const line = "Host does not recognize this credential. If it lists member-node, run there: cairn revoke member-node";
+  assert.equal(run.output.filter(printed => printed === line).length, 1, run.output.join("\n"));
+  assert.equal(run.output.some(printed => printed.startsWith("Registry ") || printed.includes("host cleanup unconfirmed")), false);
+  assert.equal(run.scripts.length, 1);
+  assert.equal(run.probes.length, 1);
+  const { url, nodeId, secret, forkCommit, daemonProtocolVersion } = run.probes[0]!;
+  assert.deepEqual({ url, nodeId, secret, forkCommit, daemonProtocolVersion }, { url: run.config.connector!.uplink.url, nodeId: "member-node", secret: run.secret,
+    forkCommit: run.config.connector!.daemon.forkCommit, daemonProtocolVersion: run.config.connector!.daemon.protocolVersion });
+});
+
+for (const answer of ["admitted", "revoked", "unavailable", "unconfirmed", "thrown"] as const) void test(`member uninstall still refuses when the host probe is ${answer}`, async () => {
+  const run = await uninstallAfterSelfRevoke("unconfirmed", () => answer === "thrown" ? Promise.reject(new Error("probe failed"))
+    : Promise.resolve(answer === "admitted" ? { kind: answer, nodeId: "member-node" } : answer === "unconfirmed" ? { kind: answer, reason: "timeout" } : { kind: answer }));
+  assert.equal(run.code, 1, run.output.join("\n"));
+  assert.equal(run.probes.length, 1);
+  assert.equal(run.scripts.length, 0);
+  assert.ok(run.output.includes("Registry unconfirmed: member-node"), run.output.join("\n"));
+});
+
+void test("member uninstall never probes the host after a refused self-revoke", async () => {
+  const run = await uninstallAfterSelfRevoke("refused", () => Promise.resolve({ kind: "denied" }));
+  assert.equal(run.code, 1, run.output.join("\n"));
+  assert.equal(run.probes.length, 0);
+  assert.equal(run.scripts.length, 0);
+  assert.ok(run.output.includes("Registry refused: member-node"), run.output.join("\n"));
 });
