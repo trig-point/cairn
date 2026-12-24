@@ -44,8 +44,8 @@ export type KeelNoticeOptions = Readonly<{
   }>;
   /** Without it, nothing is told about ready tickets. */
   ready?: Readonly<{
-    /** "log" only writes to the host's log what "send" would type. */
-    notices: "log" | "send";
+    /** Only "send" types a notice; "log", or no value, writes to the host's log what would be sent. */
+    notices: "log" | "send" | undefined;
     answer: (item: TrackedItem, staleAfterMs: number | null) => ReadyWaitsAnswer;
     /** The open questions that name a ticket and those settled after `after`; undefined when they cannot be read. */
     asks: (after: string) => readonly TicketAskState[] | undefined;
@@ -181,7 +181,7 @@ export class KeelNotices {
     this.#options = options;
     this.#logOnly = logOnly;
     this.#rows = logOnly ? memoryRows() : options.store;
-    this.#readyLog = !logOnly && options.ready?.notices === "log" ? new KeelNotices(options, true) : undefined;
+    this.#readyLog = !logOnly && options.ready !== undefined && options.ready.notices !== "send" ? new KeelNotices(options, true) : undefined;
     this.#now = options.now ?? Date.now;
     this.#diagnostics = options.diagnostics ?? (() => {});
     this.#startedAt = this.#now();
@@ -244,12 +244,11 @@ export class KeelNotices {
     const members = presentMembers(evidence.membership);
     return answer.waits.flatMap(({ issueRef, planKey, since }) => {
       const member = members.get(refKey(issueRef));
-      const key = member?.identifier ?? planKey;
-      const settled = asks.filter(({ ticket }) => ticket === key.toUpperCase() || ticket === planKey).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
+      const settled = asks.filter(({ ticket }) => ticket === planKey).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
       const owedFrom = Math.max(Date.parse(since), ...settled) + KEEL_NOTICE_FIRST_AFTER_MS;
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };
-      return [{ row: rows.find((row) => sameSubject(row, fresh)) ?? fresh, key, title: member?.title ?? null }];
+      return [{ row: rows.find((row) => sameSubject(row, fresh)) ?? fresh, key: planKey, title: member?.title ?? null }];
     });
   }
 
@@ -257,7 +256,7 @@ export class KeelNotices {
   #toldElsewhere(item: TrackedItem, issueRef: ExternalRef): boolean {
     const { store } = this.#options;
     const order = ({ registeredAt, itemId }: TrackedItem) => `${registeredAt} ${itemId}`;
-    return store.listItems().some((other) => other.itemId !== item.itemId && other.abandonment === null
+    return store.listItems().some((other) => other.abandonment === null
       && store.readyWaits(other.itemId).some((wait) => wait.since !== null && refKey(wait.issueRef) === refKey(issueRef))
       && (order(other) < order(item) || presentMembers(store.listObservations("membership", other.projectRef)).has(refKey(issueRef))));
   }
@@ -426,7 +425,7 @@ export class KeelNotices {
     const { item: { itemId }, refreshIntervalMs } = input;
     if (this.#logOnly) {
       const to = audience.to === "crew" ? `orchestrator ${bounded(audience.crew.name, ORCHESTRATOR_NAME_MAX)}` : "the director";
-      this.#diagnostics(`Tracked work: sidecar.readyTicketNotices is "log", so this was not sent to ${to}: ${text}`);
+      this.#diagnostics(`Tracked work: sidecar.readyTicketNotices is not "send", so this was not sent to ${to}: ${text}`);
       this.#record(itemId, audience, named, true);
       return;
     }
@@ -496,9 +495,11 @@ const paneOf = (row: FleetReading["roster"][number] | undefined): NoticeTarget |
   row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
 
 const ENDS_NOTICE = " A ticket leaves this notice once it is in the keel, closed or in another project.";
+/** Beside ready tickets, the sentence says which tickets it means. */
+const OUTSIDE_ENDS_NOTICE = " A ticket outside the keel leaves this notice once it is in the keel, closed or in another project.";
 const READY_ENDS_NOTICE = " A ready ticket leaves this notice once it has a lane or an open pull request, or is blocked or closed.";
 
-const unreadableAsks = (): never => { throw new Error("the questions are not open"); };
+const unreadableAsks = (): never => { throw new Error("the questions could not be read"); };
 
 const MISSED: Readonly<Record<Exclude<OrchestratorReading["state"], "running" | "unknown"> | "no-session", string>> = {
   "not-running": "it is not running", ambiguous: "more than one agent has that name", "no-session": "it has no session",
@@ -524,7 +525,7 @@ function messageText({ projectName, source }: Extract<OutsideKeel, { kind: "conf
   const namedReady = ready.slice(0, KEEL_NOTICE_NAMED_MAX - namedOutside.length);
   const outsideText = namedOutside.length === 0 ? "Automated notice:" : noticeText(projectName, source, namedOutside, outside.length - namedOutside.length);
   const readyText = namedReady.length === 0 ? "" : ` ${readyNoticeText(projectName, namedReady, ready.length, KEEL_NOTICE_TITLED_MAX - namedOutside.length, now)}`;
-  return outsideText + readyText + why + (namedOutside.length > 0 && audience.to === "director" ? ENDS_NOTICE : "") + (readyText === "" ? "" : READY_ENDS_NOTICE);
+  return outsideText + readyText + why + (namedOutside.length > 0 && audience.to === "director" ? readyText === "" ? ENDS_NOTICE : OUTSIDE_ENDS_NOTICE : "") + (readyText === "" ? "" : READY_ENDS_NOTICE);
 }
 
 function waited(since: string, now: number): string {

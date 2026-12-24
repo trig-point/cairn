@@ -134,7 +134,7 @@ function directedSibling(store: TrackedWorkStore, projectId = "directed"): strin
 }
 
 /** A notifier over the store, its sends and reads counted; `fleet` and `clock` may change between passes. */
-function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, writesAtOnce = false, crews: readonly string[] | null = ["providers-orch"], ready?: "log" | "send") {
+function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, writesAtOnce = false, crews: readonly string[] | null = ["providers-orch"], ready?: "log" | "send" | "unset") {
   const sent: Sent[] = [];
   const counts = { fleet: 0, director: 0 };
   const diagnostics: unknown[] = [];
@@ -149,7 +149,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
     director: { crews: () => [...(crews ?? [])], pane: () => { counts.director += 1; return DIRECTOR; } },
-    ...ready === undefined ? {} : { ready: { notices: ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs), asks: () => { reads.asksRead += 1; return reads.asks; } } },
+    ...ready === undefined ? {} : { ready: { notices: ready === "unset" ? undefined : ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs), asks: () => { reads.asksRead += 1; return reads.asks; } } },
     now: () => state.clock,
     diagnostics: (message) => diagnostics.push(message),
   });
@@ -1187,13 +1187,13 @@ void test("CAI-6841: a waiting copy is checked again right before it is typed", 
 const PR: ExternalRef = { connectionId: "github", externalId: "trig-point/cairn#7" };
 const READY_ENDS = " A ready ticket leaves this notice once it has a lane or an open pull request, or is blocked or closed.";
 const readyLane = (key: string) => agent({ id: "lane", ticket: key, node: "mini" });
-type ReadyBoard = Readonly<{ notices?: "log" | "send"; reads?: Reads; typed?: boolean }>;
+type ReadyBoard = Readonly<{ notices?: "log" | "send" | "unset"; reads?: Reads; typed?: boolean }>;
 
 /** A directed project with CAI-2 ready since `hour(0)`. `hour` runs the round that many hours later, after a fresh read of the pull requests. */
 function readyBoard(context: TestContext, { notices = "send", reads = { members: [member("CAI-2")], keel: ["CAI-2"] }, typed = true }: ReadyBoard = {}) {
   const store = storeFor(context);
   const itemId = directedSibling(store, "project-1");
-  const start = (mode: "log" | "send") => {
+  const start = (mode: "log" | "send" | "unset") => {
     const started = harness(store, { roster: [ORCH], stamping: new Set(["mini"]) }, typed, ["providers-orch"], mode);
     started.reads.policy = LASTING;
     return started;
@@ -1215,7 +1215,7 @@ function readyBoard(context: TestContext, { notices = "send", reads = { members:
   const heard = (from = 0) => board.run.sent.slice(from).map(({ target, text }) => [target === DIRECTOR ? "director" : "crew", ...new Set([...text.matchAll(/\b(CAI-\d+)\b/gu)].map((match) => match[1]))]);
   observe(store, "project-1", reads);
   hour(0);
-  return Object.assign(board, { store, itemId, hour, heard, restart: (mode: "log" | "send") => { board.run = start(mode); }, rows: () => store.keelNotices(itemId) });
+  return Object.assign(board, { store, itemId, hour, heard, restart: (mode: "log" | "send" | "unset") => { board.run = start(mode); }, rows: () => store.keelNotices(itemId) });
 }
 const PLAN: Reads = { members: [member("CAI-2")], keel: ["CAI-2"] };
 const IN_BOTH: Reads = { members: [member("CAI-2"), member("CAI-3")], keel: ["CAI-2"] };
@@ -1223,7 +1223,7 @@ const IN_BOTH: Reads = { members: [member("CAI-2"), member("CAI-3")], keel: ["CA
 void test("CAI-5281: a ready ticket is told to the crew after six hours and once more a day later, and then to the director, once", (context) => {
   const board = readyBoard(context);
   board.hour(6 - 1 / 60);
-  assert.deepEqual(board.heard(), []);
+  assert.deepEqual([board.heard(), board.run.reads.asksRead], [[], 0]);
   for (const hours of [6, 7, 29.9, 30, 31, 54, 300]) board.hour(hours);
   assert.deepEqual(board.heard(), [["crew", "CAI-2"], ["crew", "CAI-2"], ["director", "CAI-2"]]);
   const said = (wait: string) => `Automated notice: 1 ready ticket in Board project-1 has no lane and no open pull request: CAI-2 "Ticket CAI-2" (${wait}).`;
@@ -1254,7 +1254,18 @@ void test("CAI-5281: ready tickets and those outside the plan share one message,
     assert.deepEqual(board.heard(1), [["crew", "CAI-4"]]);
     board.hour(30);
     const copy = board.run.sent.find(({ target }) => target === DIRECTOR)!.text;
-    assert.ok(copy.endsWith(` Its orchestrator providers-orch was told at least a day ago.${ENDS}${READY_ENDS}`), copy);
+    assert.ok(copy.endsWith(` Its orchestrator providers-orch was told at least a day ago.${ENDS.replace("A ticket", "A ticket outside the keel")}${READY_ENDS}`), copy);
+  });
+  await context.test("the hour after a ready ticket, across a restart", (inner) => {
+    const board = readyBoard(inner);
+    board.hour(0.5, { members: [member("CAI-2"), member("CAI-4")], keel: ["CAI-2", "CAI-4"] });
+    board.hour(6);
+    assert.deepEqual(board.heard(), [["crew", "CAI-2"]]);
+    board.restart("send");
+    for (const hours of [6.5, 6.9]) board.hour(hours);
+    assert.deepEqual(board.heard(), []);
+    board.hour(7);
+    assert.deepEqual(board.heard(), [["crew", "CAI-4"]]);
   });
   for (const [outside, titles] of [[38, 10], [7, 10], [40, 10]] as const) await context.test(`${outside} outside and 35 ready`, (inner) => {
     const keys = Array.from({ length: outside + 35 }, (_, index) => `CAI-${100 + index}`);
@@ -1286,6 +1297,16 @@ void test("CAI-5281: a wait that ended is forgotten, so the ticket's next wait i
     assert.deepEqual(board.heard(), [["crew", "CAI-2"]]);
     for (const hours of [14, 38]) board.hour(hours);
     assert.deepEqual(board.heard(1), [["crew", "CAI-2"], ["crew", "CAI-2"], ["director", "CAI-2"]]);
+  });
+  await context.test("the day after a copy that may have been typed", (inner) => {
+    const board = readyBoard(inner, { typed: false });
+    board.run.state.fleet = { ...board.run.state.fleet, roster: [] };
+    board.hour(6);
+    board.run.sent[0]!.receipts.settled("possibly-written");
+    board.hour(7, { members: [member("CAI-2", "completed")], keel: ["CAI-2"] });
+    board.hour(8, PLAN);
+    board.hour(14);
+    assert.deepEqual(board.heard(), [["director", "CAI-2"], ["director", "CAI-2"]]);
   });
 });
 
@@ -1334,6 +1355,11 @@ void test("CAI-5281: a question about a ready ticket holds its notice, and one s
     board.hour(owed);
     assert.deepEqual(board.heard(before), heard);
   });
+  await context.test("another ticket that waits since the same time was told", (inner) => {
+    const board = readyBoard(inner, { reads: { members: IN_BOTH.members, keel: ["CAI-2", "CAI-3"] } });
+    for (const hours of [6, 13.9, 14]) { board.run.reads.asks = ask(hours < 8 ? null : 8); board.hour(hours); }
+    assert.deepEqual(board.heard(), [["crew", "CAI-3"], ["crew", "CAI-2"]]);
+  });
   await context.test("the questions cannot be read", (inner) => {
     const board = readyBoard(inner, { reads: IN_BOTH });
     board.run.reads.asks = undefined;
@@ -1343,7 +1369,7 @@ void test("CAI-5281: a question about a ready ticket holds its notice, and one s
     board.hour(0);
     board.hour(6);
     assert.deepEqual(board.heard(), [["crew", "CAI-3"]]);
-    assert.deepEqual(board.run.diagnostics, ["Tracked work: keel notice ready ticket questions read failed: the questions are not open"]);
+    assert.deepEqual(board.run.diagnostics, ["Tracked work: keel notice ready ticket questions read failed: the questions could not be read"]);
     board.run.reads.asks = [];
     board.hour(7);
     assert.deepEqual(board.heard(1).sort(), [["crew", "CAI-2"], ["director", "CAI-9"]]);
@@ -1370,6 +1396,8 @@ void test("CAI-5281: a waiting notice checks each ready ticket again right befor
     { name: "an open pull request", change: status("open"), wanted: false },
     { name: "a merged pull request", change: status("merged"), wanted: false },
     { name: "a question", change: ({ run }) => { run.reads.asks = [{ ticket: "CAI-2", settledAt: null }]; }, wanted: false },
+    { name: "another title", change: ({ store }) => observe(store, "project-1", { members: [member("CAI-2", "unstarted", "New title")], keel: ["CAI-2"], readAt: time }), wanted: false },
+    { name: "another key, in the plan too", change: ({ store }) => observe(store, "project-1", { members: [{ ...member("CAI-2"), identifier: "WEB-4" }], keel: ["WEB-4"], readAt: time }), wanted: false },
     { name: "another wait", change: ({ store, itemId }) => { store.saveReadyWaits(itemId, [{ issueRef: issue("CAI-2"), since: at(READY - HOUR), cover: null, planKey: "CAI-2" }], []); }, wanted: false },
   ];
   for (const { name, change, wanted } of cases) await context.test(name, (inner) => {
@@ -1391,33 +1419,54 @@ void test("CAI-5281: a receipt that comes after the told ticket left the plan do
   assert.deepEqual(board.rows().map(({ kind, toldTimes }) => [kind, toldTimes]), [[undefined, 0]]);
 });
 
-void test("CAI-5281: with \"log\" each ready notice is one line in the log and changes no other notice, and \"send\" then tells the tickets as new", (context) => {
-  const board = readyBoard(context, { notices: "log", reads: IN_BOTH });
-  for (const hours of [6, 7, 30, 31, 80]) board.hour(hours);
-  const outside = [["crew", "CAI-3"], ["crew", "CAI-3"], ["director", "CAI-3"]];
-  assert.deepEqual(board.heard(), outside);
-  assert.deepEqual(board.run.diagnostics.map((line) => /^Tracked work: sidecar\.readyTicketNotices is "log", so this was not sent to (.+?): Automated notice: 1 ready ticket in Board project-1 .*CAI-2/u.exec(String(line))?.[1]),
-    ["orchestrator providers-orch", "orchestrator providers-orch", "the director"]);
-  assert.deepEqual(board.rows().map(({ kind, issueId }) => [kind, issueId]), [[undefined, "id-CAI-3"]]);
-  board.restart("send");
-  board.hour(81);
-  assert.deepEqual([board.heard(), board.run.diagnostics], [[["crew", "CAI-2"]], []]);
+void test("CAI-5281: with \"log\" or no value each ready notice is one line in the log and changes no other notice, and \"send\" then tells the tickets as new", (context) => {
+  for (const notices of ["log", "unset"] as const) {
+    const board = readyBoard(context, { notices, reads: IN_BOTH });
+    for (const hours of [6, 7, 30, 31, 80]) board.hour(hours);
+    const outside = [["crew", "CAI-3"], ["crew", "CAI-3"], ["director", "CAI-3"]];
+    assert.deepEqual(board.heard(), outside);
+    assert.deepEqual(board.run.diagnostics.map((line) => /^Tracked work: sidecar\.readyTicketNotices is not "send", so this was not sent to (.+?): Automated notice: 1 ready ticket in Board project-1 .*CAI-2/u.exec(String(line))?.[1]),
+      ["orchestrator providers-orch", "orchestrator providers-orch", "the director"]);
+    assert.deepEqual(board.rows().map(({ kind, issueId }) => [kind, issueId]), [[undefined, "id-CAI-3"]]);
+    board.restart("send");
+    board.hour(81);
+    assert.deepEqual([board.heard(), board.run.diagnostics], [[["crew", "CAI-2"]], []]);
+  }
 });
 
-void test("CAI-5281: a ticket that waits in two plans is told by the project that holds it, else by the one tracked first", (context) => {
-  for (const [holder, teller] of [["project-1", 0], ["project-2", 1], ["project-3", 0]] as const) {
+void test("CAI-5281: a ticket that waits in two plans is told by the project that holds it, else by the one tracked first", async (context) => {
+  const PROJECTS = ["project-1", "project-2", "project-3"];
+  type Items = Readonly<{ store: TrackedWorkStore; items: readonly string[] }>;
+  const cases: readonly Readonly<{ name: string; holder: number; plans: readonly (readonly string[] | null)[]; change?: (world: Items) => void; sameTime?: true; teller: number }>[] = [
+    { name: "held by the first", holder: 0, plans: [["CAI-2"], ["CAI-2"], null], teller: 0 },
+    { name: "held by the second", holder: 1, plans: [["CAI-2"], ["CAI-2"], null], teller: 1 },
+    { name: "held by a project without a plan", holder: 2, plans: [["CAI-2"], ["CAI-2"], null], teller: 0 },
+    { name: "both tracked at the same time", holder: 2, plans: [["CAI-2"], ["CAI-2"], null], sameTime: true, teller: 1 },
+    { name: "the first one abandoned", holder: 2, plans: [["CAI-2"], ["CAI-2"], null], teller: 1,
+      change: ({ store, items }) => assert.equal(store.updateInputs(items[0]!, store.item(items[0]!)!.version, { abandoned: true }).kind, "updated") },
+    { name: "the first one waits for another ticket", holder: 2, plans: [["CAI-9"], ["CAI-2"], null], teller: 1 },
+    { name: "the first one's plan unreadable before its wait began", holder: 2, plans: [["CAI-2"], ["CAI-2"], null], teller: 1, change: ({ store, items }) => {
+      observe(store, "project-1", { members: [], keel: ["CAI-2"], keelFails: true, readAt: READY + 1 });
+      store.saveReadyWaits(items[0]!, [{ issueRef: issue("CAI-2"), since: null, cover: null, planKey: "CAI-2" }], []);
+    } },
+  ];
+  for (const { name, holder, plans, change, sameTime, teller } of cases) await context.test(name, (inner) => {
     // The IDs, which order the list of projects, run against the order of registration.
     let registered = 0;
-    const store = openStore(scratch(context), { now: () => new Date(NOW + registered), newItemId: () => `item-${9 - registered++}` });
-    const items = ["project-1", "project-2", "project-3"].map((projectId) => directedSibling(store, projectId));
-    for (const projectId of ["project-1", "project-2", "project-3"]) observe(store, projectId, { members: projectId === holder ? [member("CAI-2")] : [], ...projectId === "project-3" ? {} : { keel: ["CAI-2"] } });
+    const store = openStore(scratch(inner), { now: () => new Date(NOW + (sameTime ? 0 : registered)), newItemId: () => `item-${9 - registered++}` });
+    const items = PROJECTS.map((projectId) => directedSibling(store, projectId));
+    PROJECTS.forEach((projectId, index) => observe(store, projectId, { members: index === holder ? [member("CAI-2"), member("CAI-9", "backlog")] : [], ...plans[index] === null ? {} : { keel: plans[index]! } }));
     const run = harness(store, { roster: [ORCH], stamping: new Set(["mini"]) }, true, ["providers-orch"], "send");
     run.reads.policy = LASTING;
-    for (const hours of [0, 6, 7]) {
-      commit(store, issue("CAI-2"), { role: "open-links" }, { outcome: "read", snapshot: { links: [] } }, READY + hours * HOUR);
+    const round = (hours: number) => {
+      for (const key of ["CAI-2", "CAI-9"]) commit(store, issue(key), { role: "open-links" }, { outcome: "read", snapshot: { links: [] } }, READY + hours * HOUR);
       run.round(READY + hours * HOUR);
-    }
-    assert.equal(run.sent.length, 1, holder);
-    assert.deepEqual(items.map((itemId) => store.keelNotices(itemId).length), [0, 1, 2].map((index) => Number(index === teller)), holder);
-  }
+    };
+    round(0);
+    change?.({ store, items });
+    round(6);
+    round(7);
+    const tellers = items.flatMap((itemId, index) => store.keelNotices(itemId).some(({ kind, issueId }) => kind === "ready" && issueId === "id-CAI-2") ? [index] : []);
+    assert.deepEqual([tellers, run.sent.filter(({ text }) => text.includes("CAI-2")).length], [[teller], 1]);
+  });
 });
