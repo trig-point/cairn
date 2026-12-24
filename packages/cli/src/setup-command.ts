@@ -44,7 +44,7 @@ import { setupGatewayReadinessSteps, setupHostConfigStep, setupHostSteps, setupW
 import { planSetupWebhookRoute } from "./setup-host-runtime.ts";
 import type { PlannedWebhookRoute } from "./setup/webhook-route.ts";
 import { createSetupToolSteps } from "./setup-tools.ts";
-import { checkToolUser } from "./setup-tool-install.ts";
+import { checkWindowsInstallerToken, WINDOWS_TOKEN_UNVERIFIED } from "./windows-host-principal.ts";
 
 import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-check.ts";
 import { runSetupCheck } from "./setup-check.ts";
@@ -86,7 +86,7 @@ interface SetupCommandOptions {
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
   /** Answers the Windows administrator question; tests pass a fake, as their runners may be elevated. */
-  toolUserProbe?: Parameters<typeof checkToolUser>[1];
+  windowsTokenRunner?: Parameters<typeof checkWindowsInstallerToken>[0];
   /** Runs the connector handoff for --adopt-connector; tests pass a fake. */
   adopt?: typeof adoptExistingConnector;
   /** Answers the handoff saved; the run after it asks nothing and installs nothing. */
@@ -559,6 +559,13 @@ function printSetupHelp(print: SetupCommandOptions["print"], bootstrap: string |
   if (bootstrap === "1") print(BOOTSTRAP_LAUNCHER_CAPABILITY);
 }
 
+// An elevated run would start programs from the user's Path as administrator. A check installs nothing and runs over elevated SSH.
+async function refuseElevatedSetup(options: SetupCommandOptions, command: string | undefined): Promise<void> {
+  if (options.platform !== "win32" || command === "check") return;
+  const refusal = await checkWindowsInstallerToken(options.windowsTokenRunner);
+  requireSetup(refusal === undefined, refusal === WINDOWS_TOKEN_UNVERIFIED ? refusal : "Run setup in a non-admin terminal");
+}
+
 export async function runSetupCommand(argumentsList: readonly string[], options: SetupCommandOptions): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -593,7 +600,7 @@ export async function runSetupCommand(argumentsList: readonly string[], options:
       exitCode = 0;
       return exitCode;
     }
-    await checkToolUser({ platform: options.platform, architecture: process.arch, environment: options.environment, signal: controller.signal }, options.toolUserProbe);
+    await refuseElevatedSetup(options, parsed.positionals[0]);
     await preflightCorpusHome(options.environment, options.platform);
     const checkOnly = parsed.positionals.length === 1 && parsed.positionals[0] === "check"
       && Object.keys(parsed.values).every(key => key === "machine-only" || key === "machine");

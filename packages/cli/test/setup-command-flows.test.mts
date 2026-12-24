@@ -55,7 +55,8 @@ mock.module("../src/setup-runner.ts", { namedExports: {
   },
 } });
 const { runSetupCommand } = await import("../src/setup-command.ts");
-const standardUser = () => Promise.resolve("False");
+const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
+const elevatedUser = () => Promise.resolve({ exitCode: 0, stdout: "True", stderr: "" });
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
   testInputs: { uplinkUrl: string; corpusRepository: string };
   zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] };
@@ -73,7 +74,7 @@ await test("an elevated Windows setup refuses before a tool on Path is started",
     environment: { PATH: root, SystemRoot: process.env.SystemRoot } }).version(join(root, windows ? "herdr.cmd" : "herdr")); };
   const lines: string[] = [];
   const exitCode = await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "data") },
-    platform: "win32", toolUserProbe: () => Promise.resolve("True"), repositoryRoot: root, steps: [], print: line => lines.push(line) });
+    platform: "win32", windowsTokenRunner: elevatedUser, repositoryRoot: root, steps: [], print: line => lines.push(line) });
   await assert.rejects(access(started), { code: "ENOENT" });
   assert.deepEqual(lines, ["Run setup in a non-admin terminal"]);
   assert.equal(exitCode, 1);
@@ -92,7 +93,11 @@ await test("Windows setup acquires its shared lock using the canonical home", as
   const lines: string[] = [];
   try {
     assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: alias, USERPROFILE: home, LOCALAPPDATA: join(root, "data") },
-      platform: "win32", toolUserProbe: standardUser, repositoryRoot: root, steps: [], print: line => lines.push(line) }), 0, lines.join("\n"));
+      platform: "win32", windowsTokenRunner: standardUser, repositoryRoot: root, steps: [], print: line => lines.push(line) }), 0, lines.join("\n"));
+    lines.length = 0;
+    await runSetupCommand(["check"], { docker: ABSENT_DOCKER, environment: { HOME: alias, USERPROFILE: home, LOCALAPPDATA: join(root, "data") },
+      platform: "win32", windowsTokenRunner: elevatedUser, repositoryRoot: root, print: line => lines.push(line) });
+    assert.deepEqual(lines, ["check: Run this in a terminal, or add --machine-only."]);
   } finally { verifyRealSetupLock = false; }
 });
 
@@ -110,7 +115,7 @@ await test("setup refuses older corpus leftovers before questions and resumes it
   await writeFile(paths.corpusBootstrapPath, older, { mode: 0o600 });
   const lines: string[] = [];
   const questions: string[] = [];
-  const options = { docker: ABSENT_DOCKER, environment, platform: process.platform, toolUserProbe: standardUser, repositoryRoot: root, isTTY: true,
+  const options = { docker: ABSENT_DOCKER, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, isTTY: true,
     print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } };
   for (const platform of ["darwin", "win32"] as const) assert.equal(await runSetupCommand([], { ...options, platform }), 1);
   assert.deepEqual([...questions], []);
@@ -156,7 +161,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     observed = [];
     const lines: string[] = [];
     const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
-    const options = { docker: ABSENT_DOCKER, environment, platform, toolUserProbe: standardUser, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
+    const options = { docker: ABSENT_DOCKER, environment, platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
     if (role === "host" && platform === "darwin") {
       await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
       afterSteps = async (steps, setupContext) => {
@@ -481,7 +486,7 @@ await test("setup runs every later step when an agent is left out, then ends wit
   runEverySetupStep = true;
   context.after(() => { runEverySetupStep = false; });
   assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "data") },
-    platform: process.platform, toolUserProbe: standardUser, repositoryRoot: root, steps: [step("first", true), step("later", false)], print: line => lines.push(line) }), 5, lines.join("\n"));
+    platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, steps: [step("first", true), step("later", false)], print: line => lines.push(line) }), 5, lines.join("\n"));
   assert.deepEqual(ran, ["first", "later"]);
   assert.equal(lines.at(-1), "1 agent needs a manual resume.");
 }));
