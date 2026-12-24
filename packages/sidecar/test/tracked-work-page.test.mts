@@ -669,7 +669,7 @@ void test("CAI-5415: failed reads hold only the selected project's failed reads,
 });
 
 type StatusSetup = Partial<Omit<Parameters<typeof buildTrackedWorkPage>[0], "items" | "asks">> & Readonly<{ asks?: readonly string[]; tracked?: TrackedItem; others?: Parameters<typeof page>[0]; plan?: ItemEvidence["keel"]; change?: (rows: ItemEvidence) => ItemEvidence }>;
-const ON: FleetReading = { roster: [], stamping: new Set(["m5"]), notReporting: new Map() };
+const ON: FleetReading = { roster: [], stamping: new Set(["laptop"]), notReporting: new Map() };
 const silent = (reason: NotReportingReason, machine = "studio"): FleetReading => ({ ...ON, notReporting: new Map([[machine, { machine, reason }]]) });
 const blockedBy = (id: string): Member["blockedBy"][number] => ({ issueRef: ref(id), identifier: id, category: "unstarted", stateName: "Todo" });
 /** One finished ticket besides the given ones, so the project has begun. The page and the summary must agree. */
@@ -730,6 +730,7 @@ void test("the Blocked reason names you first, then the ticket at the end of the
     ["you and an event", [[member("CAI-3", "todo"), asked], { asks: ["CAI-4"], plan: event }], "Waiting on you and an outside event"],
     ["a chain that ends at an ask", [[member("CAI-2", "todo", [blockedBy("CAI-4")]), asked], { asks: ["CAI-4"] }], "Waiting on you"],
     ["a chain that ends at an event", [[member("CAI-2", "todo", [blockedBy("CAI-3")]), member("CAI-3", "todo")], { plan: event }], "Waits for: a vendor reply"],
+    ["a chain that ends outside the project", [[member("CAI-2", "todo", [blockedBy("CAI-3")]), member("CAI-3", "todo", [blockedBy("CAI-50")])]], "Waits for CAI-50"],
     ["a tie, by ticket number", [[member("CAI-1", "todo", [blockedBy("CAI-1000")]), member("CAI-2", "todo", [blockedBy("CAI-999")])]], "Waits for CAI-999"],
     ["a circle", [[member("CAI-6", "todo", [blockedBy("CAI-5")]), member("CAI-5", "todo", [blockedBy("CAI-6")])]], "Waits for CAI-5"],
     ["a circle beside an ask", [[member("CAI-6", "todo", [blockedBy("CAI-5")]), member("CAI-5", "todo", [blockedBy("CAI-6")]), asked], { asks: ["CAI-4"] }], "Waiting on you, and on CAI-5"],
