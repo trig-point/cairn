@@ -6,8 +6,6 @@ import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
-import { localReviewSeatPath, startLocalReviewSeat } from "./local-review-seat.ts";
-import { deriveLaneStartKey } from "./local-socket.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
@@ -71,7 +69,6 @@ import { assertCodexLaunchConfig, codexResumeIsLegacy, prepareCodexProfileLaunch
 import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
 import { DaemonProtocolError, getDaemonProtocolLayout } from "./daemon/client-protocol.ts";
-import type { MachineCredential } from "@cairn/contract/fleet";
 import { readMachineCredential } from "./uplink/credential.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
@@ -93,7 +90,7 @@ import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-pr
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
 import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
-import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
@@ -370,12 +367,21 @@ export async function buildConnector(
     stateFeedUrl: config.daemon.stateFeedUrl,
     callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
+    onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
   });
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const claudeSessionStatus = claudeSessionStatusReaderFor({
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    platform: process.platform,
+    processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
+    processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+    heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
+    onDiagnostic,
+  });
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
@@ -408,7 +414,7 @@ export async function buildConnector(
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
   const claudeSettingsFiles = new ClaudeSettingsFiles({
-    routeDirectory: resolve(connectorConfig.paths.stateRoot, "claude-settings"),
+    routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
   });
   claudeSettingsFiles.recover();
@@ -777,19 +783,15 @@ export async function buildConnector(
       transcript: connectorConfig.transcript,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
+      spawnRoot: connectorConfig.paths.spawnRoot,
+      agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
+      claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
     }),
-    ...claudeSessionStatusOption(claudeSessionStatusReaderFor({
-      claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      platform: process.platform,
-      processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
-      processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-      heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
-      onDiagnostic,
-    })),
+    ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
     agentIdentities: createAgentIdentities({
       path: resolveAgentIdentitiesPath(dispatchRosterPath),
@@ -1004,14 +1006,6 @@ export function shutdownConnector(options: Readonly<{
   } };
 }
 
-function maybeStartLocalReviewSeat(config: CairnConfig, credential: MachineCredential, stateRoot: string, connector: FleetConnector, signal: AbortSignal) {
-  if (process.platform === "win32" || config.reviewHistory?.dataHostNodeId !== credential.nodeId) return;
-  return startLocalReviewSeat(localReviewSeatPath(stateRoot), deriveLaneStartKey(credential.secret),
-    (frame, waiter) => connector.callReviewSeat(frame, waiter), signal).catch((error: unknown) => {
-    if (!signal.aborted) writeDiagnostic("Local review seat unavailable", error);
-  });
-}
-
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1092,9 +1086,6 @@ async function runConnector(
     closeLocalListeners = async () => {
       await Promise.all([corpusRelayListener?.close(), selfRevokeListener?.close(), spawnRelayListener?.close()]);
     };
-    const closeOtherRelays = closeLocalListeners;
-    const seat = await maybeStartLocalReviewSeat(config, credential, listenerConfig.paths.stateRoot, connector, localStarting.signal);
-    closeLocalListeners = async () => { await Promise.all([seat?.close(), closeOtherRelays()]); };
     if (windows || process.platform === "darwin" || process.platform === "linux") {
       const closeOthers = closeLocalListeners;
       const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);

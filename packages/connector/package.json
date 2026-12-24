@@ -8,6 +8,10 @@
       "types": "./dist/model-gateway/codex-gateway-check.d.ts",
       "import": "./dist/model-gateway/codex-gateway-check.js"
     },
+    "./local-review-history": {
+      "types": "./dist/local-review-history.d.ts",
+      "import": "./dist/local-review-history.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"

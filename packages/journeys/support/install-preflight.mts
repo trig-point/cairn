@@ -93,7 +93,6 @@ export function machinesChoice(environment: Readonly<Record<string, string | und
   const machines = environment.MACHINES ?? "";
   if (environment.GITHUB_EVENT_NAME === "schedule") return machines === "home"
     ? ["Machines: home"] : ["harness blocked: scheduled installs require home machines"];
-  if (scheduled && machines !== "cloud") return ["harness blocked: Install slots require CAIRN_INSTALL_MACHINES=cloud"];
   if (machines === "home") return ["Machines: home"];
   if (machines !== "cloud") return [`harness blocked: machines must be home or cloud, not ${machines || "empty"}`];
   const lines = ["Machines: cloud"];

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { reviewPanelRoster, type CodexGatewayRoute } from "@cairn/critic-harness";
-import { configSchema, type CairnConfig } from "@cairn/contract/config";
+import { type CairnConfig } from "@cairn/contract/config";
 import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -18,7 +18,6 @@ import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance
 
 /** What the spawn form shows for a CLI the gateway serves. */
 const GATEWAY_ROUTE_LABEL = "model gateway";
-const CODEX_REVIEW_GATEWAY_MODE = configSchema.shape.connector.unwrap().in.shape.modelGateway.unwrap().shape.mode.enum.client;
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
 const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
 const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
@@ -293,14 +292,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       throw error;
     });
     return this.codexIngress;
-  }
-
-  public async openReviewCodexRoute(kind: string): Promise<
-    { route: CodexGatewayRoute; release: () => void } | { refusal: "unknown-gateway-route" | "gateway-unqualified"; reason: string }> {
-    if (kind !== CODEX_REVIEW_GATEWAY_MODE) return { refusal: "unknown-gateway-route", reason: `No review seat route is named ${kind}` };
-    const target = this.codexReviewTarget();
-    const opened = "refusal" in target ? target : await this.openCodexReviewListener(target.upstreamPort);
-    return "refusal" in opened ? { refusal: "gateway-unqualified", reason: opened.refusal } : opened;
   }
 
   public async openLocalReviewCodexRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewCodexRoute> {

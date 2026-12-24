@@ -1,7 +1,7 @@
 import { requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { installWait } from "./install-progress.ts";
 import { ADMISSION_RUN_BUDGET_MILLISECONDS, withAdmissionBudget } from "./admission-front-door.ts";
-import { admissionClock } from "./admission-probe.ts";
+import { admissionClock, probeAdmission } from "./admission-probe.ts";
 import { resolveCorpusSyncPaths, routeWindowsUninstallServices, createCorpusSyncWindowsServiceManager, removeProducerKeyLink, deleteDeployKeys, previewKnownHosts, releaseStoppedRunIndexLock, removeKnownHostsLine, printHostCleanup } from "./uninstall-legacy-corpus.ts";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
@@ -149,16 +149,16 @@ function hostLockBusy(result: MemberRevokeResult): boolean {
   return result.kind === "refused" && result.source === "host" && result.reason === "lock-busy";
 }
 
+function completeClock(clock: NonNullable<UninstallContext["clock"]>) {
+  return { now: () => clock.now(), schedule: clock.schedule.bind(clock), wait: clock.wait?.bind(clock) ?? admissionClock.wait.bind(admissionClock) };
+}
+
 async function revokeMemberWithRetry(member: Parameters<typeof requestMemberRevoke>[0], context: UninstallContext): Promise<MemberRevokeResult> {
   const progressClock = context.clock ?? admissionClock;
   const first = await installWait({ ...context, elapsed: true }, "Revoking member", progressClock, () => requestMemberRevoke(member),
     outcome => outcome.kind === "committed");
   if (!hostLockBusy(first) || context.signal?.aborted === true) return first;
-  const clock = {
-    now: () => progressClock.now(),
-    schedule: progressClock.schedule.bind(progressClock),
-    wait: progressClock.wait?.bind(progressClock) ?? admissionClock.wait.bind(admissionClock),
-  };
+  const clock = completeClock(progressClock);
   // Admit can hold the install lock before settlement starts.
   return withAdmissionBudget({ clock, ...(context.signal === undefined ? {} : { signal: context.signal }) },
     ({ deadline, signal }) => installWait({ ...context, signal, elapsed: true }, "Waiting for host lock", clock, async () => {
@@ -179,12 +179,29 @@ async function revokeMemberWithRetry(member: Parameters<typeof requestMemberRevo
     }, outcome => outcome.kind === "committed"), ADMISSION_RUN_BUDGET_MILLISECONDS);
 }
 
+/** A join the host never approved cannot self-revoke; only a definite denial of the credential lets the uninstall finish (CAI-4508). */
+async function hostDeniesCredential(member: NonNullable<Awaited<ReturnType<typeof installedMember>>>, context: UninstallContext): Promise<boolean> {
+  const clock = completeClock(context.clock ?? admissionClock);
+  const answer = await installWait({ ...context, elapsed: true }, "Checking host admission", clock, () => (context.admission ?? probeAdmission)({
+    url: member.uplinkUrl, nodeId: member.nodeId, secret: member.secret, forkCommit: member.forkCommit,
+    daemonProtocolVersion: member.daemonProtocolVersion, clock, ...(context.signal === undefined ? {} : { signal: context.signal }),
+  }), outcome => outcome.kind === "denied");
+  return answer.kind === "denied";
+}
+
 async function revokeBeforeUninstall(plan: UninstallPlan, context: UninstallContext): Promise<boolean> {
   if (plan.record.member === undefined || plan.record.member.retainedAdmission !== undefined) return true;
   let result: MemberRevokeResult = { kind: "unconfirmed" };
   try {
     const member = await installedMember(context.environment, plan.record.member);
-    if (member !== undefined) result = await revokeMemberWithRetry(member, context);
+    if (member !== undefined) {
+      result = await revokeMemberWithRetry(member, context);
+      if (result.kind === "unconfirmed" && await hostDeniesCredential(member, context)) {
+        context.print(`Host does not recognize this credential. If it lists ${member.nodeId}, run there: cairn revoke ${member.nodeId}`);
+        printHostCleanupUnconfirmed(plan, context.print);
+        return true;
+      }
+    }
   } catch { result = { kind: "unconfirmed" }; }
   printMemberRevoke(plan.record.member.nodeId, result, context.print);
   if (result.kind !== "committed") printHostCleanupUnconfirmed(plan, context.print);

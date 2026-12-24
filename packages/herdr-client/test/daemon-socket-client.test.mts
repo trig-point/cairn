@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtemp } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import {
   Deadline,
   HERDR_DAEMON_PROTOCOL_VERSION,
@@ -905,4 +905,196 @@ void test("the daemon socket identity is read without throwing on a Windows name
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
+});
+
+const POSIX_ONLY = { skip: process.platform === "win32" ? "a Windows pipe never writes with the connect" : false };
+
+/** A real socket server that answers pings and records every other line, byte for byte. */
+async function lineServer(context: TestContext, reply: "ok" | "hang-up" = "ok") {
+  const socketPath = join(await mkdtemp(join(tmpdir(), "cairn-first-line-")), "herdr.sock");
+  const lines: WrittenRequest[] = [];
+  const connections = new Set<Socket>();
+  const server = createServer((socket) => {
+    connections.add(socket);
+    socket.on("error", () => connections.delete(socket));
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      if (chunk.indexOf(10) < 0) return;
+      const all = Buffer.concat(chunks).toString("utf8");
+      const request = JSON.parse(all.slice(0, all.indexOf("\n"))) as WrittenRequest;
+      if (request.method !== "ping") lines.push(...all.trimEnd().split("\n").map(line => JSON.parse(line) as WrittenRequest));
+      if (request.method !== "ping" && reply === "hang-up") { socket.destroy(); return; }
+      const result = request.method === "ping"
+        ? { type: "pong", protocol: HERDR_DAEMON_PROTOCOL_VERSION }
+        : { type: "ok" };
+      socket.end(`${JSON.stringify({ id: request.id, result })}\n`);
+    });
+  });
+  await new Promise<void>((done) => server.listen(socketPath, done));
+  const close = () => new Promise(done => {
+    for (const socket of connections) socket.destroy();
+    server.close(done);
+  });
+  // A failed assertion must not leave the server holding the test process open.
+  context.after(close);
+  return { socketPath, lines, close };
+}
+
+/** A client on a real socket that records what goes through `socket.write`, which the descriptor write does not. */
+function realClient(socketPath: string, options: Readonly<{ hideDescriptor?: boolean; clock?: MonotonicClock }> = {}) {
+  const opened: string[] = [];
+  const written: (string | Uint8Array)[] = [];
+  const missing: true[] = [];
+  const client = new HerdrDaemonClient({
+    nodeId: "node-local",
+    stateFeedUrl: `unix:///${encodeURIComponent(socketPath.slice(1))}`,
+    callDeadlineMs: TEST_HANG_CEILING_MILLISECONDS - 1,
+    maxReplyFrameBytes: 4_096,
+    clock: options.clock ?? FROZEN_MONOTONIC_CLOCK,
+    onDescriptorMissing: () => missing.push(true),
+    socketFactory: (path) => {
+      opened.push(path);
+      const socket = createConnection({ path });
+      const write = socket.write.bind(socket);
+      socket.write = ((data: string | Uint8Array) => { written.push(data); return write(data); });
+      if (!options.hideDescriptor) return socket;
+      const hidden: DaemonSocket = {
+        setEncoding: (encoding) => { socket.setEncoding(encoding); return hidden; },
+        once: (event: string, listener: Parameters<EventEmitter["once"]>[1]) => { socket.once(event, listener); return hidden; },
+        on: (event, listener) => { socket.on(event, listener); return hidden; },
+        write: (data) => socket.write(data),
+        destroy: () => { socket.destroy(); return hidden; },
+      };
+      return hidden;
+    },
+  });
+  client.setFeedGeneration(1);
+  /** Pings first, so the counts below are the typed key's alone. */
+  const ready = async () => {
+    await client.request("node-local", "ping", {}, "pong");
+    opened.length = 0;
+    written.length = 0;
+  };
+  const type = (text: string, request: Parameters<HerdrDaemonClient["request"]>[4] = {}) =>
+    client.request("node-local", "pane.send_text", { pane_id: "pane-t", text }, "ok", { writeWithConnect: true, ...request });
+  return { client, opened, written, missing, ready, type };
+}
+
+void test("a request written with the connect goes to the descriptor, and the server gets exactly one line", POSIX_ONLY, async (context) => {
+  const server = await lineServer(context);
+  const fixture = realClient(server.socketPath);
+  await fixture.ready();
+  const admitted: number[] = [];
+  await fixture.type("a", { onAdmitted: (generation) => admitted.push(generation) });
+  assert.deepEqual(server.lines.map(line => line.params.text), ["a"]);
+  assert.deepEqual(fixture.written, []);
+  assert.deepEqual(admitted, [1]);
+  assert.deepEqual(fixture.missing, []);
+});
+
+void test("a request written with the connect to a gone server reads as not sent", POSIX_ONLY, async (context) => {
+  const server = await lineServer(context);
+  const fixture = realClient(server.socketPath);
+  await fixture.ready();
+  await server.close();
+  const admitted: number[] = [];
+  await assert.rejects(fixture.type("a", { onAdmitted: (generation) => admitted.push(generation) }), { kind: "transport" });
+  assert.deepEqual(admitted, []);
+  assert.equal(fixture.opened.length, 1);
+});
+
+void test("a refused admission, a passed deadline or a generation change during the check opens no connection", POSIX_ONLY, async (context) => {
+  const server = await lineServer(context);
+  let nowMs = 0;
+  const fixture = realClient(server.socketPath, { clock: () => nowMs });
+  await fixture.ready();
+  await assert.rejects(fixture.type("a", { admission: { admit: () => ({ kind: "busy" }) } }), { kind: "admission-refused" });
+  await assert.rejects(fixture.type("b", {
+    deadline: Deadline.after(1_000, () => nowMs),
+    beforeWrite: () => { nowMs += 1_000; return Promise.resolve(); },
+  }), { kind: "deadline-exceeded" });
+  await assert.rejects(fixture.type("c", { beforeWrite: () => { fixture.client.setFeedGeneration(2); return Promise.resolve(); } }), { kind: "feed-unavailable" });
+  assert.deepEqual(fixture.opened, []);
+  assert.deepEqual(server.lines, []);
+});
+
+void test("a socket with no descriptor sends the request once after connect and reports it once", POSIX_ONLY, async (context) => {
+  const server = await lineServer(context);
+  const fixture = realClient(server.socketPath, { hideDescriptor: true });
+  await fixture.ready();
+  let checks = 0;
+  const admitted: number[] = [];
+  const request = { beforeWrite: () => { checks += 1; return Promise.resolve(); }, onAdmitted: (generation: number) => admitted.push(generation) };
+  await fixture.type("a", request);
+  await fixture.type("b", request);
+  assert.deepEqual(server.lines.map(line => line.params.text), ["a", "b"]);
+  assert.equal(fixture.written.length, 2);
+  // Each call checks before it opens the socket and again in the fallback.
+  assert.equal(checks, 4);
+  assert.deepEqual(admitted, [1, 1]);
+  assert.deepEqual(fixture.missing, [true]);
+});
+
+void test("a line the socket takes only part of arrives whole and in order", POSIX_ONLY, async (context) => {
+  const server = await lineServer(context);
+  const fixture = realClient(server.socketPath);
+  await fixture.ready();
+  const text = "\u0001\u001b\u00e9\u20ac\u{1f600}".repeat(2_600) + "\u0002".repeat(64 * 1024);
+  await fixture.type(text);
+  assert.deepEqual(server.lines.map(line => line.params.text), [text]);
+  assert.equal(fixture.written.length, 1);
+  assert.ok(fixture.written[0] instanceof Uint8Array && fixture.written[0].byteLength > 0);
+});
+
+void test("an error or an expired deadline after the first bytes leaves the request sent", POSIX_ONLY, async (context) => {
+  const hangUp = await lineServer(context, "hang-up");
+  const dropped = realClient(hangUp.socketPath);
+  await dropped.ready();
+  const admitted: number[] = [];
+  await assert.rejects(dropped.type("a", { onAdmitted: (generation) => admitted.push(generation) }), { kind: "transport" });
+  assert.deepEqual(admitted, [1]);
+  assert.equal(hangUp.lines.length, 1);
+  assert.deepEqual(dropped.written, []);
+
+  const server = await lineServer(context);
+  let nowMs = 0;
+  const late = realClient(server.socketPath, { clock: () => nowMs });
+  await late.ready();
+  await assert.rejects(late.type("x".repeat(64 * 1024), {
+    deadline: Deadline.after(1_000, () => nowMs),
+    onAdmitted: (generation) => { admitted.push(generation); nowMs += 1_000; },
+  }), { kind: "deadline-exceeded" });
+  assert.deepEqual(admitted, [1, 1]);
+  assert.deepEqual(late.written, []);
+});
+
+void test("a Windows pipe path ignores writeWithConnect and writes after connect", async () => {
+  const frames: string[] = [];
+  let opened = 0;
+  const openedAtAdmission: number[] = [];
+  const client = new HerdrDaemonClient({
+    nodeId: "node-local",
+    stateFeedUrl: `unix:///${encodeURIComponent("/./pipe/cairn-first-line")}`,
+    callDeadlineMs: TEST_HANG_CEILING_MILLISECONDS - 1,
+    maxReplyFrameBytes: 4_096,
+    clock: FROZEN_MONOTONIC_CLOCK,
+    socketFactory: () => {
+      opened += 1;
+      const socket = new FakeDaemonSocket((request, active) => {
+        frames.push(request.method);
+        if (!respondToPing(request, active)) respond(active, request.id, { type: "ok" });
+      });
+      queueMicrotask(() => { assert.equal(socket.writtenFrames.length, 0); socket.connect(); });
+      return socket;
+    },
+  });
+  client.setFeedGeneration(1);
+  await client.request("node-local", "pane.send_text", { pane_id: "pane-t", text: "a" }, "ok", {
+    writeWithConnect: true,
+    admission: { admit: () => { openedAtAdmission.push(opened); return { kind: "ok" }; } },
+  });
+  assert.deepEqual(frames, ["ping", "pane.send_text"]);
+  // The default mode opens its socket before admission: the ping's and this call's.
+  assert.deepEqual(openedAtAdmission, [2]);
 });

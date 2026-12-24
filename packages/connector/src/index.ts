@@ -235,6 +235,7 @@ export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts 
 
 export { probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
 export { writeClientKey } from "./model-gateway/key-file.ts";
+export { teamClaudeVerdict, type KeyVerdict } from "./model-gateway/acceptance.ts";
 export type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 export { parseAgentSignIn, type AgentSignIn, type AgentSignInStatus } from "./agent-sign-in.ts";
 export { runLaneBenchmark, type BenchmarkWorkspaces, type LaneBenchmarkRequest, type LaneBenchmarkSession } from "./lane-benchmark/benchmark.ts";
@@ -254,8 +255,6 @@ export { pushCheckSampler, readLocalPushChecks, type ReadPushChecks } from "./pu
 export { machineLoadSampler } from "./machine-load.ts";
 
 export { canonicalDocumentReader, configureReviewHistoryHost, createReviewHistoryHost } from "./review-history-host.ts";
-export { localReviewSeatPath, requestLocalReviewSeat, startLocalReviewSeat, type LocalReviewSeatRequest, type LocalReviewSeatResult } from "./local-review-seat.ts";
-export type { ReviewSeatWorker } from "./uplink/review-seat.ts";
 export type { ReviewHistoryRoute } from "./uplink/review-history.ts";
 export {
   requestLocalReviewHistory, startLocalReviewHistoryListener,
@@ -279,7 +278,7 @@ export { launchArgsWith } from "./model-gateway/index.ts";
 export { editCodexDefault, writeCodexDefault, type CodexDefault } from "./model-gateway/codex-default.ts";
 export { buildLaunchFlags, geminiSettingsFlags, type LaunchRouteOutcome } from "./actions/launch-flags.ts";
 export { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
-export { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+export { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 export { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 export { nativeLaunchTarget } from "./managed-pane-launch.ts";
 export { prepareWindowsLaneEnvironment } from "./windows-lane-environment.ts";

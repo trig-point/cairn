@@ -7,6 +7,10 @@ import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-sess
 import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
 import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
 import { LaunchReadback } from "./launch-readback.ts";
+import type { AgentRoutesConfig } from "./launch-routes.ts";
+import { claudeSettingsDirectory } from "./model-gateway/claude-settings-files.ts";
+import { gatewayRouteDirectories } from "./model-gateway/launch-route.ts";
+import { claudeRefusesHomeFolder } from "./trust/claude-trust.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { resolveCodexHome, type CodexAppServerClient } from "./transcript/codex/app-server.ts";
 
@@ -39,7 +43,11 @@ export function createPaneReaders(options: Readonly<{
   transcript: Parameters<typeof claudeTranscriptReaderFromConfig>[0] & Readonly<{ codexHome?: string | undefined }>;
   stateRoot: string;
   nodeId: string;
+  spawnRoot: string | undefined;
+  agentRoutes: AgentRoutesConfig | undefined;
   claudeReader: Readonly<{ readPermissionMode: ReturnType<typeof claudeTranscriptReaderFromConfig>["readPermissionMode"] }>;
+  /** Undefined where no session files are read; a Claude live mode is then sent whatever its age. */
+  claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined reads no Codex live mode. */
   codexServer: CodexAppServerClient | undefined;
   readProcessInfo: (paneId: string) => Promise<unknown>;
@@ -48,8 +56,13 @@ export function createPaneReaders(options: Readonly<{
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
   const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
+  const gateway = gatewayRouteDirectories(options.stateRoot);
+  const operatorFile = options.agentRoutes?.claude?.settingsFile;
   return {
     launchReadback: new LaunchReadback({
+      cairnSettings: [gateway.connector, gateway.profile, claudeSettingsDirectory(options.stateRoot),
+        ...(operatorFile === undefined ? [] : [operatorFile])],
+      readHomeFolder: (cwd) => claudeRefusesHomeFolder(cwd, options.spawnRoot, homedir()),
       readProcessInfo,
       readProfilePin: (sessionId) => hasClaudeProfileSession(options.stateRoot, options.nodeId, sessionId),
       readSessionLaunch: (target) => readClaudeSessionLaunch(target, { claudeHome }),
@@ -61,7 +74,8 @@ export function createPaneReaders(options: Readonly<{
       onDiagnostic,
     }),
     livePermissionMode: new LivePermissionModeReader({
-      readClaude: (sessionId) => options.claudeReader.readPermissionMode(sessionId),
+      readClaude: async (sessionId) =>
+        await options.claudeReader.readPermissionMode(sessionId, await options.claudeProcesses?.processStartedAt(sessionId)),
       codex: options.codexServer === undefined ? undefined
         : new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
       readGeminiProcessInfo: readProcessInfo,
