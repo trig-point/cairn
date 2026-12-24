@@ -684,3 +684,22 @@ void test("returns a tracked spawn request id when the local send fails", () => 
   assert.notEqual(requestId, null);
   assert.equal(spawnStore.get(requestId ?? "")?.status, "unknown");
 });
+
+void test("each tab and each reload gives a prompt its own delivery ID, and a transcript page received by the socket settles it with no chat open", () => {
+  const texts = ["same text", "same text"];
+  const tabs = [createBridgeFixture(), createBridgeFixture(), createBridgeFixture()];
+  const ids = tabs.flatMap(({ bridge, sentPayloads }) => {
+    for (const text of texts) assert.equal(bridge.sendPrompt(leaseKey, 4, text), true);
+    return sentPayloads.map((payload) => (JSON.parse(payload) as { requestId: string }).requestId);
+  });
+  assert.equal(new Set(ids).size, 6);
+  for (const id of ids) assert.match(id, /^[0-9a-f]{32}$/u);
+  const [first, second] = ids as [string, string];
+  for (const { bridge } of tabs) {
+    deliverMessage(bridge, { type: "transcript.page", requestId: "read-elsewhere", ...leaseKey, cursor: "c1", reachedEnd: true, items: [
+      { kind: "you", itemId: "record", revision: 1, recordedAt: null, text: "same text", clip: { clipped: false }, abandoned: false, sends: [second] },
+    ] });
+  }
+  assert.deepEqual(tabs.map(({ sendStore }) => sendStore.list(leaseKey.nodeId, leaseKey.sessionId).map(({ id, status }) => [id === first || id === second, status])),
+    [[[true, "sent"], [true, "seen"]], [[false, "sent"], [false, "sent"]], [[false, "sent"], [false, "sent"]]]);
+});

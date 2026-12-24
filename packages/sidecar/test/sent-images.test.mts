@@ -37,7 +37,8 @@ async function world(context: TestContext) {
   /** Saves and records one message; it stays "being sent" until it is settled. */
   const send = async (store: SentImageStore, deliveryId: string, count = 1) => {
     const images = await store.save(deliveryId, NODE_ID, Array.from({ length: count }, (_, position) => png(position)));
-    index.recordDelivery({ deliveryId, nodeId: NODE_ID, sessionId: "session-a", sender: { kind: "operator", via: "web" }, images });
+    index.recordDelivery({ deliveryId, nodeId: NODE_ID, sessionId: "session-a", sender: { kind: "operator", via: "web" } });
+    index.recordImages(deliveryId, images);
     return images.map(image => image.state);
   };
   const files = async () => (await readdir(directory).catch(() => [])).sort();

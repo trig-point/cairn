@@ -9,6 +9,7 @@ import {
   TRANSCRIPT_READ_FLOOR_MS,
   type ChatSessionController,
 } from "../src/features/chat/controller.ts";
+import { chatSentPrompts } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
 import {
   ChatTranscriptCache,
@@ -20,6 +21,7 @@ import {
   type PageVisibility,
 } from "../src/features/chat/transcriptCache.ts";
 import type { TranscriptReadOutcome, TranscriptReadRequest } from "../src/features/chat/transport.ts";
+import { SendStateStore } from "../src/features/send/state.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
 import { floorTransport, SteppedClock } from "./support/transcript-test-support.mts";
 
@@ -110,47 +112,36 @@ function createHarness() {
 
 type Harness = ReturnType<typeof createHarness>;
 
-void test("pending echoes pin their transcript until resolved, then collection drops the agent's tracking", () => {
-  const { cache, clock } = createHarness();
-  const hold = cache.hold(LANE);
+void test("a closed chat with an unreceived prompt stays cached until its receipt, its refusal or the time limit", () => {
   const scope = { nodeId: LANE.nodeId, vendor: LANE.vendor, paneId: "pane-lane" };
-  const send = { sendId: "send", text: "continue", sentAt: "2026-10-19T18:00:00.000Z" };
-  cache.echoes.pending(scope, [], [], LANE.sessionId);
-  cache.echoes.pending(scope, [send], [], LANE.sessionId);
-  hold.release();
-  clock.advance(GC_TIME_MS * 2);
-  assert.equal(cache.queryClient.getQueryCache().getAll().length, 1, "a pending echo prevents idle eviction");
-  assert.deepEqual(cache.echoes.pending(scope, [send], [], LANE.sessionId), [send]);
-  const record: TranscriptItem = { kind: "you", itemId: "record", revision: 1, recordedAt: send.sentAt, text: send.text, clip: { clipped: false }, abandoned: false };
-  assert.deepEqual(cache.echoes.pending(scope, [send], [record], LANE.sessionId), []);
-  clock.advance(GC_TIME_MS);
-  assert.equal(cache.queryClient.getQueryCache().getAll().length, 0);
-  cache.echoes.pending(scope, [], [], LANE.sessionId);
-  assert.deepEqual(cache.echoes.pending(scope, [send], [], LANE.sessionId), [send], "collection clears the old resolved-send suppression");
-});
-
-void test("a refused send releases its echo pin and an identical retry resolves to its own record", () => {
-  const { cache, clock } = createHarness();
-  const hold = cache.hold(LANE);
-  const scope = { nodeId: LANE.nodeId, vendor: LANE.vendor, paneId: "pane-lane" };
-  const send = { sendId: "failed", text: "continue", sentAt: "2026-10-19T18:00:00.000Z" };
-  cache.echoes.pending(scope, [], [], LANE.sessionId);
-  assert.deepEqual(cache.echoes.pending(scope, [send], [], LANE.sessionId), [send]);
-  hold.release();
-  assert.deepEqual(cache.echoes.pending(scope, [], [], LANE.sessionId), []);
-  assert.equal(cache.echoes.hasPending(LANE), false);
-  clock.advance(GC_TIME_MS);
-  assert.equal(cache.queryClient.getQueryCache().getAll().length, 0);
-  const retryHold = cache.hold(LANE);
-  cache.echoes.pending(scope, [], [], LANE.sessionId);
-  cache.echoes.pending(scope, [send], [], LANE.sessionId);
-  cache.echoes.pending(scope, [], [], LANE.sessionId);
-  const retry = { ...send, sendId: "retry" };
-  assert.deepEqual(cache.echoes.pending(scope, [retry], [], LANE.sessionId), [retry]);
-  const record: TranscriptItem = { kind: "you", itemId: "retry-record", revision: 1, recordedAt: retry.sentAt, text: retry.text, clip: { clipped: false }, abandoned: false };
-  assert.deepEqual(cache.echoes.pending(scope, [retry], [record], LANE.sessionId), []);
-  assert.equal(cache.echoes.hasPending(LANE), false);
-  retryHold.release();
+  const { nodeId, sessionId } = LANE;
+  const requestId = "send";
+  let endWait: () => void = () => undefined;
+  const settled: readonly (readonly [string, (store: SendStateStore) => unknown])[] = [
+    ["receipt", (store) => store.receivePage({ nodeId, sessionId, items: [{
+      kind: "you", itemId: "record", revision: 1, recordedAt: null, text: "any", clip: { clipped: false }, abandoned: false, sends: [requestId],
+    }] })],
+    ["refusal", (store) => store.receive({ type: "error", requestId, code: "internal", message: "refused" })],
+    ["time limit", () => endWait()],
+  ];
+  for (const [name, settle] of settled) {
+    const { cache, clock } = createHarness();
+    const cached = () => cache.queryClient.getQueryCache().getAll().length;
+    const store = new SendStateStore({ schedule: (callback) => { endWait = callback; return () => undefined; } });
+    cache.echoes.follow(store);
+    const hold = cache.hold(LANE);
+    cache.echoes.pending(scope, [], sessionId);
+    store.begin({ requestId, kind: "prompt", nodeId, sessionId, text: "continue" });
+    const sends = chatSentPrompts(store.list(nodeId, sessionId));
+    assert.deepEqual(cache.echoes.pending(scope, sends, sessionId), sends);
+    hold.release();
+    clock.advance(GC_TIME_MS * 2);
+    assert.equal(cached(), 1, `${name}: an unreceived prompt prevents idle eviction`);
+    settle(store);
+    assert.equal(cache.echoes.hasPending(LANE), false, name);
+    clock.advance(GC_TIME_MS);
+    assert.equal(cached(), 0, name);
+  }
 });
 
 function message(position: number): TranscriptItem {
