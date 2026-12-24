@@ -377,8 +377,10 @@ function claudeDocker(directory: string, digest: string, input: Readonly<Record<
   return async (argumentsList, script) => {
     if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${"a".repeat(64)} true image\n` };
     if (argumentsList[0] === "image") return { exitCode: 0, stdout: JSON.stringify([digest]) };
-    const body = script!.slice(script!.indexOf("\n") + 1);
-    const ran = await run(process.execPath, ["--input-type=module", "-"], `const INPUT = ${JSON.stringify(input)};\n${body}`, directory,
+    const [header, ...body] = script!.split("\n");
+    // What the product sends, with only TeamClaude's paths pointed at the stand-ins.
+    const sent = JSON.parse(header!.slice("const INPUT = ".length, -1)) as object;
+    const ran = await run(process.execPath, ["--input-type=module", "-"], `const INPUT = ${JSON.stringify({ ...sent, ...input })};\n${body.join("\n")}`, directory,
       { STUB_CONFIG_PATH: input.configPath });
     execs.push(ran.stdout);
     return { exitCode: ran.code, stdout: ran.stdout };
@@ -458,4 +460,237 @@ void test("TeamClaude reads as not running only when Docker answers that", optio
     const port = createClaudeAccounts({ onDiagnostic: () => undefined, docker: () => Promise.resolve({ exitCode, stdout: "" }) });
     assert.deepEqual(await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS)), { status: "unavailable", reason }, String(exitCode));
   }
+});
+
+const PLACEHOLDER = { id: "held", name: "cairn-placeholder", type: "apikey", disabled: true, apiKey: "fixture-key:placeholder:0001" };
+const signInLink = `https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&scope=user%3Aprofile+user%3Ainference&code_challenge=c&code_challenge_method=S256&state=s`;
+type Stored = { id?: string; name: string; type: string; accountUuid?: string; orgUuid?: string; accessToken?: string; importFrom?: string; revoked?: boolean; disabled?: boolean };
+const person = (who: string, name: string, extra: Partial<Stored> = {}): Stored =>
+  ({ id: `id-${who}`, name, type: "oauth", accountUuid: `uuid-${who}`, orgUuid: `org-${who}`, accessToken: `token-${who}-000000`, ...extra });
+
+/** A TeamClaude that keeps its accounts in the config file and signs in by the pasted code: "who" names the identity. */
+async function signInRig(context: test.TestContext, accounts: Stored[]) {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-claude-sign-in-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const configPath = join(directory, "teamclaude.json");
+  const write = (next: Stored[]) => writeFileSync(configPath, JSON.stringify({ proxy: {}, accounts: next }));
+  const read = () => (JSON.parse(readFileSync(configPath, "utf8")) as { accounts: Stored[] }).accounts;
+  write(accounts);
+  const configModule = join(directory, "config.mjs");
+  writeFileSync(configModule, TEAMCLAUDE_STUB);
+  const codes: string[] = [];
+  let target: string | undefined;
+  let waiting = false;
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk: Buffer) => { body += chunk.toString("utf8"); });
+    request.on("end", () => {
+      const reply = (status: number, value: object) => { response.writeHead(status).end(JSON.stringify(value)); };
+      if (request.url === "/teamclaude/status") return reply(200, { accounts: read().map((entry) => ({ name: entry.name, provider: "anthropic",
+        status: entry.revoked ? "error" : "active", errorReason: entry.revoked ? { code: "refresh_rejected", detail: "made-up@example.invalid" } : null })) });
+      const input = JSON.parse(body) as { account?: string; code?: string };
+      if (request.url === "/teamclaude/login/start") {
+        target = input.account;
+        waiting = true;
+        return reply(200, { id: "flow", url: signInLink });
+      }
+      const code = input.code!;
+      codes.push(code);
+      if (!waiting) return reply(404, { error: "made-up@fixture" });
+      const head = code.split(".")[0]!;
+      if (head === "bad") return reply(400, { error: "made-up@fixture" });
+      if (head === "lost") return response.destroy();
+      // "a.text" is identity a; ".stale" answers ok and saves nothing.
+      const who = head.replace("-lost", "");
+      const next = read();
+      const found = next.findIndex((entry) => entry.accountUuid === `uuid-${who}`);
+      const { name } = next[found] ?? {};
+      if (target !== undefined && name !== target) return reply(409, { error: "made-up@fixture Made Up Org", url: signInLink });
+      const saved = person(who, name ?? `${who}@example.invalid`, { accessToken: `token-${who}-renewed` });
+      if (found < 0) next.push(saved); else next[found] = saved;
+      if (!code.endsWith(".stale")) write(next);
+      waiting = false;
+      return head.endsWith("-lost") ? response.destroy() : reply(200, { ok: true, account: saved.name, action: found < 0 ? "added" : "updated" });
+    });
+  });
+  context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const logged: string[] = [];
+  const stdout: string[] = [];
+  const inner = claudeDocker(directory, MODEL_GATEWAY_IMAGES.claude.repoDigest, {
+    configModule: pathToFileURL(configModule).href, configPath,
+    statusUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/teamclaude/status` }, stdout);
+  // What a case changes between steps: the running container, and the time each script run takes.
+  const host = { container: "a".repeat(64), elapsed: 0, takes: {} as Record<string, number>, ran: [] as [string, number][] };
+  const port = createClaudeAccounts({ clock: () => host.elapsed, onDiagnostic: (message) => logged.push(message),
+    docker: async (argumentsList, script, cap, signal) => {
+      if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${host.container} true image\n` };
+      if (argumentsList[0] === "exec") {
+        const op = (JSON.parse(script!.split("\n")[0]!.slice("const INPUT = ".length, -1)) as { op?: string }).op ?? "read";
+        host.ran.push([op, cap]);
+        host.elapsed += host.takes[op] ?? 0;
+      }
+      return await inner(argumentsList, script, cap, signal);
+    } });
+  const signal = () => AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
+  const rows = async () => {
+    const result = await port.list(signal());
+    assert.ok(result.status === "available");
+    return result.accounts;
+  };
+  const start = async (name?: string) => {
+    const handle = name === undefined ? undefined : (await rows()).find((entry) => entry.displayLabel === name)!.handle;
+    return await port.signIn(handle === undefined ? { balancer: "claude", op: "add" } : { balancer: "claude", op: "sign-in", handle }, signal());
+  };
+  const paste = async (link: Awaited<ReturnType<typeof start>>, code: string) => {
+    assert.ok(link.status === "link", JSON.stringify(link));
+    return await port.signIn({ balancer: "claude", op: "sign-in-code", attemptId: link.attemptId, code }, signal());
+  };
+  return { rows, start, paste, read, write, codes, logged, stdout, host, expire: () => { waiting = false; } };
+}
+
+void test("a disposable add appears once in the next list, and the placeholder row in none", options, async (context) => {
+  const rig = await signInRig(context, [PLACEHOLDER]);
+  assert.deepEqual(await rig.rows(), []);
+  const added = await rig.paste(await rig.start(), "new");
+  const after = await rig.rows();
+  assert.deepEqual(added, { status: "done", handle: after[0]!.handle });
+  assert.equal(after.length, 1);
+  // Only the placeholder's own shape is hidden.
+  rig.write([{ ...PLACEHOLDER, type: "oauth" }]);
+  assert.equal((await rig.rows()).length, 1);
+});
+
+void test("a targeted sign-in changes only the chosen account, and another account changes nothing", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First", { revoked: true }), person("b", "Second")]);
+  const link = await rig.start("First");
+  const before = rig.read();
+  const refused = await rig.paste(link, "b.Zq9vKx");
+  assert.ok(refused.status === "link" && refused.wrongAccount);
+  assert.deepEqual(rig.read(), before);
+  const done = await rig.paste(refused, "a.Wm4tRc");
+  assert.deepEqual(done, { status: "done" });
+  assert.deepEqual(rig.read()[1], before[1]);
+  assert.equal(rig.read()[0]!.accessToken, "token-a-renewed");
+  assert.deepEqual(rig.codes, ["b.Zq9vKx", "a.Wm4tRc"]);
+  assert.doesNotMatch(JSON.stringify([link, refused, done, rig.logged, rig.stdout]), /Zq9vKx|Wm4tRc/u);
+  const signInOutput = rig.stdout.filter((line) => line.includes("finished") || line.includes(`"url"`));
+  assert.equal(signInOutput.length, 3);
+  assert.doesNotMatch(JSON.stringify([refused, done, rig.logged]), /@|Made Up|token-|First/u);
+  assert.doesNotMatch(JSON.stringify(signInOutput), /@|Made Up|token-/u);
+});
+
+void test("an expired or reused code changes nothing, and a refused paste leaves the sign-in waiting", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First", { revoked: true })]);
+  const link = await rig.start("First");
+  const before = rig.read();
+  const refused = await rig.paste(link, "bad.Qk3nVt");
+  assert.deepEqual(refused, { status: "unavailable", reason: "paste-refused" });
+  assert.deepEqual(rig.read(), before);
+  assert.deepEqual(await rig.paste(link, "a.Rk5tBn"), { status: "done" });
+  const signedIn = rig.read();
+  assert.deepEqual(await rig.paste(link, "a.Rk5tBn"), { status: "unconfirmed" });
+  assert.deepEqual(rig.codes, ["bad.Qk3nVt", "a.Rk5tBn"], "a finished sign-in sends nothing");
+  assert.deepEqual(rig.read(), signedIn);
+  rig.write([person("a", "First", { revoked: true })]);
+  const late = await rig.start("First");
+  rig.expire();
+  const waiting = rig.read();
+  const expired = await rig.paste(late, "a.Vc9hZs");
+  assert.deepEqual(expired, { status: "unavailable", reason: "sign-in-expired" });
+  assert.deepEqual(rig.read(), waiting);
+  assert.doesNotMatch(JSON.stringify([refused, expired, rig.logged, rig.stdout]), /Qk3nVt|Rk5tBn|Vc9hZs/u);
+});
+
+void test("a lost finish reply is settled by reading, and an unclear one reads not confirmed", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First", { revoked: true })]);
+  const lost = await rig.paste(await rig.start("First"), "lost.Jd2wXe");
+  assert.deepEqual(lost, { status: "unconfirmed" });
+  const read = await rig.paste(await rig.start("First"), "a-lost.Hs8dLw");
+  assert.deepEqual(read, { status: "done" });
+  const added = await rig.paste(await rig.start(), "c-lost.Pf6yGm");
+  assert.equal(added.status, "done");
+  assert.deepEqual(rig.codes, ["lost.Jd2wXe", "a-lost.Hs8dLw", "c-lost.Pf6yGm"], "no code is sent twice");
+  assert.doesNotMatch(JSON.stringify([lost, read, added, rig.logged, rig.stdout]), /Jd2wXe|Hs8dLw|Pf6yGm/u);
+});
+
+void test("only one stored, unique, identified account that needs it is signed in again", options, async (context) => {
+  const revoked = { revoked: true };
+  for (const [label, entries, reason] of [
+    ["active", [person("a", "First")], "sign-in-not-needed"],
+    ["no ids", [person("a", "First", { ...revoked, orgUuid: "" })], "write-refused"],
+    ["imported", [person("a", "First", { ...revoked, importFrom: "file" })], "write-refused"],
+    ["no stored id", [person("a", "First", { ...revoked, id: "" })], "write-refused"],
+  ] as const) {
+    const rig = await signInRig(context, [...entries]);
+    assert.deepEqual(await rig.start("First"), { status: "unavailable", reason }, label);
+  }
+  const rig = await signInRig(context, [person("a", "First", revoked)]);
+  const link = await rig.start("First");
+  rig.write([person("a", "Renamed", revoked), person("b", "First")]);
+  assert.deepEqual(await rig.paste(link, "a"), { status: "unavailable", reason: "unknown-account" });
+  assert.deepEqual(rig.codes, [], "the code stayed here");
+});
+
+void test("a code is not sent once the time for its read is gone", options, async (context) => {
+  const rig = await signInRig(context, [PLACEHOLDER]);
+  const link = await rig.start();
+  rig.host.takes = { read: 30_000 };
+  assert.deepEqual(await rig.paste(link, "new"), { status: "unavailable", reason: "read-failed" });
+  assert.deepEqual(rig.codes, []);
+});
+
+void test("the read after the code gets only what is left of the step's time", options, async (context) => {
+  const rig = await signInRig(context, [PLACEHOLDER]);
+  const link = await rig.start();
+  rig.host.takes = { read: 15_000, finish: 20_000 };
+  rig.host.ran.length = 0;
+  await rig.paste(link, "new");
+  assert.deepEqual(rig.host.ran, [["read", 15_000], ["finish", 10_000], ["read", 5_000]]);
+});
+
+void test("a new container between link and code takes no code and ends the sign-in", options, async (context) => {
+  const rig = await signInRig(context, [PLACEHOLDER]);
+  const link = await rig.start();
+  rig.host.container = "c".repeat(64);
+  assert.deepEqual(await rig.paste(link, "new"), { status: "unavailable", reason: "sign-in-expired" });
+  assert.deepEqual(await rig.paste(link, "new"), { status: "unconfirmed" });
+  assert.deepEqual(rig.codes, []);
+});
+
+void test("an add is judged against the accounts listed when its code is sent", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First")]);
+  const link = await rig.start();
+  rig.write([person("a", "First"), person("b", "Second")]);
+  const added = await rig.paste(link, "new");
+  assert.ok(added.status === "done" && added.handle !== undefined, JSON.stringify(added));
+});
+
+void test("an add TeamClaude calls a refresh is done with no new account", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First")]);
+  assert.deepEqual(await rig.paste(await rig.start(), "a"), { status: "done" });
+  for (const [label, entries] of [
+    ["still needs sign-in", [person("a", "First", { revoked: true })]],
+    ["two rows of that name", [person("a", "First"), person("b", "First")]],
+  ] as const) {
+    const other = await signInRig(context, [...entries]);
+    assert.deepEqual(await other.paste(await other.start(), "a.stale"), { status: "unconfirmed" }, label);
+  }
+});
+
+void test("success is not claimed for an account that still needs sign-in, or one signed in elsewhere", options, async (context) => {
+  const rig = await signInRig(context, [person("a", "First", { revoked: true })]);
+  assert.deepEqual(await rig.paste(await rig.start("First"), "a.stale"), { status: "unconfirmed" });
+  const link = await rig.start("First");
+  rig.write([person("a", "First")]);
+  assert.deepEqual(await rig.paste(link, "lost"), { status: "unconfirmed" });
+});
+
+void test("a second finish while one runs sends nothing", options, async (context) => {
+  const rig = await signInRig(context, [PLACEHOLDER]);
+  const link = await rig.start();
+  const both = await Promise.all([rig.paste(link, "new"), rig.paste(link, "new")]);
+  assert.deepEqual(both.map((result) => result.status === "unavailable" ? result.reason : result.status), ["done", "busy"]);
+  assert.deepEqual(rig.codes, ["new"]);
 });
