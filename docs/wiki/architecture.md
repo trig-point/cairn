@@ -43,7 +43,7 @@ Packages under `apps/` and `packages/` (`pnpm-workspace.yaml`).
 | `packages/connector` | The per-machine process. Runs the sidecar's actions against local herdr (`src/bin.ts`). |
 | `packages/herdr-client` | The client for herdr's Unix socket. |
 | `packages/host-service` | Runs each Cairn process under launchd, Task Scheduler or systemd (`src/service.ts`). |
-| `packages/cli` | The `cairn` command: setup, install, admit, revoke, lane (`start`, `starts`, `resume`, `recent`, `reopen`, `templates`, `set-parent`, `set-ticket`), ask, answer, director, ruling, usage, profile, tracked-work, keel, corpus, backup, settings, mcp, machine, sign-herdr, model-gateway, review-request, review-panel, bot-round-sweep, `agent report`, uninstall (`src/cli-main.ts`, with `agent report` in `src/bin.ts`). `cairn --help` prints the full list. |
+| `packages/cli` | The `cairn` command: setup, install, admit, revoke, lane (`start`, `starts`, `resume`, `recent`, `reopen`, `templates`, `parent`, `set-parent`, `set-ticket`), ask, answer, director, ruling, usage, profile, tracked-work, keel, corpus, backup, settings, mcp, machine, sign-herdr, model-gateway, review-request, review-panel, bot-round-sweep, `agent report`, uninstall (`src/cli-main.ts`, with `agent report` in `src/bin.ts`). `cairn --help` prints the full list. |
 | `packages/model-relay` | Optional host process that pairs connectors with the model gateway machine. |
 | `packages/notify` | Optional host worker that turns webhooks into ntfy notifications. |
 | `packages/movement` | `cairn-move`: moves a Claude Code session between machines. Run by hand. |
@@ -293,7 +293,7 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
 - `pane-recent`: a pane's recent rows.
 - `provider-settings.ts`: the Providers settings (`/settings/providers`).
 - `rail-groups.ts`: the fleet rail's named groups, stored on the host.
-- `parent`: setting a lane's parent after it started (`cairn lane set-parent`).
+- `parent`: setting a lane's parent after it started (`cairn lane set-parent`). `cairn lane parent` prints who the agent in this pane is under now.
 - `ticket`: changing the ticket a running lane shows on in Tracked Work (`cairn lane set-ticket`).
 - `resize`: pane sizing. See [terminal-view.md](terminal-view.md).
 - `router`: sends each browser message to the right module.

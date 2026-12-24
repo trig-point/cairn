@@ -33,6 +33,9 @@ export function leftoverDockerLine(kind: "container" | "volume" | "image", name:
 
 export const foreignContainerLine = (name: string): string => `Left Docker container ${name}: not the container the install created.`;
 
+export const foreignVolumeLine = (name: string, commandPrefix = "docker"): string =>
+  `Left Docker volume ${name}: it does not carry Cairn's label. Remove it with: ${commandPrefix} volume rm ${name}`;
+
 /** Whether the container under a recorded name is the recorded one; the uninstall and its preview both ask this. */
 export async function findRecordedContainer(adapter: ModelGatewayDockerAdapter, resource: ModelGatewayContainerRecord): Promise<Readonly<{ found: "ours"; id: string }> | Readonly<{ found: "absent" | "foreign" | "unchecked" }>> {
   const inspected = await adapter.run(["container", "inspect", "--format", "{{.Id}} {{.Config.Image}}", resource.name]);

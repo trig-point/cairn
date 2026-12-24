@@ -80,6 +80,7 @@ import {
   stampLaneTickets,
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
+import { createProviderAccountsDispatch } from "./provider-accounts.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -110,7 +111,7 @@ import {
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
-import { readFleet, stampCheck } from "./tracked-work-owners.ts";
+import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
@@ -1713,13 +1714,13 @@ async function composeStartedSidecar(
   const vaultDirectory = cairnStateDirectory;
   const linearVault = linearConnectionsVault(vaultDirectory);
   const linearQuota = new LinearQuota(() => new Date());
-  const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
+  const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const lookupsStopping = new AbortController();
-  const repositorySources = { fleet: () => readFleet(consumer, stampsTickets, machineNameFor), tracked: () => trackedWork.access };
+  const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
     stopping: lookupsStopping.signal, diagnostics };
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
@@ -1770,7 +1771,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
-        diagnostics, fleet: () => readFleet(consumer, stampsTickets, machineNameFor),
+        diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
@@ -1882,6 +1883,15 @@ async function composeStartedSidecar(
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerSettingsPaths: options.providerSettingsPaths,
+      providerAccounts: {
+        dispatch: createProviderAccountsDispatch({
+          relay: config.modelRelay,
+          usage: config.sidecar.providerUsage?.codex,
+          authority: () => machineAuthority,
+          uplink: () => uplink,
+        }),
+        onDiagnostic: diagnostics,
+      },
       railGroupsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),

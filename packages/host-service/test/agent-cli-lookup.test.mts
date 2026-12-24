@@ -330,7 +330,7 @@ IFS= read -r release < "$LOOKUP_GATE"`;
         assert.equal(await Promise.race([child.lookup, setImmediate()]), undefined, "lookup settled while the group was alive");
         row.mock.timers.tick(1);
       }
-      assert.deepEqual(await child.lookup, { found: false, command: CLI, detail: `${entry} lookup failed: ${scenario.error}`,
+      assert.deepEqual(await child.lookup, { found: false, command: CLI, detail: scenario.stop === "deadline" ? `${entry} took over 15 s to start. Check its profile` : `${entry} lookup failed: ${scenario.error}`,
         ...(scenario.stop === "deadline" ? { timedOut: true } : {}) });
       assert.throws(() => process.kill(-child.pid, 0), { code: "ESRCH" });
       assert.deepEqual(await child.exit, scenario.pendingOutput ? [0, null] : [null, scenario.stop ? "SIGKILL" : "SIGTERM"]);

@@ -104,3 +104,26 @@ void test("blocks a ledger row that would overwrite a retired published row", ()
     after: `| **${label}** | 74 | 228 | 1 | 2 | 3 | 4 | \u2014 | retired | ${notes} |`,
   }]);
 });
+
+void test("the Terra seat is costed in the Codex pool apart from Sol", () => {
+  const roster = scorecardRosterSeatIds(true);
+  for (const id of ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra"]) {
+    assert.ok(roster.includes(id), id);
+    assert.equal(scorecardSeatPool(id, true), "codex-cap", id);
+  }
+});
+
+void test("a reconciled Terra total keeps its own row beside Sol's and the old Codex row", () => {
+  const previous = "| **Codex exec review** | 9 | 9 | 0 | 0 | 0 | 0 | |";
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath, previousDocument: `## Running totals\n${previous}`, retired: [],
+    scorecard: { rounds: [], seats: ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra"].map((seat, index) => ({
+      ...rowOracle.baseSeat, seat, reviewedRounds: index + 3, hits: index + 3,
+    })) },
+  });
+  assert.deepEqual(result.diff.map(({ row, change }) => [row, change]).sort(), [
+    ["Codex exec review", "carried-forward"],
+    ["Codex exec review (gpt-6.1-terra)", "added"],
+    ["Codex exec review (gpt-6.2-sol)", "added"],
+  ].sort());
+});

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
-import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT } from "../src/features/tracked-work/railText.ts";
+import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -35,9 +35,15 @@ void test("CAI-5693: each reason code has its own text, written out pair by pair
   assert.equal(notReportingText("offline"), "Offline. Start the machine or its Cairn connector.");
   assert.equal(notReportingText("never-connected"), "Never connected. Finish setup on this machine.");
   assert.equal(notReportingText("connector-too-old"), "Cairn is too old here to report lanes. Update Cairn on this machine.");
-  assert.equal(notReportingText("roster-not-sent"), "Has not sent its lane list. If this lasts, update Cairn on this machine.");
+  assert.equal(notReportingText("roster-not-sent"), "Has not sent its lane list. If this lasts, check Herdr and Cairn there.");
   assert.equal(notReportingText("roster-stale"), "Lane list is out of date. Check the machine's connection.");
   assert.equal(notReportingText("host-not-set-up"), "This host has no connector set up.");
+});
+
+void test("a Blocked project shows its reason, its need-you count and the machines not connected", () => {
+  const shown = (status: Parameters<typeof statusText>[0]) => { const { word, detail } = statusText(status); return [word, detail]; };
+  assert.deepEqual(shown({ word: "blocked", reason: "Waits for CAI-50" }), ["Blocked", "Waits for CAI-50"]);
+  assert.deepEqual(shown({ word: "blocked", reason: "Waiting on you", needYou: 1, notConnected: ["laptop", "studio"] }), ["Blocked", "Waiting on you · 1 needs you · laptop, studio not connected"]);
 });
 
 void test("the page shows one line for each connection Linear has paused, and none otherwise", async () => {

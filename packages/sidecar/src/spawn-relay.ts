@@ -133,6 +133,10 @@ function isStartupShellPrompt(text: string): boolean {
   const lastLine = text.trimEnd().split("\n").at(-1);
   return lastLine !== undefined && /^(?:[\w.-]+@[\w.-]+(?:[ \t:]+[^\r\n]*)?[$%#]|[\w.-]+:[^\r\n]+\s[\w.-]+\$|PS [^\r\n]+>)\s*$/u.test(lastLine);
 }
+// The prompt below the words shows Codex has exited.
+function isExpiredCodexSignIn(text: string): boolean {
+  return isStartupShellPrompt(text) && /please log out and sign in again/iu.test(text.replace(/\s+/gu, " "));
+}
 /** How far back a start-up screen is read. */
 export const STARTUP_SCREEN_LINES = 80;
 export const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
@@ -157,8 +161,8 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 /** How a relayed start's brief ended when it may not have arrived. */
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
-// Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
+// Reported as a refusal even when the pane stays: no launch was written, or the agent has since exited.
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "codex-sign-in-expired"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.
@@ -348,6 +352,7 @@ export class SpawnRelay {
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       keepOpen,
+      ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
       ...host,
@@ -400,7 +405,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      keepOpen: frame.keepOpen };
+      keepOpen: frame.keepOpen, ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;
@@ -485,14 +490,25 @@ export class SpawnRelay {
     if (promptInComposer === undefined) return { ...facts, outcome: "delivery-unconfirmed" };
     return { ...facts, outcome: "delivery-unconfirmed", reasonCode: promptInComposer ? "brief-in-composer" : "start-not-observed" };
   }
+  // Skip resumes: only a fresh start's pane is known to hold nothing but its own output.
+  private codexSignInCheck(frame: Pick<PromptRelayFrame, "kind" | "resumeSessionId">): Pick<SpawnRequester, "codexSignInExpired"> {
+    if (frame.kind !== "codex" || frame.resumeSessionId !== undefined) return {};
+    return { codexSignInExpired: async (nodeId, paneId) => isExpiredCodexSignIn(await this.readStartupScreen(nodeId, paneId) ?? "") };
+  }
   private async startupReason(nodeId: string, paneId: string, budget = STARTUP_READ_BUDGET_MS): Promise<StartupDiagnosis> {
+    const text = await this.readStartupScreen(nodeId, paneId, budget);
+    if (text === undefined) return { reasonCode: "pane-read-unavailable" };
+    const reasonCode = startupClassifiers.find(classifier => classifier.matches(text))?.code ?? "startup-unrecognized";
+    return reasonCode === "startup-unrecognized" ? { reasonCode, startupShape: unmatchedStartupShape(text) } : { reasonCode };
+  }
+  private async readStartupScreen(nodeId: string, paneId: string, budget = STARTUP_READ_BUDGET_MS): Promise<string | undefined> {
     const observer = this.#options.observer;
-    if (observer === undefined || budget <= 0) return { reasonCode: "pane-read-unavailable" };
+    if (observer === undefined || budget <= 0) return undefined;
     const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(Math.min(STARTUP_READ_BUDGET_MS, Math.floor(budget)));
     let expired = (): void => undefined;
     try {
       // Fixed public fields keep pane contents and read errors out of diagnostics.
-      const text = await Promise.race([
+      return await Promise.race([
         observer.readRecent(nodeId, paneId, STARTUP_SCREEN_LINES),
         new Promise<never>((_resolve, reject) => {
           expired = () => { reject(new Error("pane-read-unavailable")); };
@@ -500,10 +516,8 @@ export class SpawnRelay {
           if (deadline.aborted) expired();
         }),
       ]);
-      const reasonCode = startupClassifiers.find(classifier => classifier.matches(text))?.code ?? "startup-unrecognized";
-      return reasonCode === "startup-unrecognized" ? { reasonCode, startupShape: unmatchedStartupShape(text) } : { reasonCode };
     } catch {
-      return { reasonCode: "pane-read-unavailable" };
+      return undefined;
     } finally { deadline.removeEventListener("abort", expired); }
   }
   private async deliverFirstPrompt(

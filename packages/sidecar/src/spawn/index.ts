@@ -134,6 +134,8 @@ export type StartAgentOptions = Readonly<{
 export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
+  /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
+  codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
   admissionOwner?: string;
   admissionPayload?: unknown;
   kickoffBytes?: (parent: ReadyParent) => number;
@@ -1184,6 +1186,11 @@ export class SpawnHandler {
         error,
       );
     }
+    // Read before the cleanup below, which can close the pane and its screen with it.
+    if ((startOutcome.kind === "failed" || startOutcome.kind === "timed-out")
+      && await spawnRequester.codexSignInExpired?.(message.nodeId, createdPane.paneId) === true) {
+      return await this.expiredSignInAnswer(message, createdPane, spawnRequester, parentResolution, startOutcome);
+    }
     const pending = this.pendingStart(message, createdPane, delivery, startOutcome);
     if (pending !== undefined) {
       return pending;
@@ -1195,6 +1202,20 @@ export class SpawnHandler {
       parentResolution,
       startOutcome,
     );
+  }
+
+  // The usual failure handling still decides what happens to the pane. Only the code and the words change.
+  private async expiredSignInAnswer(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    startOutcome: Extract<StartOutcome, { kind: "failed" | "timed-out" }>): Promise<ServerMessage> {
+    let closed = false;
+    const usual = await this.handleStartOutcome(message, createdPane, { ...requester,
+      onPaneClosed: pane => { closed = true; requester.onPaneClosed?.(pane); } }, parentResolution, startOutcome);
+    if (usual.type !== "error") return usual;
+    requester.onStartRefused?.("codex-sign-in-expired");
+    const left = closed ? "" : ` Pane ${createdPane.paneId} was left open.`;
+    return this.errorMessage(message, "spawn-failed",
+      `Codex sign-in expired. Sign in to Codex on that machine, then start again.${left}`, startOutcome.dispatch);
   }
 
   private deliveryFor(
