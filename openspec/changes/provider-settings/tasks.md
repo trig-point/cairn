@@ -426,7 +426,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
 
-  Uses the operator action path from 7.2, which carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Shows an endpoint whose key was refused: the balancer locks a key for 30 minutes after a 401, and a new key clears the lock. The director gets the same through an MCP tool.
+  Uses the operator action path from 7.2, which carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show. The director gets the same through an MCP tool.
 
 ## Tasks that left the plan
 
