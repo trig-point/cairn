@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
 import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
 
+import { createPaneReaders } from "../src/agent-readings.ts";
+import { gatewayRouteDirectories } from "../src/model-gateway/launch-route.ts";
 import { claudeProjectDirectoryName, readClaudeSessionLaunch } from "../src/claude-session-launch.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
 
@@ -287,7 +289,7 @@ void test("the flags a relaunch would not rebuild are named, and a launch route'
   assert.deepEqual(relaunchOtherFlags("claude", capturedArgv("process-info-windows-claude-cli.json")), []);
   assert.deepEqual(relaunchOtherFlags("claude", capturedArgv("process-info-mac-claude-cli.json")), ["--settings"]);
   assert.deepEqual(relaunchOtherFlags("claude", capturedArgv("process-info-mac-claude-resume.json")), []);
-  assert.deepEqual(relaunchOtherFlags("claude", [CLAUDE_BINARY, "--settings", "/routes/claude.json"]), []);
+  assert.deepEqual(relaunchOtherFlags("claude", [CLAUDE_BINARY, "--settings", "/routes/claude.json"], ["/routes"]), []);
   assert.equal(relaunchOtherFlags("codex", capturedArgv("process-info-mac-codex-cli.json")), undefined);
 });
 
@@ -303,6 +305,60 @@ void test("session and permission flags are rebuilt in either spelling, and no v
     ["--verbose", OTHER_ARGUMENTS_ENTRY],
   );
   assert.deepEqual(relaunchOtherFlags("claude", [CLAUDE_BINARY, "--resume", "--verbose"]), ["--verbose"]);
+});
+
+void test("an own settings file is listed and a route file is not, on a POSIX path and on a Windows path", () => {
+  const listed = (value: string, platform: NodeJS.Platform, cairnSettings: readonly string[]) =>
+    relaunchOtherFlags("claude", [CLAUDE_BINARY, "--settings", value], cairnSettings, platform);
+  const posixOwn = ["/state/gateway-routes", "/routes/operator.json"];
+  assert.deepEqual(listed("/state/gateway-routes/lane.json", "linux", posixOwn), []);
+  assert.deepEqual(listed("/routes/operator.json", "linux", posixOwn), []);
+  assert.deepEqual(listed("/work/mine.json", "linux", posixOwn), ["--settings"]);
+  assert.deepEqual(listed("/state/gateway-routes-mine/lane.json", "linux", posixOwn), ["--settings"]);
+  assert.deepEqual(listed("/State/gateway-routes/lane.json", "linux", posixOwn), ["--settings"]);
+  assert.deepEqual(listed("gateway-routes/lane.json", "linux", [process.cwd()]), ["--settings"]);
+  const windowsOwn = ["C:\\state\\gateway-routes"];
+  assert.deepEqual(listed("c:/State/Gateway-Routes/lane.json", "win32", windowsOwn), []);
+  assert.deepEqual(listed("C:\\work\\mine.json", "win32", windowsOwn), ["--settings"]);
+});
+
+void test("the pane readers stamp the home folder and leave out only Cairn's settings files", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-pane-readers-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "project");
+  await mkdir(join(project, ".git"), { recursive: true });
+  const operatorFile = join(root, "operator.json");
+  const read = async (cwd: string, settingsFile: string, spawnRoot: Readonly<{ path: string | undefined }> = { path: homedir() }) => {
+    const { launchReadback } = createPaneReaders({
+      transcript: { claudeHome: join(root, "claude") } as Parameters<typeof createPaneReaders>[0]["transcript"],
+      stateRoot: join(root, "state"), nodeId: "node", spawnRoot: spawnRoot.path,
+      agentRoutes: { claude: { label: "Route", settingsFile: operatorFile } },
+      claudeReader: { readPermissionMode: () => Promise.resolve(undefined) }, codexServer: undefined, claudeProcesses: undefined,
+      readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
+        foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: ["claude", "--settings", settingsFile], cwd }] }),
+      onDiagnostic: () => undefined,
+    });
+    const list: RawFeedEvent = { event: "agent.list", agents: [lane({ cwd })] };
+    launchReadback.apply(list);
+    let observed: RawAgentSnapshot["observed_launch"];
+    while (observed === undefined) {
+      await settle();
+      observed = agentsOf(launchReadback.apply(list))[0]?.observed_launch;
+    }
+    return observed;
+  };
+  const home = await read(homedir(), join(root, "state", "claude-settings", "a.json"));
+  assert.equal(home?.homeFolder, true);
+  assert.deepEqual(home.otherFlags, []);
+  const elsewhere = await read(project, join(root, "mine.json"));
+  assert.equal(elsewhere?.homeFolder, undefined);
+  assert.deepEqual(elsewhere?.otherFlags, ["--settings"]);
+  assert.deepEqual((await read(project, operatorFile))?.otherFlags, []);
+  assert.deepEqual((await read(project, join(root, "state", "gateway-routes", "a.json")))?.otherFlags, []);
+  const profileRoutes = gatewayRouteDirectories(join(root, "state")).profile;
+  assert.deepEqual((await read(project, join(profileRoutes, "a.json")))?.otherFlags, []);
+  const unrooted = await read(homedir(), operatorFile, { path: undefined });
+  assert.equal(unrooted?.homeFolder, undefined);
 });
 
 const SECRET_SETTINGS_ARGV = ["claude", "--settings", "{\"env\":{\"ANTHROPIC_API_KEY\":\"test-credential-value\"}}"] as const;
