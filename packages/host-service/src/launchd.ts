@@ -320,7 +320,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const definition: unknown = JSON.parse(parsed.stdout);
     if (typeof definition !== "object" || definition === null || Array.isArray(definition)) throw Error("Invalid restored launchd definition");
     if (!("KeepAlive" in definition) || definition.KeepAlive !== true) return true;
-    let unreadable: string | undefined;
+    // Set until a read finishes in time, so running out of time never counts as absence.
+    let unreadable: string | undefined = "launchctl print did not finish before the deadline";
     try {
       for (let check = 0; check < START_CHECK_LIMIT; check += 1) {
         const state = launchdInspectionState(await printJob(label, signal));

@@ -83,29 +83,6 @@ function flagsOf(outcome: Awaited<ReturnType<GatewayLaunchRoute["launchArgs"]>>)
   return outcome.flags;
 }
 
-void test("leases a key-free Codex client route with subscription billing", posixOnly, async context => {
-  const launch = routeFor(scratch(context));
-  const qualified = await launch.openReviewCodexRoute("client");
-  assert.ok("route" in qualified);
-  assert.equal(qualified.route.pool, "codex-cap");
-  assert.equal(qualified.route.metered, false);
-  const forwarded = /base_url='http:\/\/127\.0\.0\.1:(\d+)\/backend-api\/codex'/u.exec(qualified.route.flags.join(" "));
-  assert.ok(forwarded);
-  assert.equal(qualified.route.flags.join(" ").includes(KEY), false);
-  const socket = createConnection({ host: "127.0.0.1", port: Number(forwarded[1]) });
-  context.after(() => socket.destroy());
-  try { await once(socket, "connect"); }
-  finally { qualified.release(); }
-  await once(socket, "close");
-  const afterRelease = createConnection({ host: "127.0.0.1", port: Number(forwarded[1]) });
-  context.after(() => afterRelease.destroy());
-  await assert.rejects(once(afterRelease, "connect"), { code: "ECONNREFUSED" });
-  assert.deepEqual(await launch.openReviewCodexRoute("unknown"),
-    { refusal: "unknown-gateway-route", reason: "No review seat route is named unknown" });
-  assert.deepEqual(await routeFor(scratch(context), {}).openReviewCodexRoute("client"),
-    { refusal: "gateway-unqualified", reason: "The pool route is unusable: missing-route-key" });
-});
-
 void test("a local Codex review route opens only once the gateway accepts the key on its configured port", posixOnly, async context => {
   const paths = scratch(context);
   const heads: string[] = [];
@@ -123,11 +100,16 @@ void test("a local Codex review route opens only once the gateway accepts the ke
 
   const opened = await openReviewCodexRoute(connector);
   assert.ok("route" in opened);
+  assert.deepEqual([opened.route.pool, opened.route.metered], ["codex-cap", false]);
   assert.match(heads[0]!, /^GET \/v1\/models [\s\S]*authorization: Bearer clk-gateway-key/iu);
   assert.doesNotMatch(JSON.stringify(opened.route), new RegExp(KEY, "u"));
   assert.equal(existsSync(connector.paths.stateRoot), false);
   const lane = Number(/127\.0\.0\.1:(\d+)/u.exec(opened.route.flags.join(" "))![1]);
-  opened.release();
+  const held = createConnection(lane, "127.0.0.1");
+  context.after(() => held.destroy());
+  try { await once(held, "connect"); }
+  finally { opened.release(); }
+  await once(held, "close");
   await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
 
   const refusal = async (options?: Parameters<typeof openReviewCodexRoute>[1], target = connector) => {

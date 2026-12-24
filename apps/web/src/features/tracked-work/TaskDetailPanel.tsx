@@ -5,6 +5,7 @@ import { MarkdownView } from "../corpus/index.tsx";
 import { Dialog, DialogContent, DialogTitle } from "../../shared/ui/dialog.tsx";
 import type { TaskOpenRequest } from "./issues/issuesModel.ts";
 import { ExternalLink } from "./issues/links.tsx";
+import { RowState } from "./issues/RowStateChip.tsx";
 import { OtherProjectTicket, type OpenProjectTicket } from "./OtherProjectTicket.tsx";
 import { taskDetail, type TaskDetail, type TaskHistory } from "./taskDetail.ts";
 import { TASK_TEXT_CLAMP_CHARACTERS, taskTextLength } from "./taskText.ts";
@@ -81,6 +82,7 @@ export function TaskDetailBody({ view, onOpen, onOpenProjectTicket, renderTitle 
         <Field name="Waits for">{view.waitsFor}</Field>
         <Field name="Complexity">{view.complexity}</Field>
         <Field name="Lane">{view.lane}</Field>
+        <Field name="On board">{view.rows.length === 0 ? null : <span className="flex flex-wrap gap-2">{view.rows.map((row) => <RowState key={row.key} row={row} />)}</span>}</Field>
         <Field name="Prerequisites">{tasks(view.prerequisites)}</Field>
         <Field name="Blocks">{tasks(view.blocks)}</Field>
         <Field name="Ticket">
