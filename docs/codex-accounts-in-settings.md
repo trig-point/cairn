@@ -18,6 +18,10 @@ If the install stops halfway, run it again: it finishes these logins with the sa
 
 At each run the installer tries the Operator's password and names a file whose password still works. If it cannot check, it says to try the file. It never changes a password you have changed.
 
+The host install also writes the two settings that let Settings use these logins, `codex` in the `providerUsage` blocks of `connector` and `sidecar`, before it starts Cairn's services. A new host needs no edits or restarts. Until the logins are finished, Settings says "no usable codex-lb login". Once the files exist, the list appears without a restart.
+
+The install writes the settings only in the run that makes the host the Codex gateway, and only if codex-lb is new or has Cairn's logins. If either setting is already there, it writes neither. Later runs never change them, so a setting you removed or turned off stays that way. With `--check`, the install says whether it would add them.
+
 Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below.
 
 Uninstalling Cairn deletes the three files together with codex-lb's Docker volume. If the volume stays, for example because Docker is stopped, uninstall keeps `codex-lb-logins.json` and names it: without it nobody can sign in to that codex-lb again. A later install uses the same file. Once the volume is gone, the next uninstall deletes the file.
@@ -34,7 +38,13 @@ Anyone who can read `codex-lb-logins.json` controls codex-lb completely. Anyone 
 
 ## Set it up
 
-Do this on the gateway machine. Codex usage must already be configured there (`connector.providerUsage.codex`). If the installer made `codex-lb-operator.json`, start at step 3 with that file.
+A new host whose install made the logins is already set up. Do these steps if:
+
+- codex-lb was set up by hand
+- the gateway was installed before the installer wrote these settings
+- the gateway runs on a machine other than the host
+
+Work on the gateway machine. If the installer made `codex-lb-operator.json`, start at step 3 with that file.
 
 1. In the codex-lb dashboard, create a user with the Operator role. Choose a user name that no account in codex-lb uses as its name.
 2. Save that user in a file only you can read. The whole file is one line of plain ASCII with no space anywhere in it, at most 1,024 characters:
@@ -43,8 +53,14 @@ Do this on the gateway machine. Codex usage must already be configured there (`c
    {"username":"<name>","password":"<password>"}
    ```
 
-3. In the Cairn config, set `connector.providerUsage.codex.adminLoginPath` to the full path of the file.
-4. Restart the Cairn connector. This cuts running turns.
+3. In the Cairn config, set `connector.providerUsage.codex`. `port` is codex-lb's port, `guestPasswordPath` is the full path of the guest password file, and `adminLoginPath` is the full path of the user's file:
+
+   ```json
+   {"port":2455,"guestPasswordPath":"<path>","adminLoginPath":"<path>"}
+   ```
+
+4. In the Cairn config on the host, set `codex` in the `providerUsage` block of `sidecar` to `{"mode":"managed"}`.
+5. Restart the Cairn connector on the gateway machine and the sidecar on the host. Restarting the connector cuts running turns.
 
 Then open Settings, Providers, signed in through Cloudflare Access.
 

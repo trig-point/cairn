@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { CairnConfigInput } from "@cairn/contract/config";
-import { DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
+import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { planHostConfig } from "../src/host-install-config.ts";
+import type { HostInstallRequest } from "../src/install-types.ts";
+import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest } from "../src/setup-host.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
@@ -20,21 +23,21 @@ const webhookRule = (port: number) => `hostname: "${WEBHOOK_HOSTNAME}" service: 
 const rules = (tunnelText: string | undefined): string[] =>
   tunnelText!.slice(tunnelText!.indexOf("ingress:\n") + "ingress:\n".length).split("  - ").filter(Boolean).map((rule) => rule.trim().split(/\n\s+/u).join(" "));
 
-async function setupPlan(context: TestContext) {
+async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter = ABSENT_DOCKER) {
   const home = await mkdtemp(join(tmpdir(), "cairn-webhook-ingress-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
   const credentials = join(home, "tunnel.json");
   await writeFile(credentials, "");
   const paths = resolveHostInstallPaths(environment, "fixture");
-  const installContext = { docker: ABSENT_DOCKER, environment, platform: "linux" as const, repositoryRoot: home, servicePrefix: "cairn.", runningNodeVersion: process.version };
+  const installContext = { docker, environment, platform: "linux" as const, repositoryRoot: home, servicePrefix: "cairn.", runningNodeVersion: process.version };
   const request = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => setupHostRequest(parseSetupAnswers({ version: 1, role: "host", nodeId: "fixture", agents: ["codex"],
     gatewayKinds: gatewayClaudePort === undefined ? [] : ["claude"], ...(gatewayClaudePort === undefined ? {} : { gatewayClientPorts: { claude: gatewayClaudePort } }),
     destination: { hostNodeId: "fixture", uplinkUrl: `wss://uplink.${DOMAIN}/connector`, reviewResearchHost: "fixture", modelGatewayMachine: gatewayClaudePort === undefined ? null : "gateway" },
     cloudflare: { domain: DOMAIN, browserHostname: `browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`, ...(gatewayClaudePort === undefined ? {} : { relayHostname: `relay.${DOMAIN}` }),
       ...(webhookHostname === undefined ? {} : { webhookHostname }), allowedEmail: `tester@${DOMAIN}` } }),
   installOnly ? undefined : ["--tunnel-id", "00000000-0000-4000-8000-000000000001", "--tunnel-credentials-file", credentials, "--access-team-domain", `team.${DOMAIN}`, "--access-audience-tag", "a".repeat(64)]);
-  const planRequest = async (installRequest: ReturnType<typeof request>) => {
+  const planRequest = async (installRequest: HostInstallRequest) => {
     const problems: string[] = [];
     const planned = await planHostConfig(installRequest, installContext, paths, problems);
     return { planned, problems };
@@ -46,7 +49,7 @@ async function setupPlan(context: TestContext) {
     await writeFile(paths.configPath, `${JSON.stringify(config, null, 2)}\n`);
     await writeFile(paths.publisherConfigPath, planned.publisherText);
   };
-  return { paths, plan, planRequest, request, save };
+  return { home, paths, plan, planRequest, request, save };
 }
 
 void test("a fresh host config stores the trimmed operator email with its original case", async (context) => {
@@ -160,4 +163,109 @@ void test("a sidecar or gateway-client port equal to the webhook port refuses th
       assert.equal(planned?.tunnelText?.includes(WEBHOOK_HOSTNAME), false);
     });
   }
+});
+
+type Settings = Pick<CairnConfigInput["sidecar"], "providerUsage"> & { connector?: NonNullable<CairnConfigInput["connector"]>["providerUsage"] };
+/** Plans a Codex gateway on this host. */
+async function codexGatewayPlans(context: TestContext, volumes: readonly string[] | "unlistable" = []) {
+  const listings: string[] = [];
+  const host = await setupPlan(context, { run: (argumentsList) => {
+    listings.push(argumentsList.join(" "));
+    return Promise.resolve(volumes === "unlistable" ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: volumes.join("\n") });
+  }, hostPath: (path) => Promise.resolve(path) });
+  const files = codexLoginPaths(host.paths.cairnState);
+  const request: HostInstallRequest = { ...host.request(), modelGatewayMachine: "fixture", modelGateway: true, modelGatewayKinds: ["codex"], relayHostname: `relay.${DOMAIN}` };
+  const settings = ({ config }: { config: CairnConfigInput }): Settings => ({ providerUsage: config.sidecar.providerUsage, connector: config.connector?.providerUsage });
+  const added: Settings = { providerUsage: { codex: { mode: "managed" } },
+    connector: { codex: { port: CODEX_LB_HOST_PORT, guestPasswordPath: files.guest, adminLoginPath: files.operator } } };
+  const loginFile = async (path: string) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, "{}"); };
+  const ownLogins = async () => (await host.plan()).planned!;
+  return { ...host, listings, files, request, settings, added, loginFile, ownLogins };
+}
+const NO_SETTINGS: Settings = { providerUsage: undefined, connector: undefined };
+
+void test("a new Codex gateway host gets both Codex usage settings with the paths of Cairn's logins, and planning writes nothing", async (context) => {
+  const { home, planRequest, request, settings, added } = await codexGatewayPlans(context);
+  const before = await readdir(home, { recursive: true });
+  const { planned, problems } = await planRequest(request);
+  assert.deepEqual(problems, []);
+  const written = JSON.parse(planned!.configText) as CairnConfigInput;
+  configSchema.parse(written);
+  assert.deepEqual(settings({ config: written }), added);
+  assert.equal(planned!.codexUsageAdded, true);
+  assert.deepEqual(await readdir(home, { recursive: true }), before);
+});
+
+for (const [name, volumes, file, expected] of [
+  ["a kept volume without a login of Cairn's gets no settings", ["codex-lb-data"], undefined, false],
+  ["a kept volume with the Operator's file gets both settings", ["codex-lb-data"], "operator", true],
+  ["a kept volume with the saved logins gets both settings, because the install makes the Operator's file from them", ["codex-lb-data"], "saved", true],
+] as const) void test(name, async (context) => {
+  const { files, loginFile, planRequest, request, settings, added } = await codexGatewayPlans(context, volumes);
+  if (file !== undefined) await loginFile(files[file]);
+  const { planned, problems } = await planRequest(request);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(settings(planned!), expected ? added : NO_SETTINGS);
+});
+
+void test("a Docker that cannot list volumes refuses the plan", async (context) => {
+  const { planRequest, request } = await codexGatewayPlans(context, "unlistable");
+  assert.deepEqual((await planRequest(request)).problems, ["Docker could not inspect named volume codex-lb-data."]);
+});
+
+for (const [name, change] of [
+  ["removed", () => ({ providerUsage: undefined, connector: undefined })],
+  ["one removed", (added) => ({ ...added, connector: undefined })],
+  ["turned off", (added) => ({ ...added, providerUsage: { codex: { mode: "off" } } })],
+  ["a person's own", () => ({ providerUsage: { codex: { mode: "explicit", nodeId: "other" } }, connector: { codex: { port: 2460, guestPasswordPath: join(tmpdir(), "own") } } })],
+] as readonly (readonly [string, (added: Settings) => Settings])[]) void test(`a rerun leaves Codex usage settings that are ${name} as they are`, async (context) => {
+  const { listings, planRequest, request, save, settings, added } = await codexGatewayPlans(context);
+  const { planned } = await planRequest(request);
+  const { providerUsage, connector } = change(added);
+  const kept = structuredClone(planned!.config);
+  Object.assign(kept.sidecar, { providerUsage });
+  Object.assign(kept.connector!, { providerUsage: connector });
+  await save(planned!, kept);
+  listings.length = 0;
+  const rerun = await planRequest(request);
+  assert.deepEqual(rerun.problems, []);
+  assert.deepEqual(settings(rerun.planned!), settings({ config: kept }));
+  assert.equal(rerun.planned!.codexUsageAdded, false);
+  assert.deepEqual(listings, []);
+});
+
+void test("a host that adds a Codex gateway gets both settings beside the usage settings it has for Claude", async (context) => {
+  const { ownLogins, planRequest, request, save, settings, added } = await codexGatewayPlans(context);
+  const older = await ownLogins();
+  const claude = { sidecar: { mode: "explicit", nodeId: "fixture" }, connector: { port: 3457 } } as const;
+  await save(older, { ...older.config, sidecar: { ...older.config.sidecar, providerUsage: { claude: claude.sidecar } },
+    connector: { ...older.config.connector, providerUsage: { claude: claude.connector } } });
+  const { planned, problems } = await planRequest(request);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(settings(planned!), { providerUsage: { claude: claude.sidecar, ...added.providerUsage }, connector: { claude: claude.connector, ...added.connector } });
+});
+
+for (const [name, sidecar, connector] of [
+  ["has Codex usage off", { providerUsage: { codex: { mode: "off" } } }, {}],
+  ["has a person's Codex reader", {}, { providerUsage: { codex: { port: 2460, guestPasswordPath: join(tmpdir(), "own") } } }],
+  ["runs its owner's codex-lb image", {}, { codexGatewayImage: `sha256:${"d".repeat(64)}` }],
+] as const) void test(`a host that ${name} gets no other settings with its new Codex gateway`, async (context) => {
+  const { ownLogins, planRequest, request, save, settings } = await codexGatewayPlans(context);
+  const older = await ownLogins();
+  await save(older, { ...older.config, sidecar: { ...older.config.sidecar, ...sidecar }, connector: { ...older.config.connector, ...connector } });
+  const { planned, problems } = await planRequest(request);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(settings(planned!), { ...NO_SETTINGS, ...sidecar, connector: "providerUsage" in connector ? connector.providerUsage : undefined });
+});
+
+void test("a gateway without Codex, or on another machine, gets no Codex usage settings", async (context) => {
+  const { listings, planRequest, request, settings } = await codexGatewayPlans(context);
+  const elsewhere = { ...request, modelGatewayMachine: "gateway" };
+  delete elsewhere.modelGateway;
+  for (const other of [{ ...request, modelGatewayKinds: ["claude"] }, elsewhere] satisfies HostInstallRequest[]) {
+    const { planned, problems } = await planRequest(other);
+    assert.deepEqual(problems, []);
+    assert.deepEqual(settings(planned!), NO_SETTINGS);
+  }
+  assert.deepEqual(listings, []);
 });

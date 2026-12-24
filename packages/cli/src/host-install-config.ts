@@ -10,6 +10,7 @@ import { planWebhookRoute, type WebhookRoute, type WebhookRouteDecision } from "
 import { readFleetModelGatewayMode, type FleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import { setWindowsCodexPath } from "./windows-codex-config.ts";
 import { windowsHostConfig } from "./windows-host-config.ts";
+import { addCodexUsageSettings } from "./codex-usage-settings.ts";
 import { applyHostFleetGateway, gatewayAlreadyApplied, planHostFleetGateway } from "./fleet-model-gateway.ts";
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { serviceName } from "@cairn/host-service";
@@ -32,6 +33,7 @@ export type ConfigPlan = Readonly<{
   /** The webhook route decision over this config's final listeners; the tunnel routes the hostname only when accepted. */
   webhookRoute: WebhookRouteDecision;
   fleetModelGateway: FleetModelGatewayMode | undefined;
+  codexUsageAdded: boolean;
   /** The release folder this run installs from, saved on the record once the config is confirmed. */
   releaseRoot: string;
   /** Printed only after the committed config reads back as planned. */
@@ -262,6 +264,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   const codexProblems = await setWindowsCodexPath(config, context.platform, context.resolveCli, problems);
   codexProblems.forEach(context.warn ?? context.print ?? console.warn);
   const fleetModelGateway = planAndApplyHostFleetGateway(request, existing, config, paths, problems);
+  const codexUsageAdded = await addCodexUsageSettings(config, existing, request, context, paths, problems);
   applyWebhookHostname(config, request);
   checkListeningPorts(config, request, problems);
   const webhookRoute = planInstalledWebhookRoute(config, request, problems);
@@ -275,7 +278,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
     try { if (!(await lstat(request.tunnelCredentialsFile)).isFile()) problems.push("tunnel.credentialsFile must be a regular file"); }
     catch { problems.push("cannot inspect tunnel.credentialsFile"); }
   }
-  return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway,
+  return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway, codexUsageAdded,
     releaseRoot: hostReleaseRoot(context), movedLines: movedLines(releaseDecisions) };
 }
 
