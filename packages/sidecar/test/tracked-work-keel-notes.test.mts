@@ -62,7 +62,7 @@ void test("CAI-5430: a keel ticket that is not a project member gives keel-ticke
   assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-77")], AGREED_MEMBERS), [{ code: "keel-ticket-not-member", task: "1.3", ticket: "CAI-77" }]);
 });
 
-void test("CAI-6187: a resolved ticket skips membership, state and dependency notes while unavailable reads still warn", () => {
+void test("CAI-6187: a resolved ticket gives no membership or state note, while unavailable reads still warn", () => {
   const tasks = [task("1.1", "CAI-77", { checked: true }), task("1.2", "CAI-2", { dependsOn: ["1.1"] })];
   const resolved = new Map([["CAI-77", { member: member("CAI-77", "unstarted"), membership: membershipRead([]) }]]);
   assert.deepEqual(check(tasks, [member("CAI-2", "started")], { resolved }), []);
@@ -112,6 +112,16 @@ void test("a finished ticket at either end of a Linear link gives no line, and t
   const closedAt = (readAt: number) => ({ closedSince: ({ identifier }: { identifier: string }, since: number) => identifier === "CAI-1" && readAt > since });
   assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1"), closedAt(T0 + 1)), [], "a newer read shows the blocker closed");
   assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1"), closedAt(T0)), [onlyInLinear("1.5", "CAI-5", "CAI-1")], "that read is not newer");
+  const readElsewhere = (linkCategory: WorkflowCategory, ownCategory: WorkflowCategory, linkReadAt: number, closedReadAt = -Infinity) => {
+    const blocked = member("CAI-5", "unstarted", ["CAI-1"]);
+    const holder = { member: { ...blocked, blockedBy: blocked.blockedBy.map((link) => ({ ...link, category: linkCategory })) }, membership: membershipRead([], at(linkReadAt)) };
+    const own = linked("", "", { "CAI-1": ownCategory }).filter(({ identifier }) => identifier !== "CAI-5");
+    return dependencies(CHAIN, own, { resolved: new Map([["CAI-5", holder]]), ...closedAt(T0 + closedReadAt) });
+  };
+  const line = [onlyInLinear("1.5", "CAI-5", "CAI-1")];
+  assert.deepEqual(readElsewhere("completed", "unstarted", 1), [], "the newer link says finished, the older own read open");
+  assert.deepEqual(readElsewhere("completed", "unstarted", -2), line, "the older link says finished, the newer own read open again");
+  assert.deepEqual(readElsewhere("unstarted", "unstarted", -2, -1), line, "a third read that is older than the own read does not count");
 });
 
 const failedAfter = <Role extends "keel" | "membership">(observation: Observation<Role>, failure: string): Observation<Role> =>

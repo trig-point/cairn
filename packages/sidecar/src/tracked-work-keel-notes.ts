@@ -99,14 +99,19 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], input:
   const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
   const taskOf = new Map(tasks.flatMap(({ task, ticket }) => ticket === null ? [] : [[ticket.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
+  const readAt = (membership: Observation<"membership">) => Date.parse(confirmedRead(membership)!.readAt);
+  const ownReadAt = readAt(input.membership);
   // The plan owns its dependencies, so one that only the plan has is no disagreement.
   const dependencyNotes = (task: string, member: Present, membership: Observation<"membership">): KeelNote[] => {
     if (!isOpen(member.category) || unavailableRead("membership", membership, input) !== null) return [];
-    const readAt = Date.parse(confirmedRead(membership)!.readAt);
+    const linkReadAt = readAt(membership);
     return member.blockedBy.flatMap((link): KeelNote[] => {
       const key = link.identifier.toUpperCase();
       const blocker = taskOf.get(key);
-      if (blocker === undefined || !isOpen(byIdentifier.get(key)?.category ?? link.category) || input.closedSince(link, readAt) || dependsOn(task, blocker)) return [];
+      // The newest read that knows the blocker decides whether it is open.
+      const own = ownReadAt >= linkReadAt ? byIdentifier.get(key) : undefined;
+      const open = isOpen((own ?? link).category) && !input.closedSince(link, own === undefined ? linkReadAt : ownReadAt);
+      if (blocker === undefined || !open || dependsOn(task, blocker)) return [];
       return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: link.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };

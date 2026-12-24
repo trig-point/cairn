@@ -350,7 +350,7 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 
 ### Requirement: The board names the blocking links that a plan does not have
 
-A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The blocker's state SHALL come from the newest read of a tracked project that has the ticket, otherwise from the link. Tickets SHALL be matched by the plan's rows, also when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
+A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The newest read that knows the blocker SHALL decide whether it is open: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished. Tickets SHALL be matched by the plan's rows, even when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
 
 #### Scenario: Only Linear has the dependency
 
@@ -362,6 +362,12 @@ A plan SHALL be the one owner of the dependencies between its tasks. The page SH
 
 - **WHEN** Linear says CAI-1 blocks CAI-2 and the task of CAI-1 depends on the task of CAI-2, directly or through other tasks
 - **THEN** the page shows "CAI-1 blocks CAI-2 in Linear, the plan has the reverse"
+
+#### Scenario: Two reads disagree about the blocker
+
+- **WHEN** the project's own read shows CAI-1 open, and a newer read of the project that holds CAI-2 shows CAI-1 finished in the link
+- **THEN** the page shows no line for the link
+- **AND** when the own read is the newer one and shows CAI-1 open again, the line stands
 
 #### Scenario: The plan reaches the blocker through a task without a ticket
 
