@@ -124,7 +124,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   The approach was approved on Dec 22 with requirements: one answer for the page, the summary and the notices; the states running, ambiguous, unknown and not running; a notice for an orchestrator that is not running goes to the director and says why; the other orchestrator of a lane shows on its ticket.
 - [ ] 6.5 A tracked project is never "In review": the state leaves the reducer and the Linear mirror (CAI-5429)
   Parked. The mirror's result in 3.1 waits for this task, because a mirror set up today would write In review. Its other half, "Blocked", is 6.42.
-- [ ] 6.6 agent-config: a lane start is refused for a ticket that is not in its project's keel, or whose earlier keel tasks are not finished, except the fixed admit cases (CAI-5432)
+- [x] 6.6 agent-config: a lane start is refused for a ticket that is not in its project's keel, or whose earlier keel tasks are not finished, except the fixed admit cases (CAI-5432) (merged: agent-config #749)
   It names the first open one: "CAI-n waits for CAI-m". A dependency that could not be read is said, and does not refuse. The keel skill gets the re-keel rule. The approach review of Dec 23, 2026 split it: 6.51 answers, this task refuses.
 - [ ] 6.7 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
 - [x] 6.8 docs/wiki has one table mapping each tracked work row state and delivery stage to the rule that sets it, its Linear status, and what an orchestrator does (CAI-5709) (merged: #2795)
