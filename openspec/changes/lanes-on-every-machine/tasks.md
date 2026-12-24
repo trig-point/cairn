@@ -388,9 +388,12 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (cairn #3172 merged, edd59aabb).
 - [x] 9.5 CAI-6243 An agy lane with a background task strip reads as working during a turn, instead of Input state unknown
   - Done (cairn #3176 merged, 64aacee1d).
-- [ ] 9.6 CAI-6757 On Windows, "Switch to bypass permissions" works for an orchestrator that Cairn did not start itself, instead of "Can't restart this agent"
-- [ ] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn
-  - Starts after 9.6, which changes the same restart.
+- [x] 9.6 CAI-6757 On Windows, "Switch to bypass permissions" works for an orchestrator that Cairn did not start itself, instead of "Can't restart this agent"
+- [ ] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn (depends on: 9.9)
+  - Starts after 9.9, which changes the same restart.
+- [ ] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file
+- [ ] 9.9 CAI-6785 A permission switch that does not finish no longer blocks the starts and switches of its machine: it holds only its own agent, and only while it runs
+  - 9.6 made the switch work for the host's own agents, so an update of the host waits for this row.
 
 ## 10. Orchestrator skill checks
 
@@ -459,12 +462,12 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.24 CAI-6680 The card of an agent that is slow to start keeps its live terminal, instead of "No terminal for this agent"
 - [ ] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
 - [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
-- [ ] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
+- [x] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
   - Also waits for CAI-6529. Covered by the approach gate of 4.13.
 - [x] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 - [x] 12.29 CAI-6689 An agent resumed in its pane keeps its permission mode, model and effort, and starts on the login its machine uses
 - [x] 12.30 CAI-6690 The connector remembers which agents were attached when Herdr or the machine stopped
-- [ ] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37, 12.38)
+- [x] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37, 12.38)
 - [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex and Gemini agents come back through the connector too (depends on: 12.6)
 - [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.6, 12.39)
 - [ ] 12.34 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
@@ -479,6 +482,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
 - [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
   - Reaches the machines together with 12.31 or before it, never after it.
+- [ ] 12.41 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
+- [ ] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
 
 ## Keel
 
@@ -639,7 +644,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "9.4", "ticket": "CAI-6238", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-6243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6757", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.7", "ticket": "CAI-6761", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.7", "ticket": "CAI-6761", "noPr": null, "dependsOn": ["9.9"], "complexity": "standard", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6773", "noPr": null, "dependsOn": [], "waitsFor": "Someone switches the permissions of an agent that runs in the home folder or was started with its own settings file, or the relaunch in packages/sidecar/src/restart/index.ts changes.", "complexity": "standard", "gate": "none" },
+    { "task": "9.9", "ticket": "CAI-6785", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-6166", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -684,7 +691,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" },
     { "task": "12.38", "ticket": "CAI-6737", "noPr": null, "dependsOn": ["12.37"], "complexity": "judgment", "gate": "none" },
     { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" },
-    { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.41", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
