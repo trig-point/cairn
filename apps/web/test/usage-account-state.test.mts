@@ -4,6 +4,9 @@ import type { ProviderAccountsResult } from "@cairn/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { chromium } from "playwright";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
 import type { UsageReading } from "../src/features/transport/index.ts";
 import type { AccountRow } from "../src/features/usage/index.tsx";
@@ -82,8 +85,8 @@ void test("the Codex row in Settings lists codex-lb's own accounts and numbers t
     ({ handle, accountState: "active", displayLabel, fiveHour: weekly, weekly }) as const;
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "unconfigured" }, codex: { status: "unconfigured" },
-  } }, { status: "available", observedAt, accounts: [live("Work", "a"), live("Work", "b"), live(null, "c")] }));
-  assert.match(rows[1] ?? "", />Work \(1\)<.*>Work \(2\)<.*>Unnamed account 1</su);
+  } }, { status: "available", observedAt, accounts: [live("Work", "aaaa1"), live("Work", "bbbb1"), live(null, "cccc1"), live("Unnamed account dddd", "eeee1"), live(null, "dddd1")] }));
+  assert.match(rows[1] ?? "", />Work \(aaaa\)<.*>Work \(bbbb\)<.*>Unnamed account cccc<.*>Unnamed account dddd<.*>Unnamed account dddd1</su);
   assert.doesNotMatch(rows[1] ?? "", /Usage not configured|Live list unavailable/u);
 });
 
@@ -111,4 +114,74 @@ void test("a host without an Access session does not ask for the Codex list", ()
     assert.equal((query?.options as { enabled?: boolean } | undefined)?.enabled, accessSession);
     assert.doesNotMatch(rows[1] ?? "", /Live list unavailable/u);
   }
+});
+
+void test("Remove asks first and shows the list read back", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const row = (handle: string) => ({ handle: handle.repeat(43), accountState: "active", displayLabel: null, fiveHour: window, weekly: window });
+  const stored = [row("a"), row("b")].map((entry, index) => index === 0 ? entry : { ...entry, handle: `aaaa${"b".repeat(39)}` });
+  const sent: unknown[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string; handle?: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt, accounts: stored } });
+    sent.push(request);
+    stored.splice(stored.findIndex((account) => account.handle === request.handle), 1);
+    return route.fulfill({ json: { status: "done" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountCodexAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountCodexAccounts(container);
+  }, sharedWebTestServerUrl());
+
+  // The two handles start alike, so each row carries one more character.
+  const second = page.getByRole("listitem").filter({ hasText: "Unnamed account aaaab" });
+  await second.getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Remove Unnamed account aaaab?").waitFor();
+  assert.deepEqual(sent, [], "asking sends nothing");
+  await page.context().setOffline(true);
+  // Two clicks before the page can redraw.
+  await page.getByRole("button", { name: "Confirm removal" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  // Offline, the change still ends now: nothing is held back to be sent later.
+  await page.getByText(/^(?:Removed|Not confirmed)$/u).waitFor();
+  await page.context().setOffline(false);
+  await second.waitFor({ state: "detached" });
+  assert.deepEqual(sent, [{ balancer: "codex", op: "remove", handle: `aaaa${"b".repeat(39)}` }]);
+  await page.getByText("Unnamed account aaaaa", { exact: true }).waitFor();
+});
+
+void test("saving an unchanged name sends nothing and closes the editor", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const stored = [{ handle: "a".repeat(43), accountState: "active", displayLabel: "Work", fiveHour: window, weekly: window }];
+  const sent: unknown[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt, accounts: stored } });
+    sent.push(request);
+    return route.fulfill({ json: { status: "done" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountCodexAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountCodexAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("textbox", { name: "New name for Work" }).fill("  Work  ");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("textbox").waitFor({ state: "detached" });
+  assert.deepEqual(sent, []);
 });
