@@ -652,20 +652,19 @@ void test("CAI-5428: the page and the notices read a stored name the same way, a
 
 const LONER = withOccurrence(agent({ id: "loner", ticket: "CAI-1" }), "occ-loner");
 
-void test("CAI-6819: the director is told nothing about another crew's project, with no orchestrator or one not running", async (context) => {
-  for (const [name, orchestratorName] of [["alone in its repository with no orchestrator", null], ["an orchestrator that is not running", "other-orch"]] as const) {
-    await context.test(name, (inner) => {
-      const store = storeFor(inner);
-      const itemId = register(store);
-      observe(store, "project-1", BOARD);
-      if (orchestratorName !== null) {
-        assert.equal(store.setOrchestratorName(itemId, orchestratorName).kind, "saved");
-        directedSibling(store);
-      }
-      const run = harness(store, { roster: [LONER] });
-      run.evaluate();
-      assert.deepEqual([run.sent.length, run.counts.director, recorded(store, itemId)], [0, 0, []]);
-    });
+void test("CAI-6819: the director is told nothing about another crew's project, with no orchestrator or one not running", (context) => {
+  // Null is a project alone in its repository; a named one shares it with a directed project.
+  for (const orchestratorName of [null, "other-orch"]) {
+    const store = storeFor(context);
+    const itemId = register(store);
+    observe(store, "project-1", BOARD);
+    if (orchestratorName !== null) {
+      assert.equal(store.setOrchestratorName(itemId, orchestratorName).kind, "saved");
+      directedSibling(store);
+    }
+    const run = harness(store, { roster: [LONER] });
+    run.evaluate();
+    assert.deepEqual([run.sent.length, run.counts.director, recorded(store, itemId)], [0, 0, []], String(orchestratorName));
   }
 });
 
