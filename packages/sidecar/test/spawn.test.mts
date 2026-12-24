@@ -1104,7 +1104,7 @@ void test("an automatic lane start says why no machine takes it when the gateway
     assert.partialDeepStrictEqual(await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".", placement },
       { ownerId: "operator", admissionOwner: "operator" }), { type: "agent.spawn.placement", status: "reusable", message });
     assert.deepEqual(port.calls, []);
-    const shared = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    const shared = new SpawnHandler({ machines: { isConnected: () => true }, port, reservations: pool,
       accountRefusalFor: (node) => node === nodeId ? message : undefined,
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
       placement: { nodes: () => [nodeId, "machine-b"], read: () => reading },

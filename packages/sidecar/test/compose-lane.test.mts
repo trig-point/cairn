@@ -124,6 +124,15 @@ after(async () => {
   if (privateParentFolder !== undefined) await rm(await privateParentFolder, { recursive: true, force: true });
 });
 
+/** Makes the lane machine the fleet's gateway, in the config and in the record each hello acknowledgment reads. */
+async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void> {
+  config.modelRelay = { ...config.modelRelay!, gatewayNodeId: LANE_NODE_ID };
+  config.tunnel.relayHostname = "localhost";
+  const cairnState = dirname(resolveFleetStatePath(undefined, { XDG_STATE_HOME: join(root, "state-home") }));
+  await mkdir(cairnState, { recursive: true, mode: 0o700 });
+  await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+}
+
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
@@ -161,7 +170,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   await daemon.ready();
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
-  if (profile?.gatewayOnLane) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: LANE_NODE_ID };
+  if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
   if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
@@ -186,12 +195,6 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
   const corpus = join(root, "profile-corpus");
-  if (profile?.gatewayOnLane) {
-    config.tunnel.relayHostname = "relay.example.com";
-    const cairnState = dirname(resolveFleetStatePath(undefined, { XDG_STATE_HOME: join(root, "state-home") }));
-    await mkdir(cairnState, { recursive: true, mode: 0o700 });
-    await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
-  }
   const keys = profile === undefined ? undefined : await generateKeyPair("RS256", { extractable: true });
   const profileConfig = join(root, "corpus.json");
   if (keys !== undefined) {
@@ -372,7 +375,7 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     world.control.on("message", (data: RawData) => frames.push(frameOf(data)));
     world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1,
       providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } },
-      gatewayHealth: { binding: gatewayHealthBinding({ mode: "gateway", gatewayNodeId: LANE_NODE_ID, relayUrl: "wss://relay.example.com", balancers: ["claude"] }),
+      gatewayHealth: { binding: gatewayHealthBinding({ mode: "gateway", gatewayNodeId: LANE_NODE_ID, relayUrl: "wss://localhost", balancers: ["claude"] }),
         routes: ["claude"], claude: { reachable: true, ageMs: 0 } } }));
     const echo = () => frames.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "1");
     await waitFor(() => echo() !== undefined, "usage grant");
