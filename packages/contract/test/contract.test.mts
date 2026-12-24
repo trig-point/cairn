@@ -1025,7 +1025,7 @@ void test("the director's tracked-work message is strict, leaves a bad address o
 });
 
 void test("a Claude sign-in link goes only to Anthropic with its own fields, and a refused code is in no error", () => {
-  const link = "https://claude.ai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&state=s";
+  const link = `https://claude.ai/oauth/authorize?code=true&redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=s`;
   assert.equal(claudeSignInUrl.safeParse(link).success, true);
   for (const other of [link.replace("claude.ai", "claude.example"), `${link}&login_hint=a`, `${link}&state=t`, link.replace("console.anthropic.com", "example.invalid"), link.replace("state=s", "state=a%40b")]) {
     assert.equal(claudeSignInUrl.safeParse(other).success, false, other);

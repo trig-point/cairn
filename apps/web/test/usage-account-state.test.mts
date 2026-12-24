@@ -308,7 +308,7 @@ void test("a Claude sign-in takes the pasted code, clears it and gives a new lin
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const window = { status: "unavailable" } as const;
-  const url = (state: string) => `https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&state=${state}`;
+  const url = (state: string) => `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=${state}`;
   const link = { status: "link", attemptId: "1".repeat(22) };
   const sent: unknown[] = [];
   let pasted = 0;
@@ -351,6 +351,52 @@ void test("a Claude sign-in takes the pasted code, clears it and gives a new lin
   await page.getByText("Signed in", { exact: true }).waitFor();
   assert.equal(await field.count(), 0);
   assert.deepEqual(sent.slice(1).map((request) => (request as { code: string }).code), ["part", "made-up#one", "made-up#two"]);
+});
+
+void test("the Claude sign-in form outlives a failed list read and closes only when the sign-in ended", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const url = `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=one`;
+  let listFails = false;
+  const answers = ["read-failed", "unknown-account"];
+  const sent: string[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: listFails ? { status: "unavailable", reason: "read-failed" }
+      : { status: "available", observedAt, accounts: [] } });
+    sent.push(request.op);
+    if (request.op === "add") return route.fulfill({ json: { status: "link", attemptId: "1".repeat(22), url, wrongAccount: false } });
+    return route.fulfill({ json: { status: "unavailable", reason: answers.shift() } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountClaudeAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountClaudeAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Add account" }).click();
+  await page.getByRole("button", { name: "Show link" }).click();
+  const field = page.getByLabel("Code");
+  await field.fill("two words");
+  await page.getByRole("button", { name: "Send code" }).click();
+  await page.getByText("Paste the whole code from this link", { exact: true }).waitFor();
+  assert.deepEqual(sent, ["add"], "a code the contract refuses is not sent");
+  await field.fill("kept");
+  listFails = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await page.getByText(/^Live list unavailable/u).waitFor();
+  assert.equal(await field.inputValue(), "kept");
+  const answered = page.waitForResponse((response) => response.request().postData()?.includes("sign-in-code") === true);
+  await page.getByRole("button", { name: "Send code" }).click();
+  await answered;
+  await page.getByRole("button", { name: "Send code", disabled: false }).waitFor();
+  await field.fill("again");
+  await page.getByRole("button", { name: "Send code" }).click();
+  await field.waitFor({ state: "detached" });
 });
 
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {

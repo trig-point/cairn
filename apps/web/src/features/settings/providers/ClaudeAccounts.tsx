@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
-import { requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
+import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
@@ -13,8 +13,16 @@ type Flow = Readonly<{ attemptId: string; url: string; title: string }>;
 /** Outcome of a sign-in step. A lost reply reads as not confirmed. */
 function notice(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): string | null {
   if (result?.status === "link") return result.wrongAccount ? "Wrong account" : null;
-  if (result?.status === "done") return request.op === "sign-in" ? "Signed in" : result.handle === undefined ? "Signed in" : "Added";
+  if (result?.status === "done") return request.op === "sign-in-code" && result.handle !== undefined ? "Added" : "Signed in";
   return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
+}
+
+/** Whether a step's answer means the connector no longer holds the sign-in. */
+function ended(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): boolean {
+  if (result?.status === "done" || result?.status === "unconfirmed") return true;
+  if (result?.status !== "unavailable") return false;
+  return result.reason === "sign-in-expired" || result.reason === "sign-in-failed"
+    || (result.reason === "unknown-account" && request.op === "sign-in-code");
 }
 
 /** The link and the pasted code. The code lives only in its field until it is sent. */
@@ -69,9 +77,8 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       // A lost or unreadable reply leaves the result unset, which reads "Not confirmed".
       if (!(error instanceof Error)) throw error;
     }
-    const waits = result?.status === "unavailable" && (result.reason === "paste-refused" || result.reason === "busy");
     if (result?.status === "link") setFlow({ attemptId: result.attemptId, url: result.url, title });
-    else if (!waits) setFlow(undefined);
+    else if (ended(request, result)) setFlow(undefined);
     setTold(notice(request, result));
     setAdding(false);
     setPending(false);
@@ -87,19 +94,29 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
     refetchInterval: 60_000,
   });
   const read = live.isError ? undefined : live.data;
-  if (read?.status === "available") {
-    const now = Date.now();
-    const names = labels(read.accounts, shownLabels);
-    return (
-      <>
-        {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
-        {flow === undefined ? null : <ClaudeSignIn flow={flow} pending={pending} onClose={() => { setFlow(undefined); setTold(null); }}
-          onCode={(code) => void send({ balancer: "claude", op: "sign-in-code", attemptId: flow.attemptId, code }, flow.title)} />}
-        {read.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
+  const available = read?.status === "available" ? read : undefined;
+  const now = Date.now();
+  const names = available === undefined ? [] : labels(available.accounts, shownLabels);
+  // A host without a Claude gateway is a normal setup and says nothing.
+  const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
+  const sendCode = (held: Flow, code: string) => {
+    if (!claudeSignInCode.safeParse(code).success) return setTold(reasonText["paste-refused"] ?? null);
+    void send({ balancer: "claude", op: "sign-in-code", attemptId: held.attemptId, code }, held.title);
+  };
+  // The form keeps one place among its siblings, so a failed list read leaves a pasted code in it.
+  return (
+    <>
+      {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
+      {flow === undefined ? null : <ClaudeSignIn flow={flow} pending={pending} onClose={() => { setFlow(undefined); setTold(null); }}
+        onCode={(code) => sendCode(flow, code)} />}
+      {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
+      {available !== undefined ? (
+        <>
+        {available.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
-            {read.accounts.map((account, index) => (
+            {available.accounts.map((account, index) => (
               <AccountRow key={account.handle} account={{
-                provider: "claude", observedAt: read.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
+                provider: "claude", observedAt: available.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
               }}>
                 {account.accountState !== "sign-in-required" ? null : (
@@ -119,15 +136,8 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
             </div>
           </div>
         ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => setAdding(true)}>Add account</Button>}
-      </>
-    );
-  }
-  // A host without a Claude gateway is a normal setup and says nothing.
-  const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
-  return (
-    <>
-      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
-      {snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
+        </>
+      ) : snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
     </>
   );
 }

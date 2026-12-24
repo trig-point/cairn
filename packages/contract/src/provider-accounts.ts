@@ -44,7 +44,7 @@ export const claudeSignInUrl = z.string().max(2048).refine((text) => {
     && [...url.searchParams].every(([name, value]) => name === "redirect_uri" || /^[A-Za-z0-9_:. -]*$/u.test(value));
 });
 /** What the operator pastes: printable ASCII with no space, a whole address at most. */
-const pastedCode = z.string().max(2048).regex(/^[\x21-\x7e]+$/u);
+export const claudeSignInCode = z.string().max(2048).regex(/^[\x21-\x7e]+$/u);
 
 const balancer = z.literal("codex");
 const either = z.enum(["claude", "codex"]);
@@ -55,7 +55,7 @@ export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer: either, op: z.literal("add") }),
   z.strictObject({ balancer: either, op: z.literal("sign-in"), handle }),
   // TeamClaude's sign-in is finished by the pasted code. Its own operation, so a lost reply never reads as a poll.
-  z.strictObject({ balancer: z.literal("claude"), op: z.literal("sign-in-code"), attemptId, code: pastedCode }),
+  z.strictObject({ balancer: z.literal("claude"), op: z.literal("sign-in-code"), attemptId, code: claudeSignInCode }),
   z.strictObject({ balancer, op: z.literal("sign-in-status"), attemptId }),
 ]);
 export const providerAccountsResultSchema = z.discriminatedUnion("status", [

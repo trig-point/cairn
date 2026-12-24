@@ -426,7 +426,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 7.28. Rename is here because accounts without a safe label look alike before a removal. A write is confirmed by reading the list back and is never sent again. Tests: disposable rename and removal, a retired handle and a lost reply.
 
-- [ ] 7.30 Settings lists the gateway's Claude accounts, read from TeamClaude (CAI-6874)
+- [x] 7.30 Settings lists the gateway's Claude accounts, read from TeamClaude (CAI-6874)
 
   Starts after 9.5. The operator action path of 7.28, with a script inside the TeamClaude container: safe name, state and usage, view only. A gateway on an earlier TeamClaude keeps the Usage rows and says it needs an update.
 

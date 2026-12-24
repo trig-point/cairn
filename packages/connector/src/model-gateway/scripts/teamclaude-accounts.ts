@@ -26,22 +26,23 @@ async function run() {
   const login = async (step, body) => {
     const reply = await fetch(new URL("login/" + step, INPUT.statusUrl), { method: "POST",
       headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(INPUT.timeoutMs) });
-    return { status: reply.status, body: await reply.json().catch(() => ({})) };
+    return { ...await reply.json().catch(() => ({})), status: reply.status };
   };
+  const { account: target, id: loginId, code: pasted } = INPUT;
   if (INPUT.op === "start") {
     try {
-      const reply = await login("start", INPUT.account === undefined ? {} : { account: INPUT.account });
-      return reply.status === 200 ? { id: reply.body.id, url: reply.body.url } : { refused: "sign-in-failed" };
+      const { status, id, url } = await login("start", target === undefined ? {} : { account: target });
+      return status === 200 ? { id, url } : { refused: "sign-in-failed" };
     } catch {
       return { refused: "sign-in-failed" };
     }
   }
   if (INPUT.op === "finish") {
     try {
-      const reply = await login("finish", { id: INPUT.id, code: INPUT.code });
-      if (reply.status === 200 && reply.body.ok === true) return { finished: "ok" };
-      if (reply.status === 409 && reply.body.url) return { finished: "wrong-account", url: reply.body.url };
-      return { finished: { 400: "paste-refused", 404: "sign-in-expired", 409: "busy", 502: "sign-in-failed" }[reply.status] ?? "unclear" };
+      const { status, ok, url, action } = await login("finish", { id: loginId, code: pasted });
+      if (status === 200 && ok === true) return { finished: "ok", action: ["added", "updated"].find((word) => word === action) };
+      if (status === 409 && url) return { finished: "wrong-account", url };
+      return { finished: { 400: "paste-refused", 404: "sign-in-expired", 409: "busy", 502: "sign-in-failed" }[status] ?? "unclear" };
     } catch {
       return { finished: "unclear" };
     }

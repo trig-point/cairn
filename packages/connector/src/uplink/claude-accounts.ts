@@ -39,7 +39,7 @@ function parsed(text: string): unknown {
 
 type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean }>;
 type Inventory = Readonly<{ container: string; entries: readonly Entry[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
-type Attempt = Readonly<{ id: string; loginId: string; target: Readonly<{ id: unknown; name: string }> | undefined; before: readonly unknown[] }>;
+type Attempt = Readonly<{ id: string; loginId: string; container: string; target: Readonly<{ id: unknown; name: string }> | undefined }>;
 
 const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
 
@@ -55,9 +55,13 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
   let attempt: Attempt | undefined;
   let working = false;
 
+  /** A Docker call's own cap, or what is left before a step's deadline. */
+  const within = (cap: number, deadline: number) => Math.floor(Math.min(cap, deadline - clock()));
+
   /** The running container's ID, or why its accounts cannot be read. Only the current pin takes the script. */
-  async function container(signal: AbortSignal): Promise<string | ProviderAccountsResult> {
-    const inspect = async (argumentsList: readonly string[]) => await docker(argumentsList, undefined, DOCKER_CAP_MILLISECONDS, signal);
+  async function container(signal: AbortSignal, deadline: number): Promise<string | ProviderAccountsResult> {
+    const inspect = async (argumentsList: readonly string[]) =>
+      await docker(argumentsList, undefined, Math.max(1, within(DOCKER_CAP_MILLISECONDS, deadline)), signal);
     const found = await inspect(["container", "inspect", "--format", "{{.Id}} {{.State.Running}} {{.Image}}", MODEL_GATEWAY_CONTAINER_NAMES.claude]);
     const [id, running, image] = found.stdout.trim().split(" ");
     // 124 and 127: Docker was killed at its cap or could not be reached, which says nothing about TeamClaude.
@@ -76,10 +80,12 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     return run.exitCode === 0 ? record(parsed(run.stdout)) : undefined;
   }
 
-  async function read(signal: AbortSignal): Promise<Inventory | ProviderAccountsResult> {
-    const id = await container(signal);
+  async function read(signal: AbortSignal, deadline = Infinity): Promise<Inventory | ProviderAccountsResult> {
+    const id = await container(signal, deadline);
     if (typeof id !== "string") return id;
-    const reply = await script(id, {}, SCRIPT_CAP_MILLISECONDS, signal);
+    const cap = within(SCRIPT_CAP_MILLISECONDS, deadline);
+    if (cap <= 0) return unavailable("read-failed");
+    const reply = await script(id, {}, cap, signal);
     if (reply === undefined) return unavailable("read-failed");
     const refused = reply.refused;
     if (refused === "not-teamclaude" || refused === "authentication-failed") return unavailable(refused);
@@ -126,21 +132,30 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     const url = claudeSignInUrl.safeParse(reply?.url);
     if (!url.success || typeof reply?.id !== "string") return unavailable("sign-in-failed");
     const id = randomBytes(16).toString("base64url");
-    attempt = { id, loginId: reply.id, before: before.entries.map((entry) => entry.id),
-      target: target && { id: target.id, name: target.name } };
+    attempt = { id, loginId: reply.id, container: before.container, target: target && { id: target.id, name: target.name } };
     return { status: "link", attemptId: id, url: url.data, wrongAccount: false };
   }
 
-  /** What a later read shows of a sign-in: the one account signed in, or for an add exactly one new one. */
-  async function judged(current: Attempt, signal: AbortSignal): Promise<ProviderAccountsResult> {
-    const after = await read(signal);
+  /**
+   * What the read after a code shows this sign-in did, judged against the read just before it. An add TeamClaude calls a
+   * refresh leaves the same ids; any other add leaves exactly one new one.
+   */
+  async function judged(current: Attempt, before: Inventory, reply: Record<string, unknown> | undefined,
+    signal: AbortSignal, deadline: number): Promise<ProviderAccountsResult> {
+    const after = await read(signal, deadline);
     if (!("entries" in after)) return unconfirmed;
+    const ok = reply?.finished === "ok";
     if (current.target !== undefined) {
-      return after.entries.find((entry) => entry.id === current.target!.id)?.signedIn === true ? { status: "done" } : unconfirmed;
+      const { id } = current.target;
+      // With no success from TeamClaude, an account already signed in before the send was signed in by someone else.
+      const ours = ok || before.entries.find((entry) => entry.id === id)?.needsSignIn === true;
+      return ours && after.entries.find((entry) => entry.id === id)?.signedIn === true ? { status: "done" } : unconfirmed;
     }
-    const added = after.entries.filter((entry) => !current.before.includes(entry.id));
-    const kept = current.before.every((id) => after.entries.some((entry) => entry.id === id));
-    return kept && added.length === 1 ? { status: "done", handle: added[0]!.handle } : unconfirmed;
+    const had = before.entries.map((entry) => entry.id);
+    const added = after.entries.filter((entry) => !had.includes(entry.id));
+    if (!had.every((id) => after.entries.some((entry) => entry.id === id))) return unconfirmed;
+    if (ok && reply.action === "updated") return added.length === 0 ? { status: "done" } : unconfirmed;
+    return added.length === 1 ? { status: "done", handle: added[0]!.handle } : unconfirmed;
   }
 
   async function finish(request: Extract<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
@@ -149,8 +164,13 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (transportDebugEnabled()) return unavailable("read-failed");
     const deadline = clock() + STEP_BUDGET_MILLISECONDS;
     // The container and the account are read again, so the code goes only where the link was made for.
-    const before = await read(signal);
+    const before = await read(signal, deadline);
     if (!("entries" in before)) return before;
+    // A replaced container never made this link.
+    if (before.container !== current.container) {
+      attempt = undefined;
+      return unavailable("sign-in-expired");
+    }
     const { target } = current;
     if (target !== undefined && !before.entries.some((entry) => entry.id === target.id && entry.name === target.name && entry.eligible)) {
       attempt = undefined;
@@ -169,7 +189,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (finished === "paste-refused" || finished === "busy") return unavailable(finished);
     attempt = undefined;
     if (finished === "sign-in-expired" || finished === "sign-in-failed") return unavailable(finished);
-    return await judged(current, signal);
+    return await judged(current, before, reply, signal, deadline);
   }
 
   async function logged(label: string, work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> {
