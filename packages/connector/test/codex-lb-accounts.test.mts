@@ -70,7 +70,8 @@ const row = (accountId: string, alias: string | null, status = "active") =>
 void test("the admin login lists each account under its own handle and leaks no identity", async (context) => {
   const { requests, cookies, messages, open } = await gateway(context, {
     accounts: [row("acct_first", "Work"), row("acct_second", "Work"), row("acct_third", null, "reauth_required"),
-      row("acct_fourth", `Team ${password}`), row("acct_fifth", `${username} main`)],
+      row("acct_fourth", `Team ${password}`), row("acct_fifth", `${username} main`),
+      row("acct_sixth", `${username.toUpperCase()} spare`)],
   });
   const accounts = open();
   const first = await accounts.list(signal);
@@ -78,9 +79,9 @@ void test("the admin login lists each account under its own handle and leaks no 
   assert.ok(first.status === "available");
   assert.deepEqual(requests, [`POST /api/dashboard-auth/password/login ${JSON.stringify({ username, password })}`, "GET /api/accounts"]);
   assert.deepEqual(first.accounts.map((account) => [account.displayLabel, account.accountState]),
-    [["Work", "active"], ["Work", "active"], [null, "sign-in-required"], [null, "active"], [null, "active"]]);
+    [["Work", "active"], ["Work", "active"], [null, "sign-in-required"], [null, "active"], [null, "active"], [null, "active"]]);
   assert.deepEqual(cookies, [undefined, cookie], "the list read carries the session cookie");
-  assert.equal(new Set(first.accounts.map((account) => account.handle)).size, 5);
+  assert.equal(new Set(first.accounts.map((account) => account.handle)).size, 6);
   // A new connector process makes new handles, so none is computed from the account id alone.
   const restarted = await open().list(signal);
   assert.ok(restarted.status === "available");
@@ -187,6 +188,8 @@ void test("a login under way for a replaced file never writes into the new login
 });
 
 void test("a cancelled read stops the HTTP call", async (context) => {
+  // The reader's own request deadline never fires here, so only the cancel can end the call.
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   const { open, dropped, listing } = await gateway(context, { listHeld: true });
   const cancel = new AbortController();
   const reading = open().list(cancel.signal);

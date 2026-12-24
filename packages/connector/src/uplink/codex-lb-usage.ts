@@ -37,7 +37,7 @@ type Session = {
 /** How one login file signs in: no `secrets` value may reach a label. `confirmServer` asks who listens first. */
 export type CodexLbLogin = Readonly<{
   path: typeof CODEX_LB_ROUTES.guestLogin | typeof CODEX_LB_ROUTES.passwordLogin;
-  body: string; secrets: readonly string[]; confirmServer: boolean; accepts(role: unknown): boolean;
+  body: string; secrets: readonly string[]; names: readonly string[]; confirmServer: boolean; accepts(role: unknown): boolean;
 }>;
 
 type Poll = Readonly<{
@@ -45,7 +45,7 @@ type Poll = Readonly<{
 }>;
 
 export type CodexLbInventory = Readonly<{
-  accounts: readonly Record<string, unknown>[]; observedAt: string; secrets: readonly string[];
+  accounts: readonly Record<string, unknown>[]; observedAt: string; secrets: readonly string[]; names: readonly string[];
 }>;
 
 type NotCodexLb = Readonly<{ status: "unavailable"; reason: "not-codex-lb" }>;
@@ -73,7 +73,7 @@ export function parseLoginFile<Field extends string>(text: string, fields: reado
 function guestLogin(text: string): CodexLbLogin | undefined {
   const file = parseLoginFile(text, ["password"]);
   return file && { path: CODEX_LB_ROUTES.guestLogin, body: JSON.stringify({ password: file.password }),
-    secrets: [file.password], confirmServer: false, accepts: (role) => role === "guest" };
+    secrets: [file.password], names: [], confirmServer: false, accepts: (role) => role === "guest" };
 }
 
 function unquoted(cookie: string): string {
@@ -156,11 +156,13 @@ function accountState(status: unknown): ProviderAccountState {
   }
 }
 
-export function codexLbAccountRow(account: Record<string, unknown>, observedAt: string, secrets: readonly string[]): ProviderUsageAccount {
+export function codexLbAccountRow(
+  account: Record<string, unknown>, observedAt: string, secrets: readonly string[], names: readonly string[] = [],
+): ProviderUsageAccount {
   const usage = WINDOWED_STATUSES.has(account.status) ? record(account.usage) : undefined;
   return {
     provider: header.provider, observedAt, accountState: accountState(account.status),
-    displayLabel: usageDisplayLabel(account.alias, [account.accountId, account.email], secrets),
+    displayLabel: usageDisplayLabel(account.alias, [account.accountId, account.email, ...names], secrets),
     fiveHour: usage === undefined ? unavailableWindow
       : window(usage.primaryRemainingPercent, account.resetAtPrimary, account.windowMinutesPrimary, 300),
     weekly: usage === undefined ? unavailableWindow
@@ -178,7 +180,7 @@ function inventory(body: unknown, poll: Poll, cookie: string): CodexLbInventory 
     if (typeof account?.accountId !== "string") return unavailable("invalid-inventory");
     accounts.push(account);
   }
-  return { accounts, observedAt: new Date(poll.wallClock()).toISOString(), secrets: [...poll.login.secrets, unquoted(cookie)] };
+  return { accounts, observedAt: new Date(poll.wallClock()).toISOString(), secrets: [...poll.login.secrets, unquoted(cookie)], names: poll.login.names };
 }
 
 async function readInventory(session: Session, poll: Poll): Promise<CodexLbInventory | Failure | NotCodexLb> {

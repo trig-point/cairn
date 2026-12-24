@@ -16,7 +16,7 @@ function adminLogin(text: string): CodexLbLogin | undefined {
   const file = parseLoginFile(text, ["username", "password"]);
   return file && { path: CODEX_LB_ROUTES.passwordLogin,
     body: JSON.stringify({ username: file.username, password: file.password }),
-    secrets: [file.password, file.username], confirmServer: true, accepts: (role) => role !== "guest" };
+    secrets: [file.password], names: [file.username], confirmServer: true, accepts: (role) => role !== "guest" };
 }
 
 function currentIdentity(path: string): string | undefined {
@@ -58,7 +58,7 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
     if (!await witness.isCurrent(signal)) return unavailable("read-failed");
     if ("status" in inventory) return unavailable(inventory.reason);
     const rows = inventory.accounts.map((account) => {
-      const { accountState, displayLabel, fiveHour, weekly } = codexLbAccountRow(account, inventory.observedAt, inventory.secrets);
+      const { accountState, displayLabel, fiveHour, weekly } = codexLbAccountRow(account, inventory.observedAt, inventory.secrets, inventory.names);
       return { handle: handle(account.accountId as string), accountState, displayLabel, fiveHour, weekly };
     });
     sortByDisplayLabel(rows);

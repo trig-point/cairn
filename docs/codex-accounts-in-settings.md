@@ -16,7 +16,7 @@ Every program that runs as your user on the gateway machine can read it, agents 
 
 Do this on the gateway machine. Codex usage must already be configured there (`connector.providerUsage.codex`).
 
-1. In the codex-lb dashboard, create a user with the Operator role.
+1. In the codex-lb dashboard, create a user with the Operator role. Choose a user name that no account in codex-lb uses as its name.
 2. Save that user in a file only you can read. The whole file is one line of plain ASCII with no space anywhere in it, at most 1,024 characters:
 
    ```json

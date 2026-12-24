@@ -311,6 +311,7 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
+    providerAccounts?: ActionExecutorOptions["providerAccounts"];
     platform?: NodeJS.Platform;
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
@@ -368,6 +369,7 @@ function actionWorld(
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+    ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.terminals,
   });
@@ -5519,4 +5521,18 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   await until(() => replies(world.link).length > 0, context.signal);
   assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
     diagnostics.join("\n"));
+});
+
+void test("cancelling a balancer account list aborts the read", async () => {
+  let signal: AbortSignal | undefined;
+  const world = actionWorld(new FakeDaemonClient(), { providerAccounts: { list: (given) => {
+    signal = given;
+    return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
+  } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "list" }, "list"), world.link);
+  await flushActionWork();
+  assert.equal(signal?.aborted, false);
+  world.executor.receive(actionRequest("cancel", { targetRequestId: "list" }, "cancel-list"), world.link);
+  await flushActionWork();
+  assert.equal(signal?.aborted, true);
 });
