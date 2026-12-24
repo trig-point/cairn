@@ -99,8 +99,10 @@ void test("the header says who added the project and who set its orchestrator, a
   ]);
 });
 
-const mapMarkup = (input: Parameters<typeof MapViewComponent>[0]["input"], notInKeel = 0) =>
-  renderToStaticMarkup(createElement(MapView, { input, notInKeel, onOpenTask: () => undefined }));
+type ViewProps = Parameters<typeof MapViewComponent>[0];
+/** The Not linked list is part of a section or wave view, so these draw the sample's section that has one. */
+const mapMarkup = (input: ViewProps["input"], notInKeel = 0, initialView: ViewProps["initialView"] = { kind: "section", section: "beta" }) =>
+  renderToStaticMarkup(createElement(MapView, { input, notInKeel, initialView, onOpenTask: () => undefined }));
 
 void test("the map offers every view, shows the not-in-keel count, and lists unlinked tasks with only a ticketed one openable", () => {
   const markup = mapMarkup({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.3" ? { ...task, ticket: "CAI-9" } : task)) }, 2);
@@ -123,11 +125,25 @@ void test("CAI-6114: a keel with every task linked shows no Not linked pill", ()
   assert.doesNotMatch(markup, /Not linked/u);
 });
 
+void test("the view of everything has no Not linked list, and says so when every task is done", () => {
+  const whole = (input: ViewProps["input"]) => mapMarkup(input, 0, { kind: "folded" });
+  assert.doesNotMatch(whole(mapFixture), /Not linked|All 6 tasks done/u);
+  const done = whole({ ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: "done" })) });
+  assert.match(done, />All 6 tasks done</u);
+  assert.match(done, /tracked-map__canvas/u);
+});
+
+void test("the map's boxes grow by the lines of open tasks they name", () => {
+  const { nodeWidth, nodeHeight } = mapPreset(false, 100, 5);
+  assert.deepEqual([nodeWidth, nodeHeight], [300, 141]);
+  assert.deepEqual([false, true].map((stacked) => mapPreset(false, 100, 5, stacked ? 390 : undefined).elkOptions["elk.direction"]), ["RIGHT", "DOWN"]);
+});
+
 void test("a keel with no links says there is nothing to draw and still lists its tasks", () => {
   const markup = mapMarkup({ criticalPath: [], tasks: mapFixture.tasks.map((task) => ({ ...task, dependsOn: [] })) });
   assert.match(markup, /Nothing linked to draw/u);
   assert.doesNotMatch(markup, /tracked-map__canvas/u);
-  assert.match(visibleText(markup), /Not linked to other tasks 6 /u);
+  assert.match(visibleText(markup), /Not linked to other tasks 3 /u);
 });
 
 void test("CAI-5729: a Keel link that does not parse gives Map its reason, and a project with a keel gives none", () => {
@@ -167,7 +183,7 @@ void test("CAI-5779: a part view draws its own tasks with muted neighbors, and a
   const map = mapKeel(unlinked, { kind: "wave", wave: 3, part: "B" });
   assert.deepEqual(map.nodes.map((node) => [node.id, node.muted === true]), [["task:2.1", true], ["task:4.2", false]]);
   assert.deepEqual(map.tray.map((task) => task.task), ["4.9"]);
-  const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
+  const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, initialView: { kind: "section", section: "beta" }, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
   assert.match(visibleText(markup), /4\.9 Waiting Wave 3B/u);
 });
 

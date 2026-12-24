@@ -28,3 +28,6 @@
 - 2026-12-24 | 10.100, 10.101 | added | bug | One full review wrote a 30 GB search index and filled the host Mac's disk; first the check, then the size.
 - 2026-12-24 | 10.102 | added | split | Split off 10.30 at its approach gate: the choice compares shared accounts, so the Claude judge must be able to use them first.
 - 2026-12-24 | 10.30 | dependency | split | It now waits for 10.102.
+- 2026-12-24 | 10.103 | added | missed | The judge's setting names the account by its address, and one address can have a team and a personal plan.
+- 2026-12-24 | 10.104 | added | bug | A trial score on the host Mac's Team login was refused, because Claude Code loads its own guard plugin there.
+- 2026-12-24 | 10.64 | dependency | bug | It now waits for 10.104.
