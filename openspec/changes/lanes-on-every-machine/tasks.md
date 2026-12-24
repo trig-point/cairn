@@ -487,6 +487,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
 - [ ] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
   - Split from 12.39 for size.
+- [x] 12.44 CAI-6809 agent-config: a lane never waits at a Claude permission prompt; it is refused at once and told what to do instead (merged: agent-config#724)
+- [ ] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
 
 ## Keel
 
@@ -697,7 +699,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.41", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.43", "ticket": "CAI-6804", "noPr": null, "dependsOn": ["12.39"], "complexity": "standard", "gate": "none" }
+    { "task": "12.43", "ticket": "CAI-6804", "noPr": null, "dependsOn": ["12.39"], "complexity": "standard", "gate": "none" },
+    { "task": "12.44", "ticket": "CAI-6809", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.45", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
