@@ -130,6 +130,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [x] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
 - [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
+- [x] 7.20 CAI-6862 A notice about a stopped lane waits until its orchestrator's machine is connected
 - [x] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
 - [x] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
 - [x] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
@@ -251,6 +252,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "7.5", "ticket": "CAI-5397", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-5292", "noPr": null, "dependsOn": [], "waitsFor": "A review on Windows loses files to an uninstall.", "complexity": "judgment", "gate": "none" },
     { "task": "7.7", "ticket": "CAI-5145", "noPr": null, "dependsOn": [], "waitsFor": "The next update of the live host.", "complexity": "judgment", "gate": "none" },
+    { "task": "7.20", "ticket": "CAI-6862", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.8", "ticket": "CAI-5052", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.9", "ticket": "CAI-4868", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.10", "ticket": "CAI-4776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

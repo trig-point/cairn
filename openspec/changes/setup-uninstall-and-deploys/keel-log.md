@@ -18,3 +18,4 @@
 - 2026-12-24 | 2.15, 2.13 | stalled | other | What each waits for is now in waitsFor.
 - 2026-12-24 | 6.12 | stalled | other | Unticked: built, and waits for one run through the installed CLI. The reason is now in waitsFor.
 - 2026-12-24 | 7.7, 8.7 | stalled | other | What each waits for is now in waitsFor.
+- 2026-12-24 | 7.20 | added | bug | A stopped-lane notice was dropped while the orchestrator's machine was still connecting
