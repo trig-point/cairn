@@ -174,7 +174,7 @@ export function closedSinceReader(items: readonly Readonly<{ evidence: ItemEvide
     tracked ??= readTracked();
     const held = tracked.get(refKey(issueRef));
     if (held !== undefined && held.readAt > since) return !isOpen(held.member.category);
-    const entries = outside.get(issueRef.connectionId) ?? outsideTickets?.(issueRef.connectionId) ?? new Map();
+    const entries: OutsideEntries = outside.get(issueRef.connectionId) ?? outsideTickets?.(issueRef.connectionId) ?? new Map<string, never>();
     outside.set(issueRef.connectionId, entries);
     const answer = entries.get(identifier.toUpperCase())?.answer ?? null;
     return answer !== null && answer.ticket !== null && Date.parse(answer.readAt) > since && !isOpen(answer.ticket.category);
