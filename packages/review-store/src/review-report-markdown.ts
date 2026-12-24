@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
+import type { TokenSum } from "./report-tokens.ts";
 import { reportTimeZone } from "./report-window.ts";
 import { reportData, shortReason, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
@@ -57,6 +58,41 @@ function pullRequestLines(metrics: Section): string[] {
     ...list.map((entry) => `| ${cell(entry.repo)}#${entry.pr} | ${entry.rounds} | ${entry.commits} | ${entry.results.join(", ")} |`)];
 }
 
+const sumCells = (sum: TokenSum) => {
+  const shown = (tokens: number) => sum.knownRuns === 0 ? "unknown" : `${sum.lowerBound ? "at least " : ""}${tokens}`;
+  return [sum.billing, shown(sum.input), shown(sum.cached), shown(sum.output), sum.unknownRuns];
+};
+
+type TokenRow = { cells: (string | number)[]; sums: TokenSum[]; after?: string };
+
+function tokenTable(title: string, names: string[], rows: TokenRow[], after?: string): string[] {
+  const head = [...names, "Billing", "Input", "Of it cached", "Output", "Runs with unknown tokens", ...(after === undefined ? [] : [after])];
+  const line = (cells: (string | number)[]) => `| ${cells.join(" | ")} |`;
+  return ["", `### ${title}`, "", line(head), line(head.map(() => "---")), ...rows.flatMap((row) => row.sums.map((sum) =>
+    line([...row.cells, ...sumCells(sum), ...(row.after === undefined ? [] : [row.after])])))];
+}
+
+function tokenLines({ day }: ReviewReport): string[] {
+  const { tokens } = day;
+  if (tokens.total.length === 0) return [];
+  const findings = new Map(day.seats.map((seat) => [seat.seat, `${seat.findings.accepted} of ${seat.findings.assessed} assessed`]));
+  const unknown = tokens.unknownSeats.map((entry) => `${cell(entry.seat)} ${entry.unknown} of ${entry.runs}`).join(", ");
+  return [
+    "",
+    "## Tokens of the day",
+    "",
+    unknown === "" ? "Every run has known tokens." : `Tokens are unknown for these runs, so the totals are too low: ${unknown}.`,
+    "Claude cache writes are not stored. Each billing is summed apart.",
+    ...tokenTable("Total", [], [{ cells: [], sums: tokens.total }]),
+    ...tokenTable("Per seat and model", ["Seat", "Model"], tokens.seats.map((entry) => ({ cells: [cell(entry.seat), cell(entry.model)],
+      sums: entry.sums, after: findings.get(entry.seat) ?? "not counted" })), "Findings accepted by the recorder (seat)"),
+    ...tokenTable("Per pull request", ["Pull request", "Rounds"], tokens.pullRequests.map((entry) =>
+      ({ cells: [cell(entry.name ?? "no PR number"), entry.rounds], sums: entry.sums }))),
+    ...tokenTable("Per round", ["Round", "Commit"], tokens.rounds.map((entry) => ({ cells: [
+      `${cell(entry.repo)}${entry.pr === null ? "" : `#${entry.pr}`}, ${at(entry.at)}`, cell(entry.commit.slice(0, 9))], sums: entry.sums }))),
+  ];
+}
+
 function reportMarkdown(report: ReviewReport): string {
   const { minimumCases, minimumKnownShare } = report.limits;
   const section = (title: string, metrics: Section) => ["", `## ${title}`, "", ...summaryLines(metrics, minimumCases),
@@ -75,6 +111,7 @@ function reportMarkdown(report: ReviewReport): string {
     "",
     ...(report.proposals.items.length === 0 ? [report.proposals.status] : report.proposals.items.map((item) => `- ${item}`)),
     ...section("Day", report.day),
+    ...tokenLines(report),
     ...section("Last 7 days", report.week),
     ...section("7 days before", report.previousWeek),
     "",
