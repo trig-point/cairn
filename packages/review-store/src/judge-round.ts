@@ -676,8 +676,8 @@ export async function recoverSubscriptionJudgeRound(
   }
   if (original?.claim?.status !== "claimed") return;
   if (original.terminal === null) {
-    const settled = options.admission?.settled ?? options.settled;
-    if (settled !== undefined && !await settled(judgeRunId).catch(() => false)) return;
+    const settled = (id: string) => options.admission?.settled(id) ?? options.settled?.(id) ?? Promise.resolve(true);
+    if (!await settled(judgeRunId).catch(() => false)) return;
     // The writer stamps settlement time, so the request can keep a stable retry payload.
     await callHistory({ name: "judge.fail", operationId: failOperationId, arguments: { judgeRunId, details: {
       roundKey, claimOperationId, subscription: 1, settledOrphan: true, updatedAt: new Date(0).toISOString(),

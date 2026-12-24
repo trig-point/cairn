@@ -408,7 +408,7 @@ async function memberConnector(context: TestContext) {
   const answer = (operation: ReviewHistoryOperation) => operation.name === "judge.preflight"
     ? readJudgePreflight(writerOptions, "gateway", operation.arguments)
     : operation.name === "judge.runs" ? { ok: true, runs: reader.queryJudgeRuns(roundKey, seed.context.timestamp) }
-      : writer.writeJudge("gateway", operation as Parameters<typeof writer.writeJudge>[1]);
+      : writer.writeJudge("gateway", operation);
   const ask = async (invocationId: string, overrides: Pick<ConnectorJudge, "subscriptionJudge" | "judgeReservationSettled">) => {
     const base = fakeSocket();
     const transfer = new ReviewHistoryTransfer();
