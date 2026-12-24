@@ -12,6 +12,12 @@ interface MountHarnessModule {
   readonly createPageStory: (entry: string, scenario: string, options: { stuckStarts: StuckStartsClient }) => unknown;
 }
 
+interface PanelHarnessModule {
+  readonly act: (callback: () => void) => void;
+  readonly createElement: (type: unknown, props: object, ...children: unknown[]) => unknown;
+  readonly createRoot: (container: Element) => { render(element: unknown): void };
+}
+
 const HELD = "Launch slot is still held";
 let browser: Browser;
 
@@ -91,5 +97,53 @@ void test("a release that frees the slot removes the row", async () => {
   await release(panel);
   assert.equal(await panel.getByRole("listitem").count(), 0);
   assert.equal(await panel.getByText("No stuck starts").count(), 1);
+  await page.close();
+});
+
+void test("Home loads the list, reloads it, and keeps an open Release question through a reload and a disconnect", async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  await page.clock.install();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as PanelHarnessModule;
+    const fleet = await import(`${origin}/src/features/fleet/index.ts`) as unknown as { StuckStarts: unknown; StuckStartsProvider: unknown };
+    let lists = 0;
+    const client: StuckStartsClient = (command) => {
+      const reply = { requestId: "request", nodeId: command.nodeId };
+      if (command.type === "agent.spawn.release") {
+        return Promise.resolve({ ...reply, type: "agent.spawn.release.result", startAttemptId: command.startAttemptId,
+          outcome: "confirm", confirmationToken: "token", message: "Release this start?" });
+      }
+      lists += 1;
+      return Promise.resolve({ ...reply, type: "agent.spawn.stuck.listed", starts: [
+        { startAttemptId: "attempt", name: `director ${lists}` },
+        { startAttemptId: "settled", name: "gone", settled: true, reason: "Terminal closed before the start was confirmed" },
+      ] });
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = harness.createRoot(container);
+    const render = (value: StuckStartsClient | undefined) => harness.act(() => root.render(harness.createElement(fleet.StuckStartsProvider,
+      { value }, harness.createElement(fleet.StuckStarts, { machines: [{ machine: "member" }] }))));
+    Object.assign(window, { renderPanel: (connected: boolean) => render(connected ? client : undefined) });
+    render(client);
+  }, sharedWebTestServerUrl());
+  const connect = (connected: boolean) => page.evaluate((next) => (window as unknown as { renderPanel(value: boolean): void }).renderPanel(next), connected);
+  const panel = page.getByRole("region", { name: "Stuck starts on member" });
+  await panel.getByText("director 1").waitFor();
+  const settled = panel.getByRole("listitem").filter({ hasText: "Terminal closed before the start was confirmed" });
+  assert.equal(await settled.getByRole("button").count(), 0);
+  await panel.getByRole("button", { name: "Check pane" }).click();
+  await panel.getByRole("button", { name: "Release", exact: true }).waitFor();
+  await page.clock.runFor(30_000);
+  await panel.getByText("director 2").waitFor();
+  assert.equal(await panel.getByText("Release this start?").count(), 1);
+  await connect(false);
+  assert.equal(await panel.getByRole("button", { name: "Release", exact: true }).isDisabled(), true);
+  await connect(true);
+  await panel.getByText("director 3").waitFor();
+  assert.equal(await panel.getByRole("button", { name: "Release", exact: true }).isEnabled(), true);
   await page.close();
 });

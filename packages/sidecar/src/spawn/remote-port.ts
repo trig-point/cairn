@@ -732,7 +732,11 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   }
 
   /** Only a gone pane that did not move counts: a moved pane takes a new ID while its agent runs on. */
-  public async readPaneGone(nodeId: string, pane: WorkspaceCreateActionResult, proof: RecoveredAttempt): Promise<RecoveredAttempt> {
+  public async checkPaneGone(row: Readonly<{ phase: string; request: { nodeId: string }; binding?: WorkspaceCreateActionResult }>,
+    proof: RecoveredAttempt): Promise<RecoveredAttempt> {
+    const { binding: pane, request: { nodeId } } = row;
+    const { outcome } = proof;
+    if (row.phase !== "start" || pane === undefined || outcome.kind !== "bound" || outcome.start !== "consumed" || outcome.settlement !== undefined) return proof;
     const read = this.#authority.dispatch(nodeId, spawnCaller(nodeId, { ownerId: "sidecar-recovery", requestId: pane.paneId }),
       "terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] }, { deadline: this.callDeadline(), mutation: false });
     if (read.kind === "refused") return proof;

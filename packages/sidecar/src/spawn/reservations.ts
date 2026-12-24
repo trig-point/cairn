@@ -224,7 +224,7 @@ type ReleaseCheck = Readonly<{
   paneId: string | undefined; generation: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
 }>;
 type Replay = { replay: (read?: ReadStartAttempt, browser?: BrowserReplay) => Promise<{
-  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true;
+  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true; reason?: string;
 }> };
 function rowKey(requestId: string, managed: boolean): string { return `${managed ? "managed" : "legacy"}:${requestId}`; }
 

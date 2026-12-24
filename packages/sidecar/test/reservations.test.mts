@@ -5,14 +5,17 @@ import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import fc from "fast-check";
+import { SPAWN_RELAY_TIMEOUT_MS, type ManagedRoute } from "@cairn/contract/fleet";
 import { PROTOCOL_VERSION_MAX, type AgentSpawnedMessage, type AgentSpawnReleaseMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { type ManagedStartSettlement } from "@cairn/contract/fleet";
 import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEventListener, type FeedSourceLifecycle } from "../src/feed/index.ts";
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, ReservationRefused, StartIdUsed, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
+import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartUnconfirmed, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
+import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
 
 const nodeId = "node-reservations";
 const caller = { ownerId: "connection", admissionOwner: "browser:operator" };
@@ -1040,7 +1043,7 @@ async function openCloseRig(context: test.TestContext, initialNow: string, seedR
       return { phase: parsed.phase, workingDirectory: parsed.workingDirectory, endedAt: parsed.endedAt };
     } finally { verify.close(); }
   };
-  return { path, pool, diagnostics, events, startLane, readFields, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
+  return { path, pool, consumer, diagnostics, events, startLane, readFields, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
 }
 
 void test("launch saves folder, agent.gone stamps endedAt, and pre-existing rows without them stay readable", async (context) => {
@@ -1460,7 +1463,7 @@ void test("a confirmed brief is saved for its own claimed start only, and a fail
 
 type SlotPhase = "create" | "start" | "live";
 type SlotEvidence = Readonly<{
-  sessions?: readonly (string | null)[]; pane?: "absent" | "shell"; stale?: true; deferred?: true; restarting?: true; onboarding?: true;
+  sessions?: readonly (string | null)[]; pane?: "absent" | "listed"; stale?: true; deferred?: true; restarting?: true; onboarding?: true;
   proof?: (attemptId: string) => RecoveredAttempt;
 }>;
 const current = () => true;
@@ -1475,14 +1478,14 @@ const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] =
   ["create", "a revoked attempt", { proof: () => ({ isCurrent: current, outcome: { kind: "revoked" } as RecoveredAttempt["outcome"] }) }, "held"],
   ["create", "a connector no-write", { proof: bound("revoked", noWrite) }, "freed"],
   ["start", "a roster without its pane", { pane: "absent" }, "held"],
-  ["start", "a roster with a bare shell", { pane: "shell" }, "held"],
+  ["start", "a listed pane with no agent", { pane: "listed" }, "held"],
   ["start", "a consumed start with nothing settled", { proof: bound("consumed") }, "held"],
   ["start", "a connector no-write", { proof: bound("revoked", noWrite) }, "freed"],
   ["start", "a revoked start with an empty pane", { proof: bound("revoked", undefined, true) }, "freed"],
   ["start", "a revoked start with an unread pane", { proof: bound("revoked") }, "held"],
   ["start", "an exited agent", { proof: bound("consumed", exited) }, "freed"],
-  ["live", "an absent pane", { pane: "absent" }, "freed"],
-  ["live", "a bare shell", { pane: "shell" }, "freed"],
+  ["live", "an absent pane, shell open or closed", { pane: "absent" }, "freed"],
+  ["live", "a listed pane with no agent", { pane: "listed" }, "held"],
   ["live", "a roster no newer than the lane", { pane: "absent", stale: true }, "held"],
   ["live", "the same session", { sessions: ["session"] }, "held"],
   ["live", "an agent with no session", { sessions: [null] }, "held"],
@@ -1512,7 +1515,7 @@ void test("a slot is freed only by evidence the rule allows", async () => {
       if (evidence.proof !== undefined) await pool.recover(() => Promise.resolve(evidence.proof!(hold.id)));
       else {
         const agents = (evidence.sessions ?? []).map((sessionId, index) =>
-          ({ ...agent, occurrenceId: `next-${index}`, sessionId }) as AgentStateMessage);
+          ({ ...agent, occurrenceId: `next-${index}`, sessionId, cairnAgentId: null, cairnAgentIdStatus: "unproven" }) as AgentStateMessage);
         pool.observe(nodeId, { position: { sessionId: "feed", sequence: evidence.stale ? 1 : 2 }, agents,
           panes: new Set(evidence.pane === "absent" ? [] : [binding.paneId]),
           deferred: evidence.deferred ? new Set([binding.terminalId]) : undefined });
@@ -1521,4 +1524,123 @@ void test("a slot is freed only by evidence the rule allows", async () => {
     } finally { pool.close(); }
     assert.equal(outcomes.at(-1), `${phase}, ${name}: ${expected}`);
   }
+});
+
+const listedOf = (pool: LaneReservations) => pool.listStuckStarts(nodeId).map(({ name, reason, settled }) => ({ name, reason, settled }));
+const paneGoneProof = (): RecoveredAttempt => ({ ...bound("consumed")("unused"), paneGone: true });
+const managedRoute = { revision: "r", label: "route" } as unknown as ManagedRoute;
+
+function managedStart(pool: LaneReservations) {
+  const claimed = pool.claim({ requestId: "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3", name: "lane", kind: "codex" }, caller, true);
+  assert.ok("reserve" in claimed);
+  const hold = claimed.reserve(nodeId, managedRoute);
+  hold.beforeCreate();
+  hold.bind(binding);
+  hold.beforeStart({});
+  return hold;
+}
+
+async function repeatedStart(pool: LaneReservations) {
+  const claimed = pool.readManaged({ requestId: "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3", name: "lane", kind: "codex" }, caller);
+  assert.ok(claimed);
+  return await claimed.replay();
+}
+
+void test("an unconfirmed start reads as failed after three minutes, also after a restart, and a late reply wins", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T12:00:00.000Z") });
+  const directory = await mkdtemp(join(tmpdir(), "cairn-unconfirmed-"));
+  const path = join(directory, "attempts.sqlite");
+  let pool = LaneReservations.open(path, policy, () => reading(undefined, 0));
+  context.after(async () => { pool.close(); await rm(directory, { recursive: true, force: true }); });
+  const pending = beginStart(pool);
+  context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
+  assert.equal(listedOf(pool).length, 0);
+  pending.finish();
+  context.mock.timers.setTime(Date.parse("2026-12-24T12:00:00.000Z") + SPAWN_RELAY_TIMEOUT_MS - 1);
+  assert.equal(listedOf(pool)[0]?.reason, undefined);
+  assert.throws(() => pool.claim(request, caller), (error: unknown) => error instanceof ReservationRefused && !(error instanceof StartUnconfirmed));
+  context.mock.timers.tick(1);
+  assert.equal(listedOf(pool)[0]?.reason, UNCONFIRMED_REASON);
+  assert.equal(UNCONFIRMED_REASON, "Start unconfirmed after 3 minutes");
+  pool.close();
+  pool = LaneReservations.open(path, policy, () => reading(undefined, 0));
+  assert.equal(listedOf(pool)[0]?.reason, UNCONFIRMED_REASON);
+  assert.equal(pool.charge(nodeId), 1);
+  assert.throws(() => pool.claim(request, caller), { constructor: StartUnconfirmed, message: UNCONFIRMED_REASON });
+
+  const late = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const hold = managedStart(late);
+    context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
+    assert.equal((await repeatedStart(late).catch(() => undefined))?.reason, undefined);
+    hold.finish();
+    context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
+    const repeated = await repeatedStart(late);
+    assert.deepEqual([repeated.reason, repeated.refusal, repeated.failure], [UNCONFIRMED_REASON, undefined, undefined]);
+  } finally { late.close(); }
+  const replied = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const hold = managedStart(replied);
+    hold.finish();
+    context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
+    replied.observe(nodeId, { position: { sessionId: "feed", sequence: 1 }, agents: [], panes: new Set(), deferred: undefined });
+    assert.equal((await repeatedStart(replied)).reason, UNCONFIRMED_REASON);
+  } finally { replied.close(); }
+});
+
+void test("a refusal the handler reported reads at once and before any other reason", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const hold = beginStart(pool);
+    hold.finish(undefined, "Agent start timed out");
+    assert.equal(listedOf(pool)[0]?.reason, "Agent start timed out");
+    assert.equal(pool.charge(nodeId), 1);
+    await pool.recover(() => Promise.resolve(paneGoneProof()));
+    assert.deepEqual(listedOf(pool), [{ name: request.name, reason: "Agent start timed out", settled: true }]);
+  } finally { pool.close(); }
+});
+
+void test("a start whose pane is gone frees its slot and stays listed for a day", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T12:00:00.000Z") });
+  const directory = await mkdtemp(join(tmpdir(), "cairn-pane-gone-"));
+  const path = join(directory, "attempts.sqlite");
+  let pool = LaneReservations.open(path, policy, () => reading(undefined, 0));
+  context.after(async () => { pool.close(); await rm(directory, { recursive: true, force: true }); });
+  const hold = managedStart(pool);
+  hold.finish();
+  pool.useLiveFleet(() => "stale");
+  await pool.recover(() => Promise.resolve(paneGoneProof()));
+  assert.equal(pool.charge(nodeId), 1);
+  pool.useLiveFleet(() => ({ agents: [], panes: new Set() }));
+  await pool.recover(() => Promise.resolve(paneGoneProof()));
+  assert.equal(pool.charge(nodeId), 0);
+  pool.close();
+  pool = LaneReservations.open(path, policy, () => reading(undefined, 0));
+  assert.deepEqual(listedOf(pool), [{ name: request.name, reason: PANE_GONE_REASON, settled: true }]);
+  assert.equal(pool.previewStartRelease(nodeId, hold.id), undefined);
+  const repeated = await repeatedStart(pool);
+  assert.deepEqual([repeated.reason, repeated.refusal, repeated.failure], [PANE_GONE_REASON, undefined, undefined]);
+  context.mock.timers.tick(24 * 60 * 60 * 1000);
+  assert.deepEqual(listedOf(pool), []);
+});
+
+void test("only a closed pane, read through the connector, settles a consumed start", async (context) => {
+  const daemonPanes = [
+    { pane_id: "starting", terminal_id: "term-starting", workspace_id: "w1" },
+    { pane_id: "shell", terminal_id: "term-shell", workspace_id: "w1" },
+    { pane_id: "moved-to", terminal_id: "term-moved", workspace_id: "w2" },
+  ];
+  const harness = await fenceHarness({ withActionExecutor: true, relayReplies: true, daemonResults: {
+    "workspace.list": { type: "workspace_list", workspaces: [] }, "pane.list": { type: "pane_list", panes: daemonPanes } } });
+  context.after(() => harness.stop());
+  const port = new RemoteSpawnPort({ authority: harness.authority, records: { getRoster: () => [] } as never,
+    capabilitiesFor: () => [], callDeadlineMs: 5_000, createdEntryLifetimeMs: TEST_HANG_CEILING_MILLISECONDS } as unknown as ConstructorParameters<typeof RemoteSpawnPort>[0]);
+  const outcomes: string[] = [];
+  for (const [paneId, terminalId] of [["starting", "term-starting"], ["shell", "term-shell"], ["moved-from", "term-moved"], ["closed", "term-closed"]] as const) {
+    const pane = { paneId, terminalId, workspaceId: "w1" };
+    const proof = await port.checkPaneGone({ phase: "start", request: { nodeId: HARNESS_NODE_ID }, binding: pane },
+      { isCurrent: current, outcome: { kind: "bound", pane, start: "consumed" } });
+    outcomes.push(`${paneId}: ${proof.paneGone === true ? "gone" : "held"}`);
+  }
+  assert.deepEqual(outcomes, ["starting: held", "shell: held", "moved-from: held", "closed: gone"]);
 });

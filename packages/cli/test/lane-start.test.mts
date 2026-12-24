@@ -446,6 +446,10 @@ void test("managed resume reports a capacity refusal on its explicit node", () =
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay" }; };
   assert.match((await callCli(resumeFlags)).stderr, /Start unconfirmed/u);
   assert.deepEqual(lastPlacement(), requests[before + 2]);
+  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", reason: "Start unconfirmed after 3 minutes" }; };
+  const unconfirmed = (await callCli(resumeFlags)).stderr;
+  assert.match(unconfirmed, /Start unconfirmed after 3 minutes[^]*Repeat the same command and brief/u);
+  assert.doesNotMatch(unconfirmed, /choosing a new lane name/u);
 }));
 
 void test("standalone with parent refuses", () => {
