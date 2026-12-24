@@ -132,7 +132,7 @@ function waitReasons(task: MapTask, tasks: ReadonlyMap<string, MapTask>): readon
     return dependency === undefined || dependency.state === "done" || unread.has(key) ? [] : [key];
   });
   return [
-    ...(open.length === 0 ? [] : [MAP_STYLE.stalledReason({ reason: "open-prerequisite", tasks: open })]),
+    ...(open.length === 0 ? [] : [MAP_STYLE.waitsFor(open.join(", "))]),
     ...(task.waitsFor === undefined ? [] : [MAP_STYLE.waitsFor(task.waitsFor)]),
     ...unreadNotes(task),
   ];

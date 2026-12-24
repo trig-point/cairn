@@ -60,7 +60,7 @@ void test("a box names its open tasks by ticket or number and title, says how ma
 void test("an open task that waits says for which tickets, events and unread tickets, and one that waits for nothing says nothing", () => {
   const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, waitsFor: "the operator", dependsOn: ["2.1", "1.1", "1.3"], afterUnread: [{ ticket: "1.3", state: "not-read" as const }] } : task)) };
   const lines = (id: string) => mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === id)?.description?.split("\n");
-  assert.deepEqual(lines("fold:beta:3")?.slice(0, 3), ["2.2 Step 2.2", "  Waits on CAI-1", "  Waits for: the operator"]);
+  assert.deepEqual(lines("fold:beta:3")?.slice(0, 3), ["2.2 Step 2.2", "  Waits for: CAI-1", "  Waits for: the operator"]);
   assert.equal(lines("fold:beta:3")?.[3], "  After 1.3 (not read)");
   assert.deepEqual(lines("fold:beta:2"), ["CAI-1 Step 2.1"]);
 });
