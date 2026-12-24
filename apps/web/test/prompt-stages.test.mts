@@ -4,6 +4,7 @@ import fc from "fast-check";
 import type { ServerMessage } from "@cairn/contract";
 import { PROMPT_RECEIPT_TIMEOUT_MS, SendStateStore } from "../src/features/send/state.ts";
 import { ChatEchoStore, chatSentPrompts } from "../src/features/chat/echo.ts";
+import type { TranscriptItem } from "../src/features/chat/merge.ts";
 import { latestSendOutcomeLine } from "../src/features/agent/surfaceState.ts";
 
 const requestId = "prompt-stage-request", sessionId = "session-a";
@@ -13,6 +14,10 @@ function beginPrompt(text = "summarize the open review threads"): SendStateStore
   store.begin({ requestId, kind: "prompt", nodeId: "machine-a", sessionId, text });
   return store;
 }
+
+const recordNaming = (...sends: string[]): Extract<TranscriptItem, { kind: "you" }> =>
+  ({ kind: "you", itemId: "receipt", revision: 1, recordedAt: null, text: "any text", clip: { clipped: false }, abandoned: false, sends });
+const receipt = (...sends: string[]) => ({ nodeId: "machine-a", sessionId, items: [recordNaming(...sends)] });
 
 const delivered: ServerMessage = {
   type: "prompt.delivered",
@@ -106,7 +111,7 @@ void test("a starting agent's prompt settles as started or pending by its node a
   assert.equal(waited.get(occurrenceRequestId)?.waitedMs, 8_000);
 });
 
-void test("unreceived prompts fail within ten minutes of sending across every intermediate state", (context) => {
+void test("a prompt without a receipt reads not confirmed after ten minutes in every state, and a later record still settles it", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   for (const stage of ["pending", "not-seen", "unknown", "sent", "delivered", "started", "unconfirmed"]) {
     const store = new SendStateStore();
@@ -124,11 +129,13 @@ void test("unreceived prompts fail within ten minutes of sending across every in
     if (stage === "unknown") store.markConnectionLost();
     assert.equal(store.get(requestId)?.status, stage);
     context.mock.timers.tick(1);
-    assert.equal(changes.at(-1), "failed", stage);
+    assert.equal(changes.at(-1), "not-received", stage);
     const records = store.list("machine-a", sessionId);
-    assert.deepEqual(latestSendOutcomeLine(records), { text: "Send failed", detail: "Receipt not confirmed" });
+    assert.deepEqual(latestSendOutcomeLine(records), { text: "Receipt not confirmed", detail: records[0]?.unknownReason ?? records[0]?.deliveryNote ?? null });
     assert.deepEqual(chatSentPrompts(records), []);
     assert.equal(store.receive(pending), false);
+    store.receivePage(receipt(requestId));
+    assert.equal(store.get(requestId)?.status, "seen", stage);
   }
 });
 
@@ -137,14 +144,12 @@ void test("transcript receipts settle identical prompts separately and reset can
   const store = beginPrompt("same prompt");
   const echoes = new ChatEchoStore();
   const scope = { nodeId: "machine-a", vendor: "claude", paneId: "pane-a" } as const;
-  echoes.pending(scope, [], [], sessionId);
+  echoes.pending(scope, [], sessionId);
   store.begin({ requestId: "second", kind: "prompt", nodeId: "machine-a", sessionId, text: "same prompt" });
   const sends = () => chatSentPrompts(store.list("machine-a", sessionId));
   store.receive(pending);
-  const item = { kind: "you", itemId: "receipt", revision: 1, recordedAt: null,
-    text: "same prompt", clip: { clipped: false }, abandoned: false } as const;
-  assert.deepEqual(echoes.pending(scope, sends(), [item], sessionId).map((send) => send.sendId), ["second"]);
-  for (const received of echoes.received(scope)) store.confirmReceipt(received);
+  store.receivePage(receipt(requestId));
+  assert.deepEqual(echoes.pending(scope, sends(), sessionId).map((send) => send.sendId), ["second"]);
   assert.deepEqual(latestSendOutcomeLine([store.get(requestId)!]), { text: "Sent", detail: null, seenAt: "2026-09-27T22:00:00.000Z" });
   context.mock.timers.tick(PROMPT_RECEIPT_TIMEOUT_MS - 1);
   store.reset();
@@ -153,7 +158,7 @@ void test("transcript receipts settle identical prompts separately and reset can
   store.begin({ requestId: "second", kind: "prompt", nodeId: "machine-a", sessionId, text: "new prompt" });
   context.mock.timers.tick(1);
   assert.deepEqual(changes, ["sent"]);
-  store.confirmReceipt("second");
+  store.receivePage(receipt("second"));
   context.mock.timers.tick(PROMPT_RECEIPT_TIMEOUT_MS);
   assert.deepEqual(changes, ["sent", "seen"]);
 });
@@ -161,14 +166,47 @@ void test("transcript receipts settle identical prompts separately and reset can
 void test("unsubmitted prompts keep a truthful echo until the transcript arrives", () => {
   for (const [message, label] of [["Prompt not submitted", "Not sent"], ["Prompt submission unconfirmed", "Not confirmed"]] as const) {
     const store = beginPrompt("check delivery");
-    store.receive({ type: "error", requestId, code: "delivery-unconfirmed", message });
-    const sends = chatSentPrompts(store.list("machine-a", sessionId));
     const echoes = new ChatEchoStore();
     const scope = { nodeId: "machine-a", vendor: "claude", paneId: "pane-a" } as const;
-    echoes.pending(scope, [], [], sessionId);
-    assert.equal(echoes.pending(scope, sends, [], sessionId)[0]?.statusLabel, label);
-    assert.deepEqual(echoes.pending(scope, sends, [{ kind: "you", itemId: "receipt", revision: 1, recordedAt: null,
-      text: "check delivery", clip: { clipped: false }, abandoned: false }], sessionId), []);
+    const shown = () => echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId);
+    echoes.pending(scope, [], sessionId);
+    assert.equal(shown()[0]?.statusLabel, undefined);
+    store.receive({ type: "error", requestId, code: "delivery-unconfirmed", message });
+    assert.equal(shown()[0]?.statusLabel, label);
+    store.receivePage(receipt(requestId));
+    assert.deepEqual(shown(), []);
     store.reset();
   }
+});
+
+void test("only a page of the send's own machine and session receives it, a refusal stays, and a lost or repeated reply decides nothing", () => {
+  const refused: ServerMessage = { type: "error", requestId, code: "no-lease", message: "Another tab holds the agent" };
+  const repeated: ServerMessage = { type: "error", requestId, code: "delivery-unconfirmed", message: "Message already sent" };
+  for (const [name, before, page, expected] of [
+    ["wrong machine", () => undefined, { ...receipt(requestId), nodeId: "machine-b" }, "sent"],
+    ["wrong session", () => undefined, { ...receipt(requestId), sessionId: "session-b" }, "sent"],
+    ["another send's record", () => undefined, receipt("another"), "sent"],
+    ["a lost reply", (store) => store.markConnectionLost(), receipt(requestId), "seen"],
+    ["a repeated send", (store) => store.receive(repeated), receipt(requestId), "seen"],
+    ["a refusal", (store) => store.receive(refused), receipt(requestId), "failed"],
+  ] as readonly (readonly [string, (store: SendStateStore) => unknown, ReturnType<typeof receipt>, string])[]) {
+    const store = beginPrompt();
+    before(store);
+    store.receivePage(page);
+    assert.equal(store.get(requestId)?.status, expected, name);
+    if (expected !== "seen") continue;
+    for (const late of [refused, repeated, pending]) store.receive(late);
+    store.markConnectionLost();
+    assert.equal(store.get(requestId)?.status, "seen", `${name}, then late replies`);
+  }
+});
+
+void test("a prompt sent before its chat was ever opened is never shown there and still received", () => {
+  const store = beginPrompt();
+  const echoes = new ChatEchoStore();
+  echoes.follow(store);
+  const scope = { nodeId: "machine-a", vendor: "claude", paneId: "pane-a" } as const;
+  assert.deepEqual(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId), []);
+  store.receivePage(receipt(requestId));
+  assert.equal(store.get(requestId)?.status, "seen");
 });

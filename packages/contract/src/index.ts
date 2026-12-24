@@ -23,7 +23,7 @@ export {
 export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender,
+  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId,
   type PromptSender, type PromptSenderHeader, type PromptSenderKind, type PromptSenderRef, type PromptSenderRelation, type PromptSenderVia, type SentId,
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";

@@ -7,13 +7,13 @@ import {
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
-  type SentId, type SentImage, type TranscriptPageMessage, type TranscriptReadMessage,
+  type SentId, type SentImage, sentImageId, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { sentImageId, type KeptDelivery, type SentImageRow } from "./sent-images.ts";
+import { type KeptDelivery, type SentImageRow } from "./sent-images.ts";
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
@@ -33,6 +33,10 @@ export type ResolvePromptSenderInput = Readonly<{
   senderRef?: PromptSenderRef | undefined; targetNodeId: string; targetSessionId: string;
   targetOccurrenceId?: string | undefined;
 }>;
+
+export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>;
+/** `taken`: an earlier delivery holds the ID. `failed`: the store could not answer. */
+export type DeliveryClaim = "recorded" | "taken" | "failed";
 
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
@@ -259,16 +263,16 @@ export class SenderIdentityStore {
     }
   }
 
-  public recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; images?: readonly SentImageRow[] | undefined }>): boolean {
-    if (this.#closed) return false;
+  /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */
+  public recordDelivery(record: DeliveryRecord): DeliveryClaim {
+    if (this.#closed) return "failed";
     try {
       const db = this.#store();
       const recordedAt = this.#nowMs();
+      let claimed = false;
       inTransaction(db, () => {
-        db.prepare("INSERT OR REPLACE INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?)")
-          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt);
-        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
-        for (const image of record.images ?? []) addImage.run(record.deliveryId, image.number, image.type, image.sizeBytes, image.state);
+        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
+          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt).changes) > 0;
         // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
         const expired = recordedAt - DELIVERY_RETENTION_MS;
         db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
@@ -277,9 +281,24 @@ export class SenderIdentityStore {
           + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)").run(expired);
       });
       this.#loggedFailure = false;
-      return true;
+      return claimed ? "recorded" : "taken";
     } catch (error: unknown) {
       this.#logStoreFailure("record prompt delivery", error);
+      return "failed";
+    }
+  }
+
+  public recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean {
+    if (this.#closed) return false;
+    try {
+      const db = this.#store();
+      inTransaction(db, () => {
+        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
+        for (const image of images) addImage.run(deliveryId, image.number, image.type, image.sizeBytes, image.state);
+      });
+      return true;
+    } catch (error: unknown) {
+      this.#logStoreFailure("record sent images", error);
       return false;
     }
   }
