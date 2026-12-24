@@ -1,4 +1,4 @@
-import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
+import { subscriptionJudgeIdentities, subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import type { DatabaseSync } from "node:sqlite";
 import { encodeReviewHistoryFrame } from "@cairn/contract/fleet";
 import {
@@ -27,7 +27,8 @@ function decodeClaimReceipt(request: Claim, value: unknown, tagged: boolean): Ju
   if (!parsed.success || parsed.data.operationId !== request.operationId) return undefined;
   const receipt = parsed.data;
   if (receipt.status === "noop") return receipt.roundKey === request.arguments.roundKey ? receipt : undefined;
-  if ("identity" in receipt && operationDigest(receipt.identity) !== operationDigest(subscriptionJudgeIdentity)) return undefined;
+  if ("identity" in receipt && !Object.values(subscriptionJudgeIdentities)
+    .some((identity) => operationDigest(identity) === operationDigest(receipt.identity))) return undefined;
   return receipt.judgeRunId === request.arguments.judgeRunId && receipt.round.roundKey === request.arguments.roundKey &&
     recordedJudgeRoundMatchesKey(receipt.round) ? receipt : undefined;
 }
@@ -67,7 +68,8 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
   if ("preflightFailure" in details) return judgeRefusal(details.preflightFailure.code, details.preflightFailure.message);
   const tagged = "subscription" in details;
   // A paid claim names the model and effort that will score; a skip carries its fixed labels.
-  const labels = tagged ? subscriptionJudgeIdentity : { model: details.model, effort: details.effort };
+  const labels = "subscription" in details ? subscriptionJudgeIdentities[details.judge ?? "JUDGE_SONNET"]
+    : { model: details.model, effort: details.effort };
   const reply = tagged ? subscriptionClaimReply : judgeClaimReply;
   const tag = tagged ? { subscription: 1 } : {};
   const timestamp = new Date(clock.wallMs).toISOString();
@@ -93,7 +95,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
   if (database.prepare("SELECT 1 FROM main.review_judge_run WHERE judge_run_id = ?").get(judgeRunId)) {
     return judgeRefusal("JUDGE_RUN_CONFLICT", "Judge run ID is already in use");
   }
-  const receipt = reply.parse({ ...tag, ...(tagged ? { identity: subscriptionJudgeIdentity } : {}), ok: true, status: "claimed", operationId, judgeRunId,
+  const receipt = reply.parse({ ...tag, ...(tagged ? { identity: labels } : {}), ok: true, status: "claimed", operationId, judgeRunId,
     round: snapshot });
   if (!decodeReceipt(request, receipt)) throw new ReviewHistoryError("invalid-row", "Invalid recorded judge round identity");
   if (!receiptFits(request, receipt)) return judgeRefusal(judgeGrantTooLarge, "Judge grant exceeds the reply limit");
@@ -132,11 +134,12 @@ export function judgeGrantMatchesRound(database: DatabaseSync, round: JudgeRecor
   return operationDigest(readSnapshot(database, round.roundKey) ?? null) === operationDigest(round);
 }
 
-/** A claim is re-read from its owner alone, which names no account, so the receipt digest leaves it out. */
+/** A claim is re-read from its owner alone, which names no account or judge, so the receipt digest leaves them out. */
 function digestedArguments(request: JudgeWriteRequest): unknown {
-  if (request.name !== "judge.claim" || !("account" in request.arguments.details)) return request.arguments;
+  if (request.name !== "judge.claim" || !("subscription" in request.arguments.details)) return request.arguments;
   const details = { ...request.arguments.details };
   delete details.account;
+  delete details.judge;
   return { ...request.arguments, details };
 }
 
@@ -243,8 +246,9 @@ function finish(database: DatabaseSync, callerNodeId: string, request: Terminal,
   let result: unknown = terminal;
   if (request.name === "judge.complete") {
     const completion = request.arguments.details;
+    const granted = (grant as Partial<Extract<SubscriptionClaimReply, { status: "claimed" }>>).identity;
     if (!judgeGrantMatchesRound(database, grant.round) ||
-      (tagged && completion.judgeVersion !== subscriptionJudgeIdentity.judgeVersion) ||
+      (tagged && completion.judgeVersion !== granted?.judgeVersion) ||
       completion.judgments.some(judgment => judgment.rulesetVersion !== subscriptionJudgeIdentity.rulesetVersion) ||
       !validCompletion(database, judgeRunId, completion)) {
       return judgeRefusal("BAD_INPUT", "Judgments and routes do not match the recorded findings");
