@@ -90,12 +90,12 @@ export class RelayDialLog {
     socket.once("unexpected-response", () => { refused = true; });
     socket.once("open", () => {
       opened = true;
-      if (this.failing.delete(label)) this.report?.(this.review ? `review gateway: ${label} connected` : `model gateway: ${label} open to ${this.hostname}`);
+      if (this.failing.delete(label)) this.report?.(this.review ? `yo adapter: ${label} connected` : `model gateway: ${label} open to ${this.hostname}`);
     });
     socket.once("close", () => {
       if (opened || refused || this.failing.get(label) === detail) return;
       this.failing.set(label, detail);
-      this.report?.(this.review ? `review gateway: ${label} connection failed` : `model gateway: ${label} dial to ${this.hostname} failed: ${detail}`);
+      this.report?.(this.review ? `yo adapter: ${label} connection failed` : `model gateway: ${label} dial to ${this.hostname} failed: ${detail}`);
     });
   }
 }

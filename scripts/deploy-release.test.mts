@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { test } from "node:test";
 import fc from "fast-check";
-import { dispatchReleasePages, publicReleases, publishDeployRelease, releasePublication } from "./deploy-release.mts";
+import { dispatchReleasePages, publicReleases, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 
 const target = "a".repeat(40);
 const rollback = "b".repeat(40);
@@ -170,3 +170,19 @@ void test("Pages dispatch requests and requires the exact workflow run ID", () =
   assert.throws(() => dispatchReleasePages(tag, reply("")), /did not return the Pages workflow run/u);
   assert.throws(() => dispatchReleasePages(tag, reply('{"workflow_run_id":0}')), /did not return the Pages workflow run/u);
 });
+
+const pagesRun = (conclusion: string, page?: string) =>
+  JSON.stringify({ conclusion, jobs: page === undefined ? [] : [{ name: "page", conclusion: page }] });
+for (const [name, view, expected] of [
+  ["a successful page job publishes the downloads page", pagesRun("success", "success"), "published"],
+  ["a skipped page job means public downloads are off", pagesRun("skipped", "skipped"), "off"],
+  ["a failed page job fails the publication", pagesRun("failure", "failure"), "failed"],
+  ["a cancelled run fails the publication", pagesRun("cancelled", "skipped"), "failed"],
+  ["a run without a page job fails the publication", pagesRun("success"), "failed"],
+  ["an unreadable run answer fails the publication", "", "failed"],
+] as const) {
+  void test(name, () => {
+    if (expected === "failed") assert.throws(() => releasePagesOutcome("7", view), /did not pass in workflow 7$/u);
+    else assert.equal(releasePagesOutcome("7", view), expected);
+  });
+}

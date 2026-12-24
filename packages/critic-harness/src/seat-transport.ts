@@ -103,7 +103,7 @@ export function providerEndpoint(route: CredentialProviderRoute): URL {
   return credentialEndpoint(route.kind, route.baseUrl);
 }
 
-// Owned by trig-point/agent-config review-gateway/src: REFUSALS (request-policy.mts) and FailureCode (response-policy.mts).
+// Owned by trig-point/cairn packages/connector/src/yo-adapter: REFUSALS (request-policy.ts) and FailureCode (response-policy.ts).
 export const gatewayRefusalCodes: ReadonlySet<string> = new Set([
   "request-refused", "unauthorized", "request-timeout", "request-too-large", "yo-refused", "overloaded",
   "models-unavailable", "gateway-unavailable", "yo-login-required", "yo-timeout", "yo-response-invalid",
