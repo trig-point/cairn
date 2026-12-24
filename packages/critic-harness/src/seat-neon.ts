@@ -4,6 +4,7 @@ import { ConfigResolutionError, loadConfigSync } from "@cairn/contract/config";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, setViewDirectories } from "./approach-view.ts";
+import { classifyCompletedReview } from "./seat-cli-output.ts";
 import { resolveReviewExecutable } from "./review-launcher.ts";
 import { checkoutGit, checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
 import { reviewPreparation, runSeatCli, type CliSeatCapture, type SignedInReviewResult } from "./seat-cli-process.ts";
@@ -27,7 +28,8 @@ export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" 
 
 type Line = {
   readonly init?: { readonly model?: unknown };
-  readonly step_update?: { readonly step_type?: unknown; readonly state?: unknown; readonly tool_name?: unknown };
+  readonly step_update?: { readonly step_type?: unknown; readonly state?: unknown; readonly tool_name?: unknown;
+    readonly tool_info?: { readonly parameters?: Record<string, unknown> } };
   readonly result?: { readonly status?: unknown; readonly response?: unknown; readonly error?: unknown;
     readonly usage?: Record<string, unknown>; readonly denied_actions?: unknown };
 };
@@ -43,7 +45,8 @@ function neonUsage(usage: Record<string, unknown> | undefined): SeatUsage {
 }
 
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
-export function captureNeonOutput(): CliSeatCapture {
+export function captureNeonOutput(patchPath: string): CliSeatCapture {
+  let patchRead = false;
   let model: unknown;
   let result: Line["result"];
   const toolCalls = new Map<string, number>();
@@ -57,6 +60,7 @@ export function captureNeonOutput(): CliSeatCapture {
       result = line.result ?? result;
       const step = line.step_update;
       if (step?.step_type === "tool" && step.state !== "ACTIVE" && typeof step.tool_name === "string") {
+        patchRead ||= step.state === "DONE" && Object.values(step.tool_info?.parameters ?? {}).includes(patchPath);
         toolCalls.set(step.tool_name, (toolCalls.get(step.tool_name) ?? 0) + 1);
       }
     },
@@ -64,10 +68,11 @@ export function captureNeonOutput(): CliSeatCapture {
       const answer = typeof result?.response === "string" ? result.response.trim() : "";
       if (code === 0 && result?.status === "SUCCESS" && answer) {
         if (model !== NEON_AGY_MODEL) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
-        return { status: "reviewed", text: answer, observedModel: NEON_AGY_MODEL, toolCalls: Object.fromEntries(toolCalls), usage: neonUsage(result.usage) };
+        if (!patchRead) return empty("agy answered without reading the patch");
+        return { ...classifyCompletedReview(answer, neonUsage(result.usage), NEON_AGY_MODEL), toolCalls: Object.fromEntries(toolCalls) };
       }
       const failure = `${typeof result?.error === "string" ? result.error : ""}\n${diagnostic}`;
-      if (/quota|RESOURCE_EXHAUSTED/iu.test(failure)) return unavailable("The Neon account is at its limit");
+      if (/quota|RESOURCE_EXHAUSTED/iu.test(failure)) return unavailable("The Neon account is at its usage limit");
       if (/authentication (?:failed|required)|not (?:signed|logged) ?in/iu.test(failure)) return unavailable("agy is not signed in");
       // A denied read ends a headless turn with a success status and no text.
       if (result?.denied_actions !== undefined && result.denied_actions !== null) return empty("agy answered nothing after a denied action");
@@ -78,7 +83,7 @@ export function captureNeonOutput(): CliSeatCapture {
 }
 
 /** The seat's settings. Not "strict": that asks before every read, and a headless run cannot answer. */
-export function neonSettings(folder: string) {
+function neonSettings(folder: string) {
   return { modelProvider: "", useG1Credits: false, toolPermission: "request-review", agentMode: "", trustedWorkspaces: [folder],
     permissions: { allow: [`read_file(${folder})`],
       // command(*) covers unsandboxed commands too; agy ignores an "unsandboxed" rule.
@@ -117,13 +122,18 @@ function neonPrompt(input: NeonReviewSeatInput, folder: string, omitted: readonl
 }
 
 async function repositoryRefusal(repo: string, git: (args: string[]) => Promise<string>): Promise<string | undefined> {
-  let remote: string;
-  // The configured value: "remote get-url" applies URL rewrites, such as the one a Cairn lane adds for its GitHub proxy.
-  try { remote = await git(["config", "--local", "--get", "remote.origin.url"]); }
-  catch (error) { return `The checkout has no readable origin remote (${(error as Error).name})`; }
-  // Without a colon the remote is a local path, whatever it spells.
-  const key = remote.includes(":") ? normalizeRepositoryKey(remote) : undefined;
-  return key?.startsWith(`${NEON_REPOSITORY_OWNER}/`) ? undefined : `Neon reviews only ${NEON_REPOSITORY_OWNER} repositories`;
+  let entries: string;
+  // Configured values, so a rewrite such as a Cairn lane's GitHub proxy stays out of it.
+  try { entries = await git(["config", "--local", "--includes", "--null", "--get-regexp", String.raw`^remote\..*\.(push)?url$`]); }
+  catch (error) { return `The checkout has no readable remote (${(error as Error).name})`; }
+  for (const entry of entries.split("\0").filter(Boolean)) {
+    const [name = "", address = ""] = entry.split("\n");
+    // Without a colon the address is a local path, whatever it spells.
+    const key = address.includes(":") ? normalizeRepositoryKey(address) : undefined;
+    // The name only: an address can hold a token.
+    if (!key?.startsWith(`${NEON_REPOSITORY_OWNER}/`)) return `Neon reviews only ${NEON_REPOSITORY_OWNER} repositories, and ${name} is not one`;
+  }
+  return undefined;
 }
 
 function removeScratch(scratch: string): void {
@@ -181,7 +191,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
       args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", NEON_AGY_MODEL,
         "--output-format", "stream-json", "--log-file", join(scratch, "agy.log"),
         "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`, `--print=${prompt}`] },
-    signal, captureNeonOutput(), input.processGate);
+    signal, captureNeonOutput(join(view.root, NEON_PATCH_FILE)), input.processGate);
     preserveScratch ||= !launched.canRemoveScratch;
     if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };
     const late = ownLimit();

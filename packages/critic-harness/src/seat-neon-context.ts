@@ -6,7 +6,8 @@ const PLACES_PER_NAME = 15;
 const USES_LIMIT_BYTES = 80 * 1024;
 const LINE_CHARACTERS = 200;
 // agy reads hooks, agents and MCP servers from these, so a committed one would run under the seat.
-const AGENT_CONFIG_DIRECTORIES: ReadonlySet<string> = new Set([".agents", ".agent", "_agents", "_agent", ".gemini"]);
+const AGENT_CONFIG_NAMES: ReadonlySet<string> = new Set([".agents", ".agent", "_agents", "_agent", ".gemini", ".claude", ".codex",
+  ".mcp.json", "gemini.md"]);
 export const NEON_PATCH_FILE = "review-patch.diff";
 export const NEON_LIST_FILE = "review-files.txt";
 export const NEON_USES_FILE = "review-uses.txt";
@@ -30,8 +31,7 @@ function changedNames(patch: string): string[] {
 function listFiles(root: string, folder = root): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap(entry => {
     const path = join(folder, entry.name);
-    if (!entry.isDirectory()) return [relative(root, path)];
-    if (!AGENT_CONFIG_DIRECTORIES.has(entry.name.toLowerCase())) return listFiles(root, path);
+    if (!AGENT_CONFIG_NAMES.has(entry.name.toLowerCase())) return entry.isDirectory() ? listFiles(root, path) : [relative(root, path)];
     rmSync(path, { recursive: true, force: true });
     return [];
   });

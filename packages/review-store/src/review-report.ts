@@ -101,8 +101,9 @@ function median(values: number[]): number | null {
 }
 
 function lost(detail: RoundDetail): boolean {
-  const selected = detail.selected.filter((seat) => !callerSeat(seat));
-  const returned = [...detail.seats].filter(([seat, entry]) => !callerSeat(seat) && entry.reviewed);
+  // A seat outside the vote can neither save a round nor lose it.
+  const selected = detail.selected.filter((seat) => !callerSeat(seat) && detail.seats.get(seat)?.votes !== false);
+  const returned = [...detail.seats].filter(([seat, entry]) => !callerSeat(seat) && entry.reviewed && entry.votes);
   return selected.length >= 2 && returned.length < 2;
 }
 
