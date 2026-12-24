@@ -255,6 +255,11 @@ void test("the accounts reader is built from the gateway's installed codex-lb po
     [{ installedPort: 2455, usagePort: 2460, adminLoginPath: "admin-login", onDiagnostic: undefined }]);
 });
 
+void test("a gateway with only TeamClaude serves its accounts and no codex-lb ones", () => {
+  const config = { connector: { modelGateway: { mode: "gateway", claude: { port: 3456 } } } } as unknown as Parameters<typeof providerAccountOptions>[0];
+  assert.deepEqual(Object.keys(providerAccountOptions(config, () => undefined).providerAccounts ?? {}), ["claude"]);
+});
+
 type Accounts = ReturnType<typeof createCodexLbAccounts>;
 async function rows(accounts: Accounts) {
   const listed = await accounts.list(signal);
