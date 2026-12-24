@@ -2535,7 +2535,7 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     };
     if (!fence) return await readPane();
     // An empty pane can still have a start waiting for the daemon.
-    authority.flushUnresolvedMutations(nodeId);
+    authority.flushUnresolvedMutations(nodeId, "launch-recovery");
     return await withCurrentFenceReadiness<ReturnType<typeof readPane> | "unknown">({ authority, nodeId, deadline, timer,
       runReady: readPane, onTimedOut: () => "unknown", onWaitRejected: () => "unknown" });
   };
