@@ -146,16 +146,14 @@ void test("restart writes the launch before sending the action frame", async (co
   assert.equal((await untracked).kind, "done");
 });
 
-void test("expiry while preparing a connector frame leaves its journal effect unsent", async (context) => {
+void test("expiry while preparing a connector frame leaves its effect unsent", async (context) => {
   let operatorCurrent = true;
   const target = world();
   const database = new DatabaseSync(":memory:");
   context.after(() => database.close());
   const moves = new BulkMoveStore(database);
   const admission = moves.restarts.start(NODE_ID, { paneId: PANE, terminalId: "terminal", sessionId: SESSION_ID }, () => true);
-  const prior = { pid: 140, startedAtMs: 1_000 };
-  admission?.prior(prior);
-  admission?.stopped(prior);
+  admission?.stopped();
   const effect = admission?.effect("relaunch");
   assert.ok(admission !== undefined && effect !== undefined);
   const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
@@ -170,11 +168,11 @@ void test("expiry while preparing a connector frame leaves its journal effect un
   if ("action" in result) target.reply(result, { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
   assert.deepEqual(await request, { kind: "refused", code: "operator-session-required" });
   assert.deepEqual(target.sentFrames, []);
-  admission.finish(true);
-  assert.equal(moves.restartPending(NODE_ID), false);
+  admission.finish();
+  assert.equal(moves.restarts.running(NODE_ID), false);
 });
 
-void test("a restart action whose budget expires during journal admission sends nothing", async (context) => {
+void test("a restart action whose budget expires during admission sends nothing", async (context) => {
   let now = 0;
   const target = world({ clock: () => now });
   const database = new DatabaseSync(":memory:");
@@ -194,8 +192,8 @@ void test("a restart action whose budget expires during journal admission sends 
   assert.deepEqual(await request, { kind: "refused", code: "deadline" });
   assert.deepEqual(target.sentFrames, []);
   assert.deepEqual(target.dispatcher.unresolvedMutations(NODE_ID), []);
-  admission.finish(true);
-  assert.equal(moves.restartPending(NODE_ID), false);
+  admission.finish();
+  assert.equal(moves.restarts.running(NODE_ID), false);
 });
 
 void test("only a complete list that lacks the conversation proves it is not held", async () => {

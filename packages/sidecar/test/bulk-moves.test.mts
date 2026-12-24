@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import fc from "fast-check";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
 import { BulkMoves, BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -63,51 +68,30 @@ void test("bulk move replay agrees with keyed request and receipt records", () =
   }));
 });
 
-void test("restart recovery keeps unreadable and interrupted writes held until durable completion", () => {
+void test("a running switch sends each write once, and an ended switch's write stays refused", () => {
   const database = new DatabaseSync(":memory:");
   try {
     const store = new BulkMoveStore(database);
-    const target = { paneId: "workspace:p1", terminalId: "original", sessionId: "d87b3a9d-68f7-4c52-a8e8-9f895cbaff23" };
-    const prior = { pid: 140, startedAtMs: 1_000 };
-    const open = (nodeId: string) => store.restarts.start(nodeId, target, () => true)!;
-    open("claim");
-    const typed = open("typed");
-    typed.prior(prior);
-    typed.effect("exit-text");
-    const stopped = open("stopped");
-    stopped.prior(prior);
-    stopped.effect("exit-text");
-    stopped.effect("enter");
-    stopped.stopped(prior);
-    const complete = open("complete");
-    complete.prior(prior);
-    complete.effect("exit-text");
-    complete.effect("enter");
-    complete.stopped(prior);
-    const relaunch = complete.effect("relaunch")!;
-    assert.equal(managedStartRefusal("complete", store, null, "workspace.create", target.paneId, relaunch), "source-held");
-    assert.equal(managedStartRefusal("complete", store, null, "agent.start", "other", relaunch), "source-held");
-    assert.equal(managedStartRefusal("complete", store, null, "agent.start", target.paneId, relaunch), undefined);
+    const target = { paneId: "workspace:p1", sessionId: "d87b3a9d-68f7-4c52-a8e8-9f895cbaff23" };
+    const first = store.restarts.start("source", target, () => true)!;
+    assert.equal(store.restarts.start("source", target, () => true), undefined, "one switch per pane");
+    assert.equal(first.effect("relaunch"), undefined, "no relaunch before the stop was seen");
+    first.stopped();
+    const relaunch = first.effect("relaunch")!;
+    assert.equal(managedStartRefusal("source", store, null, "agent.start", target.paneId), "source-held");
+    assert.equal(managedStartRefusal("source", store, null, "agent.start", target.paneId, relaunch), undefined);
     assert.equal(relaunch.admit(), true);
     assert.equal(relaunch.admit(), false);
-    complete.complete(relaunch, { pid: 141, startedAtMs: 2_000 });
-    database.exec(`INSERT INTO bulk_move_restarts (node_id, restart_id, record) SELECT 'invalid-session', 'invalid-session', json_set(record, '$.sessionId', 'bad')
-      FROM bulk_move_restarts WHERE node_id = 'complete'`);
-    open("unreadable");
-    database.exec("UPDATE bulk_move_restarts SET record = '{' WHERE node_id = 'unreadable'");
-    const replay = { principal: "operator", requestId: "replay", sourceNodeId: "legacy", destinations: [], assignments: {} };
-    assert.equal(store.begin(replay, () => true).kind, "accepted");
-    database.exec("INSERT INTO bulk_move_restarts (node_id, restart_id) VALUES ('legacy', 'old-record')");
-
-    const reopened = new BulkMoveStore(database);
-    for (const nodeId of ["typed", "stopped", "unreadable", "legacy", "invalid-session"]) {
-      assert.equal(reopened.restartPending(nodeId), true, nodeId);
-      assert.deepEqual(reopened.begin({ principal: "operator", requestId: nodeId, sourceNodeId: nodeId,
-        destinations: [], assignments: {} }, () => true), { kind: "restart-unsettled" });
-    }
-    assert.deepEqual(reopened.begin(replay, () => true), { kind: "restart-unsettled" });
-    assert.equal(reopened.restartPending("claim"), false);
-    assert.equal(reopened.restartPending("complete"), false);
+    const escape = first.effect("escape")!;
+    first.finish();
+    const second = store.restarts.start("source", target, () => true)!;
+    const current = second.effect("escape")!;
+    assert.equal(escape.admit(), false);
+    first.finish();
+    assert.equal(store.restarts.holds("source", target.paneId), true, "the older switch releases only itself");
+    assert.equal(current.admit(), true);
+    second.finish();
+    assert.equal(store.restarts.running("source"), false);
   } finally {
     database.close();
   }
@@ -130,9 +114,7 @@ void test("only the departing lease can authorize its exact relaunch", (context)
     legId: "leg", daemonGeneration: 1 });
   const moves = new BulkMoves(new BulkMoveStore(database), authority, () => null, 1000);
   const admission = moves.restartAdmission(leases).admitRestart(nodeId, target, caller)!;
-  const prior = { pid: 140, startedAtMs: 1_000 };
-  admission.prior(prior);
-  admission.stopped(prior);
+  admission.stopped();
   const effect = admission.effect("relaunch")!;
   assert.equal(effect.admit({ ...caller, ownerId: "other" }, target.sessionId), false);
   assert.equal(effect.admit(caller, "other"), false);
@@ -142,4 +124,36 @@ void test("only the departing lease can authorize its exact relaunch", (context)
   leases.release(sessionKey, "other", 2, "departure", "departure");
   assert.equal(effect.admit(caller, target.sessionId), false);
   assert.equal(admission.effect("relaunch"), undefined);
+});
+
+void test("opening the store drops the old restart rows and keeps every move and launch row", async (context) => {
+  for (const withRecordColumn of [true, false]) {
+    await context.test(withRecordColumn ? "with the record column" : "without the record column", (caseContext) => {
+      const directory = mkdtempSync(join(tmpdir(), "cairn-restart-table-"));
+      const path = join(directory, "state.sqlite");
+      caseContext.after(() => rmSync(directory, { recursive: true, force: true }));
+      const open = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+      const first = open();
+      first.launches.transaction(() => first.launches.insert("launch", { nodeId: "source", generation: 1, management: false },
+        { agentName: "lane", harness: "claude", model: "claude-opus-5-5", effort: "high" }));
+      assert.equal(first.bulkMoves.begin({ principal: "operator", requestId: "move", sourceNodeId: "source",
+        destinations: [], assignments: {} }, () => true).kind, "accepted");
+      first.close();
+      // The first reopen ends the unfinished launch, which is recovery and not under test.
+      open().close();
+      const database = new DatabaseSync(path);
+      database.exec(`DROP TABLE IF EXISTS bulk_move_restarts;
+        CREATE TABLE bulk_move_restarts (node_id TEXT NOT NULL, restart_id TEXT NOT NULL, ${withRecordColumn ? "record TEXT, " : ""}
+          PRIMARY KEY(node_id, restart_id)) STRICT;
+        INSERT INTO bulk_move_restarts (node_id, restart_id) VALUES ('source', 'open-row')`);
+      const names = () => database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(({ name }) => String(name));
+      const rows = () => names().filter((name) => name !== "bulk_move_restarts")
+        .map((name) => [name, database.prepare(`SELECT * FROM "${name}" ORDER BY 1`).all()]);
+      const before = rows();
+      open().close();
+      assert.equal(names().includes("bulk_move_restarts"), false);
+      assert.deepEqual(rows(), before);
+      database.close();
+    });
+  }
 });

@@ -27,7 +27,7 @@ import type {
   StartAttemptActionResult,
 } from "@cairn/contract/fleet";
 import type { LeaseCaller } from "../lease/index.ts";
-import type { RestartEffect } from "../restart/journal.ts";
+import type { RestartEffect } from "../restart/holds.ts";
 import { logPromptLine, promptSettlementLine, type ActionSendCheck, type ActionSendRefusal, type MutationLeaseAuthority, type UnresolvedUplinkMutation } from "./action-dispatcher.ts";
 
 /** A control leg as authority sees it: an opaque token compared by identity, never by value. */

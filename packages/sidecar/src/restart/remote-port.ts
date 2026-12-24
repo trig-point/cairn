@@ -15,7 +15,7 @@ import type {
 } from "../connector-uplink/machine-authority.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
-import type { RestartEffect, RestartProcess } from "./journal.ts";
+import type { RestartEffect, RestartProcess } from "./holds.ts";
 import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStep } from "./index.ts";
 
 export type RemoteRestartPortOptions = Readonly<{

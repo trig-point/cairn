@@ -1979,10 +1979,6 @@
     "count": 1,
     "reason": "handle: catch without a binding."
   },
-  "packages/sidecar/src/restart/journal.ts": {
-    "count": 1,
-    "reason": "constructor: catch without a binding."
-  },
   "packages/sidecar/src/router/feed-lease.ts": {
     "count": 2,
     "reason": "resizePane: caught error not rethrown, returned or recorded; setParent: catch without a binding."
