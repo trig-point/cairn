@@ -1298,6 +1298,12 @@ void test("an echo shows the browser's pictures, and its record takes the boxes 
 void test("in a chat of one message, the picture does not move when the record takes over", () => withSentImages(
   { 400: { text: "", images: [sentImage("one")] } },
   async (page) => {
+    // The largest chat text, so the echo's header is wider than the picture, in a log tall enough to hold it all.
+    await page.evaluate(() => {
+      (document.body.firstElementChild as HTMLElement).style.height = "1400px";
+      localStorage.setItem("cairn.chat.text-size", "20");
+      window.dispatchEvent(new StorageEvent("storage", { key: "cairn.chat.text-size" }));
+    });
     // Loads the older history first, so that the next answer is the poll that brings the record.
     await chat.advance(page, TRANSCRIPT_READ_FLOOR_MS);
     await chat.answer(page);
