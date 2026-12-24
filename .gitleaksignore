@@ -1,1 +1,3 @@
 # Gitleaks ignore list for trig-point/cairn
+# made-up test value
+06606bec532c637c8281f493764d1cbf99957265:packages/connector/test/subscription-judge.test.mts:generic-api-key:81
