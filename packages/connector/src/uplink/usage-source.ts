@@ -24,7 +24,7 @@ export function usageDisplayLabel(
     && lower.includes(identity.trim().toLowerCase())) ? null : label;
 }
 
-export function sortByDisplayLabel(accounts: ProviderUsageAccount[]): void {
+export function sortByDisplayLabel(accounts: { displayLabel: string | null }[]): void {
   accounts.sort((left, right) => {
     if (left.displayLabel === right.displayLabel) return 0;
     if (left.displayLabel === null) return 1;

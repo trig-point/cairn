@@ -4,6 +4,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import type { UsageReader } from "../../transport/index.ts";
 import { ProviderAccounts, usageStatusText, useUsageReading } from "../../usage/index.tsx";
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
+import { CodexAccounts } from "./CodexAccounts.tsx";
 
 const queryKey = ["settings", "providers"] as const;
 const providerNames: Record<ProviderModeChange["provider"], string> = {
@@ -75,7 +76,8 @@ export function ProviderSettingsSection({ accessToken, usage, fleetLive }: {
                   </select>
                 </div>
                 {mode === "api" ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
-                {accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
+                {provider === "codex" ? <CodexAccounts snapshot={accounts} listLabel="Codex accounts" />
+                  : accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
               </li>
             );
           })}

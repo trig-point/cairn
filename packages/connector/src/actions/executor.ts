@@ -175,6 +175,8 @@ import type { CorpusApprovalPort } from "../corpus/publish-approval.ts";
 import type { CorpusApprovalResult } from "@cairn/contract/fleet";
 import type { CorpusInboxPort } from "../corpus/inbox-port.ts";
 import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/key-actions.ts";
+import type { ProviderAccountsPort } from "../uplink/codex-lb-accounts.ts";
+import type { ProviderAccountsResult } from "@cairn/contract";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import type { CorpusPublisherPort } from "../corpus/publisher.ts";
 import { isDefinitePublisherReply, isUnconfirmedPublisherCode } from "../corpus/publisher-reply.ts";
@@ -403,6 +405,8 @@ export type ActionExecutorOptions = Readonly<{
   controlBufferedBytes?: ActionControlBufferedBytes;
   /** The gateway key actions; each is offered only where this machine serves it. */
   gatewayKeys?: GatewayKeyActions;
+  /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
+  providerAccounts?: ProviderAccountsPort;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
    * that carries any is refused before anything is typed.
@@ -509,6 +513,7 @@ type ActionResult =
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
+  | ProviderAccountsResult
   | GatewayKeyStoreActionResult
   | GatewayKeysReconcileActionResult
   | TranscriptReadResult
@@ -737,6 +742,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
   "gateway.keys.reconcile": new Map(),
+  // It reads codex-lb over loopback; nothing reaches the daemon.
+  "balancer.accounts": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
@@ -751,6 +758,7 @@ const GATEWAY_KEY_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["gateway.key
 const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   ...TRANSCRIPT_ACTIONS,
   ...GATEWAY_KEY_ACTIONS,
+  "balancer.accounts",
   "pane.read",
   "corpus.approval.read",
   "review-round.checkpoint",
@@ -878,6 +886,7 @@ export class ActionExecutor {
   private readonly replayEvictions = new WeakMap<Set<string>, { startedAtMs: number; count: number }>();
   private readonly transcripts: ActionExecutorOptions["transcripts"];
   private readonly gatewayKeys: GatewayKeyActions | undefined;
+  private readonly providerAccounts: ProviderAccountsPort | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
   private readonly transcriptTails = new Map<string, PendingAction>();
@@ -935,6 +944,7 @@ export class ActionExecutor {
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.transcripts = options.transcripts;
     this.gatewayKeys = options.gatewayKeys;
+    this.providerAccounts = options.providerAccounts;
     this.controlBufferedBytes = options.controlBufferedBytes;
     this.corpusInbox = options.corpusInbox;
     this.corpusApproval = options.corpusApproval;
@@ -952,7 +962,8 @@ export class ActionExecutor {
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
-        && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)),
+        && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
+        && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1399,6 +1410,9 @@ export class ActionExecutor {
       case "gateway.key.store":
       case "gateway.keys.reconcile":
         return await this.executeGatewayKeyAction(entry.request, entry);
+      case "balancer.accounts":
+        if (this.providerAccounts === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no balancer accounts");
+        return await this.providerAccounts.list(AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs()))));
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
   }
