@@ -74,7 +74,7 @@ export function setupMemberSteps(options: {
   const printed = new Set<string>();
   const once = (line: string) => { if (!printed.has(line)) { printed.add(line); options.print(line); } };
   const install: SetupStep<SetupAnswers> = {
-    id: "member-install", applies, ...(options.restartHerdr === true || options.takeOverHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
+    id: "member-install", applies, ...(options.takeOverHerdr === true ? { finishesAfterCancel: true as const } : {}), ...(options.restartHerdr === true || options.takeOverHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
     check: async (context, signal) => {
       const result = await runtime(context).check(requestFor(context.answers), signal);
       if (result.state !== "done-and-ours") return result;

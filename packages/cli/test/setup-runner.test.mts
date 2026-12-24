@@ -324,6 +324,24 @@ await test("cancelled write reads back and keeps lock until the writer settles",
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal((await runSetupSteps([step(done)], input, quiet)).exitCode, 0);
 });
+await test("CAI-4909: a cancelled step that undoes its own work is waited for before setup returns", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const input = await fixture(context);
+  const started = deferred();
+  const undo = deferred();
+  const controller = new AbortController();
+  const order: string[] = [];
+  let checks = 0;
+  const running = runSetupSteps([{ ...step(absent), finishesAfterCancel: true, check: () => Promise.resolve(++checks === 1 ? absent : done),
+    action: async () => { started.resolve(); await undo.promise; order.push("undone"); } }], input, { ...quiet, signal: controller.signal });
+  const returned = running.then(result => { order.push("returned"); return result; });
+  await started.promise;
+  controller.abort();
+  // The runner abandons an ordinary step within these turns.
+  for (let turn = 0; turn < 20; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+  undo.resolve();
+  assert.equal((await returned).exitCode, 130);
+  assert.deepEqual(order, ["undone", "returned"]);
+});
 await test("SIGHUP cancels setup and stops every process in the running tool group", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
   const input = await fixture(context);
   const tree = await setupProcessTree(context);

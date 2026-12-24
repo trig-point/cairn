@@ -1,4 +1,7 @@
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
+import type { ToolRunner } from "@cairn/host-service";
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { SYSTEM_TOOL_CLOCK } from "./herdr-signing/mac-tools.ts";
 import { resolveMemberInstallPaths } from "@cairn/contract/install-config";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -27,7 +30,7 @@ import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
 import { createSetupCommandRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
-import { runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
+import { withOutsideCommandStep, runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 export interface SetupMemberRuntime {
   readCorpus(signal: AbortSignal): Promise<SetupCheck>;
@@ -215,7 +218,7 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     const reading = { uncertain: false };
     const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading);
     if (reading.uncertain) return unknown();
-    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem)));
+    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-|An earlier Herdr take-over)/u.test(problem)));
     const admitted = await memberAdmission(plan, context, request, signal, false);
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
@@ -229,6 +232,15 @@ export function probeSetupMemberAdmission(inputs: AdmissionProbeInputs, signal: 
   });
 }
 
+// A fresh step scope and signal, so neither a cancel nor the step's time limit reaches the command.
+function uncancelledRunner(tool: Parameters<typeof createSetupCommandRunner>[0]): ToolRunner {
+  return (program, args) => {
+    const signal = new AbortController().signal;
+    return withOutsideCommandStep({ signal, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now },
+      () => createSetupCommandRunner({ ...tool, signal })(program, args));
+  };
+}
+
 export function createSetupMemberRuntime(context: SetupDockerContext, interactive: boolean): SetupMemberRuntime {
   const supplied: MemberInstallContext = { ...context, runningNodeVersion: process.versions.node, progress: bindInstallProgress(), userEnvironment: windowsUserEnvironment,
     member: { guidedSetup: true,
@@ -239,7 +251,7 @@ export function createSetupMemberRuntime(context: SetupDockerContext, interactiv
   const suppliedFor = (signal: AbortSignal): MemberInstallContext => {
     const tool = { ...context, signal, architecture: process.arch };
     const runTool = createSetupCommandRunner(tool);
-    return { ...supplied, member: { ...supplied.member, signal, runTool,
+    return { ...supplied, member: { ...supplied.member, signal, runTool, recoveryTool: uncancelledRunner(tool),
       windows: { tokenRunner: runTool }, keyRunner: args => runTool("ssh-keygen", args),
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };

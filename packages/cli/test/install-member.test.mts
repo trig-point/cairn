@@ -25,9 +25,10 @@ import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
+import { planUninstall } from "../src/uninstall-plan.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { checkMemberPaths } from "../src/member-install-materials.ts";
-import { memberFixture, memberRequest, treeBytes } from "./member-install-fixture.mts";
+import { memberFixture, memberRequest, memberUninstallContext, treeBytes } from "./member-install-fixture.mts";
 import { deadSocket, filesNamingOldRelease, fixtureCliResolver, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
 import type { InstallOutcome, InstallRecord, MemberHerdrRead } from "../src/install-shared-types.ts";
 import { digest, readInstallRecord } from "../src/host-install-record.ts";
@@ -1141,6 +1142,7 @@ void test("CAI-4909: a take-over records Herdr as managed, retires the old job a
   assert.deepEqual(Object.keys(saved.services).sort(), ["cairn.connector", "cairn.herdr"]);
   assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[oldHerdrLabel], false, true]);
   assert.match(await readFile(plistPath, "utf8"), /dev\.herdr\.server/u);
+  assert.ok(fixture.output.includes("Agents to resume: worker, shell-worker."), fixture.output.join("\n"));
   assert.ok(fixture.output.includes("Resume sent to worker."), fixture.output.join("\n"));
   assert.deepEqual(result.herdrResume?.map(issue => issue.name), ["shell-worker"]);
   const again = await runMemberInstall(rerun, install);
@@ -1152,8 +1154,12 @@ void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr
   // The settled rerun first, so the bytes compared are the ones the take-over step starts from.
   assert.equal((await runMemberInstall(rerun, install)).status, "written");
   const before = await record();
+  // The first install already recorded this job, so only the take-over can put it back.
+  const receipt = receiptPath(fixture.context.environment, "darwin")!;
+  await writeFile(receipt, (await readFile(receipt, "utf8")).split("\n").filter(line => !line.includes("cairn.herdr")).join("\n"));
   fixture.launchctl.bootstrapFailureLabels.add("cairn.herdr");
   const result = await runMemberInstall(takeOver, install);
+  assert.match(await readFile(receipt, "utf8"), /cairn\.herdr/u);
   assert.match(refusalReason(result), /^Take-over failed: .*The old Herdr is running again and the install record is unchanged\./u);
   assert.equal(await record(), before);
   assert.ok(fixture.output.includes("Resume sent to worker."), fixture.output.join("\n"));
@@ -1162,12 +1168,64 @@ void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr
   await assert.rejects(stat(join(fixture.root, "agents", "cairn.herdr.plist")), { code: "ENOENT" });
 });
 
-void test("CAI-4909: a take-over after a killed one restarts the old Herdr first, then completes", launchdOnly, async (context) => {
+void test("CAI-4909: a cancel after the old Herdr stopped puts it back and resumes its agents", launchdOnly, async (context) => {
   const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  const before = await record();
+  const controller = new AbortController();
+  const plain = install.member!.runTool!;
+  fixture.launchctl.control.afterBootstrap = name => { if (name === "cairn.herdr") controller.abort(); return Promise.resolve(); };
+  // Setup binds its runner to the cancel signal the same way.
+  const result = await runMemberInstall(takeOver, { ...install, member: { ...install.member, signal: controller.signal, recoveryTool: plain,
+    runTool: (tool, args) => controller.signal.aborted ? Promise.reject(new DOMException("Cancelled", "AbortError")) : plain(tool, args) } });
+  assert.match(refusalReason(result), /^Take-over failed: cancelled\. The old Herdr is running again/u);
+  assert.equal(await record(), before);
+  assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);
+  assert.ok(fixture.output.includes("Resume sent to worker."), fixture.output.join("\n"));
+});
+
+const interrupted = "An earlier Herdr take-over was interrupted. Rerun with --take-over-herdr.";
+
+void test("CAI-4909: a stopped old Herdr is named by rerun and uninstall, and the flagged rerun restarts it with its own settings", launchdOnly, async (context) => {
+  // A kill leaves the old job disabled; a failed bootstrap after the enable leaves it enabled.
+  for (const leftDisabled of [true, false]) {
+    const { fixture, install, disabled, record } = await externalHerdrMember(context);
+    if (leftDisabled) disabled.add(oldHerdrLabel);
+    fixture.launchctl.loaded.delete(oldHerdrLabel);
+    const herdrConfig = join(fixture.paths.herdr, "config.toml");
+    const original = "[session]\nresume_agents_on_restore = true\n";
+    const held = "[session]\nresume_agents_on_restore = false\n";
+    await writeFile(herdrConfig, held, { mode: 0o600 });
+    await writeFile(join(fixture.paths.herdr, "config.toml.cairn-member-restore.json"), JSON.stringify({ original, disabled: held, mode: 0o600 }), { mode: 0o600 });
+    const settings: string[] = [];
+    fixture.launchctl.control.afterBootstrap = async name => { if (name === oldHerdrLabel) settings.push(await readFile(herdrConfig, "utf8")); };
+    const plan = await planUninstall(memberUninstallContext(fixture), fixture.launchctl.manager);
+    assert.ok(plan.left.includes(interrupted), plan.left.join("\n"));
+    assert.deepEqual(await checkSetupMember(rerun, install, context.signal), { state: "conflicting", reason: interrupted });
+    assert.equal(refusalReason(await runMemberInstall(rerun, install)), interrupted);
+    const result = await runMemberInstall(takeOver, install);
+    assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+    assert.deepEqual(settings, [original]);
+    assert.ok(fixture.output.includes("Restarted the old Herdr that an interrupted take-over had stopped."));
+    assert.equal((JSON.parse(await record()) as InstallRecord).member?.externalHerdr, undefined);
+  }
+});
+
+void test("CAI-4909: a take-over asked for inside the Herdr session changes nothing", launchdOnly, async (context) => {
+  const { fixture, install, disabled } = await externalHerdrMember(context);
   disabled.add(oldHerdrLabel);
   fixture.launchctl.loaded.delete(oldHerdrLabel);
+  const socket = decodeURIComponent(new URL(configSchema.parse(await config(fixture)).daemon.stateFeedUrl).pathname);
+  const before = await treeBytes(fixture.root);
+  const result = await runMemberInstall(takeOver, { ...install, environment: { ...install.environment, HERDR_PANE_ID: "w1:p1", HERDR_SOCKET_PATH: socket } });
+  assert.equal(refusalReason(result), "Run the take-over from a terminal outside this Herdr session.");
+  await assertTreeUnchanged(fixture, before);
+  assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel)], [[oldHerdrLabel], false]);
+});
+
+void test("CAI-4909: a take-over whose put-back also fails says the old Herdr is down and how to retry", launchdOnly, async (context) => {
+  const { fixture, install } = await externalHerdrMember(context);
+  for (const label of ["cairn.herdr", oldHerdrLabel]) fixture.launchctl.bootstrapFailureLabels.add(label);
   const result = await runMemberInstall(takeOver, install);
-  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-  assert.ok(fixture.output.includes("Restarted the old Herdr that an interrupted take-over had stopped."));
-  assert.equal((JSON.parse(await record()) as InstallRecord).member?.externalHerdr, undefined);
+  assert.match(refusalReason(result), /^Take-over failed: .* The old Herdr could not be restarted: .* Rerun with --take-over-herdr\./u);
 });

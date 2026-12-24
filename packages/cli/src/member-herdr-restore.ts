@@ -256,10 +256,11 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     }
     return signal.aborted ? UPGRADE_INTERRUPTED : restoreProblem;
   };
-  const duringRestore = <Result>(label: string, operation: (clock: AdmissionClock, signal: AbortSignal, endLine: () => void) => Promise<Result>) => {
+  const duringRestore = <Result>(label: string, operation: (clock: AdmissionClock, signal: AbortSignal, endLine: () => void) => Promise<Result>,
+    over: AbortSignal | undefined = context.signal) => {
     const clock = context.clock ?? admissionClock;
-    return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: context.signal, heartbeat: true },
-      label, clock, endLine => operation(clock, context.signal ?? new AbortController().signal, endLine));
+    return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: over, heartbeat: true },
+      label, clock, endLine => operation(clock, over ?? new AbortController().signal, endLine));
   };
   // A bare herdr call follows the window's environment, so the socket setup talked to goes with it.
   const paneLookup = (paneId: string): string => {
@@ -303,13 +304,13 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     }
     return issues;
   };
-  const interrupted = async (reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> => {
+  const interrupted = async (reason = UPGRADE_INTERRUPTED, over?: AbortSignal): Promise<HerdrResumeIssue[]> => {
     if (targets.length === 0) return [];
     return duringRestore("waiting for Herdr to restore", async (clock, signal, endLine) => {
       const problem = await waitForRestore(clock, signal);
       endLine();
       return leftOut(problem === undefined || signal.aborted ? reason : `${reason}; ${problem}`);
-    });
+    }, over);
   };
   const preflight = async (running: boolean) => {
     const problem = running ? runningRestoreProblem(plan.priorText, plan.paths, config, context) : undefined;
@@ -361,7 +362,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     async restored(this: void): Promise<void> {
       if (targets.length > 0) await duringRestore("waiting for Herdr to restore", waitForRestore);
     },
-    async finish(): Promise<HerdrResumeIssue[]> {
+    /** `over` replaces the caller's cancel signal, for resumes that must finish after one. */
+    async finish(over?: AbortSignal): Promise<HerdrResumeIssue[]> {
       if (targets.length === 0) return [];
       const issues = await duringRestore("resuming saved sessions", async (clock, signal, endLine) => {
         const problem = await waitForRestore(clock, signal);
@@ -395,7 +397,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
           }
           return issues;
         } finally { key.fill(0); }
-      });
+      }, over);
       targets = [];
       return issues;
     },

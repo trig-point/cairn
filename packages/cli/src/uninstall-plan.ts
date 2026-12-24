@@ -1,4 +1,5 @@
 import type { UserEnvironment } from "./windows-user-environment.ts";
+import { externalHerdrStopped, INTERRUPTED_TAKE_OVER } from "./member-install-services.ts";
 import { memberHandoffLockFiles } from "./member-handoff-guard.ts";
 import { standalonePublisherAt } from "./member-handoff-config.ts";
 import type { ProgressContext } from "./install-progress.ts";
@@ -368,7 +369,7 @@ function gatewayPaths(config: CairnConfig | undefined, previous: readonly string
 async function retainedMemberProtection(record: InstallRecord, paths: UninstallPlan["paths"], platform: NodeJS.Platform, config: CairnConfig | undefined) {
   const prior = await readRetainedMember(paths.cairnState);
   const member = record.member?.retainedAdmission === undefined ? prior?.member : record.member;
-  if (member === undefined) return { external: undefined, retainedServiceLabels: [], retainedRoots: [] };
+  if (member === undefined) return { adopted: false, external: undefined, retainedServiceLabels: [], retainedRoots: [] };
   if (prior !== undefined && !isDeepStrictEqual(prior.member, member)) throw new Error("Retained member ownership changed.");
   if (platform !== "darwin") throw new Error("Adopted member ownership requires macOS.");
   const { retainedAdmission: retained, externalHerdr: external } = member;
@@ -383,7 +384,7 @@ async function retainedMemberProtection(record: InstallRecord, paths: UninstallP
   if (retainedServiceLabels.includes(SNAPSHOT_PRODUCER_LABEL)) retainedRoots.push(producer.savedPlist);
   if (retainedServiceLabels.includes(LEGACY_SNAPSHOT_PRODUCER_LABEL)) retainedRoots.push(producer.legacySavedPlist);
   retainedRoots.push(retainedOwnershipPath(paths.cairnState));
-  return { external, retainedServiceLabels, retainedRoots, retainedGatewayPaths };
+  return { adopted: true, external, retainedServiceLabels, retainedRoots, retainedGatewayPaths };
 }
 
 function uninstallLockFiles(context: Pick<UninstallContext, "platform" | "environment">): string[] {
@@ -400,6 +401,10 @@ export function planReceiptOnlyUninstall(context: UninstallContext): UninstallPl
     stateOnly: true, gateway: undefined, bootstrap: undefined, namedOnly: false, deployKeys: [],
     mcp: { readings: [], remove: undefined, unconfirmed: [] }, herdrSigning: { rollbacks: [], notices: [], unconfirmed: [] },
   };
+}
+
+async function takeOverNotices(manager: ServiceManager, external: Awaited<ReturnType<typeof retainedMemberProtection>>["external"]): Promise<string[]> {
+  return external !== undefined && await externalHerdrStopped(manager, external) ? [INTERRUPTED_TAKE_OVER] : [];
 }
 
 async function standalonePublisherForUninstall(context: UninstallContext, paths: UninstallPlan["paths"], agents: string, record: InstallRecord,
@@ -422,8 +427,8 @@ async function standalonePublisherForUninstall(context: UninstallContext, paths:
 
 async function publisherArtifacts(context: UninstallContext, paths: UninstallPlan["paths"], agents: string, record: InstallRecord,
   recordMissing: boolean, parsedPublisher: ReturnType<typeof parseCorpusConfig>, retainedMember: Awaited<ReturnType<typeof retainedMemberProtection>>) {
-  const { external, retainedServiceLabels, retainedRoots } = retainedMember;
-  const adopted = external !== undefined && (recordMissing || record.member !== undefined);
+  const { retainedServiceLabels, retainedRoots } = retainedMember;
+  const adopted = retainedMember.adopted && (recordMissing || record.member !== undefined);
   const standalone = await standalonePublisherForUninstall(context, paths, agents, record, adopted, parsedPublisher);
   const producer = resolveSnapshotProducerPaths(paths, context.platform);
   const publisher = standalone === undefined ? parsedPublisher : null;
@@ -483,7 +488,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const mcp = await readMcp(context.environment, context.platform, paths.home, context.agentMcp, retained);
   const herdrSigning = await readHerdrSigning(paths.home, dirname(paths.configPath), context.environment.PATH, context.platform,
     external === undefined ? context.signingTools : undefined);
-  left.push(...notices, ...await keptNotices(paths, context.environment, context.platform, external !== undefined, retained), ...mcpNotices(mcp), ...herdrSigning.notices);
+  left.push(...notices, ...await keptNotices(paths, context.environment, context.platform, external !== undefined, retained), ...mcpNotices(mcp), ...herdrSigning.notices, ...await takeOverNotices(manager, external));
   const bootstrapPlan = bootstrap === undefined ? undefined : await planBootstrapChanges(context, paths.home, bootstrap, protectedRoots, retained);
   left.push(...bootstrapPlan?.remaining ?? [], ...bootstrapPlan?.named ?? []);
   const knownHosts = await planKnownHosts(paths.cairnState, paths.home, left, retained);
@@ -791,7 +796,7 @@ async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager
   if (retainedService) left.push(`Left ${paths.configPath}: retained services may depend on config and machine material.`);
   if (!producerStopped) left.push(`Left ${paths.corpusHome}: producer remains registered; snapshots and leases are retained.`);
   const recordRemovals = [...files, ...producerKeys.map((link) => link.path), ...keys.flatMap((key) => [key, `${key}.pub`]), ...cache, ...servicePaths,
-    ...record.member?.retainedAdmission === undefined && record.member?.externalHerdr === undefined ? [paths.recordPath] : []];
+    ...record.member?.retainedAdmission === undefined ? [paths.recordPath] : []];
   const state = problems.length === 0 ? await planNamedState(inputs, context, recordRemovals, record.member === undefined) : { remove: [], kept: [], folders: [] };
   return { paths, record, recordValid: true, nothingToRemove: false, services, files, keys, cache, producerKeys, left, problems, tunnelConfig: inputs.config,
     state, protectedRoots: inputs.protectedRoots, stateOnly: false, gateway: record.member?.retainedAdmission === undefined ? record.modelGateway : undefined,

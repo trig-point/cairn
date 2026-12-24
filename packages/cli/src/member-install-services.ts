@@ -75,6 +75,13 @@ function withRecordedHerdrPath(spec: ServiceSpec, record: MemberInstallRecord): 
   return keptPath === undefined ? spec : { ...spec, keptPath };
 }
 
+export const INTERRUPTED_TAKE_OVER = "An earlier Herdr take-over was interrupted. Rerun with --take-over-herdr.";
+
+export async function externalHerdrStopped(manager: ServiceManager, external: ExternalMemberHerdr): Promise<boolean> {
+  const state = await manager.inspect({ kind: "launchd", label: external.label });
+  return state.status === "present" && !state.running;
+}
+
 async function retainedOwnershipChange(config: CairnConfig, context: ResolvedMemberContext, manager: ServiceManager, record: MemberInstallRecord): Promise<string | undefined> {
   const external = record.member?.externalHerdr;
   const legacy = record.member?.retainedAdmission?.legacyConnector;
@@ -84,7 +91,9 @@ async function retainedOwnershipChange(config: CairnConfig, context: ResolvedMem
       || state.status !== "present" || state.loaded || state.definitions[0]?.path !== legacy.plistPath) return "Legacy connector ownership changed.";
   }
   if (external !== undefined && (!await externalMemberHerdrRunning(config, manager, external, { runTool: context.runTool, runPlist: context.runHerdrPlist })
-    || (await manager.inspect(memberServiceTarget(context, "herdr"))).status !== "absent" || Object.hasOwn(record.services, external.label))) return "External Herdr ownership changed.";
+    || (await manager.inspect(memberServiceTarget(context, "herdr"))).status !== "absent" || Object.hasOwn(record.services, external.label))) {
+    return await externalHerdrStopped(manager, external) ? INTERRUPTED_TAKE_OVER : "External Herdr ownership changed.";
+  }
   return undefined;
 }
 

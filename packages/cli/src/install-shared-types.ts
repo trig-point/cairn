@@ -229,6 +229,8 @@ export type MemberHerdrRead = (method: "agent.list" | "pane.list" | "pane.get" |
 export type MemberInstallOptions = Readonly<{
   herdrRead?: MemberHerdrRead;
   runTool?: ToolRunner;
+  /** Runs launchctl after a cancel, where `runTool` is bound to the cancel signal. */
+  recoveryTool?: ToolRunner;
   runHerdrPlist?: DarwinHerdrVerificationTools["runPlist"];
   signal?: AbortSignal;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
@@ -251,7 +253,7 @@ export type MemberInstallOptions = Readonly<{
   }>;
 }>;
 export type MemberInstallContext = InstallContext & Readonly<{ member?: MemberInstallOptions }>;
-export type ResolvedMemberContext = InstallContext & MemberInstallOptions & Readonly<{ servicePrefix: string; manager: ServiceManager }>;
+export type ResolvedMemberContext = InstallContext & MemberInstallOptions & Readonly<{ servicePrefix: string; recoveryManager?: ServiceManager; manager: ServiceManager }>;
 
 export type RecordedService = {
   target: ServiceTarget;
