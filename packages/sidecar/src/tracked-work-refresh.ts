@@ -1316,8 +1316,13 @@ export class TrackedWorkRefresher {
   }
 }
 
-function keelNoticesFor(store: TrackedWorkStore | undefined, readers: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined, diagnostics: (message: unknown) => void): KeelNotices | undefined {
-  return store === undefined || readers === undefined ? undefined : new KeelNotices({ ...readers, store, diagnostics });
+type KeelNoticeReaders = Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> & Readonly<{ ready?: Omit<NonNullable<KeelNoticeOptions["ready"]>, "answer"> }>;
+
+function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNoticeReaders | undefined, waits: ReadyWaits | undefined, diagnostics: (message: unknown) => void): KeelNotices | undefined {
+  if (store === undefined || readers === undefined) return undefined;
+  const { ready, ...others } = readers;
+  return new KeelNotices({ ...others, store, diagnostics,
+    ...ready === undefined || waits === undefined ? {} : { ready: { ...ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs) } } });
 }
 
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
@@ -1345,8 +1350,8 @@ export async function startTrackedWork(options: Readonly<{
   linearWebhookVault?: CredentialVault | undefined;
   schedule?: LeaseScheduler;
   fetchRequest?: typeof fetch;
-  /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
-  keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
+  /** The fleet, director, questions and pane transport for the notices about tickets; without them none is sent. */
+  keelNotices?: KeelNoticeReaders & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
   const { quota, linearVault: vault, diagnostics } = options;
@@ -1418,8 +1423,8 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel?.();
     retryCancel = undefined;
   };
-  const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
   const waits = store === undefined || options.keelNotices === undefined ? undefined : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics });
+  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);

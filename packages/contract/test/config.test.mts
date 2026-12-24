@@ -420,6 +420,28 @@ void test("the Codex judge setting stands alone on a member and never on the dat
     ["Subscription judging requires a separate executor"]);
 });
 
+void test("a config sets at most one of the three review judges", () => {
+  const input = validConfigInput();
+  const root = tmpdir();
+  const pooled = { command: join(root, "claude"), registryPath: join(root, "models.env") };
+  const judges = { subscriptionJudge: { ...pooled, profile: join(root, "judge") }, codexJudge: pooled, claudeJudge: pooled };
+  const messages = (reviewHistory: object) =>
+    configSchema.safeParse({ ...input, reviewHistory }).error?.issues.map(({ message }) => message) ?? [];
+  assert.deepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: pooled }), []);
+  assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, command: "claude" } }), []);
+  assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, registryPath: "registry" } }), []);
+  assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), claudeJudge: pooled }),
+    ["Subscription judging requires a separate executor"]);
+  for (const names of [["subscriptionJudge", "claudeJudge"], ["codexJudge", "claudeJudge"],
+    ["subscriptionJudge", "codexJudge", "claudeJudge"]] as const) {
+    const reviewHistory = { dataHostNodeId: "review-data-host", ...Object.fromEntries(names.map(name => [name, judges[name]])) };
+    const rule = `Set only one of ${names.map(name => `reviewHistory.${name}`).join(" and ")}`;
+    assert.deepEqual(messages(reviewHistory), [rule]);
+    assert.throws(() => configModule.parseExistingConfig(JSON.stringify({ ...input, reviewHistory }), "judge-fixture.json"),
+      (error: Error) => error.message.includes(`(${rule})`), rule);
+  }
+});
+
 void test("review database preflight verifies one readable canonical filename", async () => {
   const input = validConfigInput();
   await withConfigFile(input, async (configPath) => {
@@ -774,6 +796,13 @@ void test("sidecar config rejects multiline, empty and padded director copy crew
   const config = validConfigInput();
   const result = configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, directorCopyCrews: ["build\nreview", "", " \t", " build\nreview ", " cairn", "cairn ", "build review"] } });
   assert.deepEqual(result.error?.issues.map(issue => issue.path), [0, 1, 2, 3, 4, 5].map(index => ["sidecar", "directorCopyCrews", index]));
+});
+
+void test("CAI-5281: sidecar config takes log or send for the ready ticket notices and refuses another word", () => {
+  const config = validConfigInput();
+  const parse = (readyTicketNotices: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, readyTicketNotices } });
+  assert.deepEqual(["log", "send"].map(value => parse(value).data?.sidecar.readyTicketNotices), ["log", "send"]);
+  assert.equal(parse("on").success, false);
 });
 
 void test("sidecar config takes the machines whose sent images are not kept, and refuses a blank or misspelled entry", () => {
