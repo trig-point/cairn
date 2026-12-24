@@ -69,7 +69,6 @@ import { assertCodexLaunchConfig, codexResumeIsLegacy, prepareCodexProfileLaunch
 import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
 import { DaemonProtocolError, getDaemonProtocolLayout } from "./daemon/client-protocol.ts";
-import type { MachineCredential } from "@cairn/contract/fleet";
 import { readMachineCredential } from "./uplink/credential.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
