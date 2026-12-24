@@ -31,15 +31,14 @@ function nextFocusableAfter(term: HTMLElement, popover: HTMLElement | null): HTM
 }
 
 /**
- * Where focus goes once the popover is gone, or null to leave it where it is. Escape or a new address with focus on
- * the term or in the popover returns to the term; Tab moves on from the term and Shift+Tab returns to it; focus or a
- * press elsewhere leaves focus there; a pointer leaving after a hover open changes nothing unless focus was inside the
- * popover.
+ * Where focus goes once the popover is gone, or null to leave it where it is. Escape with focus on the term or in the
+ * popover returns to the term; a new address or a pointer leaving does so only with focus in the popover; Tab moves on
+ * from the term and Shift+Tab returns to it; focus or a press elsewhere leaves focus there.
  */
 function focusAfterClose(action: CloseAction, term: HTMLElement, popover: HTMLElement | null): HTMLElement | null {
   const focusInPopover = popover?.contains(document.activeElement) === true;
   switch (action) {
-    case "address-change":
+    case "address-change": return focusInPopover ? term : null;
     case "escape": return focusInPopover || document.activeElement === term ? term : null;
     case "tab": return nextFocusableAfter(term, popover);
     case "shift-tab": return term;
@@ -136,7 +135,10 @@ export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, fo
   useLayoutEffect(() => {
     if (shownAddress.current === address) return;
     shownAddress.current = address;
-    if (open) close("address-change");
+    if (!open) return;
+    close("address-change");
+    // A mouse still on the name opens the new address's popover on its next movement.
+    pointerOn.current = false;
   });
 
   // Radix's own outside press stopped closing a popover reopened after Escape, so the trigger listens for one too.

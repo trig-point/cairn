@@ -760,6 +760,11 @@ void test("an open box never moves to another agent when a name before it leaves
   await setAgents(page, [{ ...BUILDER, href: cleared }, SECOND]);
   await detached();
   assert.equal(await agentLink(page).getAttribute("href"), cleared);
+  const link = await agentLink(page).boundingBox();
+  assert.ok(link !== null);
+  await page.mouse.move(link.x + 2, link.y + link.height / 2);
+  await advance(page, 250);
+  assert.equal(await page.locator("[data-agent-popover]").count(), 1, "the mouse still on the name opens the new session's box");
 }, "Ask lane-7 and then lane-8.", undefined, [BUILDER, SECOND]));
 
 void test("when an agent is cleared, its open box closes and the keyboard focus is on its name", () => mount(async (page) => {
@@ -767,7 +772,7 @@ void test("when an agent is cleared, its open box closes and the keyboard focus 
   const clearedOnce = async (href: string): Promise<void> => {
     await setAgents(page, [{ ...BUILDER, href }]);
     await page.locator("[role=dialog]").waitFor({ state: "detached" });
-    assert.equal(await agentLink(page).evaluate((link) => link === document.activeElement), true, href);
+    await page.waitForFunction((link) => link === document.activeElement, await agentLink(page).elementHandle());
     assert.equal(await agentLink(page).getAttribute("href"), href);
     await advance(page, 250);
     assert.equal(await page.locator("[role=dialog]").count(), 0, "the returned focus opens nothing");
