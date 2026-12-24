@@ -25,11 +25,13 @@ import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from 
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
 import { codexCorpusMcpFlags, type LaunchFlagOutcome } from "../src/actions/launch-flags.ts";
 import { profileDigest } from "../src/agent-profile.ts";
+import type { SessionSettingsReader } from "../src/session-settings.ts";
 import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
+import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
 import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
@@ -221,6 +223,7 @@ async function world(t: test.TestContext, options: Readonly<{
   trustWorkspace?: true | TrustSeedOutcome;
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
   claudeLister?: true;
+  sessionSettings?: SessionSettingsReader;
   budgetMs?: number;
   consumedBeforeStartMs?: number;
   recordRoster?: boolean;
@@ -365,6 +368,7 @@ async function world(t: test.TestContext, options: Readonly<{
       forgetAgent: async (entry) => await forgetDispatchRosterAgent({ rosterPath }, entry),
     } } : {}),
     ...(options.lister === "absent" ? {} : { sessionLister }),
+    ...(options.sessionSettings === undefined ? {} : { sessionSettings: options.sessionSettings }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
@@ -1880,10 +1884,11 @@ async function paneAtShell(context: test.TestContext, machine: Parameters<typeof
 }
 
 /** A pane at its shell whose Claude conversation has a record holding these settings. */
-async function paneWithRecord(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"]) {
+async function paneWithRecord(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"],
+  launched: Pick<AgentIdentityRecord, "launchedAtMs"> = {}) {
   const harness = await paneAtShell(context, machine);
   // In the store's own key order, so a record put back compares byte for byte.
-  const { agentKind, tuple, herdrSession, ...held } = keptIdentity("claude", { ...previousPane,
+  const { agentKind, tuple, herdrSession, ...held } = keptIdentity("claude", { ...previousPane, ...launched,
     ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved, ...(saved.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}) }) });
   await recordAgentIdentity(harness.path, { agentKind, tuple, herdrSession, ...held }, []);
   return harness;
@@ -1991,8 +1996,13 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   let asked = 0;
   harness.daemon.runStart = () => ++asked === 1
     ? Promise.reject(new HerdrDaemonResponseError("agent_pane_busy", "busy")) : Promise.resolve();
+  const run = new HerdrRun();
+  const stored = await readAgentIdentities(harness.path);
+  assert.ok(stored.kind === "ok");
   const sweep = new RestartSweep({
     gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    run,
+    claudeSessions: () => Promise.resolve(new Map()),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -2009,6 +2019,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     log: () => undefined,
   });
   const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
+  run.observe(lists.generation, lists.panes, stored.records);
   for (const at of [0, 2_000]) {
     now = at;
     sweep.listed(lists);
@@ -2016,4 +2027,78 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   }
   assert.equal(asked, 2);
   assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a resume takes what was typed, else the session's change, else the saved value", async context => {
+  const saved = { model: "opus", effort: "low", permissionMode: "default" } as const;
+  const changed: SessionSettingsReader = () => Promise.resolve({ model: "sonnet", effort: "max" });
+  for (const row of [
+    { name: "nothing typed", sessionSettings: changed, given: {}, launch: ["sonnet", "max"] },
+    { name: "a typed model", sessionSettings: changed, given: { model: "haiku" }, launch: ["haiku", "max"] },
+    { name: "a typed effort", sessionSettings: changed, given: { effort: "high" }, launch: ["sonnet", "high"] },
+    { name: "auto", sessionSettings: () => Promise.resolve({ effort: "auto" as const }), given: {}, launch: ["opus", undefined] },
+    { name: "a permission switch's fallback", sessionSettings: changed, given: { model: "haiku", effort: "high", settingsAreFallback: true }, launch: ["sonnet", "max"] },
+    { name: "a fallback with no change", sessionSettings: () => Promise.resolve({}), given: { model: "haiku", settingsAreFallback: true }, launch: ["opus", "low"] },
+    { name: "an unreadable session", sessionSettings: () => Promise.reject(new Error("unreadable")), given: {}, launch: ["opus", "low"] },
+    { name: "a switch after a saved auto", sessionSettings: () => Promise.resolve({}), given: { effort: "high", settingsAreFallback: true },
+      recorded: { model: "opus", effortAuto: true, permissionMode: "default" } as const, launch: ["opus", undefined] },
+  ]) {
+    const harness = await world(context, { sessionSettings: row.sessionSettings, platform: "linux" });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1, launchSettings: row.recorded ?? saved }), []);
+    harness.receive(resumePayload("claude", { workingDirectory: harness.directory, ...row.given }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+    assert.deepEqual([harness.reply().result?.model, harness.reply().result?.effort], row.launch, row.name);
+    const stored = await readAgentIdentities(harness.path);
+    assert.equal(stored.kind === "ok" && stored.records[0]?.launchSettings?.effortAuto === true, row.launch[1] === undefined, row.name);
+  }
+});
+
+void test("a change older than the current launch never beats that launch", async context => {
+  const low = { effort: "low" } as const;
+  const before = Date.parse("2026-12-20T12:00:00.000Z");
+  for (const row of [
+    // The session's one change is dated: the reader gives it only to a bound that is not newer.
+    { name: "a first start's /effort beats its flag", kind: "claude", record: { launchedAtMs: before - 1 }, given: {}, launch: "low" },
+    { name: "without a launch time the saved value stays", kind: "claude", record: {}, given: {}, launch: "high" },
+    { name: "without a launch time a change fills an empty field", kind: "claude", record: {}, given: {}, saved: {}, launch: "low" },
+    { name: "a Claude launch with a typed value", kind: "claude", record: { launchedAtMs: before + 1 }, given: {}, launch: "high" },
+    { name: "a Codex launch with a typed value", kind: "codex", record: { launchedAtMs: before + 1 }, given: {}, launch: "high" },
+    { name: "the process start time over the launch time", kind: "claude",
+      record: { launchedAtMs: before + 1, launchProcess: { pid: 42, startedAtMs: before - 1 } }, given: {}, launch: "low" },
+  ] as const) {
+    const harness = await world(context, { platform: "linux",
+      sessionSettings: ({ sinceMs }) => Promise.resolve(sinceMs === undefined || sinceMs <= before ? low : {}) });
+    await recordAgentIdentity(harness.path, keptIdentity(row.kind, { launchId: "launch-old", ...row.record,
+      launchSettings: { model: "opus", ...("saved" in row ? row.saved : { effort: "high" }), permissionMode: "default" } }), []);
+    const sent = Date.now();
+    harness.receive(resumePayload(row.kind, { workingDirectory: harness.directory, ...row.given }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+    assert.equal(harness.reply().result?.effort, row.launch, row.name);
+    const stored = await readAgentIdentities(harness.path);
+    const launchedAtMs = stored.kind === "ok" ? stored.records[0]?.launchedAtMs : undefined;
+    assert.ok(launchedAtMs !== undefined && launchedAtMs >= sent, `${row.name}: the resume records its own launch time`);
+  }
+});
+
+void test("an upgrade keeps what it captured over a change not known to be newer than that launch", async context => {
+  const harness = await world(context, { gatewayMember: "configured", allowBypass: true, trustWorkspace: true,
+    sessionSettings: () => Promise.resolve({ model: "sonnet" }) });
+  // The record is of an earlier launch: the upgrade does not match it to the pane.
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+    launchSettings: { model: "haiku", permissionMode: "default" } }), []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, duringUpgrade: true,
+    priorTerminalId: "previous", legacySettings: { model: "opus", permissionMode: "default" } }, 0);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args), harness.diagnostics.join("\n"));
+  assert.equal(args[args.indexOf("--model") + 1], "opus");
+});
+
+void test("a resume in a pane takes the session's change over the settings it recorded", async context => {
+  const harness = await paneWithRecord(context, { ownLogins: true, allowBypass: true,
+    sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings, { launchedAtMs: 1 });
+  assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
+  assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
 });

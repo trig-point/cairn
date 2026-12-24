@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, OPERATOR_RULES_PATH, setViewDirectories } from "./approach-view.ts";
@@ -13,7 +13,7 @@ import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, Re
 import { discoverSeatTools, patchReceipt, trustedSeatPath, unofferedSeatTools, verifyPatchDelivery, type PatchDelivery, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
 import { processSignal } from "./review-admission/platform.ts";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
-import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
+import { committedToolSurface, prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 
 type SeatKind = "codex" | "sonnet" | "conventions" | "muse";
@@ -33,6 +33,8 @@ export const signedInReviewSeatPins: Readonly<Record<SeatKind, SeatPin>> = Objec
 
 export interface SignedInReviewSeatInput {
   readonly kind: SeatKind;
+  /** The roster's model when a second seat shares this kind's CLI, login and effort; absent means the kind's pin. */
+  readonly model?: string;
   readonly repo: string;
   readonly head: string;
   readonly baseRef: string;
@@ -64,7 +66,7 @@ export interface SignedInReviewSeatInput {
 export type RemoteReviewSeatInput = SignedInReviewSeatInput &
   Required<Pick<SignedInReviewSeatInput, "gateway" | "preparationGate" | "processGate">> & { readonly codexRoute?: never };
 
-const DEFAULT_TIMEOUT_MS = 900_000;
+export const DEFAULT_TIMEOUT_MS = 900_000;
 export const REVIEW_SEAT_SCRATCH_PREFIX = "cairn-cli-seat-";
 // Matches the snapshot's preparation, which also runs unsupervised when the panel gives no preparation gate.
 const ungated: SeatProcessGate = start => Promise.resolve(start(() => undefined));
@@ -78,7 +80,7 @@ function toolNotice(toolSurface: readonly string[], discovery: SeatToolDiscovery
     ...(unoffered.length === 0 ? [] : [`Not available this round: ${unoffered.join(", ")}.`])];
 }
 
-function reviewPrompt(input: SignedInReviewSeatInput, snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>, notice: readonly string[],
+function reviewPrompt(input: Pick<SignedInReviewSeatInput, "kind" | "prompt" | "gateway">, snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>, notice: readonly string[],
   operatorRules: boolean, mode: EvidenceRequest["mode"], chunks: readonly PatchChunk[] = []) {
   const focus = input.kind === "conventions"
     ? [`Judge compliance with the written repository conventions in the evidence${operatorRules ? `, the operator's shared rules at ${OPERATOR_RULES_PATH},` : ""} and with patterns already used for the same job in the affected application.`,
@@ -195,7 +197,7 @@ export function reviewSeatScratchRoot(home = homedir()): string {
   return process.platform === "win32" ? join(home, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
 }
 
-function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
+export function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
   const home = realpathSync.native(homedir());
   if (process.platform === "win32") {
     const tempRoot = reviewSeatScratchRoot(home);
@@ -328,11 +330,52 @@ async function runLocalSeat(launch: CliSeatCommand, signal: AbortSignal, capture
   return { ...launched, stalled, outcome: signedInOutcome(launched.outcome, stalled) };
 }
 
+export interface PatchFitRequest extends Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "tools" | "operatorRules"> {
+  readonly seats: readonly { readonly id: string; readonly kind: SignedInReviewSeatInput["kind"] }[];
+  readonly signal: AbortSignal;
+}
+
+/** The first of these seats whose prompt cannot hold the patch, measured as the seat itself will before any has started. */
+export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: string; reason: string } | undefined> {
+  const seats = input.seats.filter(seat => signedInReviewSeatPins[seat.kind].command !== "muse");
+  if (!seats.length) return undefined;
+  const repo = realpathSync.native(input.repo);
+  const paths = trustedSeatPath(repo, process.env.PATH);
+  const git = resolveReviewExecutable(repo, paths, "git");
+  if (!git) throw new Error("Git is unavailable");
+  const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), "cairn-patch-fit-"));
+  try {
+    const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef,
+      snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) }), Date.now() + DEFAULT_TIMEOUT_MS, input.signal, git);
+    for (const { id, kind } of seats) {
+      const binary = signedInReviewSeatPins[kind].command;
+      const discovery = committedSeatDiscovery(binary, repo, input.tools, undefined);
+      const rulesOffered = input.operatorRules !== undefined;
+      try {
+        reviewPrompt({ kind, prompt: input.prompt }, snapshot, toolNotice(committedToolSurface(discovery), discovery, rulesOffered),
+          rulesOffered, evidenceMode(binary, false));
+      } catch (error) {
+        if (!(error instanceof ReviewContextOverflow)) throw error;
+        return { id, reason: error.message };
+      }
+    }
+    return undefined;
+  } finally {
+    // A throw here would replace the refusal and start the paid seats.
+    try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+    catch (error) { process.emitWarning(`Could not remove patch check scratch: ${(error as Error).message}`); }
+  }
+}
+
 function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined {
   if (process.platform !== "win32") return undefined;
   if (input.gateway) return "Gateway review seats are unavailable on Windows";
   if (!input.processGate || !input.preparationGate?.windowsPreparation) return "Windows CLI seats require review admission";
   return undefined;
+}
+
+function seatPin({ kind, model }: SignedInReviewSeatInput): SeatPin {
+  return { ...signedInReviewSeatPins[kind], ...(model !== undefined && { model }) };
 }
 
 export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, readProcessRows?: ReviewProcessRows): Promise<SignedInReviewResult> {
@@ -368,7 +411,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const preparationGate = snapshotPreparationGate(input.preparationGate, deadline, unverified);
     await resolveCheckout(input, deadline, gitEnv, git, reviewPreparation(preparationGate, signal, input.gateway ? unverified : undefined));
     step = "create the seat scratch directory";
-    const pin = signedInReviewSeatPins[input.kind];
+    const pin = seatPin(input);
     const { command, path } = reviewAgent(pin, repo, paths, input.codexCommand);
     if (!command) {
       const notice = pin.command === "muse" ? `: ${museFloorNotice}` : "";

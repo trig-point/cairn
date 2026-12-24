@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { TRACKED_WORK_SLICES_CAPABILITY } from "@cairn/contract";
 import {
-  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -55,9 +55,13 @@ const printable = escapeUnprintable;
 
 function statusText(status: ProjectStatus): string {
   const word = status.word.replaceAll("-", " ");
-  if ("reason" in status) return `${word}: ${printable(status.reason)}`;
-  if (status.word === "in-progress" && (status.blocked > 0 || status.needYou > 0)) return `${word} (${status.blocked} blocked, ${status.needYou} need you)`;
-  return word;
+  const line = "reason" in status ? `${word}: ${printable(status.reason)}` : word;
+  if (status.word === "in-progress") return status.blocked > 0 || status.needYou > 0 ? `${line} (${status.blocked} blocked, ${status.needYou} need you)` : line;
+  if (status.word !== "blocked" && status.word !== "not-started") return line;
+  const { needYou = 0 } = status;
+  const machines = status.word === "blocked" ? status.notConnected ?? [] : [];
+  const notes = [...(needYou > 0 ? [`${needYou} need you`] : []), ...(machines.length > 0 ? [`${machines.map(printable).join(", ")} not connected`] : [])];
+  return notes.length === 0 ? line : `${line} (${notes.join(", ")})`;
 }
 
 function sourceText(source: SourceStatus): string {
@@ -78,6 +82,20 @@ function orchestratorText({ namedOrchestrator: named, orchestrator }: RailEntry)
   return `${printable(orchestrator.name)} on ${printable(orchestrator.node)}${named === undefined ? " (from lanes)" : ""}`;
 }
 
+const easternTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** The page's form for a time, owned by apps/web/src/shared/easternTime.ts, which a command cannot import. */
+const formatEastern = (timestamp: string): string => `${easternTime.format(new Date(timestamp))} ET`;
+
+/** The project's ready tickets with nobody on them, in the page's words. */
+const readyLines = ({ readyWaits }: RailEntry, { readyTickets = [] }: SummaryDetail): string[] => {
+  const { counts, machines } = readyWaitsLines(readyWaits, formatEastern);
+  return [
+    ...counts,
+    ...readyTickets.map(ticket => `  ${printable(ticket.identifier)}  ${readyTicketText(ticket, formatEastern)}`),
+    ...machines.map(printable),
+  ];
+};
+
 function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: SummaryDetail): string[] {
   const members = (detail.members ?? []).map(member =>
     `  ${printable(member.identifier)}  ${printable(member.workflowStateName)}  ${member.stage}  ${printable(member.title)}`);
@@ -91,6 +109,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `Orchestrator: ${orchestratorText(entry)}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
     ...waits,
+    ...readyLines(entry, detail),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
     ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),

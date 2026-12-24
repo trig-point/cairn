@@ -148,6 +148,44 @@ function publishedWorld(readSpawnProfile: ReadSpawnProfile, overrides: Partial<O
 }
 const published: ReadSpawnProfile = () => Promise.resolve(approvedProfile);
 
+const EXPIRED_SCREEN = "Error: account/read failed during TUI bootstrap: PRIVATE-ACCOUNT refresh token was revoked. Please log out and sign\nin again. (code -32603)\ndev@synthetic-mac workspace % ";
+async function failedStart(kind: "claude" | "codex", screen: string | undefined) {
+  const diagnostics: Error[] = [];
+  const reads: unknown[] = [];
+  const { relay, world } = publishedWorld(published, {
+    onDiagnostic: error => { diagnostics.push(error); },
+    observer: { readRecent: (...args) => {
+      reads.push(args);
+      return screen === undefined ? Promise.reject(new Error("PRIVATE-READ-ERROR")) : Promise.resolve(screen);
+    } },
+  });
+  const reply = await relay.relay("source", { ...frame, kind }, new AbortController().signal);
+  return { reply, reads, actions: world.dispatcher.actions, logged: inspect(diagnostics, { depth: null }) };
+}
+
+void test("a fresh Codex start that exited on a revoked sign-in names it and leaves its pane open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { reply, reads, actions, logged } = await failedStart("codex", EXPIRED_SCREEN);
+  assert.ok(reply.outcome === "refused");
+  assert.equal(reply.code, "codex-sign-in-expired");
+  assert.match(reply.message ?? "", /^Codex sign-in expired\. Sign in to Codex on that machine, then start again\. Pane pane-1 was left open\./u);
+  assert.equal(reads.length, 1);
+  assert.ok(actions.includes("agent.start") && !actions.includes("pane.close"));
+  assert.doesNotMatch(JSON.stringify(reply) + logged, /PRIVATE-ACCOUNT|refresh token/u);
+});
+
+void test("a failed start keeps today's answer unless its pane shows the expired Codex sign-in", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [name, kind, screen] of [
+    ["Codex still running", "codex", "Please log out and sign in again.\nworking"],
+    ["another failure", "codex", "Error: something else\ndev@synthetic-mac workspace % "],
+    ["unreadable pane", "codex", undefined],
+    ["Claude start", "claude", EXPIRED_SCREEN],
+  ] as const) {
+    const { reply } = await failedStart(kind, screen);
+    assert.notEqual("code" in reply ? reply.code : undefined, "codex-sign-in-expired", name);
+    assert.doesNotMatch(JSON.stringify(reply), /Codex sign-in expired/u, name);
+  }
+});
+
 void test("an unmanaged Claude or Codex relay start reaches workspace.create with a null profile and no exception on the wire", async () => {
   for (const kind of ["claude", "codex"] as const) {
     const { relay, create } = publishedWorld(published);
@@ -476,6 +514,36 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
 });
 
+void test("a managed Codex start that exited on an expired sign-in is refused by name", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { nodeId, ...request } = { ...frame, kind: "codex" as const };
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+  world.dispatcher.queue("workspace.create", { outcome: "ok", result: {
+    paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: identity.epoch,
+  } });
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "revoked",
+    pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } } });
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
+      read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+  const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity),
+    observer: { readRecent: () => Promise.resolve(EXPIRED_SCREEN) } });
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const confirmation = { nodeId, startId, kind: request.kind, route };
+  const reply = await relay.relay("source", { ...request, workingDirectory: ".", profile: { identity },
+    placement: { version: "1", mode: "explicit", nodeId, startId, confirmation } }, new AbortController().signal);
+  assert.ok(reply.outcome === "refused", JSON.stringify(reply));
+  assert.equal(reply.code, "codex-sign-in-expired");
+  assert.match(reply.message ?? "", /Pane pane-1 was left open\./u);
+});
+
 void test("managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const { nodeId, ...request } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };
@@ -644,7 +712,7 @@ void test("ordinary ticketed starts reserve an attempt without a capacity policy
   const beforeReplay = world.dispatcher.actions.length;
   const replay = await relay.relay("source", ticketed, signal);
   assert.partialDeepStrictEqual(replay, { outcome: "refused", code: "spawn-failed" });
-  assert.match("message" in replay ? replay.message ?? "" : "", /Start already (completed|pending)/u);
+  assert.match("message" in replay ? replay.message ?? "" : "", /agent\.start refused.*\(dispatch unconfirmed\)$/su);
   assert.deepEqual(await relay.relay("source", frame, signal), replay);
   assert.partialDeepStrictEqual(await relay.relay("source", { ...frame, firstPrompt: "different brief" }, signal), {
     outcome: "refused", message: "Start ID already used (not dispatched)",
@@ -1136,6 +1204,18 @@ void test("after a managed stale-fence refusal the refused start ID cannot launc
   assert.deepEqual(actions.slice(refusedActions).filter(action => action !== "agent.start.attempt"), [], "neither read creates or starts a pane");
   assert.deepEqual([actions.filter(action => action === "workspace.create").length, actions.filter(action => action === "pane.close").length],
     [1, 1], "one pane created and that pane closed");
+});
+
+void test("a lane's typed brief is delivered as a kickoff", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options } = harness(undefined, null);
+  let kickoff: boolean | undefined;
+  options.input.deliverOccurrenceKeys = (_message, _owner, _late, _signal, _delivered, _origin, _takeover, onWrite, _current, dispatch) => {
+    onWrite?.();
+    kickoff = dispatch?.kickoff;
+    return Promise.resolve({ type: "prompt.pending", requestId: "request", occurrenceId: "new", epoch: 1, waitedMs: 5_000 });
+  };
+  await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+  assert.equal(kickoff, true);
 });
 
 void test("a typed brief with no seen start names whether it sat in the composer", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {

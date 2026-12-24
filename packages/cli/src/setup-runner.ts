@@ -28,6 +28,8 @@ export interface SetupContext<Answers = unknown> {
 export interface SetupStep<Answers = unknown> {
   readonly id: string;
   actionCeilingMs?(context: SetupContext<Answers>): number;
+  /** The action undoes its own half-done work, so a cancel waits for it before the process can exit. */
+  finishesAfterCancel?: true;
   applies(context: SetupContext<Answers>): boolean;
   check(context: SetupContext<Answers>, signal: AbortSignal): Promise<SetupCheck>;
   action(context: SetupContext<Answers>, handoffs: SetupHandoffs, signal: AbortSignal): Promise<void>;
@@ -156,6 +158,7 @@ async function runSteps<Answers>(steps: readonly SetupStep<Answers>[], context: 
         await step.action(context, handoffs, signal);
       }, controller.signal, actionCeilingMs);
     } catch (error) { failure = error; if (error instanceof SetupCancelled) cancel(); }
+    if (step.finishesAfterCancel === true) await Promise.allSettled([...pending]);
     if (failure instanceof ConfigPublicationError) return { exitCode: 1, stepId: step.id, check: { state: "unknown", reason: failure.message }, reason: failure.message };
     // A fresh read-back can prove the result after cancellation; a later signal can interrupt it.
     observation = new AbortController();

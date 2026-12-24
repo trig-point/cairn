@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { scoreBucket } from "@cairn/contract/review-panel";
-import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -17,7 +16,6 @@ import { setImmediate as checkpoint } from "node:timers/promises";
 import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
-import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
@@ -40,12 +38,13 @@ import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceReques
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent } from "../src/seat-transport.ts";
+import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
 import { evidenceAroundProbe, signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+import { checkout } from "./fixtures/unpacked-git.mts";
 import { stageQualifiedMuse } from "../src/review-launcher.ts";
 
 // Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
@@ -357,34 +356,6 @@ void test("API approach seats read the repository view through the harness and n
     assert.ok(answer.reason?.includes(absent));
   });
 });
-function unpackedGitObject(directory: string, type: string, data: string | Buffer): string {
-  const object = Buffer.concat([Buffer.from(`${type} ${Buffer.byteLength(data)}\0`), Buffer.from(data)]);
-  const id = createHash("sha1").update(object).digest("hex");
-  const bucket = join(directory, ".git", "objects", id.slice(0, 2));
-  mkdirSync(bucket, { recursive: true });
-  writeFileSync(join(bucket, id.slice(2)), deflateSync(object));
-  return id;
-}
-function unpackedGitTree(directory: string, files: readonly (readonly [string, string | Buffer, string])[]): string {
-  const folders = new Map<string, [string, string | Buffer, string][]>();
-  const rows: [string, string, string][] = [];
-  for (const [name, content, mode] of files) {
-    const [folder, ...rest] = name.split("/");
-    if (rest.length) folders.set(folder!, [...folders.get(folder!) ?? [], [rest.join("/"), content, mode]]);
-    else rows.push([mode, name, unpackedGitObject(directory, "blob", content)]);
-  }
-  for (const [name, inner] of folders) rows.push(["40000", name, unpackedGitTree(directory, inner)]);
-  return unpackedGitObject(directory, "tree", Buffer.concat(rows.map(([mode, name, id]) =>
-    Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]))));
-}
-function checkout(directory: string, files: readonly (readonly [string, string | Buffer, string])[] = [], parent?: string): string {
-  const tree = unpackedGitTree(directory, files);
-  const content = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author Seat <seat@example.invalid> 1 +0000\ncommitter Seat <seat@example.invalid> 1 +0000\n\nSeat fixture\n`;
-  const head = unpackedGitObject(directory, "commit", content);
-  mkdirSync(join(directory, ".git", "refs"), { recursive: true });
-  writeFileSync(join(directory, ".git", "HEAD"), head + "\n");
-  return head;
-}
 void test("approach repository tools see only regular files at the pinned commit", { skip: process.platform === "win32" }, async context => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-approach-view-test-")));
   const repo = join(scratch, "repo");
@@ -4158,4 +4129,74 @@ void test("closing one seat helper leaves a sibling in the shared group running"
   first.tool.close();
   await first.tool.exited;
   assert.equal(inspectReviewProcess(sibling)?.live, true);
+});
+
+void test("a gateway seat ends at the stream's [DONE] while the provider keeps the connection open", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+  timeout: readTestTimeout(undefined, "hangCeilingMs"),
+}, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cas-")));
+  const previousTemp = process.env.TMPDIR;
+  process.env.TMPDIR = scratch;
+  context.after(() => {
+    if (previousTemp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTemp;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const answer = [
+    { model: "model-fixture", choices: [{ index: 0, delta: { content: "VERDICT: SHIP" }, finish_reason: "stop" }] },
+    { model: "model-fixture", choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+  ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("");
+  let ending: "open" | "closed" | "broken" = "open";
+  const guards: number[] = [];
+  const curls: number[] = [];
+  const server = createServer((request, response) => {
+    void text(request).then(() => {
+      const rows = reviewProcessRows().filter(row => row !== undefined);
+      const children = rows.filter(row => row.parentPid === process.pid);
+      const relays = rows.filter(row => children.some(child => child.pid === row.parentPid));
+      guards.push(...children.filter(row => row.live).map(row => row.pid));
+      curls.push(...relays.filter(row => row.live).map(row => row.pid));
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (ending === "open") response.write(answer + "data: [DONE]\n\n");
+      else if (ending === "closed") response.end(answer);
+      else response.write(answer, () => response.socket?.destroy());
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = new URL(`http://127.0.0.1:${address.port}/v1`);
+  const endpoint = new URL("/v1/chat/completions", base);
+  const header = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only");
+  const send = openSeatTransport({ kind: "gateway", baseUrl: base.href, credentialHeaderFile: header }, endpoint, context.signal);
+  const ask = () => send(endpoint.href, { method: "POST", body: "{}" });
+
+  const assembly = assembleStreamedResponse(await (await ask()).text());
+  assert.ok(assembly.ok);
+  assert.equal(assembly.response.choices?.[0]?.message?.content, "VERDICT: SHIP");
+  assert.deepEqual(assembly.response.usage, { prompt_tokens: 5, completion_tokens: 3 });
+  assert.ok(guards.length > 0 && curls.length > 0, "the guard and its curl were seen during the request");
+  const running = (pids: number[]) => pids.filter(pid => inspectReviewProcess(pid)?.live === true);
+  assert.deepEqual(running(guards), []);
+  // Curl lets go of the answer's pipe a moment before it has exited.
+  while (running(curls).length > 0 && !context.signal.aborted) await checkpoint();
+  assert.deepEqual(running(curls), []);
+  assert.deepEqual(readdirSync(scratch).filter(name => name.startsWith("csl-")), []);
+
+  ending = "closed";
+  assert.equal(await (await ask()).text(), answer);
+  ending = "broken";
+  await assert.rejects(ask(), /Seat route could not be reached/u);
+});
+
+void test("only a successful event stream's own [DONE] line ends a seat request", () => {
+  const head = (status: number, type: string) => `HTTP/1.1 ${status} Status\r\nContent-Type: ${type}\r\n\r\n`;
+  const seen = (...chunks: string[]) => { const holdsDone = streamDoneWatcher(); return chunks.map(chunk => holdsDone(Buffer.from(chunk))); };
+  const stream = head(200, "text/event-stream; charset=utf-8");
+  assert.deepEqual(seen("HTTP/1.1 100 Continue\r\n\r\n" + stream + "data: [DO", "NE]\r", "\n"), [false, false, true]);
+  assert.deepEqual(seen(stream + 'data: {"text":"data: [DONE]"}\n'), [false]);
+  assert.deepEqual(seen(head(500, "text/event-stream") + "data: [DONE]\n"), [false]);
+  assert.deepEqual(seen(head(200, "application/json") + "data: [DONE]\n"), [false]);
 });

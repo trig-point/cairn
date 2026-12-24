@@ -67,6 +67,7 @@ export function readFleet(
   feed: Pick<FeedConsumer, "availability" | "unavailableValue" | "liveFleetInventory" | "getRoster">,
   stampBlockOf: (nodeId: string) => StampBlock | undefined,
   machineNameFor: (nodeId: string) => string | undefined = () => undefined,
+  isConnected: (nodeId: string) => boolean = () => false,
 ): FleetReading {
   const fresh = new Set<string>();
   const stamping = new Set<string>();
@@ -76,7 +77,8 @@ export function readFleet(
     const unavailable = feed.unavailableValue(nodeId);
     if (unavailable === "revoked") continue;
     if (unavailable !== undefined) {
-      silent(nodeId, unavailableReason(unavailable));
+      // A connected machine without its agent feed is switched on, and a lane may still work there.
+      silent(nodeId, unavailable !== "version-mismatch" && isConnected(nodeId) ? stampBlockOf(nodeId) ?? "roster-not-sent" : unavailableReason(unavailable));
       continue;
     }
     const inventory = feed.liveFleetInventory(nodeId);
@@ -91,6 +93,12 @@ export function readFleet(
   }
   const roster = fresh.size === 0 ? [] : feed.getRoster({ completedOnly: true }).filter(({ nodeId }) => fresh.has(nodeId));
   return { roster, stamping, notReporting };
+}
+
+/** Reads the lanes with the host's own sources. The host runs this code, so it is always on; a remote machine has a protocol only while it is connected. */
+export function fleetReader(feed: Parameters<typeof readFleet>[0], sources: StampSources, machineNameFor: (nodeId: string) => string | undefined): () => FleetReading {
+  const isConnected = (nodeId: string) => nodeId === sources.hostNodeId || sources.protocolOf(nodeId) !== undefined;
+  return () => readFleet(feed, stampCheck(sources), machineNameFor, isConnected);
 }
 
 /** Finds the one issue a ticket key names across every tracked project, or undefined when none or several do. */

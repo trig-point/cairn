@@ -40,14 +40,54 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
 
+## Ready tickets with nobody on them
+
+A ready ticket waits when no lane and no open pull request is on it. The host stores when it first saw that, so the time is "seen", and a restart keeps it. The page and `cairn tracked-work show` print the same answer (`readyWaits`, `packages/sidecar/src/tracked-work-ready-waits.ts`), and `--json` carries it as `readyWaits` and `readyTickets`.
+
+- **The ticket.** `Ready, no lane, seen since <time>`, with its key, on its task's row in "Other open issues" and as "Lane" in its panel.
+- **The project.** Its row in the project list says how many tickets wait and the oldest time: `3 ready, no lane, oldest seen <time>`. A started ticket is never counted.
+- **Cannot tell.** The project's row says `Cannot tell if waiting: 2 tickets`, apart from the count. The ticket says `Cannot tell if waiting:` with a reason from the table below.
+- **No row of its own.** A counted ticket that no other row shows is listed under "Other ready tickets", for example one that started or finished while the plan could not be read. A ticket that left the tracked projects goes by the key the plan last used.
+- **Not connected.** `<machines> not connected` names the machines whose lanes nobody can see now. It shows only beside a count or a "Cannot tell". A lane on such a machine that Cairn never saw does not stop a wait.
+- **Nothing at all.** No ready ticket waits, or lanes were never set up.
+- **When a wait ends.** A lane on the ticket or an open pull request ends it, and so does a ticket that is no longer ready. A new time starts only when Cairn has confirmed that both the lane and the pull request are gone. The old time never comes back.
+
+| Reason | What to do |
+|---|---|
+| plan or tickets not up to date | Check the source indicators for Linear and GitHub, of the project that holds an earlier task too. |
+| lanes not read | Fix the machines named under the page header. |
+| a machine's lane list is not up to date | Wait a minute. If it stays, check that machine's connection. |
+| its last lane's machine is not reporting | Start that machine or its connector, or check there that the lane has ended. |
+| a lane's ticket was not read | Open the lane that last had the ticket. If it has ended, close it. If two tracked issues share the key, remove the wrong one. |
+| Cairn just started | Wait for the machines to connect. |
+| pull requests not read yet | Wait for the next read, usually within half an hour. |
+| pull request read limit reached | Wait. Cairn reads again when the limit allows it. |
+| pull request read failed | Check the source indicators for Linear and GitHub. |
+| pull requests not up to date | Wait for the next read. If it stays, check the source indicators. |
+
+A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`).
+
 ## Where Needs you comes from
 
 - **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.
 - **Asks.** Only an ask posted with `--ticket` links to a ticket; the page never reads a key from an ask's title or body. Asks posted without it stay in the Asks list on the Asks page and never reach a row.
 - **Who sees asks.** Only a live operator's read opens the ask store (`readAsks`, `packages/sidecar/src/tracked-work-read.ts`). Signed-in automation gets no asks, no ask-driven Needs you, and "Asks" stays in Not set up.
 - **Asks not set up.** "Asks" leaves Not set up once the ask store is read, even when it has no ticketed asks (`tracked-work-page.ts`). With no ask store, or a read that fails (the failure is logged), it stays Not set up, "Blocked by" says "Asks not set up" instead of "No asks", and question lanes still read Needs you.
-- **The count.** The project's "needs you" count is the number of distinct tickets that need the operator: a question lane, an ask, or both on one ticket count once (`withAsks`, `tracked-work-page.ts`). It shows on In progress and Not started, including while asks are not set up (`statusText`, `railText.ts`). An issue tracked in two projects counts in both.
+- **The count.** The project's "needs you" count is the number of distinct tickets that need the operator: a question lane, an ask, or both on one ticket count once (`withAsks`, `tracked-work-page.ts`). It shows on In progress, Blocked and Not started, including while asks are not set up (`statusText`, `railText.ts`). An issue tracked in two projects counts in both.
 - **Answered or withdrawn.** The next read drops the ask, and the row returns to its lane's state, Blocked, or its Linear status.
+
+## When a project reads Blocked
+
+A project reads **Blocked**, with its reason, when none of its open tickets can move. The page and `cairn tracked-work` share one rule (`projectStatus`, `packages/sidecar/src/tracked-work-status.ts`).
+
+- **A ticket can move** when a lane works on it or waits for its own run, or when its lane's state is unknown. Otherwise an open ask holds it, in review too. Otherwise a ticket in review, or with an open pull request, can move; on a ticket that is not started, that read may be at most 10 minutes old. Otherwise an open blocker holds it, then the outside event its task waits for, if the ticket is not started. A ticket with none of these can move, in Backlog too.
+- **The reason** is one of "Waiting on you, and on CAI-n", "Waiting on you and an outside event", "Waiting on you", "Waits for CAI-n" and "Waits for: <event>". The ticket is the one at the end of the chain of blockers.
+- **A lane's question** counts in "needs you" but does not hold its ticket, since its orchestrator may answer it.
+- **Machines.** A machine without a connection counts as switched off and does not prevent Blocked; the status names it as not connected. A connected machine that gives no current lanes does prevent it, and so does a machine that is not connected in the first 5 minutes after the host starts.
+- **Old reads.** A project never reads Blocked on a failed or old read of its tickets, while a finished ticket still has an open pull request, or before the first try to read a finished ticket's links. It waits for the first read of a linked pull request too, for one refresh interval at most.
+- **Two readers.** The command line may not see asks, so it can show a different status from the operator's page.
+- **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
+- **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
 
 ## Tasks whose ticket is in another project
 
@@ -94,4 +134,4 @@ Three different things are called stale. None of them changes a delivery stage, 
 
 ## Words that look the same
 
-The project status words (Blocked, In progress, Done) in the rail are a different set from row states. A project reads In progress even when a ticket is in review (`projectStatus`, `tracked-work-page.ts`). Waiting on run takes its words and its rule from the fleet rail. Every other row state follows the table above, not the fleet rail's word for the lane (`RowStateChip.tsx`).
+The project status words (Blocked, In progress, Done) in the rail are a different set from row states. A project reads In progress even when a ticket is in review (`projectStatus`, `tracked-work-status.ts`). [When a project reads Blocked](#when-a-project-reads-blocked) is a different rule from a row's Blocked. Waiting on run takes its words and its rule from the fleet rail. Every other row state follows the table above, not the fleet rail's word for the lane (`RowStateChip.tsx`).

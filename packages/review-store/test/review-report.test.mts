@@ -133,6 +133,19 @@ void test("seats report their own votes, accepted findings, missing reviews and 
   assert.equal(unlisted.lostRounds, 1);
 });
 
+void test("a seat outside the vote reports no vote and no lone hold, and keeps its findings", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  add({ pr: 1, commit: "one", seats: [{ id: "codex", vote: "SHIP", start }, { id: "neon-agy", vote: "HOLD", start }],
+    findings: [{ foundBy: "neon-agy", assessment: "accepted" }] });
+  add({ pr: 1, commit: "two", seats: [{ id: "codex", vote: "SHIP", start: noon("2026-12-22").replace("17", "18") }] });
+  // One voting review of two seats is no lost round: the seat outside the vote cannot lose it.
+  assert.equal(report().day.lostRounds, 0);
+  const neon = report().day.seats.find((seat) => seat.seat === "neon-agy");
+  assert.deepEqual([neon?.votes, neon?.findings, neon?.onlyHoldThenNewCommit],
+    [{ ship: 0, hold: 0, notRecorded: 0 }, { accepted: 1, assessed: 1 }, { withAcceptedFinding: 0, without: 0 }]);
+});
+
 void test("each round's judge is counted once by its furthest result", (context) => {
   const { writer, add, report } = store(context);
   const run = (round: string, id: string, status: string, failure: string | null = null, time = noon("2026-12-22")) => writer.prepare(

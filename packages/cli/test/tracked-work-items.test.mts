@@ -123,7 +123,7 @@ const HOSTILE_ESCAPED = "\\u001b[2J\\u009b31m\\u202e\\udb40\\udc41\\u2028end";
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** The sample tracker project as a summary, with a hostile string in every field the CLI prints. */
-function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDetail["keel"] = null): string {
+function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDetail["keel"] = null, readyTickets?: SummaryDetail["readyTickets"]): string {
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
   const { pullRequests, keelNotes, members, ...rest } = page.selection.detail;
@@ -131,7 +131,7 @@ function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDeta
   const first = members?.[0];
   if (entry === undefined || entry.project === null || entry.orchestrator === null || first === undefined || rest.nextStep === null) return assert.fail("the sample project changed");
   assert.ok(pullRequests.length > 0 && keelNotes !== undefined);
-  const detail = { ...rest, keel, nextStep: { ...rest.nextStep, identifier: HOSTILE },
+  const detail = { ...rest, keel, readyTickets, nextStep: { ...rest.nextStep, identifier: HOSTILE },
     members: [{ ...first, identifier: HOSTILE, title: HOSTILE, workflowStateName: HOSTILE, classChanges: { earlier: 0, unreadableComments: 1,
       records: [{ record: "matched" as const, changedAt: "2026-12-07T01:44:33.544Z", from: "standard", to: "judgment", actor: HOSTILE, reason: HOSTILE }] } }], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } };
@@ -215,6 +215,45 @@ void test("CAI-6069: tracked-work show prints one escaped line for each waiting 
   context.after(plane.close);
   const cairn = await member(context, plane.endpoint.url, secret);
   assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.includes("Waits for")), ["Task 1.1  Waits for: three green nights", `Task 1.4  Waits for: ${HOSTILE_ESCAPED}`]);
+});
+
+// Purpose: the command names the tickets, times, reasons and machines that the page shows, and --json carries them as data.
+void test("tracked-work show prints the project's waits and each ticket's time or reason, plain and --json", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const readyWaits = { waiting: 1, longestSince: "2026-12-24T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"] };
+  const issueRef = { connectionId: "linear", externalId: "id-1" };
+  const readyTickets = [{ issueRef, identifier: "CAI-1", task: "1.1", since: "2026-12-24T12:00:00.000Z" }, { issueRef, identifier: HOSTILE, task: null, reason: "lanes-not-read" as const }];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({ readyWaits }, null, readyTickets) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const { out } = await cairn("show", "tracker");
+  const first = out.findIndex(line => line.includes("ready, no lane"));
+  assert.deepEqual(out.slice(first, first + 5), ["1 ready, no lane, oldest seen Dec 24, 7:00 AM ET", "Cannot tell if waiting: 1 ticket",
+    "  CAI-1  Ready, no lane, seen since Dec 24, 7:00 AM ET", `  ${HOSTILE_ESCAPED}  Cannot tell if waiting: lanes not read`, "mini not connected"]);
+  const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { item: object; detail: object };
+  assert.deepEqual([Reflect.get(parsed.item, "readyWaits"), Reflect.get(parsed.detail, "readyTickets")], [readyWaits, readyTickets]);
+});
+
+// Purpose: list and show say why nothing moves, whom it needs and which machines were not seen, on one escaped line.
+void test("tracked-work prints a Blocked project's reason, its need-you count and the machines not connected, and a count on Not started", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  let status: RailEntry["status"] = { word: "not-started" };
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({ status }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const cases: readonly [RailEntry["status"], string][] = [
+    [{ word: "blocked", reason: "Waits for CAI-50" }, "blocked: Waits for CAI-50"],
+    [{ word: "blocked", reason: "Waiting on you, and on CAI-50", needYou: 1, notConnected: ["laptop", HOSTILE] }, `blocked: Waiting on you, and on CAI-50 (1 need you, laptop, ${HOSTILE_ESCAPED} not connected)`],
+    [{ word: "not-started", needYou: 2 }, "not started (2 need you)"],
+    [{ word: "not-started" }, "not started"],
+  ];
+  for (const [next, expected] of cases) {
+    status = next;
+    assert.equal((await cairn("show", "tracker")).out[0], `tracker  ${expected}`);
+    assert.equal((await cairn("list")).out[0], `tracker  ${HOSTILE_ESCAPED}  ${expected}  ${HOSTILE_ESCAPED}`);
+  }
 });
 
 // Purpose: a state added later cannot print without its own words.

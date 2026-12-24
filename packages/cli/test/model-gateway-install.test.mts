@@ -53,6 +53,8 @@ import { hash } from "bcryptjs";
 import { ConfigPublicationError, nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 
 /** Most cases run a gateway whose owner named no image; the setting is required of production callers. */
+const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
+
 type Unnamed<Inputs> = Omit<Inputs, "codexGatewayImage"> & Readonly<{ codexGatewayImage?: string }>;
 const installModelGatewayProduction = (inputs: Unnamed<Parameters<typeof installResources>[0]>) => installResources({ codexGatewayImage: undefined, ...inputs });
 const checkModelGatewayResources = (inputs: Unnamed<Parameters<typeof checkResources>[0]>) => checkResources({ codexGatewayImage: undefined, ...inputs });
@@ -2722,7 +2724,7 @@ void test("setup install does not report a gateway installed while CLIProxyAPI c
     let installs = 0;
     for (const run of [1, 2]) {
       const lines: string[] = [];
-      const exit = await runSetupCommand(["install", "--answers", answersPath], { docker: adapter, environment, platform: context.platform, repositoryRoot, isTTY: true,
+      const exit = await runSetupCommand(["install", "--answers", answersPath], { windowsTokenRunner: standardUser, docker: adapter, environment, platform: context.platform, repositoryRoot, isTTY: true,
         print: (line) => { lines.push(line); }, prompt: () => Promise.resolve(""),
         partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
           check: (step) => checkSetupHost(setupHostRequest(step.answers, undefined), { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal),
@@ -3013,6 +3015,16 @@ void test("a failed create in place of an owner's container leaves the volume re
   assert.match(await installModelGatewayProduction({ adapter: failing, record, balancers: ["codex"], platform: "darwin", stateDirectory: directory,
     rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: () => {} }) ?? "", /could not create container/u);
   assert.deepEqual(record.modelGateway?.resources.filter((entry) => entry.name.startsWith("codex-lb")), [{ kind: "volume", name: "codex-lb-data", created: false }]);
+}));
+
+void test("an owner's missing codex-lb leaves no saved version", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, record } = ownedGateway(directory);
+  docker.containers.delete("codex-lb");
+  const failing = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
+    args[0][0] === "run" ? Promise.resolve({ exitCode: 1, stdout: "" }) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
+  assert.match(await installModelGatewayProduction({ adapter: failing, record, balancers: ["codex"], platform: "darwin", stateDirectory: directory,
+    rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: () => {} }) ?? "", /could not create container/u);
+  assert.equal(record.modelGateway?.missingImages, undefined);
 }));
 
 void test("a container Cairn makes in place of the owner's stays Cairn's when Docker's create reply is lost", async () => withTemporaryDirectory(async (directory) => {
@@ -3693,12 +3705,13 @@ void test("a pool read that fails before a Gemini key write is a plain failure w
 });
 
 /** A pin an earlier release named, on the list for one test. The real list is empty until a release changes a pin. */
-function earlierPin(t: TestContext, kind: "claude" | "codex") {
+function earlierPin(t: TestContext, kind: "claude" | "codex" | "gemini") {
   const repository = MODEL_GATEWAY_IMAGES[kind].reference.split(":")[0]!;
   const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
   const list = MODEL_GATEWAY_IMAGES[kind].earlier as (typeof pin)[];
+  const listed = [...list];
   list.push(pin);
-  t.after(() => { list.length = 0; });
+  t.after(() => { list.splice(0, Infinity, ...listed); });
   return pin;
 }
 
@@ -3728,6 +3741,7 @@ function earlierTeamClaude(t: TestContext, directory: string) {
   const server = { ...expectedContainer("teamclaude", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]), image: pin.reference };
   adapter.containers.set("teamclaude", server);
   adapter.volumes.add("teamclaude-data");
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"], modelGateway: { balancers: ["claude"], publicCaPath: teamClaudeCaPath(directory),
     resources: [{ kind: "volume", name: "teamclaude-data", created: true },
       { kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], containerId: server.containerId, created: true }] } };
@@ -4005,6 +4019,8 @@ async function movable(t: TestContext) {
   const resources = record.modelGateway!.resources.map((entry) => entry.kind === "container" ? { ...entry, containerId: server.containerId } : entry);
   record.modelGateway = { ...record.modelGateway!, resources };
   adapter.caFileExists = true;
+  // The record says Cairn created this volume, and Cairn creates one with its label.
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
   await mkdir(dirname(teamClaudeCaPath(paths.cairnState)), { recursive: true });
   await writeFile(teamClaudeCaPath(paths.cairnState), PUBLIC_CA_FIXTURE);
   await writeInstallRecord(paths.recordPath, record);
@@ -4405,5 +4421,101 @@ void test("an uninstall with Docker down names both containers of an open update
   await removeGateway(record, gateway.adapter, (line) => lines.push(line), []);
   for (const name of ["teamclaude-previous", gateway.server.containerId, newServerId]) {
     assert.ok(lines.includes(`Left Docker container ${name}: server unreachable.`), lines.join("\n"));
+  }
+});
+
+/** A later release: today's pin moves to the earlier list and another takes its place. */
+function shipNewPin(t: TestContext, kind: "gemini") {
+  const table = MODEL_GATEWAY_IMAGES[kind] as { reference: string; repoDigest: string; earlier: Array<{ reference: string; repoDigest: string; keys: boolean }> };
+  const { reference, repoDigest } = table;
+  const listed = [...table.earlier];
+  table.earlier.push({ reference, repoDigest, keys: true });
+  const repository = reference.split(":")[0]!;
+  Object.assign(table, { reference: `${repository}:9.0.0`, repoDigest: `${repository}@sha256:${"f".repeat(64)}` });
+  t.after(() => { Object.assign(table, { reference, repoDigest }); table.earlier.splice(0, Infinity, ...listed); });
+  return repoDigest;
+}
+
+/** Fails Gemini's create before Docker makes anything. */
+function refusingGeminiCreate(adapter: ModelGatewayDockerAdapter): ModelGatewayDockerAdapter {
+  return Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
+    ["create", "run"].includes(args[0][0]!) && args[0][args[0].indexOf("--name") + 1] === "cliproxyapi"
+      ? Promise.resolve({ exitCode: 1, stdout: "" }) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
+}
+
+void test("an uninstall after a failed recreation removes the volume Cairn created", async (t) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, record } = earlierTeamClaude(t, directory);
+  adapter.containers.clear();
+  adapter.caFileExists = true;
+  failDocker(adapter, serverCreate);
+  assert.match(await install(adapter, directory, record, []) ?? "", /could not create container/u);
+  assert.deepEqual(record.modelGateway?.missingImages, { claude: pin.reference });
+  const problems: string[] = [];
+  await removeGateway(record.modelGateway, adapter, () => undefined, problems);
+  assert.deepEqual([adapter.volumes.has("teamclaude-data"), problems], [false, []]);
+}));
+
+void test("a missing server is made on its saved version, not a login helper's, and saving it ends that version", async (t) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, record } = earlierTeamClaude(t, directory);
+  adapter.containers.clear();
+  adapter.caFileExists = true;
+  const volume = record.modelGateway!.resources.filter((entry) => entry.kind === "volume");
+  record.modelGateway = { ...record.modelGateway!, missingImages: { claude: pin.reference }, resources: [...volume,
+    { kind: "container", name: "teamclaude-login", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], containerId: fakeContainerId("teamclaude-login"), created: true }] };
+  // What the first write naming the server holds: a later failure must find the saved version already ended.
+  let first: Readonly<{ image: string; missingImages: unknown }> | undefined;
+  assert.equal(await memberRerun(adapter, record, directory, { persist: () => {
+    const server = record.modelGateway?.resources.find((entry) => entry.kind === "container" && entry.name === "teamclaude");
+    if (server?.kind === "container") first ??= { image: server.image, missingImages: record.modelGateway?.missingImages };
+    return Promise.resolve();
+  } }), undefined);
+  assert.deepEqual(first, { image: pin.reference, missingImages: undefined });
+}));
+
+void test("a Gemini replacement on an earlier version with a lost create reply is removed when Gemini is deselected", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, saved, run, geminiEntries } = await geminiGateway(directory);
+  const earlier = shipNewPin(t, "gemini");
+  docker.containers.delete("cliproxyapi");
+  assert.match(await run(undefined, { adapter: losingCreateReply(adapter, "cliproxyapi") }) ?? "", /could not create container/u);
+  assert.equal(docker.containers.get("cliproxyapi")?.image, earlier);
+  assert.deepEqual([(await saved()).modelGateway?.missingImages, await geminiEntries()], [{ gemini: earlier }, ["volume"]]);
+  assert.equal(await run(["claude", "codex"]), undefined);
+  assert.deepEqual([docker.containers.has("cliproxyapi"), docker.volumes.has("cliproxyapi-data"), await geminiEntries(), (await saved()).modelGateway?.missingImages],
+    [false, false, [], undefined]);
+}));
+
+void test("a missing Gemini on the current pin is made on the same version after a pin change", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, saved, run } = await geminiGateway(directory);
+  docker.containers.delete("cliproxyapi");
+  assert.match(await run(undefined, { adapter: refusingGeminiCreate(adapter) }) ?? "", /could not create container/u);
+  assert.equal(docker.containers.has("cliproxyapi"), false);
+  const earlier = shipNewPin(t, "gemini");
+  assert.equal(await run(), undefined);
+  assert.equal(docker.containers.get("cliproxyapi")?.image, earlier);
+  assert.equal((await saved()).modelGateway?.missingImages, undefined);
+}));
+
+void test("taking Gemini out after a failed recreation drops its saved version", async () => {
+  for (const volumeRecorded of [true, false]) await withTemporaryDirectory(async (directory) => {
+    const { adapter, docker, recordPath, saved, run, geminiEntries } = await geminiGateway(directory);
+    docker.containers.delete("cliproxyapi");
+    assert.match(await run(undefined, { adapter: refusingGeminiCreate(adapter) }) ?? "", /could not create container/u);
+    const record = await saved();
+    assert.deepEqual(record.modelGateway?.missingImages, { gemini: MODEL_GATEWAY_IMAGES.gemini.repoDigest });
+    if (!volumeRecorded) {
+      docker.volumes.delete("cliproxyapi-data");
+      record.modelGateway = { ...record.modelGateway, resources: record.modelGateway.resources.filter((entry) => entry.name !== "cliproxyapi-data") };
+      await writeInstallRecord(recordPath, record);
+    }
+    assert.equal(await run(["claude", "codex"]), undefined);
+    assert.deepEqual([await geminiEntries(), (await saved()).modelGateway?.missingImages], [[], undefined], `volume recorded: ${volumeRecorded}`);
+  });
+});
+
+void test("a record's missing images are checked for shape only", () => {
+  const record = { publicCaPath: "/state/ca.pem", resources: [{ kind: "volume", name: "codex-lb-data", created: true }] };
+  for (const missingImages of [{}, { codex: "unlisted/codex-lb:9" }]) assert.equal(validModelGatewayRecord({ ...record, missingImages }), true, JSON.stringify(missingImages));
+  for (const missingImages of [null, [], "codex-lb:9", { other: "codex-lb:9" }, { codex: "" }, { codex: 9 }, { codex: "codex lb" }]) {
+    assert.equal(validModelGatewayRecord({ ...record, missingImages }), false, JSON.stringify(missingImages));
   }
 });

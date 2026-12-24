@@ -82,6 +82,8 @@ const BRACKETED_PASTE_END = `${ANSI_ESCAPE_CHARACTER}[201~`;
 export const MAX_SESSION_KEYS_BYTES = 64 * 1024;
 const OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS = 1_000;
 const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 8_000;
+// Codex on Windows drew 3,500 characters in 6.7 s and 9,000 in 13.8 s.
+const OCCURRENCE_KICKOFF_CONFIRMATION_WINDOW_MS = 20_000;
 export const MAX_IN_FLIGHT_FRAMES_PER_SESSION = 64;
 
 export interface SessionLocator {
@@ -316,6 +318,8 @@ type OccurrencePromptContext = Readonly<{
   signal: AbortSignal | undefined;
   current?: (() => boolean) | undefined;
   onPromptWriteIssued?: (() => void) | undefined;
+  /** A lane's first brief, which its box may take far longer to draw than a reply. */
+  kickoff?: boolean | undefined;
 }>;
 
 type PromptWatchTracking = Readonly<{
@@ -344,6 +348,8 @@ type PromptStartOutcome =
   | Readonly<{ kind: "started"; startedBy: PromptStartedBy }>
   | Readonly<{ kind: "pending"; note?: string | undefined }>;
 
+type DeliveredPrompt = Readonly<{ at: number; promptInComposer?: boolean | undefined }>;
+
 type PromptTextObservation = {
   readonly nodeId: string;
   readonly paneId: string;
@@ -351,6 +357,8 @@ type PromptTextObservation = {
   readonly baselineCount: number;
   readonly requireSubmitted?: boolean;
   active: boolean;
+  /** Set as the text is seen, so a check still running presses no Enter. */
+  seen?: true;
   note?: string;
   pendingRead: PendingPaneRead | undefined;
 };
@@ -535,13 +543,19 @@ function inputHoldsPrompt(inputText: string, promptText: string): boolean {
     && (compactInput === compactPrompt || compactInput === codexPasteMarker(unescaped).replace(/\s/gu, ""));
 }
 
+/** How long the box is read for: a first brief's window does not shrink with the delivery timeout. */
+function confirmationWindowMs(kickoff: boolean, deliveryTimeoutMs: number): number {
+  return kickoff ? OCCURRENCE_KICKOFF_CONFIRMATION_WINDOW_MS : Math.min(deliveryTimeoutMs, OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS);
+}
+
 /**
  * Left needs a read that held the brief, the Enter nudge, then an empty readable box; held needs the
- * nudge and the brief on the last read. An empty box before the brief is seen is keys not yet painted.
+ * nudge and the brief on the last read. An empty box before the brief is seen is keys not yet painted;
+ * for a kickoff, anything else there is a brief still being drawn.
  */
-function composerReading(inputText: string | undefined, promptText: string, nudgeSent: boolean, canWait: boolean): "holds" | "left" | "wait" | "unseen" {
+function composerReading(inputText: string | undefined, promptText: string, nudgeSent: boolean, canWait: boolean, kickoff: boolean): "holds" | "left" | "wait" | "unseen" {
   if (inputText !== undefined && inputHoldsPrompt(inputText, promptText)) return "holds";
-  if (inputText?.trim() !== "") return "unseen";
+  if (inputText?.trim() !== "" && (nudgeSent || !kickoff)) return "unseen";
   if (nudgeSent) return "left";
   return canWait ? "wait" : "unseen";
 }
@@ -1065,6 +1079,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     current?: () => boolean,
+    dispatch: Pick<OccurrencePromptContext, "kickoff"> = {},
   ): Promise<ServerMessage> {
     if (message.data.length === 0) {
       return createError(message.requestId, "validation-failed", "Occurrence keys data must be non-empty", "data");
@@ -1090,7 +1105,7 @@ export class SessionInputHandler {
           : this.#deliverOccurrenceKeys(
               outcome.deliver,
               ownerId,
-              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current },
+              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current, kickoff: dispatch.kickoff },
               origin,
             );
       },
@@ -1360,7 +1375,9 @@ export class SessionInputHandler {
       const baseline = startWatch !== undefined && promptText !== undefined && !isSlashPrompt(promptText)
         ? await this.#readOccurrenceBaseline(message.nodeId, occurrence.paneId, promptText)
         : undefined;
-      const text = promptText === undefined ? undefined : promptTextObservation({ nodeId: message.nodeId, prompt: promptText }, occurrence.paneId, baseline?.count);
+      const observation = promptText === undefined ? undefined : promptTextObservation({ nodeId: message.nodeId, prompt: promptText }, occurrence.paneId, baseline?.count);
+      // A fresh agent can finish before its working state reaches the feed.
+      const text: PromptTextObservation | undefined = observation && { ...observation, requireSubmitted: true };
       startWatch?.markWriteIssued();
       const writeFailure = await this.#writeOccurrenceData(
         message,
@@ -1378,23 +1395,52 @@ export class SessionInputHandler {
       if (confirmed !== undefined) {
         this.#supersedePredecessors(confirmed);
       }
-      const { deliveryNote, promptInComposer } = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator);
-      const acceptedMessage: KeysAcceptedMessage = keysAcceptedSchema.parse({
-        type: "keys.accepted",
-        requestId: message.requestId,
-        nodeId: message.nodeId,
-        occurrenceId: message.occurrenceId,
-        ...(deliveryNote === undefined ? {} : { deliveryNote }),
-      });
-      if (startWatch === undefined || prompt.onPromptDelivered === undefined) {
-        return acceptedMessage;
-      }
-      prompt.onPromptDelivered(acceptedMessage);
-      const stillHeld = (): Promise<boolean> => this.#inputStillHoldsPrompt(message.nodeId, occurrence.paneId, promptText ?? "");
-      return await this.#settleOccurrencePrompt(message, startWatch, this.#now(), text, baseline?.note, promptInComposer, stillHeld);
+      return await this.#answerOccurrenceWrite(message, occurrence.paneId, admissionValidator, prompt, { startWatch, text, promptText, baselineNote: baseline?.note });
     } finally {
       this.#stopPromptWatch(startWatch);
     }
+  }
+
+  /** Answers keys that were written: keys.accepted, or the delivered stage of a watched prompt. */
+  async #answerOccurrenceWrite(
+    message: OccurrenceKeysMessage,
+    paneId: string,
+    admissionValidator: InputAdmissionValidator,
+    prompt: OccurrencePromptContext,
+    watched: Readonly<{
+      startWatch: PromptStartWatch | undefined;
+      text: PromptTextObservation | undefined;
+      promptText: string | undefined;
+      baselineNote: string | undefined;
+    }>,
+  ): Promise<ServerMessage> {
+    const { startWatch, text, promptText, baselineNote } = watched;
+    // A first brief's start is looked for while its box is still checked; a reply's only after.
+    const startSeen = prompt.kickoff === true && startWatch !== undefined ? () => startWatch.started || text?.seen === true : undefined;
+    const check = this.#occurrencePromptDeliveryNote(message, paneId, admissionValidator, startSeen);
+    const acceptedMessage = (deliveryNote: string | undefined): KeysAcceptedMessage => keysAcceptedSchema.parse({
+      type: "keys.accepted",
+      requestId: message.requestId,
+      nodeId: message.nodeId,
+      occurrenceId: message.occurrenceId,
+      ...(deliveryNote === undefined ? {} : { deliveryNote }),
+    });
+    if (startWatch === undefined || prompt.onPromptDelivered === undefined) {
+      return acceptedMessage((await check).deliveryNote);
+    }
+    let deliveryNote: string | undefined;
+    const delivered = check.then((checked): DeliveredPrompt => {
+      deliveryNote = checked.deliveryNote;
+      return { at: this.#now(), promptInComposer: checked.promptInComposer };
+    });
+    if (startSeen === undefined) {
+      await delivered;
+      prompt.onPromptDelivered(acceptedMessage(deliveryNote));
+    }
+    const stillHeld = (): Promise<boolean> => this.#inputStillHoldsPrompt(message.nodeId, paneId, promptText ?? "");
+    const answer = await this.#settleOccurrencePrompt(message, startWatch, startSeen === undefined ? await delivered : delivered, text, baselineNote, stillHeld);
+    if (startSeen !== undefined) prompt.onPromptDelivered(acceptedMessage(deliveryNote));
+    return answer;
   }
 
   /**
@@ -1476,6 +1522,7 @@ export class SessionInputHandler {
     message: OccurrenceKeysMessage,
     paneId: string,
     admissionValidator: InputAdmissionValidator,
+    startSeen: (() => boolean) | undefined,
   ): Promise<{ deliveryNote?: string; promptInComposer?: boolean }> {
     const promptText = promptTextBeforeTrailingEnter(message.data);
     if (promptText === undefined || isSlashPrompt(promptText)) {
@@ -1488,7 +1535,7 @@ export class SessionInputHandler {
           admissionVerdict: confirmationAdmission,
         });
       }
-      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator);
+      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator, startSeen);
       return {};
     } catch (failure: unknown) {
       const deliveryNote = `Prompt accepted; submission confirmation was skipped: ${describeFailure(failure)}`;
@@ -1529,14 +1576,15 @@ export class SessionInputHandler {
   async #settleOccurrencePrompt(
     message: OccurrenceKeysMessage,
     watch: PromptStartWatch,
-    deliveredAt: number,
+    delivered: DeliveredPrompt | Promise<DeliveredPrompt>,
     text: PromptTextObservation | undefined,
-    baselineNote?: string,
-    promptInComposer?: boolean,
-    stillHeld?: () => Promise<boolean>,
+    baselineNote: string | undefined,
+    stillHeld: () => Promise<boolean>,
   ): Promise<PromptAcceptedMessage | PromptPendingMessage> {
-    // A fresh agent can finish before its working state reaches the feed.
-    const outcome = await this.#awaitPromptStart(watch, deliveredAt + this.#deliveryTimeoutMs, text === undefined ? undefined : { ...text, requireSubmitted: true });
+    const deadline = delivered instanceof Promise
+      ? delivered.then(({ at }) => at + this.#deliveryTimeoutMs)
+      : delivered.at + this.#deliveryTimeoutMs;
+    const outcome = await this.#awaitPromptStart(watch, deadline, text);
     const address = {
       requestId: message.requestId,
       nodeId: message.nodeId,
@@ -1550,8 +1598,9 @@ export class SessionInputHandler {
         startedBy: outcome.startedBy,
       });
     }
+    const { at: deliveredAt, promptInComposer } = await delivered;
     // A held reading is from before the wait, so it stands only if the box still holds the brief.
-    const composer = promptInComposer === true && stillHeld !== undefined && !await stillHeld() ? undefined : promptInComposer;
+    const composer = promptInComposer === true && !await stillHeld() ? undefined : promptInComposer;
     return promptPendingSchema.parse({
       type: "prompt.pending",
       ...address,
@@ -1633,54 +1682,31 @@ export class SessionInputHandler {
     paneId: string,
     promptText: string,
     admissionValidator: InputAdmissionValidator,
+    startSeen: (() => boolean) | undefined,
   ): Promise<void> {
-    const confirmationWindowMs = Math.min(
-      this.#deliveryTimeoutMs,
-      OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS,
-    );
-    const deadline = this.#now() + confirmationWindowMs;
+    const kickoff = startSeen !== undefined;
+    let deadline = this.#now() + confirmationWindowMs(kickoff, this.#deliveryTimeoutMs);
     let nudgeSent = false;
-    while (this.#now() < deadline) {
-      const currentOccurrence = this.#occurrenceLocator?.locateOccurrence(
-        message.nodeId,
-        message.occurrenceId,
-      );
-      if (!canConfirmOccurrencePrompt(currentOccurrence, message, paneId)) {
-        return;
-      }
-      if (admissionValidator.admit().kind !== "ok") {
-        return;
-      }
+    while (this.#now() < deadline && startSeen?.() !== true) {
+      if (!this.#mayStillConfirm(message, paneId, admissionValidator)) return;
       const observingAfterNudge = nudgeSent;
       const paneText = await this.#observer.readRecent(
         message.nodeId,
         paneId,
         this.#observationLines,
       );
-      const occurrenceAfterRead = this.#occurrenceLocator?.locateOccurrence(
-        message.nodeId,
-        message.occurrenceId,
-      );
-      if (
-        !canConfirmOccurrencePrompt(occurrenceAfterRead, message, paneId)
-        || admissionValidator.admit().kind !== "ok"
-      ) {
-        return;
-      }
-      const reading = composerReading(paneInputText(paneText), promptText, nudgeSent, deadline - this.#now() > OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+      if (!this.#mayStillConfirm(message, paneId, admissionValidator)) return;
+      const reading = composerReading(paneInputText(paneText), promptText, nudgeSent, deadline - this.#now() > OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS, kickoff);
       if (reading === "wait") {
         await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
         continue;
       }
       if (reading !== "holds") throw unseenPromptFailure(reading);
       if (!nudgeSent) {
-        await this.#port.sendKeys(
-          message.nodeId,
-          paneId,
-          ["enter"],
-          admissionValidator,
-        );
+        if (!await this.#pressEnterUnlessStarted(message.nodeId, paneId, admissionValidator, startSeen)) return;
         nudgeSent = true;
+        // The Enter is a write, so it gets the time a write gets to show its effect.
+        deadline = Math.min(deadline, this.#now() + this.#deliveryTimeoutMs);
       }
       const remainingMs = deadline - this.#now();
       if (remainingMs <= OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS) {
@@ -1691,6 +1717,29 @@ export class SessionInputHandler {
       }
       await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
     }
+  }
+
+  /** A port may wait before it sends, so its own admission question also asks whether a start was seen. */
+  async #pressEnterUnlessStarted(nodeId: string, paneId: string, admissionValidator: InputAdmissionValidator, startSeen: (() => boolean) | undefined): Promise<boolean> {
+    if (startSeen?.() === true) return false;
+    let started = false;
+    const admit = (): InputAdmissionVerdict => {
+      if (startSeen?.() !== true) return admissionValidator.admit();
+      started = true;
+      return { kind: "no-lease" };
+    };
+    try {
+      await this.#port.sendKeys(nodeId, paneId, ["enter"], { ...admissionValidator, admit });
+    } catch (failure: unknown) {
+      if (!started) throw failure;
+    }
+    return !started;
+  }
+
+  /** Asked on both sides of a box read, since the occurrence or its admission can change during it. */
+  #mayStillConfirm(message: OccurrenceKeysMessage, paneId: string, admissionValidator: InputAdmissionValidator): boolean {
+    const currentOccurrence = this.#occurrenceLocator?.locateOccurrence(message.nodeId, message.occurrenceId);
+    return canConfirmOccurrencePrompt(currentOccurrence, message, paneId) && admissionValidator.admit().kind === "ok";
   }
 
   #createOccurrenceAdmissionError(
@@ -2025,20 +2074,43 @@ export class SessionInputHandler {
   }
 
   /**
-   * Started needs a change to working on the feed or the text in the pane; otherwise pending with
-   * the time waited. A slash prompt is never matched by text: the agent can replace command text.
+   * Started needs a change to working on the feed or the text in the pane; otherwise pending with the time waited. A slash
+   * prompt is never matched by text: the agent can replace it. A promised deadline leaves the wait open until it is known, then wakes it.
    */
   async #awaitPromptStart(
     watch: PromptStartWatch,
-    deadline: number,
+    deadline: number | Promise<number>,
     text: PromptTextObservation | undefined,
   ): Promise<PromptStartOutcome> {
+    let until = typeof deadline === "number" ? deadline : Number.POSITIVE_INFINITY;
+    let moved = false;
+    let wake = (): void => undefined;
+    if (typeof deadline !== "number") {
+      void deadline.then((known) => {
+        until = known;
+        moved = true;
+        wake();
+      });
+    }
+    const sleeper: Pick<PromptStartWatch, "onSettled"> = {
+      onSettled: (resume) => {
+        wake = resume;
+        return watch.onSettled(resume);
+      },
+    };
     while (true) {
+      // Reset here, with no read in flight: a failure while the brief was drawn says nothing about this wait.
+      if (moved && text !== undefined) {
+        text.active = true;
+        text.pendingRead = undefined;
+        delete text.note;
+      }
+      moved = false;
       const settledOutcome = watchOutcome(watch);
       if (settledOutcome !== undefined) {
         return settledOutcome;
       }
-      const remainingMs = deadline - this.#now();
+      const remainingMs = until - this.#now();
       if (remainingMs <= 0) {
         return pendingOutcome(text);
       }
@@ -2047,16 +2119,17 @@ export class SessionInputHandler {
         && await this.#promptTextSeen(text, Math.min(this.#pollIntervalMs, remainingMs))
         && watch.cancelNote === undefined
       ) {
+        text.seen = true;
         return { kind: "started", startedBy: watch.started ? "working" : "text" };
       }
-      if (watch.settled) {
+      if (watch.settled || moved) {
         continue;
       }
-      const waitMs = Math.min(this.#pollIntervalMs, deadline - this.#now());
+      const waitMs = Math.min(this.#pollIntervalMs, until - this.#now());
       if (waitMs <= 0) {
         return pendingOutcome(text);
       }
-      await this.#waitFor(waitMs, watch);
+      await this.#waitFor(waitMs, sleeper);
     }
   }
 
