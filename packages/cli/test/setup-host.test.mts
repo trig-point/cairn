@@ -14,7 +14,6 @@ import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/con
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest, setupHostConfigStep, setupHostSteps } from "../src/setup-host.ts";
-import { checkLocalSetupGateway } from "../src/setup-gateway.ts";
 import { createSetupHostRuntime, checkSetupHost, checkSetupHostConfig, checkHostReachability, waitForHostNames } from "../src/setup-host-runtime.ts";
 import { createSetupCliResolver } from "../src/setup-command-runner.ts";
 import { recordInstalledAgentKinds } from "../src/installed-agent-commands.ts";
