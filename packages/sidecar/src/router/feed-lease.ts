@@ -379,6 +379,7 @@ export class FeedLeaseRouterController {
       "operator.ask.output": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
+      "agent.restarts.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
       "fleet.health.get": { kind: "unsupported" },
       "tracked-work.page.get": { kind: "unsupported" },

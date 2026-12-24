@@ -11,6 +11,7 @@ const sessionId = "f6f2e92c-da31-4f0b-8f8b-e2826f65afde";
 const cwd = join(tmpdir(), "cairn-direct-test");
 const pane = { pane_id: "pane", terminal_id: "terminal", cwd };
 const launchProcess = { pid: 11, startedAtMs: 100 };
+const AT_LAUNCH = "2026-12-20T12:00:00.000Z";
 const launchSettings = { permissionMode: "bypass", model: "gemini-4-neon", effort: "high" } as const;
 
 const mismatches: Record<string, NonNullable<Parameters<typeof fixture>[1]>> = {
@@ -53,7 +54,7 @@ function fixture(kind: "claude" | "codex" | "gemini", input: {
   let now = 0;
   let starts = 0;
   const runtime = {
-    allowBypass: input.allowBypass ?? true, socket: "test-socket", now: () => now,
+    allowBypass: input.allowBypass ?? true, socket: "test-socket", now: () => now, startedAtMs: () => Promise.resolve(Date.parse(AT_LAUNCH)),
     wait: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); },
     request: (method: string, params: Readonly<Record<string, unknown>>, _type: string, options?: DaemonRequestOptions) => {
       requests.push(method);
@@ -169,6 +170,7 @@ void test("register writes a missing record and reuses a matching record", async
   assert.equal(first.kind, "ok");
   assert.equal(first.records.length, 1);
   const prior = first.records[0]!;
+  assert.equal(prior.launchedAtMs, Date.parse(AT_LAUNCH), "an adopted agent's launch time is its process start");
   await registerAgentIdentity(storePath, { ...prior, launchSettings }, []);
   assert.ok(prior.launchTerminalId);
   await rewriteIdentityHints(storePath, [{
