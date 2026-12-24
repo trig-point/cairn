@@ -4371,7 +4371,7 @@ void test("CAI-6884 the company account's name cannot be the placeholder's", asy
     { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER }) as (process: object) => Promise<void>;
   const answers: string[] = [];
   for (const name of [TEAMCLAUDE_PLACEHOLDER_ACCOUNT, "mine"]) {
-    const account = { name, upstream: "https://company.example", modelMap: null, order: "last", apiKey: "fixture" };
+    const account = { name, upstream: "http://127.0.0.1:4141", modelMap: null, order: "last", apiKey: "fixture" };
     await script({ argv: ["node", "save", "0"], stdin: Readable.from([JSON.stringify(account)]), stdout: { write: (line: string) => answers.push(line.trim()) } });
   }
   assert.deepEqual(answers, ["Company account input is invalid.", "Could not save the company account."]);
