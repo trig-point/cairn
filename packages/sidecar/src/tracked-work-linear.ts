@@ -11,7 +11,7 @@ import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { TicketRead } from "./linear-ticket-lookup.ts";
-import type { OutsideReads } from "./tracked-work-outside-tickets.ts";
+import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -171,7 +171,16 @@ const isAuthenticationError = (error: Fields) => fields(error.extensions ?? {}).
 /** The type Linear's own SDK maps to Forbidden. */
 const isForbidden = (error: Fields) => fields(error.extensions ?? {}).type === "forbidden";
 
-type BatchReplies = Map<string, Fields | typeof MISSING | ReadFailure>;
+type BatchReply = Fields | typeof MISSING | ReadFailure;
+type BatchReplies = Map<string, BatchReply>;
+
+/** The ticket in a batch reply; null when Linear has none or only a trashed one. A failed reply throws. */
+function outsideTicket(reply: BatchReply): OutsideTicket | null {
+  if (reply instanceof ReadFailure) throw reply;
+  if (reply === MISSING || reply.trashed === true) return null;
+  const state = fields(reply.state);
+  return { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) };
+}
 
 /** The work's result, or the signal's abort when that comes first. The work itself keeps running. */
 async function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value> {
@@ -529,10 +538,7 @@ export class LinearDriver implements TrackerDriver {
       }
       for (const [key, reply] of replies) {
         try {
-          if (reply instanceof ReadFailure) throw reply;
-          const state = reply === MISSING || reply.trashed === true ? null : fields(reply.state);
-          reads.set(key, { kind: "answered", ticket: reply === MISSING || state === null ? null
-            : { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) } });
+          reads.set(key, { kind: "answered", ticket: outsideTicket(reply) });
         } catch (error) {
           reads.set(key, failed(error));
         }

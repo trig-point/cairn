@@ -5,7 +5,7 @@ import type { ReadCost } from "./tracked-work-drivers.ts";
 export const OUTSIDE_TICKET_MS = 30 * 60_000;
 
 /** The ticket as Linear holds it now. A ticket that moved to another team has a new `key`; the plan still names the old one. */
-type OutsideTicket = Readonly<{ issueId: string; key: string; url: string; statusName: string; category: WorkflowCategory }>;
+export type OutsideTicket = Readonly<{ issueId: string; key: string; url: string; statusName: string; category: WorkflowCategory }>;
 /** `ticket` is null when Linear has no ticket with this key, or has it only in the trash. */
 type OutsideAnswer = Readonly<{ readAt: string; ticket: OutsideTicket | null }>;
 /** What is known about one asked key. A failure is kept beside the last answer and never replaces it. */
