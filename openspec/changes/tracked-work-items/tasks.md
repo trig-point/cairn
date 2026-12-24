@@ -135,12 +135,12 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [x] 6.20 agent-config: the orchestrator skill posts an operator ask about one ticket with `cairn ask post --ticket <KEY>` (CAI-5792) (merged: agent-config #510)
 - [x] 6.21 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620) (merged: agent-config #679, #687)
 - [ ] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
-  The host remembers when a task became ready, across a restart, and forgets it when the task stops being ready. A lane that Cairn recorded or an open pull request ends the wait; a machine that is not connected gives no verdict. Tests: the time survives a restart; blocked and ready again starts a new time; a lane or a pull request ends it; the longest wait comes first.
+  Split after the approach review of Dec 23, 2026: 6.38 reads, 6.39 remembers and judges, this task shows. The ticket says "Ready, no lane" with the time it was first seen so; the project's row says how many and the longest wait; `cairn tracked-work show` prints the same. Tickets that cannot be judged stand apart from none, and a machine that is switched off is named beside the count. Tests: the line and its time; the count; "cannot tell" is not none; the command and the page agree; a started ticket is not counted.
 - [ ] 6.23 Specify how work without a Linear ticket starts, ships and is recorded through a Markdown file (CAI-4714)
   Moved here on Dec 22, 2026. Placed, not started. It is a spec change and needs an approach review.
 - [x] 6.24 agent-config: the keel reader accepts `waitsFor`, and the ready notice leaves such a task out (CAI-6655) (merged: agent-config #694)
   Same accept and reject cases as 3.26; the two may land in either order. The keel skills say: `dependsOn` for a row in the same plan, `waitsFor` for everything else.
-- [ ] 6.25 Cairn's plans record what a task waits for in `waitsFor` instead of stand-in rows and prose (CAI-6657)
+- [x] 6.25 Cairn's plans record what a task waits for in `waitsFor` instead of stand-in rows and prose (CAI-6657) (merged: #512, #514, #533)
   First a proof on a throwaway branch: the running host and the installed project pass accept such a row, leave it out and still offer a ready neighbour. Only stand-in blockers leave Linear.
 - [x] 6.26 The director adds a Linear project to the board and sets its orchestrator with two MCP tools (CAI-6660) (merged: #403)
   Only the operator and the director named on the Operator asks page may do it, and the board records who did. Removing a project stays with the operator alone. The approach review approved three pull requests: 6.28, 6.29, then this one with the tools.
@@ -166,6 +166,12 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Herdr gives a moved pane a new ID, and the session keeps sending the old one. After a live Herdr update that ID can belong to another pane, and the moved session would count as the agent there. It applies to Claude and Codex, in the MCP server and in `cairn director`. Before anything is sent, the shell that Herdr names for the pane must be a parent of the session; if the check gets no answer, it refuses too. A Codex session on a shared process is refused by the same check. Tests: the moved session is refused by name and nothing is sent; a session that never moved is accepted after the same update.
 - [ ] 6.37 The same check on a Mac that is Cairn's host, where Claude's tools run behind a shared process (CAI-6735)
   Until then such a host keeps the pane ID as its rule, and tools that start an agent or cannot be undone refuse there by name. Tests: two sessions behind the shared process, one of them moved; the moved one is refused and the other is accepted.
+- [ ] 6.38 The host reads the pull requests of ready tickets too, not only of started ones (CAI-6787)
+  Not every Linear team moves a ticket to started when its pull request opens, so such work would count as forgotten. The readers, times and budgets of started tickets stay. Tests: a ready ticket's open pull request is read, a waiting one's is not; one hour with 13 projects stays inside the shares; a refused read is not "none".
+- [ ] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788)
+  The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
+- [ ] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
+  Read only, for the director only, over the answer of 6.22. Tests: another role does not see it; an unreachable host is an error, not an empty list.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -272,7 +278,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.19", "ticket": "CAI-5780", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "6.20", "ticket": "CAI-5792", "noPr": null, "dependsOn": ["3.5"], "complexity": "mechanical", "gate": "mutation" },
     { "task": "6.21", "ticket": "CAI-6620", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "6.22", "ticket": "CAI-6627", "noPr": null, "dependsOn": ["3.22", "6.25"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.22", "ticket": "CAI-6627", "noPr": null, "dependsOn": ["6.25", "6.39"], "complexity": "judgment", "gate": "none" },
     { "task": "6.23", "ticket": "CAI-4714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.24", "ticket": "CAI-6655", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.25", "ticket": "CAI-6657", "noPr": null, "dependsOn": ["3.26", "6.24", "6.27"], "complexity": "standard", "gate": "none" },
@@ -288,6 +294,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33", "6.36"], "complexity": "standard", "gate": "none" },
     { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.33", "6.34"], "complexity": "judgment", "gate": "none" },
     { "task": "6.37", "ticket": "CAI-6735", "noPr": null, "dependsOn": ["6.36"], "waitsFor": "A Mac is Cairn's host.", "complexity": "judgment", "gate": "none" },
+    { "task": "6.38", "ticket": "CAI-6787", "noPr": null, "dependsOn": ["3.22", "3.30"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.39", "ticket": "CAI-6788", "noPr": null, "dependsOn": ["6.38"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.40", "ticket": "CAI-6789", "noPr": null, "dependsOn": ["6.22"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
