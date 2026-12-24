@@ -101,17 +101,18 @@ const noPaidChild = (launch: PaidLaunch) => launch.role === "paid-permit" && lau
 const unreceipted = (launch: PaidLaunch) => launch.role === "paid-permit" && launch.pid === null && launch.birth === null;
 /** A judge's row, which takes no panel slot. */
 const judgeRow = (panel: Panel) => panel.id.startsWith("@paid:");
-// A restart releases panel and judge rows but not every calibration row. A judge's process is the connector, so it goes unnamed.
+// Only an unresolved panel or judge row is offered a restart: any other may still be working, or outlast one.
+// A judge's process is the connector, so it goes unnamed.
 function heldRefusal(holders: Iterable<Panel>, self?: string): string {
   const others = [...holders].filter(holder => holder.id !== self);
   const [first] = others;
-  if (!first || others.some(holder => holder.step !== null)) return unknownOwnership;
+  if (!first || others.some(holder => holder.step !== null || holder.phase !== "unresolved")) return unknownOwnership;
   const owner = judgeRow(first) || first.pid <= 0 ? "" : ` (process ${first.pid})`;
   return `Review held by run ${first.id.replace(/^@paid:/u, "")}${owner}; restart this machine to clear it`;
 }
 /** Whether a refusal names the run that holds it: no path or address fits this shape. */
 export function namesHoldingRun(message: string): boolean {
-  return /^Review held by run [\w.:-]+(?: \(process \d+\))?; restart this machine to clear it$/u.test(message);
+  return /^Review held by run [\w.-]+(?: \(process \d+\))?; restart this machine to clear it$/u.test(message);
 }
 const paidRecoveryCandidate = (panel: Panel) => judgeRow(panel) && panel.step === null && !panel.settled &&
   (panel.phase === "reserved" || panel.phase === "running" || panel.phase === "unresolved");
@@ -414,7 +415,7 @@ export class ReviewAdmission {
     const owner = this.owner(remaining);
     this.reconcile((unknown, unknownRuns) => {
       checkPaidReviewTime(window, signal);
-      if (unknown) throw new Error(heldRefusal(unknownRuns.values()));
+      if (unknown) throw new Error(heldRefusal(unknownRuns.values(), id));
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
         .run(id, owner.boot, owner.pid, owner.birth, profile);
       if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
@@ -579,7 +580,7 @@ export class ReviewAdmission {
         const disposition = this.panelDisposition(panel, evidence);
         if (disposition === "reclaim") this.database.prepare("DELETE FROM panels WHERE id=?").run(panel.id);
         else if (disposition === "unknown") {
-          unknownRuns.set(panel.id, panel);
+          unknownRuns.set(panel.id, evidence === "dead" ? { ...panel, phase: "unresolved" } : panel);
           if (evidence === "dead") this.setPhase(panel.id, "unresolved");
         }
       }
@@ -762,11 +763,9 @@ export class ReviewAdmission {
   }
 
   private recoveringUnknownOwner<TResult>(signal: AbortSignal, reported: Set<string>, attempt: () => TResult): TResult {
-    let refused: UnknownOwner;
     try { return attempt(); }
     catch (error) {
       if (!(error instanceof UnknownOwner) || platform.windows) throw error;
-      refused = error;
     }
     const deadline = performance.now() + recoveryProbeMs;
     try {
@@ -777,7 +776,7 @@ export class ReviewAdmission {
       }, reported, this.host.readRecoveryRows);
     } catch (cause) {
       signal.throwIfAborted();
-      throw new Error(refused.message, { cause });
+      throw new Error(unknownOwnership, { cause });
     }
     signal.throwIfAborted();
     return attempt();

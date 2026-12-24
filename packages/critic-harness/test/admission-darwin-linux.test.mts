@@ -14,7 +14,7 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { ReviewCapacityUnavailable, superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
-import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
+import { namesHoldingRun, provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
@@ -527,7 +527,7 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
   }
   for (const birth of [reviewProcessIdentity(process.pid), "bad"]) {
     insert.run(boot, process.pid, birth, "reserved");
-    await assert.rejects(admit("new", () => assert.fail("An unverified owner released its slot")), /Review (held by run old|capacity unavailable)/u);
+    await assert.rejects(admit("new", () => assert.fail("An unverified owner released its slot")), /Review (ownership unknown|capacity unavailable)/u);
     assert.equal(panel("old")?.phase, "reserved");
     database.exec("DELETE FROM panels");
   }
@@ -858,6 +858,18 @@ void test("a refusal held by a calibration row offers no restart", posix, async 
   await assertHeldMachine(context, "calibration-step", "Review ownership unknown");
 });
 
+void test("a live run whose process probe answers unknown offers no restart", posix, async context => {
+  const { database, directory, evidence } = await paidFixture(context);
+  database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('live',?,?,?,'fixture:fixture','running')")
+    .run(reviewBootIdentity(), process.pid, reviewProcessIdentity(process.pid));
+  const admission = await panelAdmission(context, directory, { ...panelHost(() => evidence), inspect: () => "unknown" });
+  await assert.rejects(admission.reserve("next", "fixture:fixture", context.signal), { message: "Review ownership unknown" });
+});
+
+void test("a sentence with a path in it is not a holder refusal", () => {
+  assert.equal(namesHoldingRun("Review held by run /tmp/review; restart this machine to clear it"), false);
+});
+
 async function assertHeldMachine(context: TestContext, step: string | null, message: string) {
   const { admit, database, directory, evidence } = await paidFixture(context);
   const gone = 2 ** 31 - 2;
@@ -1028,7 +1040,7 @@ for (const [title, expired, aborted] of [
       return evidence;
     }));
     await assert.rejects(admission.reserve("panel", "fixture:fixture", AbortSignal.any([context.signal, cancellation.signal])),
-      aborted ? { name: "AbortError" } : /^Error: Review held by run old; restart this machine to clear it$/u);
+      aborted ? { name: "AbortError" } : /Review ownership unknown/u);
     assert.equal(skipped > 0, expired);
     assert.equal(panel("old") !== undefined, expired);
   });
