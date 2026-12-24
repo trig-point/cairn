@@ -78,7 +78,8 @@ void test("a gateway that accepts and says nothing is reported by the route's ow
   });
   await new Promise<void>(resolve => silent.listen(0, "127.0.0.1", resolve));
   const clientKeyPath = join(root, "client-keys.env");
-  writeFileSync(clientKeyPath, "0123456789abcdef".repeat(4), { mode: 0o600 });
+  const filler = "stand-in".repeat(8);
+  writeFileSync(clientKeyPath, filler, { mode: 0o600 });
   let expire = () => {};
   const window = { now: () => 0, schedule: (_at: number, callback: () => void) => { expire = callback; return () => {}; } };
   const connector = { paths: { stateRoot: root },
