@@ -307,6 +307,8 @@ export type FleetConnectorOptions = Readonly<{
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
   subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
+  /** Lets a machine with no judge check that an earlier judge's reservation has ended. */
+  judgeReservationSettled?: (judgeRunId: string) => Promise<boolean>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
   corpusInbox?: CorpusInboxPort;
@@ -1286,7 +1288,6 @@ export class FleetConnector {
       if (!skip && !paid && !window.tagged) {
         throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
       }
-      if (!skip && !paid && scorer === undefined) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
       if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
         return {
           ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
@@ -1323,11 +1324,16 @@ export class FleetConnector {
         return runPaidJudgeRound(request, callHistory, { ...options, admitExecution: this.options.paidJudge.admit(signal, window.budget, route) });
       }
       if (!skip) {
+        let tier: ReturnType<typeof subscriptionJudgeTier> | undefined;
         const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
           ...options,
-          ...(scorer === undefined || !window.tagged ? {} : { admission: scorer(signal, window.budget) }),
+          onJudge: identity => { tier = subscriptionJudgeTier(identity); },
+          ...(scorer === undefined || !window.tagged ? {
+            refuseUnclaimed: () => { throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine"); },
+            ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
+          } : { admission: scorer(signal, window.budget) }),
         });
-        return recovered === undefined ? undefined : { ...recovered, tier: subscriptionJudgeTier };
+        return recovered === undefined || tier === undefined ? recovered : { ...recovered, tier };
       }
       let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
       const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options,
