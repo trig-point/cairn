@@ -3,10 +3,20 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { captureCodexScore, withCodexSeat } from "../src/judge-codex-seat.ts";
+import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { checkoutGit } from "../src/index.ts";
+import { captureCodexScore, codexJudgeIdentity, withCodexSeat } from "../src/judge-codex-seat.ts";
+import { withQualifiedCodexJudge } from "../src/judge-execution.ts";
 import { reviewLauncherFingerprint, verifyReviewLauncher } from "../src/review-launcher.ts";
-import type { SeatProcessGate } from "../src/seat-cli-process.ts";
+import { DRAIN_PROBE_MS, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { checkout } from "./fixtures/unpacked-git.mts";
 
+/** The supervisor rechecks a child's exit through this; only those short waits fire, so no deadline does. */
+function schedule(deadline: number, callback: () => void): () => void {
+  if (deadline > DRAIN_PROBE_MS) return () => {};
+  const retry = setImmediate(callback);
+  return () => clearImmediate(retry);
+}
 const posix = { skip: process.platform === "win32" };
 const event = (type: string, fields: object = {}) => JSON.stringify({ type, ...fields });
 const item = (fields: object, type = "item.completed") => event(type, { item: fields });
@@ -48,7 +58,7 @@ function codexRig(context: TestContext) {
     writeFileSync(control, JSON.stringify({ lines, exit, version }));
     writeFileSync(trace, "");
     const work = { signal: context.signal, now: () => 0, executeUntil: 20_000, drainUntil: 21_000, launchUntil: () => 10_000,
-      schedule: () => () => {}, gate: ((start) => Promise.resolve(start(() => {}))) satisfies SeatProcessGate,
+      schedule, gate: ((start) => Promise.resolve(start(() => {}))) satisfies SeatProcessGate,
       unverifiedDrain: () => assert.fail("A fixture child was left running") };
     try {
       return await withCodexSeat(work, { command, prefix: [script], check() { assert.ok(verifyReviewLauncher(command, fingerprint)); } },
@@ -67,7 +77,27 @@ function codexRig(context: TestContext) {
     args: string[]; prompt: string; home: string; codexHome: string; schema?: { required: string[] };
     catalog?: { models: Record<string, unknown>[] };
   });
-  return { score, launches, diagnostics };
+  /** One recorded round through the execution entry point, with the stand-in seat where the native one goes. */
+  async function round() {
+    const repo = join(root, "repo"), revision = checkout(repo, [["evidence.txt", "fixture evidence\n", "100644"]]);
+    writeFileSync(join(repo, "evidence.txt"), "fixture evidence\n");
+    await checkoutGit(repo, Date.now() + readTestTimeout(undefined, "hangCeilingMs"), ["read-tree", revision]);
+    writeFileSync(control, JSON.stringify({ lines: stream, exit: 0, version: "codex-cli 0.179.0" }));
+    writeFileSync(trace, "");
+    const gate: SeatProcessGate = start => Promise.resolve(start(() => {}));
+    const permit = { supervise: (run: (...args: unknown[]) => unknown) =>
+      run(gate, () => assert.fail("A fixture child was left running"), context.signal, () => {}) };
+    const work = { signal: context.signal, now: () => 0, executeUntil: 20_000, drainUntil: 21_000, launchUntil: () => 10_000,
+      schedule };
+    return withQualifiedCodexJudge(permit as unknown as Parameters<typeof withQualifiedCodexJudge>[0], work,
+      { command: "/unused", registryPath: "/unused" }, { flags: [], pool: "codex-cap", metered: false }, 1, () => {},
+      execute => execute({ roundKey: "codex", targetRef: revision,
+        findings: [{ id: "one", summary: "finding-one", severity: "high", locations: ["evidence.txt:1"] }] }, repo,
+        () => "2026-12-24T00:00:00.000Z"),
+      (permitted, _launcher, gateway, count, diagnostic, score) =>
+        withCodexSeat(permitted, { command, prefix: [script], check() {} }, gateway, count, diagnostic, score));
+  }
+  return { score, launches, diagnostics, round };
 }
 
 void test("the Codex judge scores through the gateway route with no tool, a private home and the judge's answer schema", posix, async context => {
@@ -85,6 +115,13 @@ void test("the Codex judge scores through the gateway route with no tool, a priv
   assert.deepEqual(schema!.required, ["reasoning", "confidence", "producer", "subject"]);
   assert.deepEqual(scored!.catalog!.models, [{ slug: "gpt-6.2-sol", tool_mode: null, supports_search_tool: false,
     apply_patch_tool_type: null, experimental_supported_tools: [] }]);
+});
+
+void test("a round the Codex seat scores carries the JUDGE_CODEX version on every judgment", posix, async context => {
+  const result = await codexRig(context).round();
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(result.decision.judgeVersion, codexJudgeIdentity.judgeVersion);
+  assert.deepEqual(result.decision.judgments.map(({ judgeVersion }) => judgeVersion), [codexJudgeIdentity.judgeVersion]);
 });
 
 void test("the Codex judge refuses every stream that is not one quiet turn with an answer", posix, async context => {

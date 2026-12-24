@@ -182,9 +182,9 @@ export function withQualifiedSubscriptionJudge<Result>(permit: PaidReviewPermit,
 
 export function withQualifiedCodexJudge<Result>(permit: PaidReviewPermit, work: NativeWork, launcher: NativeCodexLauncher,
   gateway: CodexGatewayRoute, findingCount: number, diagnostic: (line: string) => void,
-  run: (execute: SubscriptionRound) => Promise<Result>): Promise<Result> {
+  run: (execute: SubscriptionRound) => Promise<Result>, seat = withNativeCodexSeat<Result>): Promise<Result> {
   return withPermittedSeat(permit, work, codexJudgeIdentity.judgeVersion, findingCount,
-    (permitted, score) => withNativeCodexSeat(permitted, launcher, gateway, findingCount, diagnostic, score), run);
+    (permitted, score) => seat(permitted, launcher, gateway, findingCount, diagnostic, score), run);
 }
 
 const subscriptionFailure = (code: JudgeExecutionFailureCode, message: string): ExecutionResult =>
