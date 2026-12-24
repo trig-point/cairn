@@ -99,11 +99,11 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.13", "ticket": "CAI-6636", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
-    { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "waitsFor": "Text typed or pasted before leaving a page never arrived: one report or one seen case.", "complexity": "standard", "gate": "none" },
     { "task": "3.16", "ticket": "CAI-6682", "noPr": null, "dependsOn": ["3.12"], "complexity": "standard", "gate": "none" },
     { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" },
     { "task": "3.18", "ticket": "CAI-6753", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" },
-    { "task": "3.19", "ticket": "CAI-6768", "noPr": "OPS", "dependsOn": [], "complexity": "mechanical", "gate": "none" }
+    { "task": "3.19", "ticket": "CAI-6768", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator says yes to the text for Herdr.", "complexity": "mechanical", "gate": "none" }
   ]
 }
 ```
