@@ -6,8 +6,6 @@ import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
-import { localReviewSeatPath, startLocalReviewSeat } from "./local-review-seat.ts";
-import { deriveLaneStartKey } from "./local-socket.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
@@ -1004,14 +1002,6 @@ export function shutdownConnector(options: Readonly<{
   } };
 }
 
-function maybeStartLocalReviewSeat(config: CairnConfig, credential: MachineCredential, stateRoot: string, connector: FleetConnector, signal: AbortSignal) {
-  if (process.platform === "win32" || config.reviewHistory?.dataHostNodeId !== credential.nodeId) return;
-  return startLocalReviewSeat(localReviewSeatPath(stateRoot), deriveLaneStartKey(credential.secret),
-    (frame, waiter) => connector.callReviewSeat(frame, waiter), signal).catch((error: unknown) => {
-    if (!signal.aborted) writeDiagnostic("Local review seat unavailable", error);
-  });
-}
-
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1092,9 +1082,6 @@ async function runConnector(
     closeLocalListeners = async () => {
       await Promise.all([corpusRelayListener?.close(), selfRevokeListener?.close(), spawnRelayListener?.close()]);
     };
-    const closeOtherRelays = closeLocalListeners;
-    const seat = await maybeStartLocalReviewSeat(config, credential, listenerConfig.paths.stateRoot, connector, localStarting.signal);
-    closeLocalListeners = async () => { await Promise.all([seat?.close(), closeOtherRelays()]); };
     if (windows || process.platform === "darwin" || process.platform === "linux") {
       const closeOthers = closeLocalListeners;
       const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);
