@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import {mkdtemp, realpath, rm, writeFile} from "node:fs/promises";
+import {rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {tmpdir} from "node:os";
 import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
@@ -9,12 +8,14 @@ import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-his
 import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import {withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
 import {askHost, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
@@ -74,7 +75,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
-	return {call, credentialPath, options};
+	return {call, credentialPath, options, configPath: configured.configPath};
 }
 
 const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[0], options?: FakeOptions) => {
@@ -334,27 +335,28 @@ void test("an agent session lists the director tools, and the publisher child an
 
 /** A machine whose connector's review socket answers with `answer`. The state folder is short, as a socket path must be. */
 async function reviewMachine(context: TestContext, answer: () => StoreResult) {
-	const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "rr-")));
+	const stateRoot = await makePrivateFixtureDirectory("rr-");
 	context.after(() => rm(stateRoot, {recursive: true, force: true}));
 	const asked: unknown[] = [];
 	const member = await machine(context, 1, {}, undefined, stateRoot);
+	await setFixturePrivacy(member.credentialPath, "file", true);
 	const listener = await startLocalReviewHistoryListener({stateRoot, credentialPath: member.credentialPath}, {nodeId: "member", secret: SIDECAR_AUTH_TOKEN},
 		operation => { asked.push(operation); return Promise.resolve(answer()); });
 	context.after(() => listener.close());
 	return {...member, asked, listener};
 }
 
-void test("the daily review report arrives as Markdown, with its figures only when asked for", async context => {
+// One case and one helper scope: on Windows each further scope starts another powershell.exe.
+void test("the daily review report arrives as Markdown with figures on request, and each failure says why with no report", context => withNativeFileHelper(async () => {
+	let answer: StoreResult;
 	const figures = {date: "2026-12-22", day: {rounds: 3}};
-	const {call, asked} = await reviewMachine(context, () => stored({...figures, markdown: "# Review report\n\n3 rounds."}));
+	answer = stored({...figures, markdown: "# Review report\n\n3 rounds."});
+	const {call, asked, listener, configPath} = await reviewMachine(context, () => answer);
 	assert.deepEqual(await call(report("2026-12-22")), {text: "# Review report\n\n3 rounds.", isError: false});
 	assert.deepEqual(await call(report("2026-12-22", true)), {text: `# Review report\n\n3 rounds.\n${JSON.stringify(figures)}`, isError: false});
 	assert.deepEqual(asked, Array(2).fill({name: "review_report", arguments: {date: "2026-12-22"}}));
-});
 
-void test("an unreachable store, a bad date and a report too large each say why and give no report", async context => {
-	let answer: StoreResult = {outcome: "unavailable", reason: "data-host-unavailable"};
-	const {call, asked, listener} = await reviewMachine(context, () => answer);
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
 	const refused = async (date: string, reason: RegExp) => {
 		const reply = await call(report(date));
 		assert.equal(reply.isError, true, reply.text);
@@ -371,5 +373,7 @@ void test("an unreachable store, a bad date and a report too large each say why 
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
 	await listener.close();
-	await refused("2026-12-22", /^\[stopped\] The connector on this machine is not running\.$/u);
-});
+	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
+	await writeFile(configPath, "{");
+	await refused("2026-12-22", /^\[config-error\] /u);
+}));

@@ -1,12 +1,12 @@
 /*
- * The director's tools. They stay outside registerCorpusTools because they never touch the corpus:
- * each call is one message to the host over the machine's lane socket.
+ * The director's tools, kept outside registerCorpusTools because they never touch the corpus. All but the
+ * review report send one message to the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
-import {loadConfig} from "@cairn/contract/config";
+import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
@@ -192,15 +192,16 @@ const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_
 type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
 type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];
 
-const REPORT_FAILURE: Readonly<Record<ReportUnavailable | ReportRefusal | "delivery-unconfirmed" | "invalid-reply" | "not-configured", string>> = {
-	stopped: "The connector on this machine is not running.",
+const REPORT_FAILURE: Readonly<Record<ReportUnavailable | ReportRefusal | "delivery-unconfirmed" | "invalid-reply" | "not-configured" | "config-error", string>> = {
+	stopped: "Could not reach the connector's review socket; see the connector log.",
 	auth: "The connector on this machine did not accept the request.",
-	"invalid-request": "The connector on this machine refused the request; update Cairn.",
+	"invalid-request": "The connector on this machine refused the request.",
 	busy: "The connector is busy with another review request; try again.",
 	"caller-not-admitted": "The review store does not admit this machine.",
 	"wrong-data-host": "This machine names a different review store host.",
 	"operation-denied": "The review store refused the read.",
 	"not-configured": "This machine has no review history configured.",
+	"config-error": "This machine's Cairn config could not be loaded.",
 	"unsupported-version": "Cairn is too old on this machine or the host; update it.",
 	"data-host-unavailable": "Could not reach the machine that holds the review store.",
 	"request-too-large": "The request is too large to send.",
@@ -242,7 +243,8 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 	try { config = await loadConfig({environment, onWarning: warnOncePerProcess}); }
 	catch (error) {
 		console.error("[cairn-mcp] Cairn config not loaded:", error instanceof Error ? error.name : typeof error);
-		return reportFailure("not-configured");
+		const missing = error instanceof ConfigResolutionError && error.failure === "missing";
+		return reportFailure(missing ? "not-configured" : "config-error");
 	}
 	const {connector, reviewHistory} = config;
 	if (connector === undefined || reviewHistory === undefined) return reportFailure("not-configured");
