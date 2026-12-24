@@ -14,7 +14,6 @@ import {
   type PageMember,
   type NotReportingMachine,
   type ProjectDetail,
-  type ProjectStatus,
   type RailEntry,
   TRACKED_WORK_SLICE_MAX_ROWS,
   type SourceEvidence,
@@ -36,6 +35,7 @@ import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { closedSinceReader, projectStatus, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -86,13 +86,17 @@ export type PageInput = Readonly<{
   asks?: readonly PageAsk[];
   /** A connection's stored answers about plan tickets that no tracked project holds. */
   outsideTickets?: (connectionId: string) => OutsideEntries;
+  /** An open ticket's stored pull requests, looked up only for a ticket that would otherwise hold its project. */
+  pullRequestsOf?: StatusInput["pullRequestsOf"];
+  /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
+  hostStarting?: boolean;
 }>;
 
 /** An open ask joined to the one tracked issue its ticket names. */
 export type PageAsk = Readonly<{ askId: string; title: string; issueRef: ExternalRef; createdAt: string }>;
 
-/** `asks` are the project's own, oldest first; `needYou` counts its distinct tickets that need the operator. */
-type Derived = Readonly<{ item: TrackedItem; evidence: ItemEvidence; result: DerivedResult; attention: Attention; asks: readonly PageAsk[]; needYou: number }>;
+/** `asks` are the project's own, oldest first. */
+type Derived = Readonly<{ item: TrackedItem; evidence: ItemEvidence; result: DerivedResult; attention: Attention; asks: readonly PageAsk[]; status: RailEntry["status"] }>;
 type PresentMember = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type KeelEvidence = Pick<ItemEvidence, "project" | "membership" | "keel">;
 type KeelItem = Readonly<{ item: TrackedItem; evidence: KeelEvidence }>;
@@ -236,11 +240,18 @@ export function buildTrackedWorkSummary(input: PageInput): TrackedWorkSummary {
 function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "selection"> & { selection: Exclude<TrackedWorkPage["selection"], { kind: "project" }> }; selected: Selected | undefined }> {
   const { request, evaluatedAt } = input;
   const joined = [...input.asks ?? []].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareText(left.askId, right.askId));
+  const closedSince = closedSinceReader(input.items, input.outsideTickets);
   const derived = input.items.map(({ item, evidence }): Derived => {
-    const { derive } = input.policyFor(item.projectRef.connectionId);
+    const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
     const base = { item, evidence, evaluatedAt, policy: derive };
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims });
-    return { item, evidence, result: deriveTrackedWork(base), ...withAsks(attention, evidence, joined) };
+    const result = deriveTrackedWork(base);
+    const { needYou, ...asked } = withAsks(attention, evidence, joined);
+    const status = projectStatus({
+      item, evidence, result, assignments: attention.assignments, blocked: attention.work?.blocked.length ?? 0, needYou, now: evaluatedAt, staleAfterMs, policy: derive, closedSince,
+      asked: new Set(asked.asks.map(({ issueRef }) => refKey(issueRef))), fleet: input.fleet, hostStarting: input.hostStarting === true, lostAttempts: input.lostAttempts, pullRequestsOf: input.pullRequestsOf,
+    });
+    return { item, evidence, result, ...asked, status };
   });
   const tiers = tierOrder(derived.map(({ item }) => item.tier));
   const ordered = railOrder(derived);
@@ -290,7 +301,7 @@ function tierOrder(stored: readonly string[]): TrackedWorkPage["tiers"] {
  * The project's asks, and Needs you over every other state on a claimed open ticket an ask names. `needYou` counts
  * each ticket once, whether a question lane, an ask or both name it; an ask on a closed ticket still counts.
  */
-function withAsks(attention: Attention, evidence: ItemEvidence, joined: readonly PageAsk[]): Pick<Derived, "attention" | "asks" | "needYou"> {
+function withAsks(attention: Attention, evidence: ItemEvidence, joined: readonly PageAsk[]): Pick<Derived, "attention" | "asks"> & { needYou: number } {
   const members = new Map((confirmedMembers(evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const asks = joined.filter(({ issueRef }) => members.has(refKey(issueRef)));
   const asked = new Set(asks.map(({ issueRef }) => refKey(issueRef)));
@@ -310,7 +321,7 @@ function orchestratorFields(name: string | undefined, guess: RailEntry["orchestr
   return { orchestrator: found.state === "running" ? found.ref : null, namedOrchestrator: { name, state: found.state } };
 }
 
-function railEntry({ item, evidence, result, attention, needYou }: Derived, fleet: FleetReading | undefined): RailEntry {
+function railEntry({ item, evidence, attention, status }: Derived, fleet: FleetReading | undefined): RailEntry {
   const project = newestConfirmed(evidence.project);
   return {
     itemId: item.itemId,
@@ -318,36 +329,12 @@ function railEntry({ item, evidence, result, attention, needYou }: Derived, flee
     tier: item.tier,
     project: project?.outcome === "read" ? { name: project.snapshot.name, url: project.snapshot.url } : null,
     ...(item.initiative === undefined ? {} : { initiative: { id: item.initiative.initiativeId, name: item.initiative.name } }),
-    status: projectStatus(result, attention, evidence, needYou),
+    status,
     ...orchestratorFields(item.orchestratorName, attention.lanes.orchestrator, fleet),
     lanes: { inUse: attention.lanes.inUse, limit: null, openSlots: null },
     priority: null,
     staleness: attention.staleness,
   };
-}
-
-/** The reducer's state in the page's words; a project in review reads In progress, since review is a row state. */
-function projectStatus(result: DerivedResult, attention: Attention, evidence: ItemEvidence, needYou: number): ProjectStatus {
-  switch (result.state) {
-    case "abandoned":
-    case "not-read-yet":
-    case "done":
-      return { word: result.state };
-    case "not-started":
-      return needYou === 0 ? { word: result.state } : { word: result.state, needYou };
-    case "missing":
-      return { word: "missing", reason: missingReason(result.decidedAtStep, evidence) };
-    case "in-progress":
-    case "in-review":
-      return { word: "in-progress", blocked: attention.work?.blocked.length ?? 0, needYou };
-  }
-}
-
-function missingReason(step: DerivedResult["decidedAtStep"], evidence: ItemEvidence): string {
-  if (step === 5) return "Linked PR not found";
-  if (step === 4) return "Ticket not found";
-  const projectGone = newestConfirmed(evidence.project)?.outcome === "absent" || newestConfirmed(evidence.membership)?.outcome === "absent";
-  return projectGone ? "Project not found" : "Ticket not found";
 }
 
 type PullRequestRow = ProjectDetail["pullRequests"][number];
