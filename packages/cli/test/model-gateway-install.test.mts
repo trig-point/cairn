@@ -2776,7 +2776,7 @@ void test("Gemini retries install after a failed container record write or start
 
 void test("setup install does not report a gateway installed while CLIProxyAPI cannot start", async (context) => withSharedPowerShell(async () => {
   // Every host install needs PowerShell on Windows, and a file may start it only so often (scripts/powershell-start-allowances.json).
-  await hostInstallQuestions(context);
+  await context.test("CAI-6886 a host install asks nothing about accounts", hostInstallAsksNothing);
   const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-gemini-setup-"));
   try {
     const repositoryRoot = join(root, "repository");
@@ -5227,22 +5227,20 @@ for (const [status, reason] of [
   assert.deepEqual(containerChanges(adapter), []);
 }));
 
-async function hostInstallQuestions(parent: TestContext): Promise<void> {
-  await parent.test("CAI-6886 a host install asks nothing about accounts", async (testContext) => {
-    const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-gateway-callers-"));
-    testContext.after(() => rm(root, { recursive: true, force: true }));
-    const adapter = new FakeDockerAdapter();
-    adapter.accountFileExists = false;
-    const output: string[] = [];
-    const fixture = await prepareHostFixture({ platform: fixtureInstallPlatform, repositoryRoot: join(root, "release"), runningNodeVersion: "v22.23.4", docker: adapter,
-      environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
-      host: { deferLauncher: true, modelRelayDigest: () => "a".repeat(64), tunnelStrays: () => Promise.resolve({ outcomes: [], reported: [] }) } });
-    await writeFile(join(fixture.context.repositoryRoot, ".nvmrc"), "22.23.4\n");
-    const outcome = await runInstall({ role: "host", nodeId: "host", overwrite: true, browserOrigin: ["https://browser", "example", "test"].join("."),
-      uplinkHostname: ["uplink", "example", "test"].join("."), reviewResearchHost: "host", modelGateway: true, modelGatewayMachine: "host", modelGatewayKinds: ["claude"],
-      relayHostname: ["relay", "example", "test"].join(".") }, { ...fixture.context, print: (line) => { output.push(line); },
-      modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined), createPrivateDirectories: recordingPrivateDirectories([]) } });
-    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
-    assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running], ["Gateways running. Add accounts with: cairn model-gateway login", true]);
-  });
+async function hostInstallAsksNothing(testContext: TestContext): Promise<void> {
+  const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-gateway-callers-"));
+  testContext.after(() => rm(root, { recursive: true, force: true }));
+  const adapter = new FakeDockerAdapter();
+  adapter.accountFileExists = false;
+  const output: string[] = [];
+  const fixture = await prepareHostFixture({ platform: fixtureInstallPlatform, repositoryRoot: join(root, "release"), runningNodeVersion: "v22.23.4", docker: adapter,
+    environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
+    host: { deferLauncher: true, modelRelayDigest: () => "a".repeat(64), tunnelStrays: () => Promise.resolve({ outcomes: [], reported: [] }) } });
+  await writeFile(join(fixture.context.repositoryRoot, ".nvmrc"), "22.23.4\n");
+  const outcome = await runInstall({ role: "host", nodeId: "host", overwrite: true, browserOrigin: ["https://browser", "example", "test"].join("."),
+    uplinkHostname: ["uplink", "example", "test"].join("."), reviewResearchHost: "host", modelGateway: true, modelGatewayMachine: "host", modelGatewayKinds: ["claude"],
+    relayHostname: ["relay", "example", "test"].join(".") }, { ...fixture.context, print: (line) => { output.push(line); },
+    modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined), createPrivateDirectories: recordingPrivateDirectories([]) } });
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running], ["Gateways running. Add accounts with: cairn model-gateway login", true]);
 }
