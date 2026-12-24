@@ -1,6 +1,6 @@
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
-import { appendFile, chmod, cp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { EventEmitter, once } from "node:events";
@@ -20,11 +20,12 @@ import { joinComparisonValue } from "@cairn/contract/fleet-revocation";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { AdmissionSocketFactory } from "../src/admission-probe.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
-import { runInstall, runMemberInstall, memberAdmitLine } from "./support/isolated-install-commands.mts";
+import { runInstall, runInstallCommand, runMemberInstall, memberAdmitLine } from "./support/isolated-install-commands.mts";
 import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
+import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { checkMemberPaths } from "../src/member-install-materials.ts";
 import { memberFixture, memberRequest, treeBytes } from "./member-install-fixture.mts";
 import { deadSocket, filesNamingOldRelease, fixtureCliResolver, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
@@ -1034,3 +1035,139 @@ void test("CAI-6740 a member install makes the setup check folder and records it
     assert.deepEqual(await probeFolderRecords(environment, platform), ["created"]);
   }
 }));
+
+const oldHerdrLabel = "dev.herdr.server";
+
+/** A member adopted from a legacy connector: an external Herdr job owns the sockets and Cairn's Herdr job does not exist. */
+async function externalHerdrMember(context: test.TestContext) {
+  const fixture = await memberFixture("darwin", SOCKET_FIXTURE_PARENT);
+  context.after(fixture.close);
+  await admitted(fixture);
+  assert.equal((await fixture.launchctl.manager.remove({ kind: "launchd", label: "cairn.herdr" })).outcome, "removed");
+  const program = await realpath(process.execPath);
+  const agents = join(fixture.root, "agents");
+  const plistPath = join(agents, `${oldHerdrLabel}.plist`);
+  const definition = `<plist><dict><key>Label</key><string>${oldHerdrLabel}</string><key>ProgramArguments</key><array><string>${program}</string><string>server</string></array></dict></plist>`;
+  await writeFile(plistPath, definition, { mode: 0o600 });
+  const legacyPlist = join(agents, "legacy.connector.plist");
+  await writeFile(legacyPlist, "retired", { mode: 0o600 });
+  await fixture.launchctl.runTool("/bin/launchctl", ["bootstrap", "gui/501", plistPath]);
+  const saved = configSchema.parse(await config(fixture));
+  const sockets = [];
+  for (const url of [saved.daemon.stateFeedUrl, saved.connector!.daemon.clientSocketUrl]) {
+    const server = await liveSocket(decodeURIComponent(new URL(url).pathname));
+    context.after(() => { server.close(); });
+    const info = await stat(decodeURIComponent(new URL(url).pathname), { bigint: true });
+    sockets.push({ url, device: String(info.dev), inode: String(info.ino) });
+  }
+  const record = await readInstallRecord(fixture.paths.recordPath, []);
+  delete record.services["cairn.herdr"];
+  record.member = { ...record.member!, adopted: true,
+    retainedAdmission: { sourceCredentialPath: join(fixture.root, "legacy-credential.json"), preservedPaths: [],
+      legacyConnector: { label: "legacy.connector", plistPath: legacyPlist } },
+    externalHerdr: { label: oldHerdrLabel, plistPath, programPath: program, definitionDigest: digest(definition), sockets } };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+
+  const disabled = new Set<string>();
+  const answer = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+  const runTool = async (tool: string, args: readonly string[]) => {
+    const [verb, operand] = args;
+    const label = String(operand).split("/").at(-1)!;
+    if (verb === "print-disabled") return answer(`disabled services = {\n${[...disabled].map(name => ` "${name}" => disabled\n`).join("")}}\n`);
+    if (verb === "disable") { disabled.add(label); return answer(""); }
+    if (verb === "enable") { disabled.delete(label); return answer(""); }
+    if (verb === "kickstart") return answer("");
+    if (verb === "bootstrap") return fixture.launchctl.runTool(tool, args);
+    // The socket-peer and process probes of the old job, which launchd reports as PID 22230.
+    if (args.includes("-rsocket")) {
+      const info = await stat(args.at(-1)!, { bigint: true });
+      return answer(`22230 ${process.getuid!()} ${info.dev} ${info.ino}\n`);
+    }
+    return answer(`${fixture.launchctl.loaded.has(oldHerdrLabel) ? "2" : "5"} 22230 ${process.getuid!()} 100 9\n${program}\n`);
+  };
+  const cwd = join(fixture.paths.home, "lane work");
+  await mkdir(fixture.paths.herdr, { recursive: true });
+  const worker = attachedAgent("worker", "w1:p1", "claude", cwd);
+  const shell = attachedAgent("shell-worker", "w1:p2", "claude", cwd, "22222222-2222-4222-8222-222222222222");
+  await startRestoreRelay(context, fixture, { resumeReady: () => true, resumeInPane: (target) => target.name === shell.name
+    ? Promise.reject(new Error("Session resume refused.")) : Promise.resolve(undefined) });
+  const install: Fixture["context"] = { ...fixture.context, member: { ...fixture.context.member, runTool,
+    herdrRead: restoredHerdr([worker, shell]), runHerdrPlist: () => Promise.resolve(answer(JSON.stringify([program, "server"]))) } };
+  fixture.launchctl.calls.length = 0;
+  fixture.output.length = 0;
+  return { fixture, install, disabled, plistPath, record: () => readFile(fixture.paths.recordPath, "utf8") };
+}
+
+const takeOver = { ...rerun, takeOverHerdr: true };
+
+void test("CAI-4909: a rerun without --take-over-herdr leaves the external Herdr and its record alone", launchdOnly, async (context) => {
+  const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  const external = (JSON.parse(await record()) as InstallRecord).member!;
+  const result = await runMemberInstall(rerun, install);
+  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+  assert.deepEqual((JSON.parse(await record()) as InstallRecord).member, external);
+  // Setup's member step is unfinished only when the take-over is asked for.
+  const check = (request: typeof rerun) => checkSetupMember(request, install, context.signal);
+  assert.deepEqual([(await check(rerun)).state, (await check(takeOver)).state], ["done-and-ours", "absent"]);
+  assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);
+});
+
+void test("CAI-4909: the take-over plan names each change and agent, and changes nothing", launchdOnly, async (context) => {
+  const { fixture, install, disabled, plistPath } = await externalHerdrMember(context);
+  const before = await treeBytes(fixture.root);
+  const result = await runInstallCommand({ ...takeOver, check: true }, install);
+  assert.deepEqual(installCommandResult(result), { exitCode: 0, stdout: "Nothing was changed.\n", stderr: "" });
+  const herdr = await fixtureCliResolver("herdr");
+  assert.ok(herdr.found);
+  assert.deepEqual(fixture.output.filter(line => !line.startsWith("checking") && !line.startsWith("waiting")), [
+    "Take-over plan:",
+    `Disable and unload launch job ${oldHerdrLabel}. Its file stays at ${plistPath}.`,
+    `Install launch job cairn.herdr running ${join(herdr.directory, "herdr")}.`,
+    `Record Herdr as managed by Cairn in ${fixture.paths.recordPath}.`,
+    "Restart Herdr, which ends its panes.",
+    "Agents to resume: worker, shell-worker.",
+  ]);
+  await assertTreeUnchanged(fixture, before);
+  assert.deepEqual([...disabled], []);
+});
+
+void test("CAI-4909: a take-over records Herdr as managed, retires the old job and names each agent", launchdOnly, async (context) => {
+  const { fixture, install, disabled, plistPath, record } = await externalHerdrMember(context);
+  const result = await runMemberInstall(takeOver, install);
+  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+  const saved = JSON.parse(await record()) as InstallRecord;
+  assert.equal(saved.member?.externalHerdr, undefined);
+  assert.equal(saved.member?.retainedAdmission?.legacyConnector.label, "legacy.connector");
+  assert.deepEqual(Object.keys(saved.services).sort(), ["cairn.connector", "cairn.herdr"]);
+  assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[oldHerdrLabel], false, true]);
+  assert.match(await readFile(plistPath, "utf8"), /dev\.herdr\.server/u);
+  assert.ok(fixture.output.includes("Resume sent to worker."), fixture.output.join("\n"));
+  assert.deepEqual(result.herdrResume?.map(issue => issue.name), ["shell-worker"]);
+  const again = await runMemberInstall(rerun, install);
+  assert.equal(again.status, "written", again.status === "refused" ? again.reason : "");
+});
+
+void test("CAI-4909: a take-over whose new job fails to start puts the old Herdr back and keeps the record", launchdOnly, async (context) => {
+  const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  // The settled rerun first, so the bytes compared are the ones the take-over step starts from.
+  assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  const before = await record();
+  fixture.launchctl.bootstrapFailureLabels.add("cairn.herdr");
+  const result = await runMemberInstall(takeOver, install);
+  assert.match(refusalReason(result), /^Take-over failed: .*The old Herdr is running again and the install record is unchanged\./u);
+  assert.equal(await record(), before);
+  assert.ok(fixture.output.includes("Resume sent to worker."), fixture.output.join("\n"));
+  assert.deepEqual(result.herdrResume?.map(issue => issue.name), ["shell-worker"]);
+  assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);
+  await assert.rejects(stat(join(fixture.root, "agents", "cairn.herdr.plist")), { code: "ENOENT" });
+});
+
+void test("CAI-4909: a take-over after a killed one restarts the old Herdr first, then completes", launchdOnly, async (context) => {
+  const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  disabled.add(oldHerdrLabel);
+  fixture.launchctl.loaded.delete(oldHerdrLabel);
+  const result = await runMemberInstall(takeOver, install);
+  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+  assert.ok(fixture.output.includes("Restarted the old Herdr that an interrupted take-over had stopped."));
+  assert.equal((JSON.parse(await record()) as InstallRecord).member?.externalHerdr, undefined);
+});

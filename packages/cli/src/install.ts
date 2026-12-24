@@ -10,7 +10,8 @@ import { emitHelperRun } from "./command-telemetry.ts";
 import { runHostInstall } from "./install-host.ts";
 import type { CheckedHostInstall } from "./install-shared-types.ts";
 import { resolveHostInstallRequest, validateHostFlags } from "./host-install-config.ts";
-import { runMemberInstall } from "./install-member.ts";
+import { resolveMemberContext, runMemberInstall } from "./install-member.ts";
+import { planMemberHerdrTakeOver } from "./member-herdr-take-over.ts";
 import { installWait } from "./install-progress.ts";
 import { ensureSetupProbeDirectory } from "./setup-final-check.ts";
 import { McpRegistrationFailed, SetupCancelled, publicSetupFailureReason } from "./setup-types.ts";
@@ -25,10 +26,12 @@ export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check  Pl
 /** Installs the selected role and observes its supervised application. */
 export async function runInstall(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome> {
   if (parsed.role === "host" && parsed.check === true) return refused("Use the host install check entry point.");
+  if (parsed.role === "member" && parsed.check === true) return refused("Use the install check entry point.");
   return runInstallOperation(parsed, context, "services");
 }
 
 export function runInstallCommand(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome | CheckedHostInstall> {
+  if (parsed.role === "member" && parsed.check === true) return planMemberHerdrTakeOver(parsed, resolveMemberContext(context, parsed.launchDaemon));
   return runInstallOperation(parsed, context, parsed.role === "host" && parsed.check === true ? "check" : "services");
 }
 

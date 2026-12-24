@@ -53,13 +53,14 @@ import { withOutsideCommands } from "./outside-command.ts";
 import { withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { runHostInstall } from "./install-host.ts";
 
-export const SETUP_USAGE = "  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID>] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr]";
+export const SETUP_USAGE = "  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID>] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]";
 const CONNECT_ON_MEMBER = "connect: Run this on the host.";
 interface SetupCommandOptions {
   bootstrap?: boolean;
   printAdmitLine?: boolean;
   /** Consent to restart Herdr, which ends its panes; setup sets the install request's field from it. */
   restartHerdr?: boolean;
+  takeOverHerdr?: boolean;
   hostOnly?: boolean;
   addGateway?: boolean;
   environment: ConfigEnvironment & NodeJS.ProcessEnv;
@@ -251,6 +252,7 @@ function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupA
     bootstrap: options.bootstrap === true,
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}), ...(options.adopted === undefined ? {} : { adopted: true }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
+    ...(options.takeOverHerdr === true ? { takeOverHerdr: true } : {}),
   }).map(readinessPart), ...setupMcpSteps().map(tag("agents"))];
 }
 function withHostDestination(answers: SetupAnswers): SetupAnswers {
@@ -298,7 +300,7 @@ async function requirePrerequisite(part: RunnablePart | undefined, options: Setu
   const missing = part === undefined ? undefined : missingPrerequisite(part, parts);
   requireSetup(missing === undefined, options.bootstrap ? `Rerun ${setupCommandName(options.platform, true)} to finish setup.` : `${part}: Run ${setupCommandName(options.platform)} ${missing} first.`);
 }
-type SetupValues = Readonly<{ "claude-gateway-port"?: string; "codex-gateway-port"?: string; "gemini-gateway-port"?: string; join?: string; answers?: string; "machine-name"?: string; "print-join"?: boolean; "cloudflare-token-file"?: string; "print-admit-line"?: boolean; "save-admit-line"?: boolean; "machine-only"?: boolean; machine?: string; "add-gateway"?: boolean; "adopt-connector"?: string; "adopt-herdr"?: string; "restart-herdr"?: boolean }>;
+type SetupValues = Readonly<{ "claude-gateway-port"?: string; "codex-gateway-port"?: string; "gemini-gateway-port"?: string; join?: string; answers?: string; "machine-name"?: string; "print-join"?: boolean; "cloudflare-token-file"?: string; "print-admit-line"?: boolean; "save-admit-line"?: boolean; "machine-only"?: boolean; machine?: string; "add-gateway"?: boolean; "adopt-connector"?: string; "adopt-herdr"?: string; "restart-herdr"?: boolean; "take-over-herdr"?: boolean }>;
 /** The admit line for a member whose install already saved its credential, and the private file beside that credential. */
 async function savedAdmitLine(answers: SetupAnswers, options: SetupCommandOptions): Promise<{ line: string; file: string } | undefined> {
   const paths = resolveMemberInstallPaths(options.environment, answers.nodeId);
@@ -356,6 +358,7 @@ async function runWithoutSteps(part: SetupPart | undefined, values: SetupValues,
 function checkWithLock(values: SetupValues, previous: SetupAnswers | undefined, options: SetupCommandOptions,
   prompt: SetupPrompt, signal: AbortSignal, heldLock: NonNullable<SetupOptions["heldLock"]>): Promise<number> {
   requireSetup([values.join, values.answers, values["machine-name"], values["cloudflare-token-file"]].every(value => value === undefined), "check takes only --machine and --machine-only.");
+  requireSetup(values["take-over-herdr"] !== true, "To preview a take-over, use cairn install --role member --take-over-herdr --check.");
   return withOutsideCommands(options, () => runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
     ...(values.machine === undefined ? {} : { machine: values.machine }), interactive: setupTTY(options), answers: previous, signal, heldLock: heldLock.lock,
     confirm: question => askYesNo(prompt, question, false, signal), stamp: partStamp(options), ...(options.browser === undefined ? {} : { browser: options.browser }),
@@ -367,7 +370,7 @@ function parseSetupArguments(argumentsList: readonly string[]) {
       join: { type: "string" }, answers: { type: "string" }, "machine-name": { type: "string" }, "print-join": { type: "boolean" }, help: { type: "boolean" }, "cloudflare-token-file": { type: "string" },
       "print-admit-line": { type: "boolean" }, "save-admit-line": { type: "boolean" }, "machine-only": { type: "boolean" }, machine: { type: "string" }, "add-gateway": { type: "boolean" },
       "claude-gateway-port": { type: "string" }, "codex-gateway-port": { type: "string" }, "gemini-gateway-port": { type: "string" },
-      "adopt-connector": { type: "string" }, "adopt-herdr": { type: "string" }, "restart-herdr": { type: "boolean" },
+      "adopt-connector": { type: "string" }, "adopt-herdr": { type: "string" }, "restart-herdr": { type: "boolean" }, "take-over-herdr": { type: "boolean" },
     } });
 }
 
@@ -506,6 +509,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireLegacySelection(legacySetup.expected, answers);
     requireSetup(values["print-admit-line"] !== true || answers.role === "member", "--print-admit-line requires a member.");
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
+    requireSetup(values["take-over-herdr"] !== true || answers.role === "member", "--take-over-herdr requires a member.");
     requireSetup(part !== "connect" || answers.role === "host", CONNECT_ON_MEMBER);
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
@@ -516,7 +520,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const plannedWebhookRoute: PlannedWebhookRoute = (context) => planSetupWebhookRoute({ ...context, docker: options.docker }, setupWebhookRouteRequest(context.answers), legacySetup);
     const flow = cloudflareSetupFlow({ answers, environment: options.environment, platform: options.platform, readiness: cloudflare, beforeWrite, plannedWebhookRoute, ...(setupTiming === undefined ? {} : { timing: setupTiming }) });
     const printJoin = setupJoinPrinter(options.print);
-    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true }, flow, interactive, suspendQuestions, printJoin, legacySetup), options, legacySetup);
+    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, interactive, suspendQuestions, printJoin, legacySetup), options, legacySetup);
     const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined), ...steps], {
       answers, herdrResume, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,

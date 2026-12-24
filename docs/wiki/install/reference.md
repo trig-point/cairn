@@ -109,6 +109,7 @@ and the gateway member repeats `--model-gateway`.
 | `--herdr <absolute path>` | both | Use a different herdr binary. |
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
+| `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
 | `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no

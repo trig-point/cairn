@@ -372,13 +372,13 @@ async function retainedMemberProtection(record: InstallRecord, paths: UninstallP
   if (prior !== undefined && !isDeepStrictEqual(prior.member, member)) throw new Error("Retained member ownership changed.");
   if (platform !== "darwin") throw new Error("Adopted member ownership requires macOS.");
   const { retainedAdmission: retained, externalHerdr: external } = member;
-  const retainedServiceLabels = [retained!.legacyConnector.label, external!.label];
+  const retainedServiceLabels = [retained!.legacyConnector.label, ...(external === undefined ? [] : [external.label])];
   if (retainedServiceLabels.some(label => Object.hasOwn(record.services, label)
     || record.corpusSyncService !== undefined && label === serviceName(record.corpusSyncService.target))) throw new Error("Retained job ownership is ambiguous.");
   const retainedGatewayPaths = gatewayPaths(config, prior?.retainedGatewayPaths ?? []);
   const retainedRoots = [retained!.sourceCredentialPath, retained!.legacyConnector.plistPath, ...retained!.preservedPaths,
-    join(paths.cairnState, "model-gateway"), ...retainedGatewayPaths, external!.plistPath, external!.programPath,
-    ...external!.sockets.map(socket => socketPath(socket.url)!)];
+    join(paths.cairnState, "model-gateway"), ...retainedGatewayPaths,
+    ...(external === undefined ? [] : [external.plistPath, external.programPath, ...external.sockets.map(socket => socketPath(socket.url)!)])];
   const producer = resolveSnapshotProducerPaths(paths, platform);
   if (retainedServiceLabels.includes(SNAPSHOT_PRODUCER_LABEL)) retainedRoots.push(producer.savedPlist);
   if (retainedServiceLabels.includes(LEGACY_SNAPSHOT_PRODUCER_LABEL)) retainedRoots.push(producer.legacySavedPlist);

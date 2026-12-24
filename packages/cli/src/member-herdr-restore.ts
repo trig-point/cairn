@@ -400,5 +400,15 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       return issues;
     },
     interrupted,
+    /** The agents a restart would resume now, by name. */
+    async attached(): Promise<string[]> {
+      return (await planResumes(read, context.platform)).targets.map(target => target.name);
+    },
+    /** Why Herdr does not answer yet; clears it, so a restarted old Herdr gets its own wait. */
+    async answering(): Promise<string | undefined> {
+      const problem = await duringRestore("waiting for Herdr to restore", waitForRestore);
+      restoreProblem = undefined;
+      return problem;
+    },
   };
 }

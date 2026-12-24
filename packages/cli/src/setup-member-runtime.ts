@@ -205,6 +205,7 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     if (plan.record.member === undefined) return conflict();
     if (admissionOnly) return await memberAdmission(plan, context, request, signal, true);
     const external = plan.record.member.externalHerdr;
+    if (request.takeOverHerdr === true && external !== undefined) return { state: "absent" };
     const herdr = await preflightMemberPrograms(external === undefined ? request : { ...request, herdr: external.programPath }, context, problems);
     if (herdr === undefined || problems.length > 0) return unknown();
     const text = effectiveMemberConfigText(plan.config, plan.paths.configPath);

@@ -45,6 +45,8 @@ export function setupMemberSteps(options: {
   printAdmitLine?: boolean;
   /** Consent to restart Herdr; setup sets the install request's field from it. */
   restartHerdr?: boolean;
+  /** Set only by --take-over-herdr. */
+  takeOverHerdr?: boolean;
   /** Set right after a connector handoff: the member must already be whole, so setup never installs or mints over it. */
   adopted?: boolean;
   suspendQuestions?: () => () => void;
@@ -53,6 +55,7 @@ export function setupMemberSteps(options: {
   const requestFor = (answers: SetupAnswers): MemberInstallRequest => ({ ...setupMemberRequest(answers, options.adopted === true),
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
+    ...(options.takeOverHerdr === true ? { takeOverHerdr: true } : {}),
   });
   const applies = ({ answers }: SetupContext<SetupAnswers>) => answers.role === "member";
   const gateway = createSetupGatewaySignIn<SetupAnswers>({ ...options,
@@ -71,7 +74,7 @@ export function setupMemberSteps(options: {
   const printed = new Set<string>();
   const once = (line: string) => { if (!printed.has(line)) { printed.add(line); options.print(line); } };
   const install: SetupStep<SetupAnswers> = {
-    id: "member-install", applies, ...(options.restartHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
+    id: "member-install", applies, ...(options.restartHerdr === true || options.takeOverHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
     check: async (context, signal) => {
       const result = await runtime(context).check(requestFor(context.answers), signal);
       if (result.state !== "done-and-ours") return result;

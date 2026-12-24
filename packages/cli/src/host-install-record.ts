@@ -183,9 +183,9 @@ function validRetainedOwnership(raw: Record<string, unknown>): boolean {
   if (raw.retainedReplayComplete !== undefined && (raw.retainedReplayComplete !== true || retainedAdmission === undefined)) return false;
   if (raw.retainedGatewayPaths !== undefined && (retainedAdmission === undefined
     || !Array.isArray(raw.retainedGatewayPaths) || !raw.retainedGatewayPaths.every(retainedPath))) return false;
-  if (retainedAdmission === undefined || externalHerdr === undefined) return true;
-  const labels = [retainedAdmission.legacyConnector.label, externalHerdr.label];
-  return labels[0] !== labels[1] && labels.every(label => !Object.hasOwn(record.services, label))
+  if (retainedAdmission === undefined) return true;
+  const labels = [retainedAdmission.legacyConnector.label, ...(externalHerdr === undefined ? [] : [externalHerdr.label])];
+  return new Set(labels).size === labels.length && labels.every(label => !Object.hasOwn(record.services, label))
     && (record.corpusSyncService === undefined || validRecordedService(record.corpusSyncService) && !labels.includes(serviceName(record.corpusSyncService.target)));
 }
 

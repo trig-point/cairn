@@ -30,7 +30,7 @@ export function memberSnapshotServiceName(context: Pick<ResolvedMemberContext, "
 export type MemberPlanReading = { uncertain: boolean };
 
 export async function planMemberServices(configInput: CairnConfigInput, paths: MemberPaths, context: ResolvedMemberContext, manager: ServiceManager, record: MemberInstallRecord, herdr: string, overwrite: boolean, problems: string[],
-  reading?: MemberPlanReading): Promise<readonly ServicePlan[]> {
+  reading?: MemberPlanReading, takeOverHerdr = false): Promise<readonly ServicePlan[]> {
   const config = configSchema.parse(configInput);
   const target = (name: string) => memberServiceTarget(context, name);
   const agents = await memberAgentKinds(context, manager, target("connector"), record, problems, reading !== undefined);
@@ -41,7 +41,8 @@ export async function planMemberServices(configInput: CairnConfigInput, paths: M
   const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli);
   if (problems.length !== previousProblems) return [];
   const nodeProgram = context.nodeProgram ?? process.execPath;
-  const external = record.member?.externalHerdr;
+  // A take-over plans the managed job while the old one is still verified as the owner.
+  const external = takeOverHerdr ? undefined : record.member?.externalHerdr;
   const changed = await retainedOwnershipChange(config, context, manager, record);
   if (changed !== undefined) {
     problems.push(changed);
@@ -62,7 +63,7 @@ export async function planMemberServices(configInput: CairnConfigInput, paths: M
     if (plan !== undefined) plans.push(plan);
   }
   const herdrPlan = herdrSpec === undefined ? undefined : plans.find((plan) => serviceName(plan.spec.target) === serviceName(herdrSpec.target));
-  if (herdrPlan !== undefined) await checkHerdrPlan(config, context, manager, herdrPlan, record, problems);
+  if (herdrPlan !== undefined && !takeOverHerdr) await checkHerdrPlan(config, context, manager, herdrPlan, record, problems);
   await checkPreviousMemberServices(manager, record, plans, overwrite, problems, [memberSnapshotServiceName(context)]);
   return plans;
 }

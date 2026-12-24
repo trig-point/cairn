@@ -33,6 +33,7 @@ import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest,
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
+import { recoverInterruptedTakeOver, takeOverMemberHerdr } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
@@ -141,6 +142,9 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
     const planned = await installWait(progressContext, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
     if (planned === undefined || problems.length > 0) return conflicts(problems);
     const externalHerdr = planned.record.member?.externalHerdr;
+    // Before the service checks, which refuse an old Herdr that a killed take-over left stopped.
+    const unrecovered = await recoverTakeOverUnderLock(request, context, planned);
+    if (unrecovered !== undefined) return unrecovered;
     if (request.launchDaemon === true && externalHerdr !== undefined) return { status: "refused", reason: `LaunchDaemon mode requires Cairn-managed Herdr. This member uses ${externalHerdr.label}.` };
     const herdr = await installWait(progressContext, "checking member programs", context.clock ?? admissionClock,
       () => preflightMemberPrograms(externalHerdr === undefined ? request : { ...request, herdr: externalHerdr.programPath }, context, problems),
@@ -157,7 +161,11 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
     writesStarted = true;
     const apply = async (ownerships: readonly (readonly [string, Ownership])[], lock: RunLock) => {
       const prepared = await installMemberUnderLock(request, context, herdr, copies, undefined, undefined, ownerships);
-      if (!("secret" in prepared)) return finish ? finish(prepared, lock) : prepared;
+      if (!("secret" in prepared)) {
+        const takeOver = request.takeOverHerdr === true && prepared.status === "written";
+        const outcome = (takeOver ? await takeOverMemberHerdr(request, context, resumeIssues) : undefined) ?? prepared;
+        return finish ? finish(outcome, lock) : outcome;
+      }
       if (context.guidedSetup === true) return prepared;
       const outcome = await completeMemberAdmission(prepared, context, request, herdr, copies);
       return finish ? finish(outcome, lock) : outcome;
@@ -168,6 +176,11 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
   } catch (error) {
     return memberFailure(error, writesStarted, toolTimeout);
   }
+}
+
+function recoverTakeOverUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, planned: MemberConfigPlan) {
+  if (request.takeOverHerdr !== true || planned.record.member?.externalHerdr === undefined) return Promise.resolve(undefined);
+  return withMemberInstallLock(context, planned.paths, () => recoverInterruptedTakeOver(request, context));
 }
 
 async function settleGuidedAdmission(prepared: PreparedMember, context: MemberInstallAttempt, request: MemberInstallRequest,
