@@ -4,7 +4,7 @@ import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.
 import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeelMember } from "./tracked-work-page.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
-import type { ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** Notices queued or being written at once across all projects; the rest wait for a later pass. */
@@ -21,8 +21,12 @@ export type KeelNoticeOptions = Readonly<{
   store: TrackedWorkStore;
   reports: Pick<ReportPrompts, "submitNotice">;
   fleet: () => FleetReading;
-  /** The designated director's live pane, or undefined when there is none. */
-  director: () => NoticeTarget | undefined;
+  director: Readonly<{
+    /** `sidecar.directorCopyCrews`: the crews the director directs, the only ones whose projects it is told about. */
+    crews: readonly string[] | undefined;
+    /** The designated director's live pane, or undefined when there is none. */
+    pane: () => NoticeTarget | undefined;
+  }>;
   now?: () => number;
   diagnostics?: (message: unknown) => void;
 }>;
@@ -46,7 +50,7 @@ function sendKeelNotice(reports: KeelNoticeOptions["reports"], target: NoticeTar
 
 /**
  * Tells a keeled project's orchestrator about open tickets outside the keel: the one the operator named, else the one
- * its lanes have. The director hears when the named one is not running or not unique, or when no lane has one.
+ * its lanes have. Failing both, the director hears, but only about a project of a crew it directs.
  * Each ticket is announced once per item until it enters the keel, closes, or leaves the project.
  */
 export class KeelNotices {
@@ -131,7 +135,7 @@ export class KeelNotices {
     return !this.#pending.has(itemId) && pass.started?.has(itemId) !== true && this.#pending.size < KEEL_NOTICES_IN_FLIGHT && (this.#itemFloors.get(itemId) ?? -Infinity) <= at;
   }
 
-  /** The project's orchestrator as the board names it, or the director once a current roster shows none; `why` ends a notice the named one misses. */
+  /** The project's orchestrator as the board names it, or the director for a project it directs once a current roster shows none; `why` ends a notice the named one misses. */
   #recipient({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass): Readonly<{ target: NoticeTarget | undefined; why?: string }> | undefined {
     if (evaluatedAt - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return undefined;
     const fleet = this.#fleetOf(pass);
@@ -139,7 +143,8 @@ export class KeelNotices {
     if (item.orchestratorName !== undefined) {
       const found = findOrchestrator(item.orchestratorName, fleet);
       if (found.state === "running") return { target: paneOf(found.agent) };
-      return found.state === "unknown" ? undefined : { target: this.#directorPane(fleet), why: missedText(item.orchestratorName, found.state) };
+      if (found.state === "unknown" || !this.#directed(item, evidence)) return undefined;
+      return { target: this.#directorPane(fleet), why: missedText(item.orchestratorName, found.state) };
     }
     const claims = this.#claimsOf(pass, fleet);
     const { orchestrator } = deriveAttention({ item, evidence, evaluatedAt, policy: policy.derive, neglectWindowMs: this.#neglect, claims }).lanes;
@@ -147,11 +152,21 @@ export class KeelNotices {
       const row = fleet.roster.find(({ nodeId, message }) => nodeId === orchestrator.node && message.agentId === orchestrator.agentId);
       return { target: paneOf(row) };
     }
-    return { target: this.#directorPane(fleet) };
+    return this.#directed(item, evidence) ? { target: this.#directorPane(fleet) } : undefined;
+  }
+
+  /** A named orchestrator decides; without one, a plan repository shared with a directed orchestrator's project does. */
+  #directed(item: TrackedItem, evidence: ItemEvidence): boolean {
+    const { store, director: { crews = [] } } = this.#options;
+    const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
+    if (item.orchestratorName !== undefined) return named(item);
+    const repository = planRepository(item, evidence.project);
+    return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
+      && planRepository(other, store.listObservations("project", other.projectRef)) === repository);
   }
 
   #directorPane(fleet: FleetReading): NoticeTarget | undefined {
-    return fleet.stamping.size === 0 ? undefined : this.#read("director", () => this.#options.director()) ?? undefined;
+    return fleet.stamping.size === 0 ? undefined : this.#read("director", () => this.#options.director.pane()) ?? undefined;
   }
 
   #fleetOf(pass: KeelNoticePass): FleetReading | null {
@@ -180,18 +195,32 @@ export class KeelNotices {
     }
   }
 
-  #send({ item, refreshIntervalMs }: KeelNoticeInput, target: NoticeTarget, listed: readonly OutsideKeelMember[], text: string): void {
-    const { itemId } = item;
+  /** Whether a notice that waited for its pane would still go there, judged on the item and fleet as they are now. */
+  #stillFor(input: KeelNoticeInput, target: NoticeTarget): boolean {
+    const item = this.#options.store.item(input.item.itemId);
+    if (item === undefined) return false;
+    const now = { ...input, item, evidence: loadItemEvidence(this.#options.store, item), evaluatedAt: Math.max(input.evaluatedAt, this.#now()) };
+    const current = this.#recipient(now, this.pass())?.target;
+    return current !== undefined && targetKey(current) === targetKey(target);
+  }
+
+  #send(input: KeelNoticeInput, target: NoticeTarget, listed: readonly OutsideKeelMember[], text: string): void {
+    const { item: { itemId }, refreshIntervalMs } = input;
     this.#pending.add(itemId);
+    let withdrawn = false;
     // A refused or expired send waits one refresh interval, for this item and for any notice to the same pane.
     const settled = (written: boolean) => {
       this.#pending.delete(itemId);
-      if (written) return;
+      if (written || withdrawn) return;
       const floor = this.#now() + refreshIntervalMs;
       this.#itemFloors.set(itemId, floor);
       this.#targetFloors.set(targetKey(target), Math.max(floor, this.#targetFloors.get(targetKey(target)) ?? floor));
     };
     sendKeelNotice(this.#options.reports, target, text, {
+      wanted: () => {
+        withdrawn = !this.#stillFor(input, target);
+        return !withdrawn;
+      },
       written: this.#guarded(() => this.#record(itemId, listed)),
       settled: this.#guarded((outcome: ReportOutcome) => settled(outcome === "written")),
     });
@@ -213,6 +242,9 @@ export class KeelNotices {
     };
   }
 }
+
+const planRepository = (item: TrackedItem, project: ItemEvidence["project"]): string | undefined =>
+  keelSourceOf(item, newestConfirmed(project))?.repository.toLowerCase();
 
 /** Undefined while the agent has no session to write to, so the notice waits for it. */
 const paneOf = (row: FleetReading["roster"][number] | undefined): NoticeTarget | undefined =>

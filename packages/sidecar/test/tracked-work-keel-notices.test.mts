@@ -118,8 +118,15 @@ const DIRECTOR: NoticeTarget = { nodeId: "host", sessionId: "director", occurren
 
 type Sent = Readonly<{ target: NoticeTarget; text: string; receipts: NoticeReceipts }>;
 
+/** A project of a directed crew with nothing to announce; its plan repository makes unnamed projects there directed. */
+function directedSibling(store: TrackedWorkStore, projectId = "directed"): string {
+  const itemId = register(store, projectId);
+  assert.equal(store.setOrchestratorName(itemId, "providers-orch").kind, "saved");
+  return itemId;
+}
+
 /** A notifier over the store, its sends and reads counted; `fleet` and `clock` may change between passes. */
-function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, writesAtOnce = false) {
+function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, writesAtOnce = false, crews: readonly string[] | null = ["providers-orch"]) {
   const sent: Sent[] = [];
   const counts = { fleet: 0, director: 0 };
   const diagnostics: unknown[] = [];
@@ -131,7 +138,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
       if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
-    director: () => { counts.director += 1; return DIRECTOR; },
+    director: { crews: crews ?? undefined, pane: () => { counts.director += 1; return DIRECTOR; } },
     now: () => state.clock,
     diagnostics: (message) => diagnostics.push(message),
   });
@@ -179,6 +186,7 @@ void test("CAI-6167: the director gets the notice only when a current roster sho
   const store = storeFor(context);
   const itemId = register(store);
   observe(store, "project-1", BOARD);
+  directedSibling(store);
   const run = harness(store, { roster: [withOccurrence(agent({ id: "loner", ticket: "CAI-1" }), "occ-loner")] });
   run.evaluate();
   assert.deepEqual(run.sent.map(({ target }) => target), [DIRECTOR]);
@@ -271,6 +279,7 @@ void test("CAI-6167: a not-written notice leaves no record and waits one refresh
   const store = storeFor(context);
   const first = register(store, "project-1");
   observe(store, "project-1", BOARD);
+  directedSibling(store);
   const run = harness(store);
   run.state.clock = READY;
   run.evaluate();
@@ -326,7 +335,7 @@ void test("CAI-6167: a failed, behind or stale keel and a failed membership neit
 void test("CAI-6167: at most four notices are in flight across projects, and a later pass tops up in item order", (context) => {
   const store = storeFor(context);
   for (let project = 1; project <= 5; project += 1) {
-    register(store, `project-${project}`);
+    directedSibling(store, `project-${project}`);
     observe(store, `project-${project}`, { members: [member(`P${project}-1`)], keel: [] });
   }
   const run = harness(store, { roster: [] });
@@ -639,4 +648,65 @@ void test("CAI-5428: the page and the notices read a stored name the same way, a
     assert.deepEqual(run.sent.map((sent) => sent.target), row.to === null ? [] : [row.to]);
     if (row.to !== null) assert.ok(run.sent[0]!.text.endsWith(`on the default branch.${row.why === undefined ? "" : ` ${row.why}`}`), run.sent[0]!.text);
   });
+});
+
+const LONER = withOccurrence(agent({ id: "loner", ticket: "CAI-1" }), "occ-loner");
+
+void test("CAI-6819: the director is told nothing about another crew's project, with no orchestrator or one not running", async (context) => {
+  for (const [name, orchestratorName] of [["alone in its repository with no orchestrator", null], ["an orchestrator that is not running", "other-orch"]] as const) {
+    await context.test(name, (inner) => {
+      const store = storeFor(inner);
+      const itemId = register(store);
+      observe(store, "project-1", BOARD);
+      if (orchestratorName !== null) {
+        assert.equal(store.setOrchestratorName(itemId, orchestratorName).kind, "saved");
+        directedSibling(store);
+      }
+      const run = harness(store, { roster: [LONER] });
+      run.evaluate();
+      assert.deepEqual([run.sent.length, run.counts.director, recorded(store, itemId)], [0, 0, []]);
+    });
+  }
+});
+
+void test("CAI-6819: a project with no orchestrator is the director's when its plan repository has a directed crew's project", (context) => {
+  const store = storeFor(context);
+  register(store);
+  observe(store, "project-1", BOARD);
+  const sibling = directedSibling(store);
+  const run = harness(store, { roster: [LONER] });
+  assert.equal(store.updateInputs(sibling, store.item(sibling)!.version, { abandoned: true }).kind, "updated");
+  run.evaluate();
+  assert.equal(run.sent.length, 0, "an abandoned project is not on the board");
+  directedSibling(store, "directed-2");
+  run.evaluate();
+  assert.deepEqual(run.sent.map(({ target }) => target), [DIRECTOR]);
+});
+
+void test("CAI-6819: without the setting the director is told nothing, even for a named orchestrator that is not running", (context) => {
+  const store = storeFor(context);
+  const itemId = directedSibling(store, "project-1");
+  observe(store, "project-1", BOARD);
+  const run = harness(store, { roster: [] }, false, null);
+  run.evaluate();
+  assert.deepEqual([run.sent.length, run.counts.director, recorded(store, itemId)], [0, 0, []]);
+});
+
+void test("CAI-6819: a notice for the director is withdrawn when another crew's orchestrator is named while it waits, and goes to that one next pass", (context) => {
+  const store = storeFor(context);
+  const itemId = register(store);
+  observe(store, "project-1", BOARD);
+  directedSibling(store);
+  const run = harness(store, { roster: [LONER] });
+  run.state.clock = READY;
+  run.evaluate();
+  assert.deepEqual(run.sent.map(({ target }) => target), [DIRECTOR]);
+  assert.equal(run.sent[0]!.receipts.wanted!(), true, "nothing has changed yet");
+  assert.equal(store.setOrchestratorName(itemId, "other-orch").kind, "saved");
+  run.state.fleet = { ...run.state.fleet, roster: [LONER, withOccurrence(agent({ id: "other-orch" }), "occ-other")] };
+  assert.equal(run.sent[0]!.receipts.wanted!(), false);
+  run.sent[0]!.receipts.settled("not-written");
+  run.evaluate();
+  assert.deepEqual(run.sent.slice(1).map(({ target }) => target.occurrenceId), ["occ-other"], "no wait after a withdrawn notice");
+  assert.deepEqual(recorded(store, itemId), []);
 });
