@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseExistingConfig } from "@cairn/contract/config";
+import { withSharedPowerShell } from "@cairn/host-service";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import type { AdmissionProbeInputs, AdmissionResult } from "../src/admission-probe.ts";
 import type { UninstallContext } from "../src/uninstall.ts";
@@ -113,7 +114,7 @@ void test("a named target on a member sends nothing", async () => {
   } finally { await new Promise<void>((resolve) => server.close(() => resolve())); await fixture.close(); }
 });
 
-for (const mode of ["missing", "malformed", "wrong-secret", "tampered-result", "tampered-source"] as const) void test(`a forged ${mode} committed reply stays unconfirmed`, async () => {
+for (const mode of ["missing", "malformed", "wrong-secret", "tampered-result", "tampered-source"] as const) void test(`a forged ${mode} committed reply stays unconfirmed`, () => withSharedPowerShell(async () => {
   const fixture = await installedMember();
   const server = await replyPeer(fixture, (socket, requestId, secret) => {
     const reply: Record<string, unknown> = signedReply(requestId, { kind: "committed", generation: 2 }, mode === "wrong-secret" ? randomBytes(32).toString("hex") : secret);
@@ -133,12 +134,12 @@ for (const mode of ["missing", "malformed", "wrong-secret", "tampered-result", "
       await assert.rejects(access(fixture.paths.configPath));
     }
   } finally { await new Promise<void>((resolve) => server.close(() => resolve())); await fixture.close(); }
-});
+}));
 
 for (const [kind, elapsed, status] of [
   ["committed", 0, "revoked"], ["committed", 32_000, "revoked"], ["committed", 90_001, "unconfirmed"],
   ["refused", 0, "refused"], ["refused", 30_000, "unconfirmed"], ["unconfirmed", 0, "unconfirmed"],
-] as const) void test(`member uninstall reports Registry ${status} for ${kind} at ${elapsed} ms`, async (testContext) => {
+] as const) void test(`member uninstall reports Registry ${status} for ${kind} at ${elapsed} ms`, (testContext) => withSharedPowerShell(async () => {
   const fixture = await installedMember(kind === "committed" && elapsed === 0 ? "win32" : undefined);
   let now = Date.now();
   testContext.mock.method(Date, "now", () => now);
@@ -166,10 +167,15 @@ for (const [kind, elapsed, status] of [
     assert.ok(fixture.output.includes(`On the host: cairn revoke member-node${status === "revoked" ? " --restart-sidecar" : ""}`));
     assert.match(progress.join(""), new RegExp(`Revoking member \\(${Math.floor(elapsed / 1_000)}s\\)`, "u"));
   } finally { await new Promise<void>((resolve) => server.close(() => resolve())); await fixture.close(); }
-});
+}));
 
 /** A Windows member run from the bootstrap's own Node, so a finished uninstall has folders to remove after it exits. */
-async function uninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>) {
+function uninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>) {
+  // A real Windows uninstall starts PowerShell several times; one session per case keeps the file inside its allowance.
+  return withSharedPowerShell(() => sharedUninstallAfterSelfRevoke(selfRevoke, answer));
+}
+
+async function sharedUninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>) {
   const fixture = await installedMember("win32");
   const tools = join(fixture.context.environment.LOCALAPPDATA!, "Cairn", "tools");
   const node = join(tools, "node-v22.23.4", "node.exe");
