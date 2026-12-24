@@ -32,7 +32,7 @@ The sidecar and connector use the same route, billing and launch checks. The CAI
 
 ## Not scheduled
 
-Paid API keys for Claude and OpenAI through a key store, request grants and a forwarder of Cairn's own (design decisions 1 and 3) are not scheduled. Nobody uses such a key today. Spike CAI-6618 showed that the Gemini balancer can hold them. The operator decides whether they are wanted, and that decides whether those requirements stay in this change. Fleet-wide provider policy, the shared adapter interface and launch authorization (tasks 3.1 and 3.2), managed Muse, and Antigravity lanes on the gateway wait as well. `tasks.md` says for what.
+Paid API keys for Claude and OpenAI through a key store, request grants and a forwarder of Cairn's own (design decisions 1 and 3) are not scheduled. The operator wants such keys, and tasks 7.38 to 7.45 keep them in TeamClaude and the Gemini balancer instead. Fleet-wide provider policy, the shared adapter interface and launch authorization (tasks 3.1 and 3.2), managed Muse, and Antigravity lanes on the gateway wait as well. `tasks.md` says for what.
 
 ## Out of scope
 
