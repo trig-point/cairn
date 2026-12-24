@@ -895,7 +895,8 @@ void test("thirteen projects of one owner keep their check status for an hour on
   for (let minute = 2; minute < 60; minute += 2) {
     // Every link sweep finds one new pull request, in another project each time.
     if (minute % 6 === 0) run.members[minute / 6]!.prs.push(cairnPr(100 + minute));
-    if (minute % 6 === 0) spendLinear(run.quota, requests);
+    // Ready tickets are asked every half hour, so the other sweeps pay for the thirteen started ones alone.
+    if (minute % 6 === 0) spendLinear(run.quota, minute % 30 === 0 ? requests : items.length);
     run.fireDue(minute);
     if (minute % 6 === 0) await until(() => arrivals.length === items.length);
     for (const arrive of arrivals.splice(0)) {
@@ -915,24 +916,27 @@ void test("thirteen projects of one owner keep their check status for an hour on
   await run.refresher.stop();
 });
 
-void test("a project with only ready tickets is read on the started tickets' grid, a waiting ticket is not, and a ticket that stops being ready stops", async () => {
+void test("a project with only ready tickets has its links read every half hour, a waiting ticket is not read, and a ticket that stops being ready stops", async () => {
   const github = statusGithub();
   const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status, linkedKeel: KEEL_SOURCE });
   run.link("1", [cairnPr(1)], X, "unstarted");
   run.link("2", [cairnPr(2)], X, "unstarted");
   planOf(run, [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }]);
   await run.poll(0);
-  for (const minute of [2, 4, 6]) {
+  const linkReads = [];
+  for (const minute of [2, 6, 28, 30]) {
     run.fireDue(minute);
     await run.refresher.idle();
+    linkReads.push(run.linksAsked.length);
   }
-  assert.deepEqual([run.linksAsked, github.sent], [[["1"], ["1"]], [[cairnPr(1)], [cairnPr(1)], [cairnPr(1)]]]);
+  assert.deepEqual([linkReads, new Set(run.linksAsked.flat()), new Set(github.sent.flat())], [[1, 1, 1, 2], new Set(["1"]), new Set([cairnPr(1)])]);
+  const checksSent = github.sent.length;
   const { selection } = run.page();
   assert.deepEqual(selection.kind === "project" && selection.detail.members?.map(({ pullRequests }) => pullRequests), [undefined, undefined], "the page does not show them yet");
   planOf(run, [{ task: "1.1", ticket: "CAI-1", waitsFor: "The vendor answers." }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }]);
-  await run.poll(7);
+  await run.poll(31);
   assert.ok(!run.pending.some(({ delayMs }) => delayMs <= 2 * MINUTE), "no status timer is left");
-  assert.deepEqual([run.linksAsked.length, github.sent.length], [2, 3]);
+  assert.deepEqual([run.linksAsked.length, github.sent.length], [2, checksSent]);
   await run.refresher.stop();
 });
 
@@ -969,12 +973,13 @@ void test("a ready ticket's reads tell no pull request apart from unread, refuse
   assert.deepEqual([answer(), run.linksAsked], [{ latest: "read", confirmed: { readAt: at(1.5), pullRequests: [] } }, [["1"]]], "a refusal does not delay the next read");
   run.fireDue(2);
   await run.refresher.idle();
-  run.quota.coolDown(200);
-  run.fireDue(8);
+  // The second limit in a row doubles the wait.
+  run.quota.coolDown(16 * 60);
+  run.fireDue(32);
   await run.refresher.idle();
   assert.deepEqual(answer(), { latest: "refused", confirmed: { readAt: at(1.5), pullRequests: [] } });
   run.linkFailure.reason = "unreachable";
-  run.fireDue(10);
+  run.fireDue(36);
   await run.refresher.idle();
   assert.deepEqual(answer(), { latest: "failed", confirmed: { readAt: at(1.5), pullRequests: [] } });
   await run.refresher.stop();

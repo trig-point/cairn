@@ -19,7 +19,7 @@ function presentMembers(membership: Observation<"membership">) {
   return members.filter((member) => member.presence === "present");
 }
 
-function startedMembers(membership: Observation<"membership">): ExternalRef[] {
+export function startedMembers(membership: Observation<"membership">): ExternalRef[] {
   return presentMembers(membership).filter(({ category }) => category === "started").map(({ issueRef }) => issueRef);
 }
 
