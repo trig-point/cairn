@@ -104,6 +104,26 @@ export async function planMemberHerdrTakeOver(request: MemberInstallRequest, con
   return { status: "checked", member: true };
 }
 
+/**
+ * A command that brought no cancel signal gets one for this work, so Ctrl-C, a termination or a closed
+ * terminal ends in the put-back instead of ending the process. Later signals change nothing.
+ */
+export async function withTakeOverSignal<Context extends ResolvedMemberContext, Result>(context: Context, work: (context: Context) => Promise<Result>): Promise<Result> {
+  if (context.signal !== undefined) return work(context);
+  const controller = new AbortController();
+  const cancel = (): void => { controller.abort(); };
+  // A closed terminal fails every later write, which would end the process during the put-back.
+  const lostOutput = (): void => undefined;
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const name of signals) process.on(name, cancel);
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", lostOutput);
+  try { return await work({ ...context, signal: controller.signal }); }
+  finally {
+    for (const name of signals) process.off(name, cancel);
+    for (const stream of [process.stdout, process.stderr]) stream.off("error", lostOutput);
+  }
+}
+
 /** Putting the old Herdr back must finish after a cancel, so it runs with neither the signal nor a runner bound to it. */
 function uncancelled(context: ResolvedMemberContext): ResolvedMemberContext {
   const rest: Omit<ResolvedMemberContext, "signal"> & { signal?: AbortSignal } = { ...context };

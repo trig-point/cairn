@@ -1,5 +1,6 @@
 import type { UserEnvironment } from "./windows-user-environment.ts";
-import { externalHerdrStopped, INTERRUPTED_TAKE_OVER } from "./member-install-services.ts";
+import { INTERRUPTED_TAKE_OVER } from "./member-install-services.ts";
+import { launchdJobDisabled } from "./member-handoff-launchd.ts";
 import { memberHandoffLockFiles } from "./member-handoff-guard.ts";
 import { standalonePublisherAt } from "./member-handoff-config.ts";
 import type { ProgressContext } from "./install-progress.ts";
@@ -15,7 +16,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST, parseExistingConfig, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX, herdrSocketPaths, resolveHostInstallPaths, resolveMemberInstallPaths } from "@cairn/contract/install-config";
 import { parseCorpusConfig } from "@cairn/corpus-core/corpus-write-guard";
-import { BACKUP_ROLES, checkWindowsTaskTimeLimits, PLANE_SERVICES, parseWindowsTaskName, serviceName, verifyDarwinStandalonePublisher, type DarwinConnectorInspectionOptions, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
+import { runDarwinLaunchctl, BACKUP_ROLES, checkWindowsTaskTimeLimits, PLANE_SERVICES, parseWindowsTaskName, serviceName, verifyDarwinStandalonePublisher, type DarwinConnectorInspectionOptions, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
 import { readOptionalText } from "./host-install-config.ts";
 import { isHerdrService, readInstallRecord, writeInstallRecord, type InstallRecord } from "./host-install-record.ts";
 import { cleanupHerdrSession, herdrDirectoryOfDefinition } from "./install-herdr-lanes.ts";
@@ -60,6 +61,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   agentMcp?: AgentMcpRemove;
   /** Only the CLI entry runs the real security, codesign and plutil; tests pass a fake. Without it, herdr signing and setup's snapshot job are never checked (CAI-3185, CAI-3251). */
   signingTools?: ToolRunner;
+  /** Reads which launch jobs are disabled. */
+  launchctl?: (args: readonly string[]) => ReturnType<typeof runDarwinLaunchctl>;
   darwinPublisherTool?: DarwinConnectorInspectionOptions["runTool"];
   /** The checkout this CLI runs from, named as kept. */
   sourceCheckout?: string;
@@ -403,8 +406,11 @@ export function planReceiptOnlyUninstall(context: UninstallContext): UninstallPl
   };
 }
 
-async function takeOverNotices(manager: ServiceManager, external: Awaited<ReturnType<typeof retainedMemberProtection>>["external"]): Promise<string[]> {
-  return external !== undefined && await externalHerdrStopped(manager, external) ? [INTERRUPTED_TAKE_OVER] : [];
+/** Only a take-over disables the old job, and uninstall would remove the command that enables it again. */
+async function refuseInterruptedTakeOver(context: UninstallContext, external: Awaited<ReturnType<typeof retainedMemberProtection>>["external"]): Promise<void> {
+  if (external === undefined) return;
+  const run = context.launchctl ?? runDarwinLaunchctl;
+  if (await launchdJobDisabled(run, `gui/${String(process.getuid!())}`, external.label, "Old")) throw new Error(INTERRUPTED_TAKE_OVER);
 }
 
 async function standalonePublisherForUninstall(context: UninstallContext, paths: UninstallPlan["paths"], agents: string, record: InstallRecord,
@@ -468,6 +474,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const recordValid = recordText !== undefined && !problems.some((problem) => problem.startsWith("invalid install record"));
   const retainedMember = await retainedMemberProtection(record, paths, context.platform, config);
   const { external, retainedGatewayPaths } = retainedMember;
+  await refuseInterruptedTakeOver(context, external);
   const agents = context.agentsDirectory ?? join(paths.home, "Library", "LaunchAgents");
   const { publisher, retained, producer, standaloneCorpusHome, publisherKeyMaterial, authoringRoot, setupPublisherPath, verifyPublisher } =
     await publisherArtifacts(context, paths, agents, record, recordText === undefined, parsedPublisher, retainedMember);
@@ -488,7 +495,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const mcp = await readMcp(context.environment, context.platform, paths.home, context.agentMcp, retained);
   const herdrSigning = await readHerdrSigning(paths.home, dirname(paths.configPath), context.environment.PATH, context.platform,
     external === undefined ? context.signingTools : undefined);
-  left.push(...notices, ...await keptNotices(paths, context.environment, context.platform, external !== undefined, retained), ...mcpNotices(mcp), ...herdrSigning.notices, ...await takeOverNotices(manager, external));
+  left.push(...notices, ...await keptNotices(paths, context.environment, context.platform, external !== undefined, retained), ...mcpNotices(mcp), ...herdrSigning.notices);
   const bootstrapPlan = bootstrap === undefined ? undefined : await planBootstrapChanges(context, paths.home, bootstrap, protectedRoots, retained);
   left.push(...bootstrapPlan?.remaining ?? [], ...bootstrapPlan?.named ?? []);
   const knownHosts = await planKnownHosts(paths.cairnState, paths.home, left, retained);

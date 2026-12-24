@@ -22,7 +22,7 @@ import { admissionClock, checkAdmission, preflightAdmission, probeAdmission, typ
 import { planMemberConfig, preflightMemberPrograms, validMemberId, MemberFirstRunUsageError, MemberEndpointError, type MemberConfigPlan } from "./member-install-config.ts";
 import { checkMemberPaths, inspectMemberMaterials, memberFinalFiles, publishMemberMaterials, type MemberMaterials, type MemberPaths } from "./member-install-materials.ts";
 import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.ts";
-import {  INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
+import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import { installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
@@ -33,7 +33,7 @@ import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest,
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
-import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr } from "./member-herdr-take-over.ts";
+import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
@@ -163,7 +163,7 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
       const prepared = await installMemberUnderLock(request, context, herdr, copies, undefined, undefined, ownerships);
       if (!("secret" in prepared)) {
         const takeOver = request.takeOverHerdr === true && prepared.status === "written";
-        const outcome = (takeOver ? await takeOverMemberHerdr(request, context, resumeIssues) : undefined) ?? prepared;
+        const outcome = (takeOver ? await withTakeOverSignal(context, own => takeOverMemberHerdr(request, own, resumeIssues)) : undefined) ?? prepared;
         return finish ? finish(outcome, lock) : outcome;
       }
       if (context.guidedSetup === true) return prepared;
@@ -189,7 +189,7 @@ async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: 
   if (request.takeOverHerdr !== true) return;
   // Before the lock, which already puts Herdr's settings back.
   if (insideTakeOverHerdr(context, external)) return { status: "refused", reason: "Run the take-over from a terminal outside this Herdr session." };
-  return withMemberInstallLock(context, planned.paths, () => recoverInterruptedTakeOver(request, context));
+  return withTakeOverSignal(context, own => withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own)));
 }
 
 async function settleGuidedAdmission(prepared: PreparedMember, context: MemberInstallAttempt, request: MemberInstallRequest,

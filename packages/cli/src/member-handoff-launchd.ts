@@ -8,6 +8,17 @@ import { admissionClock } from "./admission-probe.ts";
 
 type RetiredJob = Readonly<{ label: string; plistPath: string; plistDigest: string; pid?: number | undefined; birth?: string | undefined }>;
 
+/** Whether `launchctl disable` holds this job; throws when launchctl gives no readable answer. */
+export async function launchdJobDisabled(run: (args: readonly string[]) => ReturnType<ToolRunner>, domain: string, label: string, title: string): Promise<boolean> {
+  const reading = await run(["print-disabled", domain]);
+  if (reading.exitCode !== 0 || reading.stderr !== "" || !reading.stdout.trimEnd().endsWith("}")) throw Error("Cannot read disabled jobs.");
+  const entries = reading.stdout.split("\n").filter(line => line.trimStart().startsWith(`"${label}"`));
+  const value = /^"[^"]+"\s*=>\s*(enabled|disabled|true|false)\s*$/u.exec(entries[0]?.trim() ?? "")?.[1];
+  if (entries.length === 1 && value === undefined) throw Error(`Cannot read ${title.toLowerCase()} job state.`);
+  if (entries.length > 1) throw Error(`Ambiguous ${title.toLowerCase()} job state.`);
+  return value === "disabled" || value === "true";
+}
+
 /** Disables and unloads one launch job, keeping its plist, so restore can put the same job back. */
 export function launchdJobRetirement(job: RetiredJob, domain: string, manager: ReturnType<typeof createLaunchdServiceManager>,
   name: Readonly<{ title: string; noun: string }>, progress: ProgressContext, invoke: ToolRunner = (_program, args) => runDarwinLaunchctl(args),
@@ -26,15 +37,7 @@ export function launchdJobRetirement(job: RetiredJob, domain: string, manager: R
     if (state.status !== "present" || (await readFileIdentity(job.plistPath))?.identity.digest !== job.plistDigest) throw Error(`${name.title} job changed.`);
     return state;
   };
-  const disabled = async () => {
-    const reading = await run(["print-disabled", domain]);
-    if (reading.exitCode !== 0 || reading.stderr !== "" || !reading.stdout.trimEnd().endsWith("}")) throw Error("Cannot read disabled jobs.");
-    const entries = reading.stdout.split("\n").filter(line => line.trimStart().startsWith(`"${job.label}"`));
-    const value = /^"[^"]+"\s*=>\s*(enabled|disabled|true|false)\s*$/u.exec(entries[0]?.trim() ?? "")?.[1];
-    if (entries.length === 1 && value === undefined) throw Error(`Cannot read ${name.title.toLowerCase()} job state.`);
-    if (entries.length > 1) throw Error(`Ambiguous ${name.title.toLowerCase()} job state.`);
-    return value === "disabled" || value === "true";
-  };
+  const disabled = () => launchdJobDisabled(run, domain, job.label, name.title);
   const processGone = async () => job.pid === undefined || darwinProcessGone(job.pid, job.birth, processRunner);
   const gone = async () => await disabled() && !(await read()).loaded && await processGone();
   return {

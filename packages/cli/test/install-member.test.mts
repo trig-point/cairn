@@ -20,12 +20,11 @@ import { joinComparisonValue } from "@cairn/contract/fleet-revocation";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { AdmissionSocketFactory } from "../src/admission-probe.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
-import { runInstall, runInstallCommand, runMemberInstall, memberAdmitLine } from "./support/isolated-install-commands.mts";
+import { runInstall, runInstallCommand, runMemberInstall, runUninstallCommand, memberAdmitLine } from "./support/isolated-install-commands.mts";
 import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
-import { planUninstall } from "../src/uninstall-plan.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { checkMemberPaths } from "../src/member-install-materials.ts";
 import { memberFixture, memberRequest, memberUninstallContext, treeBytes } from "./member-install-fixture.mts";
@@ -1186,7 +1185,7 @@ void test("CAI-4909: a cancel after the old Herdr stopped puts it back and resum
 
 const interrupted = "An earlier Herdr take-over was interrupted. Rerun with --take-over-herdr.";
 
-void test("CAI-4909: a stopped old Herdr is named by rerun and uninstall, and the flagged rerun restarts it with its own settings", launchdOnly, async (context) => {
+void test("CAI-4909: a stopped old Herdr is named by rerun, and the flagged rerun restarts it with its own settings", launchdOnly, async (context) => {
   // A kill leaves the old job disabled; a failed bootstrap after the enable leaves it enabled.
   for (const leftDisabled of [true, false]) {
     const { fixture, install, disabled, record } = await externalHerdrMember(context);
@@ -1199,8 +1198,6 @@ void test("CAI-4909: a stopped old Herdr is named by rerun and uninstall, and th
     await writeFile(join(fixture.paths.herdr, "config.toml.cairn-member-restore.json"), JSON.stringify({ original, disabled: held, mode: 0o600 }), { mode: 0o600 });
     const settings: string[] = [];
     fixture.launchctl.control.afterBootstrap = async name => { if (name === oldHerdrLabel) settings.push(await readFile(herdrConfig, "utf8")); };
-    const plan = await planUninstall(memberUninstallContext(fixture), fixture.launchctl.manager);
-    assert.ok(plan.left.includes(interrupted), plan.left.join("\n"));
     assert.deepEqual(await checkSetupMember(rerun, install, context.signal), { state: "conflicting", reason: interrupted });
     assert.equal(refusalReason(await runMemberInstall(rerun, install)), interrupted);
     const result = await runMemberInstall(takeOver, install);
@@ -1208,6 +1205,29 @@ void test("CAI-4909: a stopped old Herdr is named by rerun and uninstall, and th
     assert.deepEqual(settings, [original]);
     assert.ok(fixture.output.includes("Restarted the old Herdr that an interrupted take-over had stopped."));
     assert.equal((JSON.parse(await record()) as InstallRecord).member?.externalHerdr, undefined);
+  }
+});
+
+void test("CAI-4909: uninstall refuses while a take-over holds the old job disabled, and goes on past a job that is only stopped", launchdOnly, async (context) => {
+  for (const leftDisabled of [true, false]) {
+    const { fixture, install, disabled } = await externalHerdrMember(context);
+    if (leftDisabled) disabled.add(oldHerdrLabel);
+    fixture.launchctl.loaded.delete(oldHerdrLabel);
+    const uninstall = { ...memberUninstallContext(fixture), launchctl: (args: readonly string[]) => install.member!.runTool!("/bin/launchctl", args) };
+    const before = await treeBytes(fixture.root);
+    for (const args of [[], ["--yes"]]) {
+      fixture.output.length = 0;
+      const status = await runUninstallCommand(args, uninstall);
+      const output = fixture.output.join("\n");
+      assert.equal(output.includes(interrupted), leftDisabled, output);
+      assert.equal(output.includes("take-over"), leftDisabled, output);
+      if (leftDisabled) {
+        assert.equal(status, 1, output);
+        const after = await treeBytes(fixture.root);
+        assert.deepEqual(Object.keys({ ...before, ...after }).filter(path => !path.endsWith("setup-lock.db") && before[path] !== after[path]), []);
+      }
+    }
+    assert.equal(fixture.launchctl.loaded.has("cairn.connector"), leftDisabled);
   }
 });
 
@@ -1228,4 +1248,28 @@ void test("CAI-4909: a take-over whose put-back also fails says the old Herdr is
   for (const label of ["cairn.herdr", oldHerdrLabel]) fixture.launchctl.bootstrapFailureLabels.add(label);
   const result = await runMemberInstall(takeOver, install);
   assert.match(refusalReason(result), /^Take-over failed: .* The old Herdr could not be restarted: .* Rerun with --take-over-herdr\./u);
+});
+
+void test("CAI-4909: a signal during a take-over puts the old Herdr back, and a second one changes nothing", launchdOnly, async (context) => {
+  for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    const { fixture, install, disabled, record } = await externalHerdrMember(context);
+    assert.equal((await runMemberInstall(rerun, install)).status, "written");
+    const before = await record();
+    const listening = process.listenerCount(name);
+    // A real signal to this process; the test's own listener only marks its delivery.
+    const signalSelf = async () => { const delivered = once(process, name); process.kill(process.pid, name); await delivered; };
+    const handled: boolean[] = [];
+    fixture.launchctl.control.afterBootstrap = async label => {
+      if (label !== "cairn.herdr" && label !== oldHerdrLabel) return;
+      handled.push(process.listenerCount(name) > listening);
+      await signalSelf();
+    };
+    const result = await runMemberInstall(takeOver, install);
+    assert.match(refusalReason(result), /^Take-over failed: cancelled\. The old Herdr is running again/u);
+    // Once while the new job starts and once while the old one is put back.
+    assert.deepEqual(handled, [true, true]);
+    assert.equal(await record(), before);
+    assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);
+    assert.equal(process.listenerCount(name), listening);
+  }
 });
