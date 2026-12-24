@@ -1714,7 +1714,7 @@ async function composeStartedSidecar(
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: () => readFleet(consumer, stampsTickets, machineNameFor), tracked: () => trackedWork.access };
