@@ -487,7 +487,11 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const { agentWinners } = planned;
     try {
       const identity = await daemon?.identity(spec.environment.HOME);
-      const { environment, pair } = await keptPathReading(spec, identity === undefined ? planned.environment : { ...planned.environment, USER: identity.username });
+      const asRecorded = spec.recordedEnvironment;
+      const proposed = asRecorded === undefined ? planned.environment
+        : withAntigravityEnvironment({ ...spec.environment, PATH: asRecorded.path }, asRecorded.antigravityPaths);
+      const identified = identity === undefined ? proposed : { ...proposed, USER: identity.username };
+      const { environment, pair } = asRecorded === undefined ? await keptPathReading(spec, identified) : { environment: identified, pair: undefined };
       return { label: name, definitionPath: definitionPathFor(name), plist: renderPlist(name, spec, environment, identity), environment,
         ...(pair === undefined ? {} : { pair }), ...(agentWinners === undefined ? {} : { agentWinners }) };
     } catch (error) { return refused(name, "invalid-spec", errorText(error)); }
