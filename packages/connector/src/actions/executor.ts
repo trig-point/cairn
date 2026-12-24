@@ -28,7 +28,7 @@ import { foregroundShellVerdict } from "../environment-probe.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
-  readingPastLaunchShim } from "../managed-pane-launch.ts";
+  CLAUDE_SHIM_REMOVES, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../pane-cli-probe.ts";
@@ -4325,6 +4325,7 @@ export class ActionExecutor {
         `cd ${shellArguments([bypassContext.cwd])} || exit 1`,
         `export CODEX_HOME=${shellArguments([bypassContext.environment.CODEX_HOME])}`,
       ]),
+      ...(kind === "claude" && target.probe?.pastShim ? [unsetStep(CLAUDE_SHIM_REMOVES)] : []),
       `exec ${shellArguments([marker.link, ...launchArgs])}`,
     ].join("\n"), this.launcherRoot(entry));
     return this.writeMarkedLaunch(entry, request, launch, receipt, launcher, pinned, verify);
@@ -4659,7 +4660,7 @@ export class ActionExecutor {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
           if (reading.kind !== "file") return undefined;
-          // Only the gateway route replaces what the shim does: pick the account and drop a stray API key.
+          // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
           const program = await readingPastLaunchShim(kind, reading, gateway);
           const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);

@@ -90,6 +90,14 @@ async function isExecutableFile(path: string): Promise<boolean> {
   }
 }
 
+/** What agent-config's claude-launch-shim.mts removes before its gateway start; a start that steps past it removes the same. */
+export const CLAUDE_SHIM_REMOVES: readonly string[] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+  "TC_ACCT", "TEAMCLAUDE_LAUNCHED_ACCOUNT_PIN", "NODE_TLS_REJECT_UNAUTHORIZED"];
+
+export function unsetStep(names: readonly string[]): string {
+  return `unset ${names.join(" ")} || exit 1`;
+}
+
 type ProbedProgram = Readonly<{ kind: string; path?: string; shellPath?: string }>;
 
 /** The same reading, naming the program that follows when `step` is set and the pane resolved to a launch shim. */
@@ -227,7 +235,7 @@ export async function prepareManagedLauncher(...[kind, executable, paneId, args,
       '/bin/rm -f "$0" 2>/dev/null || exit 1',
       body(marker, markerEnvironment),
       ...(childEnv === undefined ? [] : [
-        `unset ${childEnv.unset.join(" ")} || exit 1`,
+        unsetStep(childEnv.unset),
         ...Object.entries(childEnv.set).map(([name, value]) => `export ${name}=${shellArguments([value])} || exit 1`),
         `exec ${shellArguments([marker.link, ...args])}`,
       ]),

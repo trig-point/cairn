@@ -5302,7 +5302,8 @@ const installedUnmarkedClaudeShim = '#!/bin/sh\nexec node "$(dirname "$0")/claud
 
 /** A marked start whose pane probes run in a real shell with `folders` first on PATH. */
 async function startThroughShell(context: TestContext, kind: "claude" | "codex",
-  folders: readonly (string | Readonly<{ name: string; script: string }>)[], gateway = true) {
+  folders: readonly (string | Readonly<{ name: string; script: string }>)[], gateway = true,
+  paneVariables?: Readonly<Record<string, string>>) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-shim-start-")));
   const store = new StartAttempts(root, NODE_ID);
   context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -5323,19 +5324,32 @@ async function startThroughShell(context: TestContext, kind: "claude" | "codex",
   store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
   const client = new FakeDaemonClient();
   let started: string | undefined;
-  let typing = 0;
+  let childVariables: readonly string[] = [];
+  const seen = join(root, "child-variables.json");
+  const preload = join(root, "report-environment.cjs");
+  // The real program is Node, so a preload stands for Claude and records the names it was started with.
+  writeFileSync(preload, `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env))); process.exit(0);\n`);
+  const shell = systemGitRunner({ HOME: root, PATH: [...paths, "/usr/bin", "/bin"].join(":"),
+    ...(paneVariables === undefined ? {} : { ...paneVariables, HERDR_PANE_ID: "pane-a", NODE_OPTIONS: `--require=${preload}` }) }, "/bin/sh");
   const type = async () => {
     const text = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
     const launcher = /'([^']+\/launch)'$/u.exec(text)?.[1];
     if (launcher !== undefined) {
       const link = /^\[ -x '([^']+)' \]/mu.exec(readFileSync(launcher, "utf8"))?.[1] ?? assert.fail("Missing launcher link");
-      started = realpathSync(link);
+      const program = realpathSync(link);
+      if (paneVariables !== undefined) {
+        const launch = await shell(root, ["-c", text], context.signal);
+        assert.ok(launch.ok, launch.ok ? undefined : launch.detail);
+        childVariables = JSON.parse(readFileSync(seen, "utf8")) as string[];
+      }
+      started = program;
       return;
     }
-    const run = await systemGitRunner({ HOME: root, PATH: [...paths, "/usr/bin", "/bin"].join(":") }, "/bin/sh")(root, ["-c", text], context.signal);
+    const run = await shell(root, ["-c", text], context.signal);
     assert.ok(run.ok, run.ok ? undefined : run.detail);
     // The real program here is Node, so only its reported version is stubbed.
-    if (!text.includes(" --version </dev/null")) return;
+    // A probe of any other program keeps its own failing answer.
+    if (!text.includes(`$(${quotedPath(realpathSync(process.execPath))} --version </dev/null`)) return;
     const output = /> '([^']+)'\) 2>\/dev\/null$/u.exec(text)?.[1] ?? assert.fail("Missing version probe");
     const fields = readFileSync(output, "utf8").split("\0");
     fields[7] = "0";
@@ -5348,8 +5362,7 @@ async function startThroughShell(context: TestContext, kind: "claude" | "codex",
   }
   for (let write = 0; write < 4; write++) client.enqueue("pane.send_input", { afterAdmission: () => {
     const call = client.calls.findLast(made => made.method === "pane.send_input")!;
-    typing++;
-    void type().finally(() => { typing--; call.complete({}); });
+    void type().finally(() => { call.complete({}); });
   } });
   client.enqueue("agent.list", { result: { agents: [] } });
   const diagnostics: string[] = [];
@@ -5361,18 +5374,33 @@ async function startThroughShell(context: TestContext, kind: "claude" | "codex",
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
   world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind, args: [], workingDirectory: root, attempt },
     "shim-start", CONNECTOR_TEST_HANG_CEILING_MS), world.link);
-  let turns = 0;
   await until(() => {
     if (started !== undefined || replies(world.link).length > 0) return true;
-    // Fake time stands still while the real shell runs, so no probe deadline depends on its speed.
-    if (typing === 0 && ++turns % 12 === 0) { world.clock.advance(5); world.clock.runDueTimers(); }
+    // Time moves only while the product sleeps on a poll, so its file work cannot use up a probe deadline.
+    if (world.clock.hasTimerWithin(500)) { world.clock.advance(50); world.clock.runDueTimers(); }
     return false;
   }, context.signal);
-  return { started, diagnostics, reply: JSON.stringify(replies(world.link)[0] ?? null), program: (name: string) => join(root, name, kind) };
+  return { started, childVariables, diagnostics, reply: JSON.stringify(replies(world.link)[0] ?? null), program: (name: string) => join(root, name, kind) };
 }
 
 const shimFolder = (kind: "claude" | "codex", script = installedShim(kind), name = "shim") => ({ name, script });
 const otherScript = { name: "other", script: "#!/bin/sh\nexit 0\n" };
+
+// Spelled out from agent-config's shim, not read from the product's list.
+const shimRemoves = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+  "TC_ACCT", "TEAMCLAUDE_LAUNCHED_ACCOUNT_PIN", "NODE_TLS_REJECT_UNAUTHORIZED"];
+
+for (const row of [
+  { label: "a start past the shim gives Claude nothing the shim removes", folders: [shimFolder("claude"), "real"], kept: [] },
+  { label: "a start without a shim keeps the pane's variables", folders: ["real"], kept: shimRemoves },
+] as const) {
+  void test(`launch shim environment: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const variables = Object.fromEntries(shimRemoves.map(name => [name, "dummy"]));
+    const { childVariables, reply } = await startThroughShell(context, "claude", row.folders, true, variables);
+    assert.ok(childVariables.includes("HERDR_PANE_ID"), reply);
+    assert.deepEqual(shimRemoves.filter(name => childVariables.includes(name)), row.kept);
+  });
+}
 
 for (const row of [
   { label: "claude starts the program after the shim", kind: "claude", folders: [shimFolder("claude"), "real"] },
