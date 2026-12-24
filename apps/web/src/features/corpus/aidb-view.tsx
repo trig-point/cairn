@@ -22,6 +22,7 @@ import {
 	PEEK_RAIL_MIN_WIDTH,
 	type PeekRailItem,
 } from "./adapters/peek-rail.tsx";
+import {useLinkedDocument, type InboxMachine} from "./linked-document.ts";
 import {rowIndicator} from "./row-indicator.ts";
 import {useAidbNav, useNavStoreApi, usePatchAidb} from "./adapters/nav-context.tsx";
 import {VIEWS} from "./adapters/views.ts";
@@ -80,7 +81,9 @@ function isTextEditingTarget(t: EventTarget | null): boolean {
 	return t.isContentEditable;
 }
 
-export function AidbView() {
+const NO_INBOX_MACHINE: InboxMachine = {nodeId: undefined, known: false};
+
+export function AidbView({inbox = NO_INBOX_MACHINE}: {inbox?: InboxMachine}) {
 	// C28.1 - per-field selectors. The docs list no longer re-renders when
 	// unrelated slices change (topics/handoffs/journal/secrets/jiraMirror/
 	// ticketCache). All are stable refs: data fields + useCallback'd writers.
@@ -144,14 +147,18 @@ export function AidbView() {
 
 	// C18.0r - the active doc for the full-panel reader. Identity lives in
 	// shell-context (single source of truth); resolve it to a ParsedDoc
-	// here. A stale/unknown path falls back to the list.
-	const readerDoc = useMemo(
+	// here; a path outside the listing is read, or looked for among the waiting documents.
+	const listedDoc = useMemo(
 		() => (readerDocPath ? aidbDocs.find((d) => d.path === readerDocPath) ?? null : null),
 		[readerDocPath, aidbDocs],
 	);
+	const linked = useLinkedDocument(listedDoc ? null : readerDocPath, aidbReady, inbox);
+	const readerDoc = listedDoc ?? (linked?.kind === "shown" ? linked.doc : null);
 	const aidbUnreadableBodies = useStore((s) => s.aidbUnreadableBodies);
-	const readerBodyKey = readerDoc ? `${aidbRoot ?? ""}/${readerDoc.path}` : undefined;
-	const readerBody = readerBodyKey === undefined ? undefined : aidbBodies.get(readerBodyKey);
+	const readerBodyKey = listedDoc ? `${aidbRoot ?? ""}/${listedDoc.path}` : undefined;
+	const readerBody = linked?.kind === "shown"
+		? linked.body
+		: readerBodyKey === undefined ? undefined : aidbBodies.get(readerBodyKey);
 	const aidbUnconfirmedBodies = useStore((s) => s.aidbUnconfirmedBodies);
 	const readerBodyUnconfirmed = readerBodyKey !== undefined && aidbUnconfirmedBodies.has(readerBodyKey);
 	const readerBodyLoading = readerBodyKey !== undefined
@@ -173,7 +180,7 @@ export function AidbView() {
 	 * label can pass through untrimmed at any length.
 	 */
 	const readerBackLabel = useMemo(() => {
-		if (!readerDoc) return undefined;
+		if (readerDocPath === null) return undefined;
 		const active = tabs[activeTabIndex];
 		if (!active || active.content.kind !== "doc") return undefined;
 		if (readerDepth > 1) {
@@ -194,7 +201,7 @@ export function AidbView() {
 		}
 		// depth 1 → back to the origin floor's list.
 		return VIEWS.find((v) => v.id === active.origin)?.label ?? "Back";
-	}, [readerDoc, readerDepth, tabs, activeTabIndex, aidbDocs]);
+	}, [readerDocPath, readerDepth, tabs, activeTabIndex, aidbDocs]);
 
 	const tags = useMemo(() => allKnownTags(settings.statuses), [settings.statuses]);
 
@@ -583,7 +590,7 @@ export function AidbView() {
 	// don't belong in the chrome.
 	return (
 		<CorpusDesktop className="flex h-full flex-col gap-3">
-			{readerDoc ? (
+			{readerDocPath !== null ? (
 				// CAI-99 (E0 B2) - the list collapses to a 52 px peek rail beside
 				// the reader instead of vanishing. The full list stays mounted-
 				// but-hidden below (scroll/focus preserved on Back); the rail is
@@ -592,7 +599,7 @@ export function AidbView() {
 					{railWidth > 0 ? (
 						<PeekRail
 							items={railItems}
-							activeId={readerDoc.path}
+							activeId={readerDocPath}
 							selectedIds={selected}
 							onActivate={onRailActivate}
 							width={railWidth}
@@ -617,13 +624,27 @@ export function AidbView() {
 							header={
 								<DetailHostHeader
 									kind="doc"
-									title={readerDoc.h1 ?? readerDoc.basename}
+									title={readerDoc?.h1 ?? (linked?.kind === "message" ? linked.name : readerDoc?.basename ?? "")}
 									backLabel={readerBackLabel}
 									onBack={readerBackPreservingScroll}
 								/>
 							}
 						>
-							<DocReader
+							{linked?.kind === "shown" && linked.waiting ? (
+								<p data-walk="corpus-reader-waiting" className="px-5 pt-3 text-xs text-caution">
+									Waiting for approval
+								</p>
+							) : null}
+							{linked?.kind === "shown" && linked.truncated ? (
+								<p data-walk="corpus-reader-truncated" className="px-5 pt-1 text-xs text-muted-foreground">
+									Showing only the start of this document.
+								</p>
+							) : null}
+							{readerDoc === null ? (
+								<p role="status" data-walk="corpus-reader-unlisted" className="px-5 py-4 text-sm text-muted-foreground">
+									{linked?.kind === "message" ? linked.text : null}
+								</p>
+							) : <DocReader
 								doc={readerDoc}
 								body={readerBody}
 								bodyLoading={readerBodyLoading}
@@ -633,7 +654,7 @@ export function AidbView() {
 								onClose={closeReader}
 								onEditMetadata={() => patchAidb({detailPath: readerDoc.path})}
 								metadataOpen={detailPath === readerDoc.path}
-							/>
+							/>}
 						</DetailHost>
 					</div>
 				</div>
@@ -641,7 +662,7 @@ export function AidbView() {
 			{/* `hidden` (not conditional render) keeps this subtree mounted so the
 			    browser preserves its scroll position when the reader closes. */}
 			<div
-				hidden={readerDoc !== null}
+				hidden={readerDocPath !== null}
 				className="flex h-full min-h-0 flex-1 flex-col gap-3"
 			>
 				<div className="flex items-baseline justify-between gap-2">

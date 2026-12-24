@@ -295,6 +295,9 @@ discard`. Open one and choose **Promote** to publish it or **Discard** to drop i
 **Require my approval before agent docs are published** is on in Settings, new agent documents wait
 here. The inbox is open only to an operator signed in through Cloudflare Access.
 
+A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
+If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
+
 ## Settings
 
 **Settings** has these sections, in order:
