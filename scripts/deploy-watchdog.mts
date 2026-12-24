@@ -237,8 +237,8 @@ export async function runCycle(machine: Machine, deps: Deps) {
 
   const events = seen.events.filter((incident) => !outbox.reported.includes(incident.key));
   const added = seen.conditions.filter((incident) => !outbox.open.includes(incident.key));
-  // A new bad result explains a Cairn that is down or on the wrong build, never the public address or the sign-in.
-  const unexplained = events.length === 0 ? added : added.filter((incident) => incident.key !== "down" && incident.key !== "build");
+  // Only a result that names the way back explains a Cairn down or on the wrong build, never the address or sign-in.
+  const unexplained = !events.some((incident) => incident.wayBack) ? added : added.filter((incident) => incident.key !== "down" && incident.key !== "build");
   outbox.open = [...new Set([...seen.conditions.map((incident) => incident.key), ...outbox.open.filter(seen.unjudged)])];
   outbox.reported = [...outbox.reported, ...events.map((incident) => incident.key)].slice(-REPORTED_KEPT);
   if (seen.settled) delete outbox.update;

@@ -21,7 +21,7 @@ When a host update fails or the host stops working, the deploy watchdog SHALL al
 #### Scenario: The update ends with an outcome that is not good
 
 - **WHEN** the update tool writes a FAILED receipt or holds the update, also inside the time an update may run
-- **THEN** the watchdog alerts with that outcome once, and names the way back only for an outcome that leaves the new release broken
+- **THEN** the watchdog alerts with that outcome once, and names the way back only for an outcome that leaves the new release broken. An outcome without a way back does not stand in for the alert that Cairn is not working
 
 #### Scenario: The update runner dies
 

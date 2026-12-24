@@ -135,6 +135,13 @@ void test("an update that changed nothing or was rolled back names no way back",
   }
 });
 
+void test("a rolled-back update does not explain a Cairn that does not answer", async (context) => {
+  const { world, cycle } = await setup(context, installing);
+  world.host = { health: "unanswered", claimed: true, taskState: "Ready", receipt: { outcome: "ROLLED-BACK" } };
+  await cycle();
+  assert.deepEqual(world.sent, [alone("Cairn update ended ROLLED-BACK", "bbbbbbbb"), text("Cairn does not answer on the host", "bbbbbbbb")]);
+});
+
 void test("Cairn's sign-in check being off alerts on an address behind sign-in", async (context) => {
   const { machine, world, cycle } = await setup(context, live);
   world.host = { served: release, health: "ok", signIn: "off" };
