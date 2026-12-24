@@ -3900,6 +3900,8 @@ for (const [status, unattended, signedIn] of [["reauth_required", true, false], 
 type CodexLogin = "admin" | "operator" | "guest";
 /** A codex-only gateway: `run` installs or reruns it, and `held` tells which login files codex-lb accepts. */
 function codexGateway(directory: string, adapter = new FakeDockerAdapter()) {
+  // A Windows file has no owner or mode bits to check, so the platform must be the one the test runs on.
+  const platform = process.platform === "win32" ? "win32" : "darwin";
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["codex"] };
   const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
   const paths = codexLoginPaths(directory), clock = new SteppedAdmissionClock(), output: string[] = [];
@@ -3913,8 +3915,9 @@ function codexGateway(directory: string, adapter = new FakeDockerAdapter()) {
   }))).flat();
   const run = (options: Partial<Parameters<typeof installModelGateway>[0]> = {}) => {
     output.length = 0;
-    return installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "unused", clock, stdoutIsTerminal: true,
+    return installModelGateway({ adapter, record, stateDirectory: directory, platform, rerunCommand: "unused", clock, stdoutIsTerminal: true,
       persist: () => Promise.resolve(), print: (line) => output.push(line), receipt: receiptSite(environment, "darwin", "model-gateway"),
+      createPrivateDirectories: recordingPrivateDirectories([]),
       confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true), ...options });
   };
   return { adapter, record, environment, paths, clock, output, passwords, held, run };

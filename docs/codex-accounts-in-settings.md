@@ -4,7 +4,7 @@ Settings, Providers, lists the accounts codex-lb holds, read directly from codex
 
 ## What the installer makes
 
-When Cairn installs a new codex-lb, it makes these logins itself. No password is shown. The files are in the `model-gateway` folder of Cairn's state folder, `~/.local/state/cairn` unless you moved it:
+When Cairn installs a new codex-lb, it makes these logins itself. No password is shown. The files are in the `model-gateway` folder of Cairn's state folder, and the install prints the full path of the first one:
 
 | File | What it holds |
 | --- | --- |

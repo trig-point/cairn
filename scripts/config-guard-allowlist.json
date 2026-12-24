@@ -1321,6 +1321,10 @@
     ]
   ],
   [
+    "packages/cli/src/codex-lb-logins.ts",
+    [{ "className": "hostname", "values": ["error\u002ecode", "error\u002eheaders\u002eget", "http\u002ecookiejar", "json\u002edumps", "json\u002eloads", "reply\u002eread", "reply\u002estatus", "session\u002eopen", "urllib\u002eerror", "urllib\u002eerror\u002eHTTPError", "urllib\u002erequest", "urllib\u002erequest\u002ebuild"], "reason": "Python modules, methods and attributes in the script that runs inside codex-lb." }]
+  ],
+  [
     "packages\u002fcli\u002ftest\u002fwindows-host-principal\u002etest\u002emts",
     [
       {
