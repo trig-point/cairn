@@ -109,7 +109,7 @@ and the gateway member repeats `--model-gateway`.
 | `--herdr <absolute path>` | both | Use a different herdr binary. |
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -252,9 +252,31 @@ does not ask for their sign-ins again. Upgrades keep it.
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
 without `gemini`. A gateway member then runs its own install again, after the host install.
 
-Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
-machine. If the removal stops partway, run the same install again to finish it. If it names
+Removing `gemini` deletes its container, its volume, your Google keys, your endpoints with their
+keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
+
+## OpenAI-compatible endpoints
+
+The Gemini gateway can also pass requests to other OpenAI-compatible endpoints. Run these on the
+gateway machine. A command that needs a key asks for it at a hidden prompt.
+
+```sh
+cairn model-gateway endpoint add <name> --base-url <url> --model <model> [--model <model>]
+cairn model-gateway endpoint change <name> [--base-url <url>] [--model <model>]
+cairn model-gateway endpoint key <name>
+cairn model-gateway endpoint on <name>
+cairn model-gateway endpoint off <name>
+cairn model-gateway endpoint remove <name>
+cairn model-gateway endpoint list
+```
+
+Call an endpoint's model as `name/model` on the gateway's API. The one exception is the model
+`auto`, which lets the gateway pick any model it serves, endpoints included. Every machine's
+gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
+asks for the key again. The base URL must work from inside the gateway's container, where
+`127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
+keeps it. Cairn's lanes don't use these endpoints.
 
 ## yo adapter
 
@@ -437,6 +459,8 @@ There is no local telemetry spool.
 
 ## Rollback
 
+If a host update left a Windows host broken, follow [Go back after a Windows host update](go-back.md).
+
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
@@ -578,6 +602,7 @@ On a member, a confirmed revoke prints `Registry revoked: <node>` and
 If the host refuses or doesn't answer, local removal proceeds, exits 1 and prints
 `On the host: cairn revoke <node>`. With a gateway key, it also warns that host cleanup is
 unconfirmed. Follow [Revoke recovery](troubleshooting.md#revoke-recovery).
+If it prints `Host does not recognize this credential`, uninstall finishes and exits 0; run `cairn revoke <node>` on the host if the host still lists the member.
 
 A rerun with nothing left prints `Nothing to remove.` If only manual cleanup remains, it
 prints `Nothing else to remove; remove the items above by hand.`

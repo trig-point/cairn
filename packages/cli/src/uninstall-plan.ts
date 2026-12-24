@@ -3,7 +3,7 @@ import type { UserEnvironment } from "./windows-user-environment.ts";
 import { memberHandoffLockFiles } from "./member-handoff-guard.ts";
 import { standalonePublisherAt } from "./member-handoff-config.ts";
 import type { ProgressContext } from "./install-progress.ts";
-import type { AdmissionClock } from "./admission-probe.ts";
+import type { AdmissionClock, AdmissionProbeInputs, AdmissionResult } from "./admission-probe.ts";
 import {
   CORPUS_SYNC_LAUNCHD_PREFIX, CORPUS_SYNC_WINDOWS_PREFIX, LEGACY_CORPUS_SYNC_LAUNCHD_LABEL, LEGACY_SNAPSHOT_PRODUCER_LABEL, SNAPSHOT_PRODUCER_LABEL, resolveCorpusSyncPaths,
   resolveSnapshotProducerPaths, unownedProducers, windowsLauncherPath, planProducerKeyLinks, type ProducerKeyLink,
@@ -69,6 +69,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   heldOpen?: (path: string) => Promise<boolean>;
   muxTools?: ToolRunner;
   muxNow?: () => number;
+  /** Tests pass a fake; otherwise the real probe asks the host. */
+  admission?: (inputs: AdmissionProbeInputs) => Promise<AdmissionResult>;
 }>;
 export type UninstallPlan = Readonly<{
   receiptOnly?: true;

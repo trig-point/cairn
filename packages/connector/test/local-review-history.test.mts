@@ -219,6 +219,16 @@ void privateFixtureTest("local review history accepts the full fleet reply size"
   } finally { await listener.close(); }
 });
 
+void privateFixtureTest("local review history names a too-large query answer and leaves a too-large write unconfirmed", options, async context => {
+  const paths = await fixture(context);
+  const result = { outcome: "tool-result", result: { content: [{ type: "text", text: "p".repeat(8 * 1024 * 1024) }] } } satisfies ReviewHistoryResult;
+  const listener = await startLocalReviewHistoryListener(paths, credential, () => Promise.resolve(result));
+  try {
+    assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "fleet", result: { outcome: "unavailable", reason: "reply-too-large" } });
+    assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "delivery-unconfirmed", operationId: record.operationId });
+  } finally { await listener.close(); }
+});
+
 const judgeRequest = { name: "review_judge_round", invocationId: " judge-1 ", arguments: {
   repoRoot: "/fixture", roundKey: "round", skip: false,
 } } satisfies LocalReviewJudgeRequest;

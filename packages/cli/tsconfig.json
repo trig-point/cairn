@@ -15,6 +15,7 @@
       "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
       "@cairn/corpus-core/backup-inputs": ["../corpus-core/dist/backup-inputs.d.ts"],
       "@cairn/host-service": ["../host-service/src/index.ts"],
+      "@cairn/host-service/cliproxy-endpoints": ["../host-service/src/cliproxy-endpoints.ts"],
       "@cairn/host-service/cliproxy-install": ["../host-service/src/cliproxy-install.ts"],
       "@cairn/host-service/cliproxy-management": ["../host-service/src/cliproxy-management.ts"],
       "@cairn/host-service/plane-client": ["../host-service/src/plane-client.ts"],

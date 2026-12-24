@@ -10,3 +10,5 @@
 - 2026-12-24 | 10.87 | added | operator | The operator wants a second Codex seat until Jan 3.
 - 2026-12-24 | 10.88 | added | operator | The launcher and the vote have to know the second Codex seat.
 - 2026-12-24 | 10.89 | added | operator | The test with Neon worked, and the operator said to build the seat.
+- 2026-12-24 | 10.90 | added | missed | 10.80 leaves the seat launcher alone because 10.87 and 10.89 change it now.
+- 2026-12-24 | 10.91 | added | bug | The launcher named no reason when it could not read the last round.

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./cliproxy-endpoints": {
+      "types": "./dist/cliproxy-endpoints.d.ts",
+      "import": "./dist/cliproxy-endpoints.js"
+    },
     "./cliproxy-install": {
       "types": "./dist/cliproxy-install.d.ts",
       "import": "./dist/cliproxy-install.js"

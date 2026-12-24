@@ -987,10 +987,6 @@
     "count": 4,
     "reason": "requestLocalReviewHistory: catch without a binding; handle: catch without a binding (x2); startLocalReviewHistoryListener: silent rejection handler."
   },
-  "packages/connector/src/local-review-seat.ts": {
-    "count": 2,
-    "reason": "requestLocalReviewSeat: caught error not rethrown, returned or recorded; startLocalReviewSeat: caught error not rethrown, returned or recorded."
-  },
   "packages/connector/src/machine-load.ts": {
     "count": 1,
     "reason": "read: catch without a binding."
@@ -1094,10 +1090,6 @@
   "packages/connector/src/review-round-writer.ts": {
     "count": 7,
     "reason": "hasSafeAncestry: caught error not rethrown, returned or recorded; prepareDirectory: catch without a binding; resolveWritableDestination: catch without a binding; resolveTokenHome: catch without a binding; failedDirectorySync: catch without a binding; inspectReviewRoundReceipt: catch without a binding; reviewRoundWriter: catch without a binding."
-  },
-  "packages/connector/src/review-seat-worker.ts": {
-    "count": 3,
-    "reason": "runReviewSeatWorker: silent rejection handler; runReviewSeatWorker: catch without a binding; isEntryPoint: catch without a binding."
   },
   "packages/connector/src/self-revoke.ts": {
     "count": 2,
@@ -1218,10 +1210,6 @@
   "packages/connector/src/uplink/review-history.ts": {
     "count": 3,
     "reason": "cancel: silent rejection handler; callLocal: catch without a binding; serve: catch without a binding."
-  },
-  "packages/connector/src/uplink/review-seat.ts": {
-    "count": 2,
-    "reason": "serve: catch without a binding; reviewSeatHubName: catch without a binding."
   },
   "packages/connector/src/uplink/socket.ts": {
     "count": 1,
