@@ -1290,6 +1290,7 @@ export const wireMessageTable = {
         answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true } },
         retry: { id: askIdField },
         "get-director": {},
+        "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1352,6 +1353,8 @@ export const wireMessageTable = {
         },
         director: {
           designation: directorDesignationField,
+          directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+          tracked: { kind: "array", items: nonEmptyStringField },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
           candidates: { kind: "array", items: { kind: "object", fields: {
@@ -1612,6 +1615,7 @@ export const wireMessageTable = {
           // The address and the name carry no bound here, so a bad one gets its named refusal, after the sender check.
           add: { url: { kind: "string" } },
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
+          "directed-crews": {},
         },
       },
     },
@@ -1630,6 +1634,7 @@ export const wireMessageTable = {
           "already-tracked": { itemId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
+          "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",

@@ -94,9 +94,9 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const sends: Promise<unknown>[] = [];
   const listedCrews = ["build"];
   const createAnswerDelivery = () =>
-    askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), directorCopyCrews);
-  let directorCopyCrews: readonly string[] | undefined = listedCrews;
-  let answerDelivery = createAnswerDelivery();
+    askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), () => asks.readDirectedCrews());
+  let configuredCrews = listedCrews;
+  const answerDelivery = createAnswerDelivery();
   let beforeSend = () => {};
   // The test awaits the promise the disposition awaits, so its settle has run by then.
   const delivery: AskDelivery = { ...answerDelivery, plan: (...args) => answerDelivery.plan(...args),
@@ -106,7 +106,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     sends.push(sent);
     return sent;
   } };
-  const open = () => operatorAskDisposition(file, origin, true, delivery);
+  const open = () => operatorAskDisposition(file, origin, true, delivery, undefined, undefined, undefined, { configured: configuredCrews });
   let asks = open();
   const reopen = () => { asks.close(); asks = open(); };
   // A write that ends in an unknown settlement keeps its pane held, so each subtest starts after that turn ends.
@@ -180,7 +180,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   assert.deepEqual(await groupRequest(operator, { action: "replace", groups: [renamed] }), [renamed]);
   await renamePush;
   asks.close();
-  asks = operatorAskDisposition(file, origin, true, delivery);
+  asks = operatorAskDisposition(file, origin, true, delivery, undefined, undefined, undefined, { configured: configuredCrews });
   assert.deepEqual(await groupRequest(watcher, { action: "read" }), [renamed]);
   const deletePush = once(operator, "message");
   assert.deepEqual(await groupRequest(watcher, { action: "replace", groups: [] }), []);
@@ -301,9 +301,12 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     const modernLane = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret));
     for (const socket of [watcher, modernLane, automation]) {
       assert.equal((await refusal(socket, operation))[0], "unauthorized");
+      assert.equal((await refusal(socket, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     }
     assert.equal((await refusal(operator, operation))[0], "unauthorized");
+    assert.equal((await refusal(operator, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     assert.equal((await designation()).designation, null);
+    assert.deepEqual((await designation()).directed, listedCrews);
     const push = once(watcher, "message");
     assert.equal((await refusal(access, { ...operation, occurrenceId: "older-launch" }))[0], "not-found");
     const set = await setDirector();
@@ -329,20 +332,34 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.deepEqual(listed.writes.map(write => write.machine).sort(), [directorMachine, "member"]);
   });
 
-  for (const [label, crews] of [["absent", undefined], ["empty", []]] as const) {
-    await context.test(`an ${label} crew list sends no director copy`, async () => {
-      directorCopyCrews = crews;
-      answerDelivery = createAnswerDelivery();
-      try {
-        const outcome = await directorAnswer("lane");
-        assert.equal(outcome.ask.directorDelivery, undefined);
-        assert.deepEqual(outcome.writes.map(write => write.machine), ["member"]);
-      } finally {
-        directorCopyCrews = listedCrews;
-        answerDelivery = createAnswerDelivery();
-      }
-    });
-  }
+  const setDirected = (crew: string, directed: boolean) => result(access, { action: "set-directed", crew, directed }, "director");
+
+  await context.test("a crew ticked or unticked counts for the next answer without a reopen", async () => {
+    await setDirected("other-crew", true);
+    assert.equal((await directorAnswer("lane", false, "other-crew")).ask.directorDelivery?.delivery, "delivered");
+    await setDirected("other-crew", false);
+    const unticked = await directorAnswer("lane", false, "other-crew");
+    assert.equal(unticked.ask.directorDelivery, undefined);
+    assert.deepEqual(unticked.writes.map(write => write.machine), ["member"]);
+  });
+
+  await context.test("the config list is taken over once and not read again after a change", async () => {
+    const stored = new DatabaseSync(file);
+    try { stored.exec("DELETE FROM directed_crews"); } finally { stored.close(); }
+    configuredCrews = ["build", "added-later"];
+    reopen();
+    assert.deepEqual((await designation()).directed, ["build", "added-later"]);
+    await setDirected("added-later", false);
+    await setDirected("build", false);
+    configuredCrews = ["added-later"];
+    reopen();
+    assert.deepEqual((await designation()).directed, []);
+    await setDirected("x".repeat(200), true);
+    assert.deepEqual((await designation()).directed, ["x".repeat(200)]);
+    await setDirected("x".repeat(200), false);
+    await setDirected("build", true);
+    configuredCrews = listedCrews;
+  });
 
   await context.test("orchestrator and lane answers reach the director even if the poster is gone", async () => {
     for (const [role, gone] of [["orchestrator", false], ["lane", false], ["lane", true]] as const) {
@@ -423,8 +440,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal(outcome.ask.delivery, "delivered");
     assert.deepEqual(outcome.writes.map(write => write.machine), ["member"]);
     const before = writes.length;
-    directorCopyCrews = [];
-    answerDelivery = createAnswerDelivery();
+    await setDirected("build", false);
     reopen();
     try {
       assert.deepEqual(await refusal(operator, { action: "retry", id: outcome.ask.id }), ["validation-failed", "Answer cannot be retried"]);
@@ -432,8 +448,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       const { ask } = await detail(operator, { action: "get", id: outcome.ask.id });
       assert.deepEqual(ask.directorDelivery, { ...outcome.ask.directorDelivery, retryableDelivery: false });
     } finally {
-      directorCopyCrews = listedCrews;
-      answerDelivery = createAnswerDelivery();
+      await setDirected("build", true);
     }
     await detail(operator, { action: "retry", id: outcome.ask.id });
     await sends.at(-1);
@@ -1359,7 +1374,7 @@ async function repositoryHost(context: TestContext, agents: Parameters<typeof ag
   source.open(1);
   source.emit(agentList(agents));
   const leases = new LeaseRegistry({ ttlMs: ceiling, schedule: () => () => undefined });
-  const real = askAnswerDelivery(feed, leases, {} as SessionInputHandler, () => "owner", error => assert.fail(error.message));
+  const real = askAnswerDelivery(feed, leases, {} as SessionInputHandler, () => "owner", error => assert.fail(error.message), () => []);
   const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true,
     { ...real, send: () => Promise.resolve({ delivery: "delivered" }) });
   context.after(() => { disposition.close(); feed.close(); return rm(directory, { recursive: true, force: true }); });

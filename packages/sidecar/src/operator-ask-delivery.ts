@@ -131,9 +131,9 @@ export function askAnswerDelivery(
   input: Pick<SessionInputHandler, "handleClientMessage">,
   currentOwner: (nodeId: string) => string | undefined,
   onError: AskDelivery["onError"],
-  directorCopyCrews: readonly string[] | undefined,
+  directedCrews: () => readonly string[],
 ): AskDelivery {
-  const copiesCrew = (crew: string) => directorCopyCrews?.includes(crew) === true;
+  const copiesCrew = (crew: string) => directedCrews().includes(crew);
   async function attempt(
     ask: Parameters<AskDelivery["send"]>[0], target: ActiveTarget, lifetime: AbortSignal, current: () => boolean,
     saveRetryState: Parameters<AskDelivery["send"]>[3], onLateDelivery: (result: DeliveryResult) => void,

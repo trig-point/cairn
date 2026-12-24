@@ -98,7 +98,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
     activity: { watchSession: (_nodeId, _sessionId, listener) => { listener(false); working.add(listener); return () => working.delete(listener); }, watchAgent: () => () => undefined },
   });
   const workerOwner = askOwner({ nodeId: "worker-a", secretHash: "h", credentialGeneration: 1 });
-  const asks = operatorAskDisposition(join(dir, "asks.sqlite"), "http://127.0.0.1:5191", true, askAnswerDelivery(feed, leases, input, () => workerOwner, error => assert.fail(error.message), undefined));
+  const asks = operatorAskDisposition(join(dir, "asks.sqlite"), "http://127.0.0.1:5191", true, askAnswerDelivery(feed, leases, input, () => workerOwner, error => assert.fail(error.message), () => []));
   context.after(async () => { asks.close(); feed.close(); store.close(); await rm(dir, { recursive: true, force: true }); });
 
   const neonOcc = feed.locateSession("worker-a", "session-neon")!.occurrenceId;

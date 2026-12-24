@@ -127,7 +127,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   A program that loses the line sends 5.22 back to its approach review.
 - [x] 5.25 On Windows, a lane brief left in Claude's input box is recognized also when Claude shows it as "[Pasted text]", and gets its one extra Enter (CAI-6849)
   Split from 5.4, whose sender line makes each brief longer. A capture of Dec 24, 2026 showed that the check never recognizes a brief of 4 or more lines. Tests: the placeholder with the right number of lines counts as held; another number, other text beside it or two placeholders do not.
-- [ ] 5.26 A link to a corpus document opens that document, or says why it can't, instead of showing the Docs list (CAI-6892)
+- [x] 5.26 A link to a corpus document opens that document, or says why it can't, instead of showing the Docs list (CAI-6892) (merged: #711)
   A document that waits for approval is not in the Docs listing, so a link to it showed the list without a word. The page takes its text from the request that the page for waiting documents already uses. No change to who may read what. Tests: a waiting document, a live one that is not in the listing, a missing one, one that cannot be read.
 
 ## Keel
