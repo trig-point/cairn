@@ -25,23 +25,27 @@ function filterBy(clauses: string[], parameters: SQLInputValue[], clause: string
   parameters.push(...values);
 }
 
+/** The PR numbers a round label names in a known form. */
+export function labelPrNumbers(label: string): number[] {
+  const forms = /^pr:([1-9][0-9]*)$|(?:#|(?<![A-Za-z0-9])pr-?)([1-9][0-9]*)(?![0-9])|refs\/pull\/([1-9][0-9]*)(?![0-9])(?=\/|$)/gu;
+  return [...label.matchAll(forms)].map((match) => Number(match[1] ?? match[2] ?? match[3]));
+}
+
 function prMatch(round: Round, pr: number): "recorded-pr" | "pr-literal" | "slug" | "round-key" | null {
   const recorded = (JSON.parse(round.payload_json) as { pr?: unknown }).pr;
   if (recorded !== undefined) {
     if (!isPrNumber(recorded)) throw new Error("Review round contains an invalid recorded PR number");
     return recorded === pr ? "recorded-pr" : null;
   }
-  const literal = `pr:${pr}`;
-  if (round.correlation_id === literal) return "pr-literal";
-  const token = new RegExp(`(?:#${pr}(?![0-9])|(?:^|[^A-Za-z0-9])pr-?${pr}(?![0-9])|refs/pull/${pr}(?![0-9])(?:/|$))`);
-  if (token.test(round.correlation_id)) return "slug";
+  if (round.correlation_id === `pr:${pr}`) return "pr-literal";
+  if (labelPrNumbers(round.correlation_id).includes(pr)) return "slug";
   let parts: unknown;
   try {
     parts = JSON.parse(round.round_key);
   } catch {
     return null;
   }
-  return Array.isArray(parts) && parts.some((part: unknown) => typeof part === "string" && (part === literal || token.test(part)))
+  return Array.isArray(parts) && parts.some((part: unknown) => typeof part === "string" && labelPrNumbers(part).includes(pr))
     ? "round-key" : null;
 }
 

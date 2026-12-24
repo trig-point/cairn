@@ -10,6 +10,7 @@ import { checkJudgeOwner, judgeRefusal, prepareHostJudgeClock } from "./judge-ow
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
+import { queryReviewReport } from "./review-report.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
 import { queryLiveScorecard } from "./scorecard.ts";
@@ -128,6 +129,7 @@ export interface ReviewToolReads {
   queryJudgeRuns(roundKey: string, now: string): ReturnType<typeof queryJudgeRuns>;
   queryJudgeRoutingCounts(roundKey: string): ReturnType<typeof queryJudgeRoutingCounts>;
   queryScorecard(filters: ScorecardFilters): ReviewScorecard;
+  queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
 }
 
 interface ReviewScorecardRead {
@@ -257,6 +259,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryLiveScorecard: (filters = {}) => readWithin(opened, () => queryLiveScorecard(opened, filters, revisionFive)),
       queryReconciledScorecard: (filters = {}) => readWithin(opened, () => queryReconciledScorecard(opened, filters, revisionFive)),
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
+      queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
       readTransaction,
       close: () => {
         if (!opened.isOpen) return;
