@@ -50,7 +50,7 @@ function withUpdateNotice<Settlement extends object>(settled: Promise<Settlement
 }
 
 type ActionBudgetRefusal = "deadline" | "budget-exhausted";
-export type ActionSendRefusal = ActionBudgetRefusal | "not-authorized" | "operator-session-required" | "send-failed";
+export type ActionSendRefusal = ActionBudgetRefusal | "not-authorized" | "stale-fence" | "operator-session-required" | "send-failed";
 export type ActionSendCheck = (budgetRefusal: () => ActionBudgetRefusal | undefined) => ActionSendRefusal | undefined;
 
 export type UplinkActionTransportResult =

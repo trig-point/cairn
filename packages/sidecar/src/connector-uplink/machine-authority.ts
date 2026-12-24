@@ -717,7 +717,10 @@ export class MachineAuthorityRegistry {
       ...(options.restartEffect === undefined ? {} : { effectRequestId: options.restartEffect.id }),
       ...(leaseAuthority === undefined ? {} : { leaseAuthority }),
       beforeSend: (budgetRefusal) => {
-        if (state.controlLeg !== capturedLeg || state.remoteGeneration !== remoteGeneration
+        const sameRoute = state.controlLeg === capturedLeg && state.remoteGeneration === remoteGeneration;
+        // A relaunch is repeated after a fence raise, so the raise must not read as a lost right.
+        if (sameRoute && options.restartRelaunch === true && state.fence !== fence) return "stale-fence";
+        if (!sameRoute
           || (mutation && (state.fence !== fence || this.refuseDispatch(
             nodeId, state, caller, action, payload, scope, mutation, options) !== undefined))) {
           return "not-authorized";
