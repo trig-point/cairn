@@ -2220,7 +2220,7 @@ export class SessionInputHandler {
     return name !== undefined && isSetupCheckAgentName(name);
   }
 
-  /** A new agent may not have drawn its box yet, and it can already read as running, which leaves the text as its only proof. */
+  /** A new agent may already read as running before it draws its box, leaving the text as its only proof. */
   async #readFirstPromptBaseline(nodeId: string, paneId: string, prompt: string, signal: AbortSignal | undefined) {
     const deadline = this.#now() + this.#deliveryTimeoutMs;
     let read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);

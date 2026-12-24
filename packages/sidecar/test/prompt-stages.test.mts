@@ -180,7 +180,7 @@ for (const observation of ["held", "history-and-held", "submitted", "unknown-fra
 const SETUP_CHECK_NAME = "setup-check-0123456789abcdef0123";
 const UNDRAWN_SCREEN = "Starting up";
 
-/** A new agent's pane: not yet drawn for the first read, then its box, then whatever the write left. */
+/** A new agent's pane: not drawn yet on the first read, then its box, then whatever the write left. */
 async function startFirstPrompt(sign: Readonly<{ kickoff?: true; agentName?: string }>, after: "submitted" | "held" | "untouched", undrawn = 1) {
   const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
   const writes: number[] = [];
