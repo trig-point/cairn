@@ -9,6 +9,7 @@ import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { clientKeyPath } from "./fleet-model-gateway.ts";
+import { configuredGatewayClientKeyPath } from "./gateway-docker-endpoint.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 import { bindInstallProgress, installWait, type InstallProgress } from "./install-progress.ts";
 import { markInstallReceipt, receiptSite } from "./install-receipt-writes.ts";
@@ -29,7 +30,7 @@ const KEY_LIMIT_MILLISECONDS = 10_000;
 const KEY_POLL_MILLISECONDS = 500;
 /** One Docker call after the pull; a stop may take its whole grace. */
 const DOCKER_LIMIT_MILLISECONDS = STOP_GRACE_SECONDS * 1000 + 30_000;
-const CHECK_MILLISECONDS = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + KEY_LIMIT_MILLISECONDS;
+const CHECK_MILLISECONDS = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + 2 * KEY_LIMIT_MILLISECONDS;
 /** The check before, the drain, the stop, the new server's check, then the old one's answer and check on the way back. */
 const LONGEST_MINUTES = Math.ceil((CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + CHECK_MILLISECONDS
   + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + CHECK_MILLISECONDS) / 60_000);
@@ -184,8 +185,7 @@ async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: s
   await removeHelper(run);
   const status = await readStatus(run.context.adapter, oldId);
   if (status === undefined || status.accounts.length === 0) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
-  const wrong = await keyVerdict(run, wrongKey(), run.clock.now() + KEY_LIMIT_MILLISECONDS);
-  if (wrong === "unknown") throw new MoveProblem("TeamClaude did not answer on its port.");
+  const wrong = await installWait(run, "checking TeamClaude's port", run.clock, () => keyVerdict(run, wrongKey()));
   const move: GatewayMove = { step: "draining", oldId, oldImage: pin.reference, oldDigest: pin.repoDigest,
     newImage: current.reference, newDigest: current.repoDigest, accounts: status.accounts, keyRequired: wrong === "rejected" };
   // A server that fails a check now could not pass it on the way back either, and the update would stay open.
@@ -322,26 +322,28 @@ function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly Gate
 const wrongKey = () => `cairn-wrong-${randomUUID()}`;
 
 /** Asked as members ask, through CONNECT. No answer yet is asked again until the deadline. */
-async function keyVerdict(run: MoveRun, key: string, deadline: number): Promise<KeyVerdict> {
+async function keyVerdict(run: MoveRun, key: string): Promise<Exclude<KeyVerdict, "unknown">> {
+  const deadline = run.clock.now() + KEY_LIMIT_MILLISECONDS;
   while (true) {
     const verdict = await (run.context.probeKey ?? teamClaudeVerdict)(run.server.ports[0]!, key, Math.max(1, deadline - run.clock.now()));
-    if (verdict !== "unknown" || run.clock.now() >= deadline) return verdict;
+    if (verdict !== "unknown") return verdict;
+    if (run.clock.now() >= deadline) throw new MoveProblem("TeamClaude did not answer on its port.");
     await run.clock.wait(KEY_POLL_MILLISECONDS, new AbortController().signal);
   }
 }
 
 async function checkKeys(run: MoveRun, keyRequired: boolean): Promise<void> {
-  const deadline = run.clock.now() + KEY_LIMIT_MILLISECONDS;
-  if (keyRequired && await keyVerdict(run, wrongKey(), deadline) !== "rejected") throw new MoveProblem("TeamClaude did not refuse a wrong key.");
-  const key = await readFile(clientKeyPath(run.cairnState), "utf8").catch((cause: NodeJS.ErrnoException) => {
+  if (keyRequired && await keyVerdict(run, wrongKey()) !== "rejected") throw new MoveProblem("TeamClaude did not refuse a wrong key.");
+  let configured: string | undefined;
+  try { configured = configuredGatewayClientKeyPath(run.context.environment); }
+  catch (cause) { throw new MoveProblem("The Cairn config could not be read.", { cause }); }
+  const key = await readFile(configured ?? clientKeyPath(run.cairnState), "utf8").catch((cause: NodeJS.ErrnoException) => {
     // A machine outside a fleet has no key of its own.
     if (cause.code === "ENOENT") return undefined;
     throw new MoveProblem("This machine's gateway key could not be read.", { cause });
   });
-  if (key === undefined) return;
-  const verdict = await keyVerdict(run, key.trim(), deadline);
-  if (verdict === "unknown") throw new MoveProblem("TeamClaude did not answer on its port.");
-  if (verdict === "rejected") throw new MoveProblem("TeamClaude refused this machine's key.");
+  if (key === undefined) return run.context.print("This machine's key was not checked.");
+  if (await keyVerdict(run, key.trim()) === "rejected") throw new MoveProblem("TeamClaude refused this machine's key.");
 }
 
 async function accept(run: MoveRun, move: GatewayMove): Promise<number> {
@@ -378,7 +380,10 @@ async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<
   try {
     if (move.step !== "returning") await saveReturning(run, move);
     if (await keptNewServer(back, move)) return 1;
-    await installWait(run, "putting the old TeamClaude back", run.clock, () => restoreOld(back, move));
+    if (!await installWait(run, "putting the old TeamClaude back", run.clock, () => restoreOld(back, move))) {
+      await closeWithNoServer(back);
+      return 1;
+    }
   } catch (error) {
     context.print(reason(error, "The old TeamClaude could not be put back."));
     context.print(`TeamClaude is not confirmed running. Run: ${COMMAND}`);
@@ -392,12 +397,23 @@ async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<
     return 1;
   }
   // The update can do nothing more here, and a sign-in, which an open update refuses, may be what repairs this.
-  try { await verify(back, move, move.oldId); }
-  catch (error) {
-    context.print(reason(error, "The old TeamClaude could not be checked."));
-    if (error instanceof AccountProblem) context.print("Check the accounts with: cairn model-gateway login");
-  }
+  await checkClosed(back, move, move.oldId, "The old TeamClaude could not be checked.");
   return 1;
+}
+
+/** A failed check after the update is closed is said, and the server stays. */
+async function checkClosed(run: MoveRun, move: GatewayMove, id: string, unchecked: string): Promise<void> {
+  try { await verify(run, move, id); }
+  catch (error) {
+    run.context.print(reason(error, unchecked));
+    if (error instanceof AccountProblem) run.context.print("Check the accounts with: cairn model-gateway login");
+  }
+}
+
+/** The server leaves the record and its volume stays Cairn's, so a sign-in makes it again on the move's newer pin. */
+async function closeWithNoServer(run: MoveRun): Promise<void> {
+  await save(run, undefined, run.record.modelGateway!.resources.filter((entry) => entry.kind !== "container" || entry.name !== run.server.name));
+  run.context.print("Both TeamClaude containers are gone. Run: cairn model-gateway login");
 }
 
 /** The way back goes on unsaved only if the next `update` would go back from what the record holds. */
@@ -414,26 +430,36 @@ async function saveReturning(run: MoveRun, move: GatewayMove): Promise<void> {
 /** With the old container gone, the new one is all there is, so it is kept and not removed. */
 async function keptNewServer(run: MoveRun, move: GatewayMove): Promise<boolean> {
   const { adapter } = run.context;
-  if (await nameOf(adapter, move.oldId) !== "") return false;
-  const [newId] = await newIds(adapter, move);
-  if (newId === undefined) throw new MoveProblem("Both TeamClaude containers are gone. Run: cairn uninstall");
-  await docker(adapter, ["container", "start", newId], "Docker could not start the new TeamClaude.");
+  const { oldThere, newId } = await installWait(run, "looking for the old TeamClaude", run.clock, async () => {
+    if (await nameOf(adapter, move.oldId) !== "") return { oldThere: true };
+    const [found] = await newIds(adapter, move);
+    if (found !== undefined) await docker(adapter, ["container", "start", found], "Docker could not start the new TeamClaude.");
+    return { oldThere: false, newId: found };
+  });
+  if (oldThere) return false;
+  if (newId === undefined) {
+    await closeWithNoServer(run);
+    return true;
+  }
   await save(run, { ...move, step: "accepted", newId }, withNewServer(run, move.newImage, newId));
   await save(run, undefined);
   run.context.print("The old TeamClaude container is gone; the new one was kept.");
+  await checkClosed(run, move, newId, "The new TeamClaude could not be checked.");
   return true;
 }
 
-async function restoreOld(run: MoveRun, move: GatewayMove): Promise<void> {
+/** False when the old container turns out to be gone too. */
+async function restoreOld(run: MoveRun, move: GatewayMove): Promise<boolean> {
   const { adapter } = run.context;
   for (const id of await newIds(adapter, move)) await docker(adapter, ["container", "rm", "--force", id], undefined);
   if ((await newIds(adapter, move)).length > 0) throw new MoveProblem("The new TeamClaude could not be removed.");
   const name = await nameOf(adapter, move.oldId);
-  if (name === "") throw new MoveProblem("The old TeamClaude container is gone.");
+  if (name === "") return false;
   if (name !== run.server.name) await docker(adapter, ["container", "rename", move.oldId, run.server.name], "Docker could not rename the old TeamClaude.");
   await docker(adapter, ["container", "update", "--restart", "always", move.oldId], "Docker could not change the old TeamClaude.");
   await docker(adapter, ["container", "start", move.oldId], "Docker could not start the old TeamClaude.");
   await waitForControl(run, move.oldId);
+  return true;
 }
 
 /** A drain that was not lifted leaves a healthy server that refuses every request. */

@@ -239,8 +239,11 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let selection: Promise<DockerCommandResult> | undefined;
   let unavailableReason: string | undefined;
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
-  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture"));
-  const select = (): Promise<DockerCommandResult> => selection ??= (async () => {
+  // The first call's limit ends the check too, or a hung Docker would hold that call's lock.
+  let checkSignal: AbortSignal | undefined;
+  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
+  const select = (signal?: AbortSignal): Promise<DockerCommandResult> => selection ??= (async () => {
+    checkSignal = signal;
     const chosen = await chooseBackend();
     backend = chosen.backend;
     if (backend === undefined && chosen.wsl !== undefined) {
@@ -267,7 +270,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         }
         return result;
       }
-      const result = await select();
+      const result = await select(signal);
       if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
         && argumentsList[2] === "{{.ServerVersion}}") return result;
       if (backend === undefined) throw new Error(unavailableReason);

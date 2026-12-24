@@ -25,7 +25,7 @@ import { refusePublication } from "./support/publication-refusal.mts";
 import { clientKeyPath } from "../src/fleet-model-gateway.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
-import { BACKUP_GITHUB_SSH_HOST, configSchema, DOCKER_DESKTOP_HOST, resolveFleetStatePath } from "@cairn/contract/config";
+import { BACKUP_GITHUB_SSH_HOST, configSchema, DOCKER_DESKTOP_HOST, resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { composeSidecar } from "@cairn/sidecar";
 import { probeAdmission } from "../src/admission-probe.ts";
@@ -4034,6 +4034,13 @@ const untouched: readonly [string, (gateway: Movable) => Partial<GatewayUpdateCo
   ["an unfinished setup", async ({ paths, record }) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["claude"] }; await writeInstallRecord(paths.recordPath, record); }, ["update", "--yes"], /setup is not finished/u],
   ["a key the running server already refuses", () => ({ probeKey: () => Promise.resolve("rejected") }), ["update", "--yes"], /refused this machine's key/u],
   ["a port that never answers a CONNECT", async ({ paths }) => { await rm(clientKeyPath(paths.cairnState)); return { probeKey: () => Promise.resolve("unknown") }; }, ["update", "--yes"], /did not answer on its port/u],
+  ["a configured key the server refuses", async ({ context, directory }) => {
+    const keyPath = join(directory, "elsewhere-key");
+    await writeFile(keyPath, "refused-key");
+    const configPath = resolveConfigFilePath(context.environment);
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(configPath, JSON.stringify({ connector: { modelGateway: { clientKeyPath: keyPath } } }));
+  }, ["update", "--yes"], /refused this machine's key/u],
   ["an image its owner chose", ({ server }) => { server.image = "own-teamclaude:1"; }, ["update", "--yes"], /image you chose/u],
 ];
 
@@ -4055,6 +4062,9 @@ const failures: readonly [string, (gateway: Movable) => Partial<GatewayUpdateCon
   ["the new server never gets healthy", ({ adapter }) => { adapter.healthOf = (id) => id === newServerId ? "starting" : undefined; }, /did not become healthy/u],
   ["the new server lost an account", ({ adapter }) => { adapter.accountsOf = (id) => id === newServerId ? MOVE_ACCOUNTS.slice(1) : MOVE_ACCOUNTS; }, /missing or changed/u],
   ["an account newly fails", ({ adapter }) => { adapter.accountsOf = (id) => id === newServerId ? [{ name: "private-account-one", status: "error" }, MOVE_ACCOUNTS[1]!] : MOVE_ACCOUNTS; }, /newly fails/u],
+  ["the new server answers no wrong key", ({ adapter }) => ({
+    probeKey: (_port, key) => Promise.resolve(key === "fixture-key" ? "accepted" : adapter.containers.get("teamclaude")?.containerId === newServerId ? "unknown" : "rejected"),
+  }), /did not answer on its port/u],
   ["the certificate changed", ({ adapter }) => { adapter.healthOf = (id) => { adapter.caContentsAtNodeRead = id === newServerId ? `${PUBLIC_CA_FIXTURE}${PUBLIC_CA_FIXTURE}` : PUBLIC_CA_FIXTURE; return undefined; }; }, /certificate changed/u],
   ["this machine's key is refused once", () => { let asked = 0; return { probeKey: (_port, key) => Promise.resolve(key === "fixture-key" && asked++ !== 1 ? "accepted" : "rejected") }; }, /refused this machine's key/u],
   ["the new server lets a wrong key in, with no key on this machine", async ({ adapter, paths }) => {
@@ -4243,21 +4253,82 @@ void test("a write of accepted that landed but was reported as failed never leav
   assert.deepEqual(serving(gateway), newServing);
 });
 
-void test("an old container removed by hand leaves the new one kept, and with both gone nothing is removed", async (t) => {
+void test("an old container removed by hand leaves the new one kept, and it is checked", async (t) => {
   const gateway = await movable(t);
   const points = await killPoints(gateway, () => undefined);
   const { adapter } = gateway;
   await restore(gateway, points.find((point) => point.step === "starting" && point.call === "after container start")!);
   adapter.containers.delete("teamclaude-previous");
-  assert.equal(await gateway.update({ probeKey: () => Promise.resolve("rejected") }), 1);
-  assert.deepEqual(serving(gateway), newServing, gateway.output.join("\n"));
-  assert.equal(gateway.output.at(-1), "The old TeamClaude container is gone; the new one was kept.");
-  assert.equal((await gateway.saved()).move, undefined);
-  await restore(gateway, points.find((point) => point.step === "starting" && point.call === "after container start")!);
-  adapter.containers.clear();
+  adapter.accountsOf = () => MOVE_ACCOUNTS.slice(1);
   assert.equal(await gateway.update(), 1);
-  assert.match(gateway.output.join("\n"), /Both TeamClaude containers are gone/u);
-  assert.equal((await gateway.saved()).move?.step, "returning");
+  assert.deepEqual(serving(gateway), newServing, gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.slice(-3), ["The old TeamClaude container is gone; the new one was kept.",
+    "A TeamClaude account is missing or changed.", "Check the accounts with: cairn model-gateway login"]);
+  assert.equal((await gateway.saved()).move, undefined);
+});
+
+const bothGone: readonly [string, (gateway: Movable) => void][] = [
+  ["before the way back", ({ adapter }) => { adapter.containers.clear(); }],
+  ["while the new one is removed", ({ adapter }) => {
+    adapter.containers.get("teamclaude")!.running = false;
+    const run = adapter.run.bind(adapter);
+    adapter.run = (argumentsList, outputMode) => {
+      if (argumentsList[1] === "rm") adapter.containers.delete("teamclaude-previous");
+      return run(argumentsList, outputMode);
+    };
+  }],
+];
+
+for (const [when, lose] of bothGone) {
+  void test(`with both containers gone ${when}, a sign-in makes TeamClaude again on the same volume`, async (t) => {
+    const gateway = await movable(t);
+    const points = await killPoints(gateway, () => undefined);
+    const { adapter, context, output } = gateway;
+    await restore(gateway, points.find((point) => point.step === "starting" && point.call === "after container start")!);
+    adapter.volumes.add("teamclaude-data");
+    lose(gateway);
+    assert.equal(await gateway.update(), 1);
+    assert.equal(output.at(-1), "Both TeamClaude containers are gone. Run: cairn model-gateway login", output.join("\n"));
+    assert.equal(await runModelGatewayLoginCommand(["login"], { adapter, environment: context.environment, platform: "darwin",
+      print: context.print, loginPrompt: () => Promise.resolve("yes") }), 0, output.join("\n"));
+    assert.deepEqual([...adapter.containers.values()].map((entry) => [entry.name, entry.image, entry.volume]),
+      [["teamclaude", current(), "teamclaude-data"]]);
+    const record = await gateway.saved();
+    assert.equal(record.move, undefined);
+    await removeGateway(record, adapter, () => undefined, []);
+    assert.deepEqual([adapter.containers.size, adapter.volumes.has("teamclaude-data")], [0, false]);
+  });
+}
+
+void test("each key probe has its own time limit", async (t) => {
+  const gateway = await movable(t);
+  const probeKey: GatewayUpdateContext["probeKey"] = async (_port, key, milliseconds) => {
+    if (key === "fixture-key") return milliseconds > 1_000 ? "accepted" : "unknown";
+    await gateway.context.clock!.wait(milliseconds - 1, new AbortController().signal);
+    return "rejected";
+  };
+  assert.equal(await gateway.update({ probeKey }), 0, gateway.output.join("\n"));
+});
+
+void test("update says when this machine has no key to check", async (t) => {
+  const gateway = await movable(t);
+  await rm(clientKeyPath(gateway.paths.cairnState));
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.ok(gateway.output.includes("This machine's key was not checked."), gateway.output.join("\n"));
+});
+
+void test("a Windows Docker check that hangs ends with the call that started it", async () => {
+  const limit = new AbortController();
+  const adapter = createModelGatewayDockerAdapter("win32", (_program, _argumentsList, _outputMode, signal) => new Promise((resolve) => {
+    const end = () => resolve({ exitCode: 1, stdout: "" });
+    // With no limit on the check, Docker answers late and the call goes through.
+    if (signal === undefined) return resolve({ exitCode: 0, stdout: "1" });
+    if (signal.aborted) return end();
+    signal.addEventListener("abort", end);
+    limit.abort();
+  }));
+  await assert.rejects(adapter.run(["container", "ls"], "capture", limit.signal), /missing or unreachable/u);
+  assert.equal(limit.signal.aborted, true);
 });
 
 void test("a Docker call that hangs counts as failed, and the old server is put back", async (t) => {
