@@ -4162,6 +4162,7 @@ void test("closing one seat helper leaves a sibling in the shared group running"
 
 void test("a gateway seat ends at the stream's [DONE] while the provider keeps the connection open", {
   skip: process.platform !== "darwin" && process.platform !== "linux",
+  timeout: readTestTimeout(undefined, "hangCeilingMs"),
 }, async context => {
   const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cas-")));
   const previousTemp = process.env.TMPDIR;
@@ -4176,13 +4177,15 @@ void test("a gateway seat ends at the stream's [DONE] while the provider keeps t
     { model: "model-fixture", choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
   ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("");
   let ending: "open" | "closed" | "broken" = "open";
-  const seatProcesses: number[] = [];
+  const guards: number[] = [];
+  const curls: number[] = [];
   const server = createServer((request, response) => {
     void text(request).then(() => {
       const rows = reviewProcessRows().filter(row => row !== undefined);
       const children = rows.filter(row => row.parentPid === process.pid);
       const relays = rows.filter(row => children.some(child => child.pid === row.parentPid));
-      seatProcesses.push(...[...children, ...relays].filter(row => row.live).map(row => row.pid));
+      guards.push(...children.filter(row => row.live).map(row => row.pid));
+      curls.push(...relays.filter(row => row.live).map(row => row.pid));
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (ending === "open") response.write(answer + "data: [DONE]\n\n");
       else if (ending === "closed") response.end(answer);
@@ -4203,8 +4206,12 @@ void test("a gateway seat ends at the stream's [DONE] while the provider keeps t
   assert.ok(assembly.ok);
   assert.equal(assembly.response.choices?.[0]?.message?.content, "VERDICT: SHIP");
   assert.deepEqual(assembly.response.usage, { prompt_tokens: 5, completion_tokens: 3 });
-  assert.ok(seatProcesses.length >= 2, "the guard and its curl were seen during the request");
-  assert.deepEqual(seatProcesses.filter(pid => inspectReviewProcess(pid)?.live === true), []);
+  assert.ok(guards.length > 0 && curls.length > 0, "the guard and its curl were seen during the request");
+  const running = (pids: number[]) => pids.filter(pid => inspectReviewProcess(pid)?.live === true);
+  assert.deepEqual(running(guards), []);
+  // Curl lets go of the answer's pipe a moment before it has exited.
+  while (running(curls).length > 0 && !context.signal.aborted) await checkpoint();
+  assert.deepEqual(running(curls), []);
   assert.deepEqual(readdirSync(scratch).filter(name => name.startsWith("csl-")), []);
 
   ending = "closed";

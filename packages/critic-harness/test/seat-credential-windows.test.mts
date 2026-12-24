@@ -15,6 +15,7 @@ import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
 import { resolveJudgeScorer } from "../src/judge-scorer.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { credentialEndpoint, HEADER_NAME, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
+import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openSeatTransport, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
@@ -157,9 +158,10 @@ void test("Windows transport requires admission and a validated job target befor
   assert.throws(() => openSeatTransport({ ...route, kind: "gateway" }, endpoint, context.signal), /Windows gateway review seats require PR 2/u);
 });
 
-void test("Windows transport stops its job at the stream's [DONE]", windows, async context => {
+void test("Windows transport stops its job at the stream's [DONE]", { ...windows, timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
   const header = writeOwnerCredential(createCredentialDirectory(ownerFiles(context)), "direct", endpoint, token);
   const body = "data: [DONE]\n\n";
+  let excess = 0;
   const gate: SeatProcessGate = async <Result,>(action: (record: (pid: number | undefined) => void) => Result): Promise<Awaited<Result>> =>
     await action(() => {});
   const send = openSeatTransport({ kind: "direct", baseUrl, credentialHeaderFile: header }, endpoint, context.signal,
@@ -171,6 +173,7 @@ void test("Windows transport stops its job at the stream's [DONE]", windows, asy
         const resumed = Promise.resolve().then(async () => {
           await options.beforeResume?.(identity, context.signal);
           stdout.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + body);
+          if (excess) stdout.write(Buffer.alloc(excess));
           return identity;
         });
         const exited = once(options.signal, "abort").then(() => {
@@ -181,6 +184,8 @@ void test("Windows transport stops its job at the stream's [DONE]", windows, asy
       },
     });
   assert.equal(await (await send(endpoint.href, { method: "POST", body: "{}" })).text(), body);
+  excess = 32 * 1024 * 1024;
+  await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), /could not be reached/u);
 });
 
 void test("Windows transport refuses a swapped header before job creation and before resume", windows, async context => {

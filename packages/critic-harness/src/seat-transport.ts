@@ -164,18 +164,21 @@ export function streamDoneWatcher(): (chunk: Buffer) => boolean {
   let status = 0;
   let eventStream = false;
   let inBody = false;
+  const streams = () => eventStream && status < 300;
   const readHeader = (line: string) => {
     if (line === "") inBody = status >= 200;
     else if (line.startsWith("HTTP/")) { status = Number(line.split(" ")[1]); eventStream = false; }
     else if (/^content-type:\s*text\/event-stream\b/iu.test(line)) eventStream = true;
   };
   return chunk => {
+    // Nothing in this body can end the request, so no unfinished line is kept.
+    if (inBody && !streams()) { pending = ""; return false; }
     const lines = (pending + chunk.toString("latin1")).split("\n");
     pending = lines.pop()!;
     return lines.some(raw => {
       const line = raw.replace(/\r$/u, "");
       if (!inBody) { readHeader(line); return false; }
-      return eventStream && status < 300 && line.startsWith("data:") && line.slice("data:".length).trim() === "[DONE]";
+      return streams() && line.startsWith("data:") && line.slice("data:".length).trim() === "[DONE]";
     });
   };
 }
@@ -202,6 +205,7 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
     let checks = 0;
     const answered = new AbortController();
     const holdsDone = streamDoneWatcher();
+    let oversized = false;
     try {
       const job = await runWindowsReviewJob({
         cwd: windows.cwd, command: join(windows.cwd, curlExecutable), args: requestArguments(endpoint, "https", header),
@@ -212,7 +216,10 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
           stderr.resume();
           stdout.on("data", (chunk: Buffer) => {
             size += chunk.length;
-            if (size > MAX_RESPONSE_BYTES) return fail(new SeatRouteUnavailable("Seat response exceeded the output limit"));
+            if (size > MAX_RESPONSE_BYTES) {
+              oversized = true;
+              return fail(new SeatRouteUnavailable("Seat response exceeded the output limit"));
+            }
             chunks.push(chunk);
             idleTimer.refresh();
             activity?.();
@@ -226,7 +233,7 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
       }
       // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
       const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
-      if (!job.started || !job.drained || curlFailed || requestSignal.aborted) {
+      if (!job.started || !job.drained || curlFailed || requestSignal.aborted || oversized) {
         throw new SeatRouteUnavailable(idle.signal.aborted ? "Seat route stopped sending data" : "Seat route could not be reached");
       }
       try { return parseResponse(Buffer.concat(chunks, size).toString("utf8")); }
