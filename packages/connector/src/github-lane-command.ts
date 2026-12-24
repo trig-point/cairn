@@ -9,7 +9,7 @@ import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
-import { posixLaneGitScript } from "./github-lane-environment.ts";
+import { findRelayGit, GitHubWorktreeRefusal, posixLaneGitScript, readCheckoutRepository } from "./github-lane-environment.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
 import { prepareWindowsChildCommands } from "./windows-gh-launcher.ts";
 import { forwardFiltered } from "./github-lane-output.ts";
@@ -99,6 +99,12 @@ async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal
   throw timeout() ?? new LaneCommandError("GitHub token unavailable.");
 }
 
+async function checkoutRepository(options: CommandOptions, environment: NodeJS.ProcessEnv, clock: TokenReadClock): Promise<string | undefined> {
+  const git = options.windows?.git ?? await findRelayGit(options.stateRoot, environment);
+  if (git === undefined) return undefined;
+  return await readCheckoutRepository(git, join(options.stateRoot, "lane-bin"), clock.signal(TOKEN_READ_LIMIT_MS), environment);
+}
+
 async function prepareChildCommands(bin: string, options: CommandOptions): Promise<NodeJS.ProcessEnv> {
   const { windows } = options;
   if (windows !== undefined) {
@@ -126,7 +132,9 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
     if (command === undefined || !commands.has(command)) throw new LaneCommandError("GitHub CLI command unavailable.");
     const checkedArguments = githubArguments(command, parameters);
     if (!isAbsolute(options.executable)) throw new LaneCommandError("GitHub CLI unavailable.");
-    const repo = environment.CAIRN_GITHUB_REPO;
+    // A lane's own repository wins over the folder gh runs in; only a lane without one reads the checkout.
+    const repo = environment.CAIRN_GITHUB_REPO || await checkoutRepository(options, environment, clock);
+    if (repo === undefined) throw new LaneCommandError("This lane has no GitHub repository. Run gh inside a checkout, or start the lane in one.");
     const owner = githubRepositoryOwner(repo);
     if (owner === undefined) throw new LaneCommandError("Use an HTTPS GitHub or GitHub relay origin.");
     const home = await mkdtemp(join(tmpdir(), "cairn-gh-"));
@@ -159,7 +167,8 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
         output.stderr.write("GitHub command cleanup failed.\n"));
     }
   } catch (error) {
-    output.stderr.write((error instanceof LaneCommandError ? error.message : "GitHub token unavailable.") + "\n");
+    const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
+    output.stderr.write((known ? error.message : "GitHub token unavailable.") + "\n");
     return 1;
   }
 }

@@ -136,11 +136,26 @@ export async function requireExpectedRepository(cwd: string | undefined, directo
     return undefined;
   });
   const relay = typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined;
-  const relayPath = relay !== undefined && url.startsWith(relay) ? url.slice(relay.length) : undefined;
-  const repo = githubRepositoryFromOrigin(URL.parse(url), relayPath);
+  const repo = repositoryFromRoute(url, relay);
   if (repo === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noAddress);
   if (normalizeRepositoryKey(repo) !== expected) throw new GitHubWorktreeRefusal(REFUSALS.otherRepository);
   if (relay === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noLaneSetup, { cause: relayFailure });
+}
+
+/** The repository of the current folder's checkout, or undefined with no accepted origin. Errors carry no Git text. */
+export async function readCheckoutRepository(program: string, laneBin: string, signal: AbortSignal,
+  environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const env = { ...gitProbeEnvironment(environment), LC_ALL: "C" };
+  const git = async (args: readonly string[]) => (await execute(program, args, { env, signal, windowsHide: true })).stdout.trim();
+  try {
+    await git(["rev-parse", "--git-dir"]);
+    const url = await git(["config", "--includes", "--get", originUrlKey]);
+    const port = url.startsWith("http://127.0.0.1:") ? await readGitRelayRoute(join(laneBin, "gitconfig")) : undefined;
+    return repositoryFromRoute(url, typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined);
+  } catch (error) {
+    if (isNotGitRepository(error) || (error instanceof Error && "code" in error && error.code === 1)) return undefined;
+    throw new GitHubWorktreeRefusal("Could not read this checkout's GitHub origin.", { cause: error });
+  }
 }
 
 export async function probeGitHubWorktree(cwd: string, directory: string, signal: AbortSignal,
@@ -197,20 +212,16 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
     return `http://127.0.0.1:${port}${GIT_RELAY_PATH}`;
   };
   const relay = githubRepo !== undefined || loopback ? await readRelay() : undefined;
-  const repository = (url: string, route: string | undefined) => {
-    const relayPath = route !== undefined && url.startsWith(route) ? url.slice(route.length) : undefined;
-    return githubRepositoryFromOrigin(URL.parse(url), relayPath);
-  };
-  const repo = githubRepo ?? repository(originUrl, relay);
+  const repo = githubRepo ?? repositoryFromRoute(originUrl, relay);
   if (savedRepo !== undefined && repo?.toLowerCase() !== savedRepo.toLowerCase()) throw recordedRepoMismatch(savedRepo);
   if (repo === undefined || relay === undefined) return undefined;
   const verifyDestinations = async () => {
     const route = await readRelay();
-    if (repository(await readOrigin(), route)?.toLowerCase() !== repo.toLowerCase()) throw recordedRepoMismatch(repo);
+    if (repositoryFromRoute(await readOrigin(), route)?.toLowerCase() !== repo.toLowerCase()) throw recordedRepoMismatch(repo);
     const urls = await Promise.all([[], ["--push"]].map(flags =>
       git(["-c", `${gitIncludePathKey}=${path}`, "remote", "get-url", ...flags, "--all", originRemote], signal)));
     if (urls.some(result => result.stdout.trim().split(/\r?\n/u).some(url => !url.startsWith(route) ||
-      repository(url, route)?.toLowerCase() !== repo.toLowerCase()))) {
+      repositoryFromRoute(url, route)?.toLowerCase() !== repo.toLowerCase()))) {
       await readRelay();
       throw new GitHubWorktreeRefusal("Remove the conflicting GitHub URL rewrite.");
     }
@@ -289,6 +300,11 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
       throw error;
     }
   } };
+}
+
+function repositoryFromRoute(url: string, route: string | undefined): string | undefined {
+  const relayPath = route !== undefined && url.startsWith(route) ? url.slice(route.length) : undefined;
+  return githubRepositoryFromOrigin(URL.parse(url), relayPath);
 }
 
 function githubRepositoryFromOrigin(origin: URL | null, relayPath: string | undefined): string | undefined {
