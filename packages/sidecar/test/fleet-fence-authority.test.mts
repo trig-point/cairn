@@ -351,8 +351,8 @@ void test("a transferred lease moves the holder onto the destination key and the
   emitLease({ fromKey: occurrenceKey, toKey: sessionKey, kind: "transferred", ownerId: "owner", epoch: 2 });
   assert.equal(
     world.authority.inspect(NODE_ID).fence,
-    fenceBeforeTransfer + 1,
-    "a move is an authority transition",
+    fenceBeforeTransfer,
+    "a move with no write in flight leaves the fence",
   );
   acknowledgeCurrentFence();
 

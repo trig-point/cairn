@@ -375,7 +375,7 @@ void test("only an unknown write counts toward the unresolved limit", async () =
     maxPendingActions: 1,
     now: () => 0,
     schedule: inertSchedule,
-    onUnresolvedLimit: (nodeId) => { flushes.push(nodeId); },
+    onUnresolvedLimit: (nodeId, limit) => { flushes.push(`${nodeId} ${limit}`); },
   });
   dispatcher.controlAdmitted(leg, ["pane.input"]);
   const pending = dispatcher.dispatch(leg.nodeId, "pane.input", { paneId: "pane-a", text: "input" }, {
@@ -388,7 +388,7 @@ void test("only an unknown write counts toward the unresolved limit", async () =
     type: "connector.action.reply", requestId: write.requestId, action: "pane.input", outcome: "unknown",
   });
   assert.equal((await pending).outcome, "unknown");
-  assert.deepEqual(flushes, [leg.nodeId]);
+  assert.deepEqual(flushes, [`${leg.nodeId} count-limit`]);
 });
 
 for (const outcome of ["ok", "refused", "unsupported", "no reply"] as const) {

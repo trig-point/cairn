@@ -51,6 +51,8 @@ const OCCURRENCE = "occurrence-1";
 const UNRELATED = "session-2";
 
 
+const SPAWN = "spawn:cleanup";
+
 const TRANSITIONS = [
   "grantLease",
   "releaseLease",
@@ -58,7 +60,8 @@ const TRANSITIONS = [
   "grantUnrelated",
   "releaseUnrelated",
   "dispatchResize",
-  "dispatchHolderlessClose",
+  "dispatchCleanupClose",
+  "dispatchStart",
   "revokeCredential",
   "replaceControlLeg",
   "disconnect",
@@ -77,7 +80,7 @@ type ModelMutation = {
   readonly daemonGeneration: number;
   readonly grants: ReadonlyMap<string, number | undefined>;
   readonly keys: readonly string[];
-  readonly holderless: boolean;
+  readonly close: boolean;
   issued: boolean;
 };
 
@@ -166,15 +169,15 @@ async function runTrace(transitions: readonly Transition[]): Promise<RunResult> 
       requestCounter += 1;
       const requestId = `request-${requestCounter}`;
       if (options.mutation && action !== "workspace.create") {
-        const keys = action === "pane.resize" ? [SESSION, OCCURRENCE] : [SESSION];
-        const holderless = keys.every(key => !model.holders.has(key));
+        const keys = action === "pane.resize" ? [SESSION, OCCURRENCE]
+          : action === "pane.close" ? [SPAWN, OCCURRENCE, SESSION] : action === "agent.start" ? [] : [SESSION];
         model.unresolved = [...model.unresolved, {
-          requestId, fence: options.fence,
+          requestId, action, fence: options.fence,
           ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }),
         }];
         const entry = {
           requestId, authorizedFence: options.fence, daemonGeneration: options.daemonGeneration, issued: false,
-          keys, holderless, grants: new Map((holderless ? [SESSION, OCCURRENCE, UNRELATED] : keys).map(key => [key, model.grants.get(key)])),
+          keys, close: action === "pane.close", grants: new Map(keys.map(key => [key, model.grants.get(key)])),
         };
         model.dispatched.push(entry);
         model.expectedUnresolved.push(entry);
@@ -266,9 +269,12 @@ async function runTrace(transitions: readonly Transition[]): Promise<RunResult> 
     const previous = model.holders.get(sessionId);
     if (kind === "released" && previous === undefined) return;
     const epoch = kind === "released" ? previous! : (model.grants.get(sessionId) ?? 0) + 1;
+    // The session's own end releases its key under a close that is still running.
     const conflicts = model.expectedUnresolved.some(entry => entry.keys.includes(sessionId)
-      || (kind === "granted" && entry.holderless));
-    if ((kind === "granted" && previous !== undefined) || conflicts) {
+      && !(kind === "released" && entry.close && sessionId === SESSION));
+    const starts = (): number => model.dispatched.filter(entry => entry.keys.length === 0).length;
+    const startsBefore = starts();
+    if (conflicts) {
       model.fence += 1;
       model.acknowledgedFence = undefined;
     }
@@ -286,6 +292,7 @@ async function runTrace(transitions: readonly Transition[]): Promise<RunResult> 
         return () => undefined;
       },
     });
+    if (!conflicts && starts() !== startsBefore) violations.push("a lease change on another key refused an unsent start");
   };
 
   const writeOptions = () => ({ deadline: Deadline.after(10_000, monotonicNowMs), mutation: true });
@@ -301,14 +308,21 @@ async function runTrace(transitions: readonly Transition[]): Promise<RunResult> 
     NODE_ID, caller, "pane.resize", { paneId: "pane-resize", rows: 40, columns: 80, occupant: { terminalId: "terminal", sessionId: SESSION } },
     { ...writeOptions(), holderKeys: [SESSION, OCCURRENCE] },
   ), [SESSION, OCCURRENCE].every(key => !model.holders.has(key) || model.holders.get(key) === caller.epoch));
-  const dispatchHolderlessClose = async (): Promise<void> => {
-    if (model.holders.size !== 0) return;
-    const created = authority.dispatch(NODE_ID, caller, "workspace.create",
+  // A spawn cleanup closes under its own caller key, never a key of the pane it closes.
+  const spawner = { sessionKey: { nodeId: NODE_ID, sessionId: SPAWN }, ownerId: "spawner", epoch: 0 };
+  const dispatchCleanupClose = async (): Promise<void> => {
+    if (model.holders.has(SESSION) || model.holders.has(OCCURRENCE)) return;
+    const created = authority.dispatch(NODE_ID, spawner, "workspace.create",
       { label: "test", workingDirectory: "/work" }, writeOptions());
     if (created.kind !== "dispatched") return;
     await created.settled;
-    checkDispatch(authority.dispatch(NODE_ID, caller, "pane.close", { paneId: "pane-close" }, writeOptions()), true);
+    checkDispatch(authority.dispatch(NODE_ID, spawner, "pane.close", { paneId: "pane-close" },
+      { ...writeOptions(), holderKeys: [OCCURRENCE, SESSION] }), true);
   };
+  const dispatchStart = (): void => checkDispatch(authority.dispatch(
+    NODE_ID, spawner, "agent.start", { paneId: "pane-start", kind: "claude", name: "start", args: [], workingDirectory: "/work" },
+    writeOptions(),
+  ), true);
 
   /** Each read takes a fresh pane, so every proof has exactly one expected state of its own. */
   const dispatchRead = async (): Promise<void> => {
@@ -379,7 +393,8 @@ async function runTrace(transitions: readonly Transition[]): Promise<RunResult> 
     grantUnrelated: () => emitLease("granted", UNRELATED),
     releaseUnrelated: () => emitLease("released", UNRELATED),
     dispatchResize,
-    dispatchHolderlessClose,
+    dispatchCleanupClose,
+    dispatchStart,
     revokeCredential,
     replaceControlLeg: admitLeg,
     disconnect,
@@ -446,7 +461,9 @@ void test("the 7.0 ordering rule holds over generated interleavings, and every t
     { numRuns: 400, examples: [
       [["grantLease", "dispatchMutation", "grantUnrelated", "releaseLease", "grantLease", "attemptWrite"]],
       [["grantLease", "dispatchResize", "grantOccurrence", "attemptWrite"]],
-      [["dispatchHolderlessClose", "grantUnrelated", "attemptWrite"]],
+      [["dispatchCleanupClose", "grantUnrelated", "attemptWrite"]],
+      [["dispatchCleanupClose", "grantLease", "attemptWrite"]],
+      [["dispatchStart", "grantUnrelated", "attemptWrite"]],
       [["grantUnrelated", "dispatchResize", "releaseUnrelated", "attemptWrite"]],
     ] },
   );

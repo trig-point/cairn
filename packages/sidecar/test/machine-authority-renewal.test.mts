@@ -6,10 +6,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Deadline } from "@cairn/herdr-client";
 import { UplinkActionDispatcher } from "../src/connector-uplink/action-dispatcher.ts";
-import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
-import { LeaseRegistry, type LeaseKey } from "../src/lease/index.ts";
+import {
+  ACTION_AUTHORITY_TABLE, MachineAuthorityRegistry, type AuthorityCaller, type AuthorityDispatcherPort, type LeaseTransition,
+} from "../src/connector-uplink/machine-authority.ts";
+import { LeaseRegistry, occurrenceLeaseKey, type LeaseKey } from "../src/lease/index.ts";
 
 const NODE_ID = "node-renewal";
+const OCCURRENCE = occurrenceLeaseKey(NODE_ID, "pane").sessionId;
 const SESSION: LeaseKey = { nodeId: NODE_ID, sessionId: "session-renewal" };
 
 type RenewalWorld = Readonly<{
@@ -70,7 +73,7 @@ void test("fresh grants and clean releases keep the acknowledged fence", () => {
   assert.equal(world.authority.inspect(NODE_ID).fence, fenceBefore);
 });
 
-void test("a holderless unknown write raises on an unrelated grant and survives release and renewal", async () => {
+void test("an unheld view write raises only on a grant of a key it checked", async () => {
   const { authority, leases, leg, sentFences } = renewalWorld();
   const dispatcher = new UplinkActionDispatcher({
     resolveControlLeg: () => leg,
@@ -97,7 +100,7 @@ void test("a holderless unknown write raises on an unrelated grant and survives 
   );
   assert.equal(resize.kind, "dispatched");
   const [write] = dispatcher.unresolvedMutations(NODE_ID);
-  assert.ok(write?.leaseAuthority?.holderless);
+  assert.ok(write);
   dispatcher.replyReceived(leg, {
     type: "connector.action.reply", requestId: write.requestId, action: "pane.resize", outcome: "unknown",
   });
@@ -110,5 +113,153 @@ void test("a holderless unknown write raises on an unrelated grant and survives 
   assert.deepEqual(dispatcher.unresolvedMutations(NODE_ID), [write]);
 
   grantedEpoch(leases, "owner-b", "claim-b");
+  assert.deepEqual(sentFences, [], "a grant of another key leaves the write alone");
+  assert.equal(leases.claim(unheldSession, "owner-b", "claim-unheld").type, "lease.granted");
   assert.deepEqual(sentFences, [fence + 1]);
+});
+
+type Unresolved = ReturnType<AuthorityDispatcherPort["unresolvedMutations"]>[number];
+
+/** A registry whose writes stay unresolved, or are refused by the fence, and whose lease events the case states. */
+function writeWorld(refusal?: "stale-fence") {
+  const writes: Unresolved[] = [];
+  const lines: string[] = [];
+  const listeners: Array<(event: LeaseTransition) => void> = [];
+  let requests = 0;
+  const dispatcher: AuthorityDispatcherPort = {
+    dispatch: (_nodeId, action, _payload, options) => {
+      const requestId = `request-${++requests}`;
+      const common = { requestId, action, cause: "reply" };
+      if (action === "workspace.create") {
+        return Promise.resolve({ ...common, outcome: "ok", result: { workspaceId: "workspace", terminalId: "terminal", paneId: "pane" } }) as never;
+      }
+      writes.push({ requestId, action, fence: options.fence,
+        ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }) });
+      return Promise.resolve(refusal === undefined ? { ...common, outcome: "unknown" }
+        : { ...common, outcome: "refused", reason: { code: refusal } }) as never;
+    },
+    resolveMutations: () => undefined,
+    unresolvedMutations: () => writes,
+  };
+  const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true, onDiagnostic: line => lines.push(line) });
+  authority.observeLeases({ onLeaseEvent: (listener) => { listeners.push(listener); return () => undefined; } });
+  const leg = {};
+  authority.controlAdmitted(NODE_ID, leg);
+  const acknowledge = (): void => {
+    authority.fenceAcknowledged(NODE_ID, leg, { type: "connector.fence.ack", fence: authority.inspect(NODE_ID).fence, legId: "leg", daemonGeneration: 1 });
+  };
+  acknowledge();
+  const emit = (event: LeaseTransition): void => { for (const listener of listeners) listener(event); };
+  const key = (sessionId: string) => ({ nodeId: NODE_ID, sessionId });
+  const grant = (sessionId: string, ownerId: string, epoch: number): void => emit({ key: key(sessionId), kind: "granted", ownerId, epoch });
+  const release = (sessionId: string, ownerId: string, epoch: number, reason: "released" | "expired" = "released"): void =>
+    emit({ key: key(sessionId), kind: "released", ownerId, epoch, reason });
+  const raisedBy = (act: () => void): boolean => {
+    const before = authority.inspect(NODE_ID).fence;
+    act();
+    return authority.inspect(NODE_ID).fence !== before;
+  };
+  const send = (caller: AuthorityCaller, action: keyof typeof ACTION_AUTHORITY_TABLE,
+    options: Partial<Parameters<MachineAuthorityRegistry["dispatch"]>[4]> = {}) => {
+    const outcome = authority.dispatch(NODE_ID, caller, action, { paneId: "pane" },
+      { deadline: Deadline.after(1_000, () => 0), mutation: true, ...options });
+    assert.equal(outcome.kind, "dispatched", `${action} went out`);
+    return outcome;
+  };
+  const caller = (sessionId: string, ownerId = "writer", epoch = 1): AuthorityCaller => ({ sessionKey: key(sessionId), ownerId, epoch });
+  return { authority, acknowledge, emit, key, grant, release, raisedBy, send, caller, lines, writes };
+}
+
+// Which keys an action records: the caller's, the ones it checked, or none.
+const RECORDS = {
+  "bulk-move.hold": "none", "agent.start.attempt": "none", "workspace.create": "none", "agent.start": "none",
+  "pane.input": "caller", "agent.prompt": "caller", "pane.keys": "caller", "pane.close": "close", "pane.resize": "view",
+  "agent.forget": "none", "review-round.write": "none", "corpus.write": "none", "corpus.approval.save": "none",
+  "corpus.promote": "none", "corpus.discard": "none", "terminal.open": "none", "terminal.close": "none", "terminal.run": "none",
+  "agent.rename": "caller", "agent.parent.set": "caller", "agent.ticket.set": "none",
+} as const;
+
+const EVENTS = ["granted", "released", "expired", "mismatched", "moved away", "moved onto"] as const;
+type LeaseEventCase = (typeof EVENTS)[number];
+
+// Whether the event raises, in the order of EVENTS.
+const ALWAYS = [true, true, true, true, true, true];
+const NEVER = [false, false, false, false, false, false];
+const OWN_CLOSE = [true, false, false, true, true, true];
+
+void test("a lease event raises the fence only when an unresolved write depends on its key", () => {
+  assert.deepEqual(Object.keys(RECORDS).sort(),
+    Object.entries(ACTION_AUTHORITY_TABLE).filter(([, rule]) => rule.mutation).map(([action]) => action).sort());
+  for (const [name, records] of Object.entries(RECORDS)) {
+    const action = name as keyof typeof RECORDS;
+    for (const which of ["own", "other", "unknown"] as const) {
+      const expected = records === "none" || which === "other" ? NEVER
+        : records === "close" && which === "own" ? OWN_CLOSE : ALWAYS;
+      EVENTS.forEach((event: LeaseEventCase, index) => {
+        const world = writeWorld();
+        const written = which === "unknown" && records !== "close" ? "" : "written";
+        const changed = which === "own" ? written : "changed";
+        if (changed !== written) world.grant(changed, "other", 1);
+        const holder = changed === written ? "writer" : "other";
+        world.grant(written, "writer", 1);
+        world.acknowledge();
+        world.send(world.caller(written), action, {
+          ...(records === "view" ? { holderKeys: [written] } : {}),
+          ...(records === "close" && which === "unknown" ? { holderKeys: [] } : {}),
+          ...(action === "terminal.open" || action === "terminal.close" || action === "terminal.run" ? { operatorGrant: () => true } : {}),
+        });
+        const acts: Readonly<Record<LeaseEventCase, () => void>> = {
+          granted: () => world.grant(changed, "taker", 2),
+          released: () => world.release(changed, holder, 1),
+          expired: () => world.release(changed, holder, 1, "expired"),
+          mismatched: () => world.release(changed, "stranger", 9),
+          "moved away": () => world.emit({ fromKey: world.key(changed), toKey: world.key("elsewhere"), kind: "transferred", ownerId: holder, epoch: 2 }),
+          "moved onto": () => world.emit({ fromKey: world.key("elsewhere"), toKey: world.key(changed), kind: "transferred", ownerId: "taker", epoch: 2 }),
+        };
+        assert.equal(world.raisedBy(acts[event]), expected[index], `${action}, ${which} key, ${event}`);
+      });
+    }
+  }
+});
+
+void test("a restart's start on a released session is left alone when another session is granted", () => {
+  const world = writeWorld();
+  world.send(world.caller("restarted"), "agent.start", { restartRelaunch: true });
+  assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
+});
+
+void test("kill's close, which names no pane keys, is left alone by its own release and by other sessions", () => {
+  const world = writeWorld();
+  world.grant("killed", "writer", 1);
+  world.acknowledge();
+  world.send(world.caller("killed"), "pane.close");
+  assert.equal(world.raisedBy(() => world.release("killed", "writer", 1)), false);
+  assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
+  assert.equal(world.raisedBy(() => world.grant("killed", "taker", 2)), true);
+  assert.match(world.lines.at(-1) ?? "", /lease-granted .*write=pane\.close request=request-1$/u);
+});
+
+void test("a spawn cleanup's close is voided when a key of its pane is granted", async () => {
+  const world = writeWorld();
+  const spawner = world.caller("spawn:cleanup", "spawner", 0);
+  const created = world.send(spawner, "workspace.create");
+  if (created.kind === "dispatched") await created.settled;
+  world.send(spawner, "pane.close", { holderKeys: [OCCURRENCE, "session-of-pane"] });
+  assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
+  assert.equal(world.raisedBy(() => world.grant("session-of-pane", "taker", 1)), true);
+});
+
+void test("a close under an occurrence key is voided at that key's release, before a session can take the pane", () => {
+  const world = writeWorld();
+  world.grant(OCCURRENCE, "writer", 1);
+  world.acknowledge();
+  world.send(world.caller(OCCURRENCE), "pane.close");
+  assert.equal(world.raisedBy(() => world.release(OCCURRENCE, "writer", 1)), true);
+});
+
+void test("a start the fence refuses is logged with its request ID", async () => {
+  const world = writeWorld("stale-fence");
+  const started = world.send(world.caller("restarted"), "agent.start");
+  if (started.kind === "dispatched") await started.settled;
+  assert.match(world.lines.at(-1) ?? "", /agent\.start refused: stale-fence request=request-1$/u);
 });
