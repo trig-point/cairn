@@ -1309,6 +1309,29 @@ void test("rechecks process start time immediately before sending SIGTERM", asyn
   }
 });
 
+void test("the installed connector can check that an earlier judge reservation has ended", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-judge-settled-"));
+  const credentialPath = join(directory, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "judge-settled", secret: "judge-settled-secret-16" }));
+  const config = configSchema.parse(connectorConfigInput(0, credentialPath, 22, undefined, join(directory, "state")));
+  const asked: string[] = [];
+  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, { ...process.env, CAIRN_INSTALLED_AGENT_KINDS: "codex" }, undefined, undefined, {
+      // A service owned by another user settles nothing, which shows the answer comes from review admission.
+      reviewAdmissionService: nodeId => ({ directory, nodeId, get uid() { asked.push("uid"); return -1; } }),
+    });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const { judgeReservationSettled } = Reflect.get(connector, "options") as { judgeReservationSettled?: (id: string) => Promise<boolean> };
+  assert.ok(judgeReservationSettled, "a member with no judge would never settle an interrupted run");
+  const before = asked.length;
+  assert.equal(await judgeReservationSettled("run"), false);
+  assert.ok(asked.length > before);
+});
+
 void test("a configured canonical connector opens its durable store and recovers reservations before startup", async () => {
   const corpus = await canonicalCorpus();
   const stateRoot = join(corpus.scratch, "state");

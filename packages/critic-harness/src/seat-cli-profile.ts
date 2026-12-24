@@ -484,6 +484,14 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
   throw new SeatUnavailable("Muse machine configuration could not be verified");
 }
 
+/** The one requested model's catalog entry with every tool it could turn on removed; nothing when it is not listed. */
+export function strippedCodexCatalog(output: string, model: string): string | undefined {
+  const selected = (JSON.parse(output) as { models: Json[] }).models.find(({ slug }) => slug === model);
+  return selected && JSON.stringify({ models: [{
+    ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,
+  }] });
+}
+
 export async function qualifyCli(profile: CliProfile, model: string, deadline: number, signal: AbortSignal,
   gate?: SeatProcessGate, unverifiedDrain?: () => void, checkLaunch?: () => void,
   observe?: (reading: Qualification) => void): Promise<void> {
@@ -533,16 +541,13 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
         if (login !== "signed-in") throw new Error();
       }
       check = "bundled model catalog";
-      const catalog = JSON.parse(await inspect(["debug", "models", "--bundled"])) as { models: Json[] };
-      const selected = catalog.models.find(({ slug }) => slug === model);
-      if (!selected) {
+      const stripped = strippedCodexCatalog(await inspect(["debug", "models", "--bundled"]), model);
+      if (stripped === undefined) {
         check = `bundled model catalog for ${model}`;
         throw new Error();
       }
       check = "model catalog setup";
-      writeFileSync(join(profile.scratch, "models.json"), JSON.stringify({ models: [{
-        ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,
-      }] }), { mode: 0o600, flag: "wx" });
+      writeFileSync(join(profile.scratch, "models.json"), stripped, { mode: 0o600, flag: "wx" });
       return;
     }
     const login = qualifyingLogin("claude", await inspect(["auth", "status", "--json"], true), pooled);

@@ -187,7 +187,7 @@ void test("a judge-unavailable reply names its reason and exits four", async () 
     ["busy", "JUDGE_BUSY", "Judge is busy with another round. Retry with the same operation ID."],
     ["deadline", "JUDGE_DEADLINE", "Judge ran out of time before writing. Retry with the same operation ID."],
     ["in-doubt", "JUDGE_IN_DOUBT", "Judge outcome is unknown. Retry with the same operation ID to read it. "
-      + "A member without reviewHistory.subscriptionJudge also reports this."],
+      + "A member without a review judge also reports this."],
     ["control-unavailable", "JUDGE_CONTROL_UNAVAILABLE", "Connector has no link to the history writer. Check the connector."],
     ["stopped", "JUDGE_STOPPED", "Connector is stopping. Start it again, then retry."],
     ["runner-failed", "JUDGE_RUNNER_FAILED", "Judge runner failed. Check the connector log."],
@@ -235,7 +235,7 @@ void test("a member without a judge handoff or subscriptionJudge fails JUDGE_CRE
     judgeUnenrolled: () => Promise.resolve(true),
   });
   const failure = { ok: false, status: "failed", code: "JUDGE_CREDENTIAL_UNAVAILABLE",
-    message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. Run review_judge_round under the "
+    message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge or reviewHistory.codexJudge. Run review_judge_round under the "
       + "credential owner: cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request",
     judgeRunId: null };
   // An ID this CLI minted names no earlier request, so nothing was spent.
@@ -259,7 +259,7 @@ void test("a member without a judge sends a request that carries an operation ID
   assert.deepEqual(sent, [operationId]);
   assert.deepEqual({ exitCode, output: output.map(line => JSON.parse(line) as unknown) }, { exitCode: 4, output: [{
     ok: false, status: "failed", code: "JUDGE_NOT_ENROLLED",
-    message: "Connector has no subscription judge. Run the round with a paid judge handoff.",
+    message: "Connector has no subscription judge. Run the round on a member with a review judge.",
     judgeRunId: null, costUsd: null, costStatus: "unknown", reason: "not-enrolled", operationId,
   }] });
 });
@@ -288,8 +288,9 @@ void test("only a member without subscriptionJudge is unenrolled", () => {
   assert.deepEqual({
     memberWithout: isUnenrolledMember({ dataHostNodeId: "host" }, "member"),
     memberWith: isUnenrolledMember({ dataHostNodeId: "host", subscriptionJudge }, "member"),
+    memberWithCodex: isUnenrolledMember({ dataHostNodeId: "host", codexJudge: {} }, "member"),
     dataHost: isUnenrolledMember({ dataHostNodeId: "host" }, "host"),
-  }, { memberWithout: true, memberWith: false, dataHost: false });
+  }, { memberWithout: true, memberWith: false, memberWithCodex: false, dataHost: false });
 });
 
 void test("a judge handoff sends a paid request and prints its tier, an enrolled member without one sends the subscription request, and an invalid handoff sends nothing", async () => {

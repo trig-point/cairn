@@ -927,6 +927,10 @@ export const configSchemaForHome = (home?: string) => zod
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
         account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
       }).optional(),
+      codexJudge: zod.strictObject({
+        command: zod.string().refine(isAbsoluteLocalFilePath),
+        registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+      }).optional(),
     }).optional(),
     paths: zod
       .object({
@@ -959,6 +963,13 @@ export const configSchemaForHome = (home?: string) => zod
       const isDataHost = reviewHistory.dataHostNodeId === config.daemon.nodeId;
       if (isDataHost && reviewHistory.subscriptionJudge !== undefined) {
         context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge"], message: "Subscription judging requires a separate executor" });
+      }
+      if (isDataHost && reviewHistory.codexJudge !== undefined) {
+        context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"], message: "Subscription judging requires a separate executor" });
+      }
+      if (reviewHistory.subscriptionJudge !== undefined && reviewHistory.codexJudge !== undefined) {
+        context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"],
+          message: "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge" });
       }
       if (reviewHistory.judgeWrites === true && (!isDataHost || reviewHistory.serveOnDataHost !== true)) {
         context.addIssue({ code: "custom", path: ["reviewHistory", "judgeWrites"], message: "Judge writes require the selected review data host" });

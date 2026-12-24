@@ -56,14 +56,14 @@ const unavailableAdvice: Record<UnavailableReason, string> = {
   busy: "Judge is busy with another round. Retry with the same operation ID.",
   deadline: "Judge ran out of time before writing. Retry with the same operation ID.",
   "in-doubt": "Judge outcome is unknown. Retry with the same operation ID to read it. "
-    + "A member without reviewHistory.subscriptionJudge also reports this.",
+    + "A member without a review judge also reports this.",
   "control-unavailable": "Connector has no link to the history writer. Check the connector.",
   stopped: "Connector is stopping. Start it again, then retry.",
   "runner-failed": "Judge runner failed. Check the connector log.",
   "reply-too-large": "Judge reply is too large for the local connection.",
   "replay-capacity": "Connector cannot hold another judge replay. Retry later.",
   "round-too-large": "Round has too many findings for one judge run. Split the round.",
-  "not-enrolled": "Connector has no subscription judge. Run the round with a paid judge handoff.",
+  "not-enrolled": "Connector has no subscription judge. Run the round on a member with a review judge.",
   "credential-unavailable": "Connector could not verify the judge credential handoff. Check the connector log.",
 };
 
@@ -203,7 +203,7 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
     // An operation ID may name an earlier claim, which the connector can report without a judge.
     if (subscription && !callerOperationId && await io.judgeUnenrolled()) {
       return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE",
-        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. ${handoffAdvice}`, unsent);
+        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge or reviewHistory.codexJudge. ${handoffAdvice}`, unsent);
     }
     const reply = await io.judge(request);
     if (reply.kind === "not-configured") {
@@ -255,8 +255,9 @@ type InstalledRoute = ConfigError | { readonly kind: "not-configured" }
   | { readonly stateRoot: string; readonly credentialPath: string; readonly unenrolledMember: boolean };
 
 // The data host never takes subscriptionJudge (the schema forbids it), so only a member can lack enrollment.
-export function isUnenrolledMember(reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined }, nodeId: string): boolean {
-  return reviewHistory.dataHostNodeId !== nodeId && reviewHistory.subscriptionJudge === undefined;
+export function isUnenrolledMember(
+  reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined; codexJudge?: object | undefined }, nodeId: string): boolean {
+  return reviewHistory.dataHostNodeId !== nodeId && reviewHistory.subscriptionJudge === undefined && reviewHistory.codexJudge === undefined;
 }
 
 async function loadInstalledReviewRoute(): Promise<InstalledRoute> {

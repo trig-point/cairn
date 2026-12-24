@@ -7,7 +7,8 @@ import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./loc
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
-import { createSubscriptionJudge } from "./subscription-judge.ts";
+import { createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
+import { openReviewCodexRoute } from "./model-gateway/launch-route.ts";
 import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
@@ -565,6 +566,11 @@ export async function buildConnector(
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
     ...(config.reviewHistory?.subscriptionJudge && {
       subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
+    }),
+    // The two settings exclude each other, so one scorer slot serves both.
+    ...(config.reviewHistory?.codexJudge && {
+      subscriptionJudge: createCodexJudge(config.reviewHistory.codexJudge, admissionService,
+        options => openReviewCodexRoute(connectorConfig, options), { diagnostic: onDiagnostic }),
     }),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     shutdown,
