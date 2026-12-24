@@ -10,7 +10,8 @@ import { readProtectedText } from "./admission-files.ts";
 
 type Member = Readonly<{ nodeId: string; socketPath: string; secret: string }>;
 type Result = ConnectorRevokeSelfReplyFrame["result"] & Readonly<{ source?: "host" | "local" }>;
-export async function installedMember(environment: ConfigEnvironment, metadata?: MemberInstallMetadata): Promise<Member | undefined> {
+type InstalledMember = Member & Readonly<{ uplinkUrl: string; forkCommit: string; daemonProtocolVersion: number }>;
+export async function installedMember(environment: ConfigEnvironment, metadata?: MemberInstallMetadata): Promise<InstalledMember | undefined> {
   const paths = resolveHostInstallPaths(environment, "");
   if (metadata === undefined) {
     const problems: string[] = [];
@@ -27,7 +28,8 @@ export async function installedMember(environment: ConfigEnvironment, metadata?:
   if (credentialText === undefined) throw new Error("Member credential missing");
   const credential = parseMachineCredential(JSON.parse(credentialText));
   if (credential.nodeId !== metadata.nodeId) throw new Error("Member identity changed");
-  return { nodeId: metadata.nodeId, socketPath: resolveSelfRevokeSocketPath(config.connector.paths.stateRoot), secret: credential.secret };
+  return { nodeId: metadata.nodeId, socketPath: resolveSelfRevokeSocketPath(config.connector.paths.stateRoot), secret: credential.secret,
+    uplinkUrl: config.connector.uplink.url, forkCommit: config.connector.daemon.forkCommit, daemonProtocolVersion: config.connector.daemon.protocolVersion };
 }
 
 function verifiedResult(text: string, requestId: string, secret: string): Result {
