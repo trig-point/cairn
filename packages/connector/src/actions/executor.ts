@@ -2628,13 +2628,14 @@ export class ActionExecutor {
   ): Promise<PromptSubmission> {
     const nowMs = this.clock();
     const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
-    const insideReplyReserve = nowMs >= replyCutoffMs;
-    // A late daemon reply leaves time for one immediate check before the action expires.
-    const deadline = insideReplyReserve ? entry.deadline
+    const checkDelaysMs = [100, 200, 400] as const;
+    // When the first wait cannot fit before the reply reserve, one immediate check still can before the action expires.
+    const readAtOnce = replyCutoffMs - nowMs <= checkDelaysMs[0];
+    const deadline = readAtOnce ? entry.deadline
       : Deadline.at(Math.min(nowMs + TEXT_PROMPT_VERIFY_LIMIT_MS, replyCutoffMs), this.clock);
     let reading: PromptScreenReading = "unclear";
     try {
-      for (const delayMs of insideReplyReserve ? [0] : [100, 200, 400]) {
+      for (const delayMs of readAtOnce ? [0] : checkDelaysMs) {
         if (deadline.remainingMs() <= delayMs) break;
         if (delayMs > 0) {
           const pauseStarted = this.clock();
@@ -2655,7 +2656,7 @@ export class ActionExecutor {
       this.onDiagnostic("Could not verify text prompt submission", error);
       return "unconfirmed";
     }
-    return !insideReplyReserve && reading === "held" ? "held" : "unconfirmed";
+    return !readAtOnce && reading === "held" ? "held" : "unconfirmed";
   }
 
   /**
