@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
+import { holdsFirstBrief, latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
 
 // Visible pane reads of a real Claude Code 2.1.293 agent from the CAI-2506 repro, and the sidecar's
 // captured question screen. Hand-built screens below change only the lines they name.
@@ -144,4 +144,43 @@ void test("a matching composer is not held when the operator had a draft there b
   assert.equal(promptBaseline(before).composerEmpty, false);
   const after = composerScreen(["[Image #9]look", "  Attached image:"]);
   assert.equal(readPromptScreen(after, { text: "look", imagePaths: ["/p.png"] }, promptBaseline(before)), "unclear");
+});
+
+// Cut from visible pane reads of Claude Code 2.1.354 on Windows, each with the text that was pasted.
+function pastedBrief(name: string): readonly [visible: string, brief: string] {
+  return [screen(`first-brief-${name}`), screen(`first-brief-${name}.input`)];
+}
+
+void test("a placeholder with the brief's count of new lines is a held first brief", () => {
+  const readings = ["placeholder-12-lines", "placeholder-11-lines", "placeholder-3-lines"].map((name) => {
+    const [visible, brief] = pastedBrief(name);
+    return [holdsFirstBrief(visible, brief), holdsFirstBrief(visible, `${brief}\r\n`)];
+  });
+  assert.deepEqual(readings, [["held", "held"], ["held", "held"], ["held", "held"]]);
+});
+
+void test("a placeholder without a line count holds only a brief of one line", () => {
+  const visible = pastedBrief("placeholder-12-lines")[0].replace("#1 +12 lines", "#1");
+  assert.equal(holdsFirstBrief(visible, "x".repeat(801)), "held");
+  assert.equal(holdsFirstBrief(visible, "first\nsecond"), "unclear");
+});
+
+void test("a first brief wrapped by the composer, inside words too, is held", () => {
+  assert.equal(holdsFirstBrief(...pastedBrief("wrapped")), "held");
+});
+
+void test("a placeholder that is not exactly this brief's is unclear", () => {
+  const [visible, brief] = pastedBrief("placeholder-12-lines");
+  const box = "[Pasted text #1 +12 lines]";
+  const changed = [
+    pastedBrief("placeholder-11-lines")[0],
+    visible.replace(box, `${box} and more`),
+    visible.replace(box, `note ${box}`),
+    visible.replace(box, `${box}[Pasted text #2 +12 lines]`),
+    visible.replace(box, ""),
+    `${visible}\n❯ 1. Yes`,
+    `❯ an earlier prompt\n\n${visible}`,
+  ];
+  assert.deepEqual(changed.map((other) => holdsFirstBrief(other, brief)), changed.map(() => "unclear"));
+  assert.equal(holdsFirstBrief(visible.replace(box, ""), ""), "unclear");
 });

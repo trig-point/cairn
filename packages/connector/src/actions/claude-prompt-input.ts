@@ -34,6 +34,7 @@ const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to s
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
+const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -162,15 +163,21 @@ function endsWithPromptWords(actual: string, expected: string): boolean {
   return actual === expected || actual.endsWith(` ${expected}`);
 }
 
-/** The file's final line ending can disappear in the composer. All other whitespace must match. */
+/** A long brief stands as a placeholder that proves only its count of new lines. */
 export function holdsFirstBrief(screen: string, brief: string): PromptScreenReading {
   const lines = screenLines(screen);
   const composer = composerOf(lines);
   if (composer === undefined || menuOpen(lines, composer)) return "unclear";
   if (lines.slice(0, composer.topRuleIndex).some(line => USER_TURN_LINE.test(line))) return "unclear";
-  const content = composer.contentLines.join("\n");
-  const expected = brief.replaceAll("\r\n", "\n");
-  return content === expected || content === expected.replace(/\n$/u, "") ? "held" : "unclear";
+  const content = composer.contentLines.join("\n").trim();
+  // The file's final line ending can disappear in the composer.
+  const expected = brief.replaceAll("\r\n", "\n").replace(/\n$/u, "");
+  const placeholder = PASTED_TEXT_PLACEHOLDER.exec(content);
+  if (placeholder !== null) {
+    return Number(placeholder[1] ?? 0) === expected.split("\n").length - 1 ? "held" : "unclear";
+  }
+  // Wrapping adds line breaks, also inside words, that the screen cannot tell from the brief's own.
+  return content !== "" && withoutWhitespace(content) === withoutWhitespace(expected) ? "held" : "unclear";
 }
 
 /** A badge can bound the transcript only after the composer is confirmed. */
