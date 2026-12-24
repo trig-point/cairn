@@ -5,7 +5,7 @@ export type MayStartAnswer = TrackedWorkMayStartResultMessage["answer"];
 
 /** The host gives up after this long. */
 export const MAY_START_LIMIT_MS = 10_000;
-/** What a caller waits in all: past the host's limit, so the host's reason arrives first. */
+/** Total time a caller waits: past the host's limit, so the host's reason arrives first. */
 export const MAY_START_DEADLINE_MS = MAY_START_LIMIT_MS + 5_000;
 const MAY_START_RETRY_MS = 4_000;
 
