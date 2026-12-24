@@ -767,6 +767,13 @@ void test("sidecar config rejects multiline, empty and padded director copy crew
   assert.deepEqual(result.error?.issues.map(issue => issue.path), [0, 1, 2, 3, 4, 5].map(index => ["sidecar", "directorCopyCrews", index]));
 });
 
+void test("CAI-5281: sidecar config takes log or send for the ready ticket notices and refuses another word", () => {
+  const config = validConfigInput();
+  const parse = (readyTicketNotices: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, readyTicketNotices } });
+  assert.deepEqual(["log", "send"].map(value => parse(value).data?.sidecar.readyTicketNotices), ["log", "send"]);
+  assert.equal(parse("on").success, false);
+});
+
 void test("sidecar config takes the machines whose sent images are not kept, and refuses a blank or misspelled entry", () => {
   const config = validConfigInput();
   const parse = (sentImages: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, sentImages } });

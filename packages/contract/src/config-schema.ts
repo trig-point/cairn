@@ -487,6 +487,8 @@ export const configSchemaForHome = (home?: string) => zod
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
+        // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
+        readyTicketNotices: zod.enum(["log", "send"]).optional(),
         // Node IDs of the machines whose sent images the host never keeps.
         sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
