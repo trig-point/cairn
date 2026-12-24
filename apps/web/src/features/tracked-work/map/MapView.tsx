@@ -31,7 +31,7 @@ export const MAP_PRESET = {
 const TWO_CHIP_LINES_HEIGHT = 80;
 
 /** The type scales with the app's zoom setting, so the boxes do too. */
-function mapPreset(twoChipLines: boolean, zoomPercent: number) {
+export function mapPreset(twoChipLines: boolean, zoomPercent: number) {
   const scale = zoomPercent / 100;
   return {
     ...MAP_PRESET,
