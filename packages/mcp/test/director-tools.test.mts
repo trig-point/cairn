@@ -296,16 +296,17 @@ void test("the ready tickets read counts every project in one read, and one that
 	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
 	const bare = await host(context, () => board(null, false));
 	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
-	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: lanes were never set up"]);
+	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);
 });
 
 void test("a named project gives its ready tickets in the host's order, those that cannot be judged apart, and no internal id", async context => {
 	const sidecar = await host(context, hostBoard);
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready("sample TRACKER"));
-	assert.partialDeepStrictEqual(JSON.parse(answer.text), {projects: [{project: "Sample tracker",
+	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker",
+		waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected", "Cairn has no plan for this project"],
 		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
-		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]});
+		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]);
 	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
 });
 

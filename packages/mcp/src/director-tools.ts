@@ -46,7 +46,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
-	"too-many-reads": "The host has had too many Tracked work reads; try again shortly.",
+	"too-many-reads": "The host has had too many Tracked work reads; try again in ten seconds.",
 	"project-too-large": "That project is too large to read.",
 	"pane-not-found": "The host does not see this session's pane.",
 	"not-the-director": "This session is not the named director.",
@@ -209,7 +209,7 @@ const projectName = (entry: RailEntry) => entry.project?.name ?? entry.words;
 
 /** The page's own lines, so a project that nobody can judge never reads as one with nothing waiting. */
 function waitsOf({status, readyWaits}: RailEntry): string[] {
-	if (readyWaits === undefined) return ["Cannot tell: lanes were never set up"];
+	if (readyWaits === undefined) return ["Cannot tell: the host gives no lanes"];
 	const {counts, machines} = readyWaitsLines(readyWaits, time => time);
 	if (counts.length > 0) return [...counts, ...machines];
 	const unread = status.word === "not-read-yet" ? "project not read yet" : status.word === "missing" ? status.reason : undefined;
