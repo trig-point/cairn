@@ -290,6 +290,11 @@ async function runModelGatewayUsageCli(argumentList: readonly string[], adapter:
   });
 }
 
+async function runModelGatewayEndpointCli(argumentList: readonly string[], adapter: ReturnType<typeof createConfiguredGatewayDockerAdapter>, signal: AbortSignal): Promise<number> {
+  const { runEndpointCommand } = await import("./cliproxy-endpoint-command.ts");
+  return runEndpointCommand(argumentList, { environment: process.env, adapter, signal, print: line => { process.stdout.write(`${line}\n`); } });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -320,11 +325,7 @@ async function runCli(): Promise<number> {
     case "review-panel": return reviewPanel(argumentList.slice(1));
     case "model-gateway": {
       const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
-      if (argumentList[1] === "endpoint") {
-        const { runEndpointCommand } = await import("./cliproxy-endpoint-command.ts");
-        return runEndpointCommand(argumentList.slice(2), { environment: process.env, adapter, signal: commandContext.signal,
-          print: (line) => { process.stdout.write(`${line}\n`); } });
-      }
+      if (argumentList[1] === "endpoint") return runModelGatewayEndpointCli(argumentList.slice(2), adapter, commandContext.signal);
       if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, commandContext.signal);
       return runModelGatewayLoginCommand(argumentList.slice(1), {
         environment: process.env, platform: process.platform, adapter,

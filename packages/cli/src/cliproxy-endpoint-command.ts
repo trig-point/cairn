@@ -41,7 +41,10 @@ function parse(args: readonly string[]): Command | undefined {
   if (action === "list") return args.length === 1 ? { action } : undefined;
   if (name === undefined) return undefined;
   if (action === "key" || action === "on" || action === "off" || action === "remove") return rest.length === 0 ? { action, name } : undefined;
-  if (action !== "add" && action !== "change") return undefined;
+  return action === "add" || action === "change" ? parseFields(action, name, rest) : undefined;
+}
+
+function parseFields(action: "add" | "change", name: string, rest: readonly string[]): Command | undefined {
   let baseUrl: string | undefined;
   const models: string[] = [];
   for (let index = 0; index < rest.length; index += 2) {
