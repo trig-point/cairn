@@ -385,15 +385,13 @@ void test("a disabled, stopped host Herdr with no pending restart is started, no
 type MemberFixture = Awaited<ReturnType<typeof memberFixture>>;
 
 async function memberSandbox(body: (fixture: MemberFixture, windows: Awaited<ReturnType<typeof windowsMember>>) => Promise<void>): Promise<void> {
-  await withSharedPowerShell(async () => {
-    const fixture = await memberFixture("darwin");
-    try {
-      const windows = await windowsMember(fixture);
-      fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
-      written(await runMemberInstall(memberRequest, windows.context));
-      await body(fixture, windows);
-    } finally { await fixture.close(); }
-  });
+  const fixture = await memberFixture("darwin");
+  try {
+    const windows = await windowsMember(fixture);
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
+    written(await runMemberInstall(memberRequest, windows.context));
+    await body(fixture, windows);
+  } finally { await fixture.close(); }
 }
 
 void test("an unflagged member install refuses each named cause and the catch-all before any write or supervisor call", () => memberSandbox(async (fixture, windows) => {

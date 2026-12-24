@@ -60,8 +60,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-herdr-consent.test.mts": {
-    "count": 20,
-    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install"
+    "count": 21,
+    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install; the member case of an interrupted Herdr restore adds one"
   },
   "packages/cli/test/install-host-release-link.test.mts": {
     "count": 7,
