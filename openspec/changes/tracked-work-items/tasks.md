@@ -197,7 +197,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   The plan is the one owner of its dependencies. The approach review of Dec 24, 2026 dropped the command that copies them into Linear, because the plan can be read wherever the order matters. Tests: a dependency only the plan has gives no line; a link only Linear has gives one; the reverse gives the second kind; a finished ticket at either end gives none.
 - [x] 6.49 The board says when a plan's ticket could not be read or does not exist, instead of showing it as waiting (CAI-6803) (merged: #596)
   Part 2 of 6.44: the two states with their reasons, on the map, in the lists and on the command line.
-- [ ] 6.50 agent-config: `/keel` asks for a line estimate for each program when a judgment task names two or more (CAI-6806)
+- [x] 6.50 agent-config: `/keel` asks for a line estimate for each program when a judgment task names two or more (CAI-6806) (merged: agent-config #753)
   A question to the author, never a refusal. Text only, in both copies of the skill.
   6.11 to 6.21, 6.24, 6.27, 6.41 and 6.50 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 - [x] 6.51 Cairn answers whether a lane may start on a ticket, read fresh from the plan and Linear (CAI-6816)
@@ -351,7 +351,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.52", "ticket": "CAI-6819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.53", "ticket": "CAI-6843", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.54", "ticket": "CAI-6851", "noPr": null, "dependsOn": ["6.42"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.55", "ticket": "CAI-6852", "noPr": null, "dependsOn": ["6.6", "6.48", "6.53", "6.54"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.55", "ticket": "CAI-6852", "noPr": null, "dependsOn": ["6.6", "6.48", "6.53", "6.54"], "waitsFor": "100 real lane starts are counted since 6.6 went live, and hardly any could not read the plan.", "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
