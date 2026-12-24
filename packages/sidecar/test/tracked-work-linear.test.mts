@@ -141,7 +141,7 @@ void test("a read with a baseline stores what a full read stores, reading in det
   });
   const [a, b, c] = source().issues;
   const moved = (elsewhere: readonly string[]) => source({ teamStates: { [team]: states, "team-old": elsewhere },
-    details: { a: { relations: [blocker("started")] }, c: { history: [move("m1", earlier, "triage", "started"), ...completedHistory] } } });
+    details: { a: { relations: [blocker("started")] }, c: { history: [move("t1", earlier, "triage", "started"), ...completedHistory] } } });
   const rows: readonly { name: string; before: Source; after: Source; hydrated: readonly string[]; placed?: readonly string[]; blockersRead?: readonly string[];
     due?: readonly string[]; staleBlocker?: string }[] = [
     { name: "nothing changed", before: source(), after: source(), hydrated: [] },
