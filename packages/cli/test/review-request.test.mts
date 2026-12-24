@@ -491,3 +491,24 @@ void test("a subscription seat refused before its claim prints its own text, and
   assert.deepEqual(await run(null, undefined), printed({ costUsd: 0, costStatus: "known" }));
   assert.deepEqual(await run("run", undefined), { exitCode: 3, printed: [] });
 });
+
+void test("a review query names the fix for a too-large answer and says when limit cut it off", async () => {
+  const run = async (name: string, result: Extract<Awaited<ReturnType<Parameters<typeof runReviewRequest>[1]["dispatch"]>>, { kind: "fleet" }>["result"]) => {
+    const output: string[] = [];
+    const warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name, arguments: {} })]),
+      write: body => output.push(body), warn: line => warnings.push(line),
+      judge: () => assert.fail("Query reached judge dispatch"), judgeUnenrolled: () => assert.fail("Query read judge enrollment"),
+      dispatch: () => Promise.resolve({ kind: "fleet", result }),
+    });
+    return { exitCode, output, warnings };
+  };
+  const tooLarge = { outcome: "unavailable", reason: "reply-too-large" } as const;
+  assert.deepEqual(await run("review_query", tooLarge), { exitCode: 1, output: [], warnings: [JSON.stringify({ ...tooLarge,
+    message: "The answer is too large. Ask for a shorter period or a lower `limit`." })] });
+  assert.deepEqual(await run("review_scorecard", tooLarge), { exitCode: 1, output: [], warnings: [JSON.stringify(tooLarge)] });
+  const cut = { content: [{ type: "text", text: "[]" }], _meta: { moreRoundsMatch: true } };
+  assert.deepEqual(await run("review_query", { outcome: "tool-result", result: cut }), { exitCode: 0, output: [JSON.stringify(cut)],
+    warnings: ["More rounds match than `limit` returned."] });
+});
