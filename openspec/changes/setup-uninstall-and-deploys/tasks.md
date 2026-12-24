@@ -41,7 +41,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.11 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
 - [ ] 2.12 CAI-6763 The deploy watchdog puts the previous release back by itself (depends on: 2.3)
   - Waits for a host that stayed broken because nobody could go back.
-- [ ] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
+- [x] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
   - Seen on Dec 24 on the Windows test machine: Cairn stayed down until the lock file was deleted.
 - [ ] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.

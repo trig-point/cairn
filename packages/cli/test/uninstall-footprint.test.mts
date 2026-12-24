@@ -240,7 +240,8 @@ void sharedTest("uninstall removes the architecture store beside a configured st
   hostConfig.sidecar.fleet.statePath = statePath;
   await put(fixture.paths.configPath, JSON.stringify(hostConfig));
   const store = config.resolveArchitectureStorePath(statePath);
-  const owned = [store, `${store}.123.00000000-0000-4000-8000-000000000000.tmp`];
+  const { runLockPath } = config.resolveFleetStateLockPaths(statePath);
+  const owned = [store, `${store}.123.00000000-0000-4000-8000-000000000000.tmp`, runLockPath, `${runLockPath}-journal`, `${runLockPath}.holder.json`, `${runLockPath}.holder.db`];
   const neighbour = `${store}.backup`;
   for (const path of [...owned, neighbour]) await put(path, "{}");
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));

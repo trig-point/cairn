@@ -1872,8 +1872,8 @@
     "reason": "readMachineRegistryCredential: catch without a binding (x2); enqueue: silent rejection handler."
   },
   "packages/sidecar/src/connector-uplink/revocation-store.ts": {
-    "count": 5,
-    "reason": "readLockHolder: catch without a binding; classifyStaleLock: caught error not rethrown, returned or recorded; documentOnDiskMatches: catch without a binding; versionToWrite: catch without a binding; discardQuietly: catch without a binding."
+    "count": 3,
+    "reason": "documentOnDiskMatches: catch without a binding; versionToWrite: catch without a binding; discardQuietly: catch without a binding."
   },
   "packages/sidecar/src/connector-uplink/self-revoke.ts": {
     "count": 3,

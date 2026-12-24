@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
-import { resolveArchitectureStorePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
+import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -20,11 +20,16 @@ type Paths = ReturnType<typeof resolveHostInstallPaths>;
 
 // The images the operator sent, which the sidecar keeps in a folder named after its fleet state file.
 const SENT_IMAGES_SUFFIX = ".sent-images";
+// The sidecar's run lock, its holder records and SQLite's side files, named after the fleet state file.
+function runLockFiles(statePath: string): string[] {
+  const { runLockPath } = resolveFleetStateLockPaths(statePath);
+  return [...withJournals(runLockPath), ...Object.values(installLockDiagnosticPaths(runLockPath))];
+}
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
 const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
-  "fleet-revocation.json", "fleet-revocation.json.lock", "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
+  "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   "fleet-revocation.json.architecture.json"];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
@@ -56,7 +61,7 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
     const store = resolveArchitectureStorePath(configured.fleetState);
     const folder = dirname(store);
     const staged = (await directoryNames(folder)).filter((name) => name.startsWith(basename(store)) && WRITER_STAGE.test(name.slice(basename(store).length)));
-    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name))], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
+    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
   }
   const entries: StateEntry[] = [];
   for (const [setting, folder, files, trees = []] of groups) {
