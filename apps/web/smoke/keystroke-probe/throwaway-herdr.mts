@@ -1,13 +1,15 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import { standInAgentPath } from "./stand-in-agent.mts";
 
+const execute = promisify(execFile);
 const AGENT_NAME = "probe-agent";
 const READY_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 5_000;
@@ -45,9 +47,9 @@ function installedHerdr(): string {
   return program;
 }
 
-async function waitUntil(description: string, ready: () => boolean): Promise<void> {
+async function waitUntil(description: string, ready: () => boolean | Promise<boolean>): Promise<void> {
   const deadline = performance.now() + READY_TIMEOUT_MS;
-  while (!ready()) {
+  while (!(await ready())) {
     if (performance.now() >= deadline) {
       throw new Error(`${description} within ${String(READY_TIMEOUT_MS)} ms`);
     }
@@ -92,28 +94,40 @@ export async function startThrowawayHerdr(): Promise<ThrowawayHerdr> {
     await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
     process.off("exit", abandon);
   };
-  const herdr = (...parameters: string[]): string =>
-    execFileSync(program, parameters, { env: environment, encoding: "utf8", windowsHide: true });
+  const herdr = async (...parameters: string[]): Promise<string> => {
+    try {
+      return (await execute(program, parameters, { env: environment, timeout: READY_TIMEOUT_MS, windowsHide: true })).stdout;
+    } catch (error: unknown) {
+      if ((error as { killed?: boolean }).killed === true) {
+        throw new Error(`herdr ${parameters.slice(0, 2).join(" ")} gave no answer within ${String(READY_TIMEOUT_MS)} ms`, { cause: error });
+      }
+      throw error;
+    }
+  };
   try {
     for (const name of ["home", "xdg", "state", "data", "bin", "agent"]) {
       await mkdir(folder(name));
     }
+    // A login shell on macOS puts the folders agents install to back on PATH.
+    await mkdir(join(folder("xdg"), "herdr"));
+    await writeFile(join(folder("xdg"), "herdr", "config.toml"), '[terminal]\nshell_mode = "non_login"\n', "utf8");
     await symlink(program, join(folder("bin"), "herdr"));
     await symlink(process.execPath, join(folder("bin"), "node"));
     // Herdr names an agent by its foreground program, so the stand-in runs Node under the name claude.
-    const claude = join(folder("agent"), "claude");
-    await symlink(process.execPath, claude);
+    await symlink(process.execPath, join(folder("agent"), "claude"));
+    await symlink(standInAgentPath, join(folder("agent"), "stand-in.mts"));
     server = spawn(program, ["server"], { cwd: scratch, env: environment, stdio: "ignore", windowsHide: true });
     server.once("error", () => undefined);
     await waitUntil("the throwaway Herdr opened no sockets", () => existsSync(apiSocket) && existsSync(clientSocket));
-    const created = JSON.parse(herdr("workspace", "create", "--cwd", scratch, "--label", "keystroke-probe", "--no-focus")) as {
+    const created = JSON.parse(await herdr("workspace", "create", "--cwd", scratch, "--label", "keystroke-probe", "--no-focus")) as {
       result: { root_pane: { pane_id: string } };
     };
     const paneId = created.result.root_pane.pane_id;
-    herdr("pane", "run", paneId, `${claude} ${standInAgentPath}`);
-    await waitUntil("the stand-in agent showed no prompt", () => herdr("agent", "list").includes('"agent_status":"idle"'));
-    herdr("pane", "report-agent-session", "--source", "herdr:claude", "--agent", "claude", "--agent-session-id", randomUUID(), paneId);
-    herdr("agent", "rename", paneId, AGENT_NAME);
+    // Relative to the pane's folder, so a space in either full path cannot split the command.
+    await herdr("pane", "run", paneId, "agent/claude agent/stand-in.mts");
+    await waitUntil("the stand-in agent showed no prompt", async () => (await herdr("agent", "list")).includes('"agent_status":"idle"'));
+    await herdr("pane", "report-agent-session", "--source", "herdr:claude", "--agent", "claude", "--agent-session-id", randomUUID(), paneId);
+    await herdr("agent", "rename", paneId, AGENT_NAME);
   } catch (error: unknown) {
     await stop();
     throw error;

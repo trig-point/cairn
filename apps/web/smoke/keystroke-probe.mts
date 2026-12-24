@@ -7,6 +7,8 @@ import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
+import { buildInstallConfig } from "@cairn/contract/install-config";
+
 import {
   loopbackHost,
   reservePort,
@@ -227,6 +229,7 @@ async function startLocalPlane(logDirectory: string, show: ShowStep): Promise<Lo
   // Runs before Herdr's own exit handler, which removes the folder these processes write to.
   process.prependOnceListener("exit", abandon);
   const stop = async (): Promise<void> => {
+    show("Stopping what the run started");
     try {
       await Promise.all(processes.map((childProcess) => stopChild(childProcess)));
       await Promise.all(taps.map((tap) => tap.close()));
@@ -245,6 +248,12 @@ async function startLocalPlane(logDirectory: string, show: ShowStep): Promise<Lo
     const nodeId = "keystroke-probe";
     const configHome = join(scratch, "config");
     const credentialPath = join(scratch, "machine-credential.json");
+    const installed = buildInstallConfig({
+      role: "member", nodeId, environment: herdr.environment, uplinkUrl: `ws://${loopbackHost}:${String(sidecarPort)}`,
+    });
+    if (installed.connector === undefined) {
+      throw new Error("the install settings hold no connector");
+    }
     const configPath = await writeSidecarSmokeConfig({
       configHome,
       stateFeedUrl: `unix://${apiTapPath}`,
@@ -257,27 +266,16 @@ async function startLocalPlane(logDirectory: string, show: ShowStep): Promise<Lo
         credentialPath,
         stateRoot: join(scratch, "connector-state"),
         clientSocketUrl: `unix://${frameTapPath}`,
-        // Owned by packages/contract/src/install-config.ts, which does not export them.
-        forkCommit: "cca4af8dfad1",
-        protocolVersion: 22,
+        forkCommit: installed.connector.daemon.forkCommit,
+        protocolVersion: installed.connector.daemon.protocolVersion,
       },
     });
     const config = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
-    config.input = {
-      daemonCallDeadlineMilliseconds: 2_000,
-      maxReplyFrameBytes: 65_536,
-      deliveryTimeoutMilliseconds: 5_000,
-      pollIntervalMilliseconds: 50,
-      observationLines: 40,
-    };
+    config.input = installed.input;
+    config.attach = installed.attach;
     const connectorConfig = config.connector as { session: Record<string, unknown> };
-    connectorConfig.session = { ...connectorConfig.session, defaultGeometryWidth: 120, defaultGeometryHeight: 40 };
-    config.attach = {
-      maxQueueBytes: 262_144,
-      stalledSendTimeoutMilliseconds: 10_000,
-      maxFrameRingBytes: 524_288,
-      rebaselineTimeoutMilliseconds: 5_000,
-    };
+    const { defaultGeometryWidth, defaultGeometryHeight } = installed.connector.session;
+    connectorConfig.session = { ...connectorConfig.session, defaultGeometryWidth, defaultGeometryHeight };
     await writeFile(configPath, JSON.stringify(config), "utf8");
     await writeFile(credentialPath, JSON.stringify({ nodeId, secret: token }), { encoding: "utf8", mode: 0o600 });
 
@@ -417,10 +415,7 @@ export async function runProbe(options: ProbeOptions): Promise<string> {
   } finally {
     client.close();
     try {
-      if (plane !== undefined) {
-        progress.show("Stopping what the run started");
-        await plane.stop();
-      }
+      await plane?.stop();
     } finally {
       progress.stop();
     }
