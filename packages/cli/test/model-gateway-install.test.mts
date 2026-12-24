@@ -2496,7 +2496,7 @@ void test("Gemini installs through native and WSL Docker and resumes without rep
 });
 
 void test("Gemini's container keeps its log folder in memory, and one without that is reported as different", async () => {
-  const { adapter, docker } = fakeGemini("darwin");
+  const { adapter, docker, state } = fakeGemini("darwin");
   const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory,
     balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} } as const;
   assert.equal(await installModelGatewayProduction(options), undefined);
@@ -2506,8 +2506,16 @@ void test("Gemini's container keeps its log folder in memory, and one without th
   for (const tmpfs of [undefined, { "/data/auth/logs": "size=1g" }]) {
     if (tmpfs === undefined) delete container.tmpfs;
     else container.tmpfs = tmpfs;
-    assert.match(await installModelGatewayProduction(options) ?? "", /differs.*tmpfs at \/data\/auth\/logs/u);
+    assert.match(await installModelGatewayProduction(options) ?? "", /differs.*tmpfs at \/data\/auth\/logs.*remove container cliproxyapi and run the same command again/u);
   }
+  const volumes = [...docker.volumes];
+  const { secret, config } = state;
+  docker.containers.delete("cliproxyapi");
+  assert.equal(await installModelGatewayProduction(options), undefined);
+  assert.deepEqual(docker.containers.get("cliproxyapi")?.tmpfs, { "/data/auth/logs": "size=16m" });
+  assert.equal(docker.containers.get("cliproxyapi")?.volume, "cliproxyapi-data");
+  assert.deepEqual([...docker.volumes], volumes);
+  assert.equal(state.secret === secret && state.config === config, true);
 });
 
 void test("Gemini preflight refuses transport debugging before any Docker call", async () => {

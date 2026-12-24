@@ -2070,8 +2070,8 @@ function buildPlan(stateDirectory: string, override: ModelGatewayPlanOverride | 
     ports: [{ hostPort: override?.cliproxyHostPort ?? CLIPROXYAPI_HOST_PORT, containerPort: CLIPROXYAPI_HOST_PORT }],
     command: ["/CLIProxyAPI/CLIProxyAPI", "--config", "/data/config.yaml"],
     restartPolicy: "always",
-    // A failed request's body lands here despite request-log: false, so it stays in memory. Check the
-    // folder again when the pin moves: a `logs` folder beside the program would be used instead.
+    // A failed request's body lands here despite request-log: false; a tmpfs keeps it off the volume.
+    // When the pin moves, repeat the search for a marker prompt on the volume and in the container.
     tmpfs: { path: `${CLIPROXY_AUTH_DIR}/logs`, options: "size=16m" },
   };
   const servers = [teamClaude, codexLb, ...(balancers.includes("gemini") ? [cliproxy] : [])];
@@ -2393,7 +2393,7 @@ function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, 
     differences.push(`mounts are ${mountDescription}, expected only volume ${plan.volume} at ${plan.mountPath}`);
   }
   if (plan.tmpfs !== undefined && settings.tmpfs?.[plan.tmpfs.path] !== plan.tmpfs.options) {
-    differences.push(`tmpfs at ${plan.tmpfs.path} is missing or differs, expected ${plan.tmpfs.options}`);
+    differences.push(`tmpfs at ${plan.tmpfs.path} is missing or differs, expected ${plan.tmpfs.options}; remove container ${plan.name} and run the same command again, its keys and settings stay on volume ${plan.volume}`);
   }
   const expectedCommand = plan.command.length === 0 ? defaults.command : plan.command;
   if (JSON.stringify(settings.command) !== JSON.stringify(expectedCommand)) {
