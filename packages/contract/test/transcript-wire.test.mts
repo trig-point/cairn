@@ -168,6 +168,18 @@ void test("a malformed item or chunk is refused rather than read as a default", 
   }
 });
 
+void test("a prompt's sent IDs cross the uplink up to their limit, and a malformed list is refused", () => {
+  const parse = (item: unknown) => parseConnectorFrame(replyText({ items: [item], cursor: "c", reachedEnd: false }));
+  const sentIds = Array.from({ length: 64 }, (_, offset) => ({ id: "0123456789abcdef", offset }));
+  const itemsOf = (frame: ReturnType<typeof parse>) =>
+    frame.type === "connector.action.reply" && frame.action === "transcript.read" && frame.outcome === "ok" ? frame.result.items : undefined;
+  assert.deepEqual(itemsOf(parse({ ...items[0], sentIds })), [{ ...items[0], sentIds }]);
+  assert.deepEqual(itemsOf(parse({ ...items[5], sentIds })), [items[5]], "only a prompt carries them");
+  for (const wrong of [[...sentIds, sentIds[0]], "0123456789abcdef", [{ id: "xyz", offset: 0 }], [{ id: "0123456789abcdef", offset: -1 }]]) {
+    assert.throws(() => parse({ ...items[0], sentIds: wrong }), UplinkWireError);
+  }
+});
+
 const textArbitrary = fc.string({ maxLength: 24 });
 const idArbitrary = fc.string({ minLength: 1, maxLength: 16 });
 const vendorArbitrary = fc.constantFrom("claude" as const, "codex" as const, "gemini" as const);

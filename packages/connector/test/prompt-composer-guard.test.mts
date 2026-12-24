@@ -298,16 +298,17 @@ void test("a Claude prompt reply inside the reply reserve can still be confirmed
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const submittedScreen = [`❯ ${REPORT_TEXT}`, "", RULE, "❯", RULE].join("\n");
   const heldScreen = [RULE, `❯\u00a0${REPORT_TEXT}`, RULE, "esc to interrupt"].join("\n");
-  for (const { readMs, screen, expectedOutcomes, submission } of [
+  for (const { replyMs = 1800, readMs, screen, expectedOutcomes, submission } of [
     { readMs: 0, screen: submittedScreen, expectedOutcomes: ["ok"], submission: "confirmed" },
     { readMs: 0, screen: heldScreen, expectedOutcomes: ["ok"], submission: "unconfirmed" },
     { readMs: 199, screen: submittedScreen, expectedOutcomes: ["unknown", "ok"], submission: "unconfirmed" },
+    { replyMs: 1649, readMs: 0, screen: submittedScreen, expectedOutcomes: ["ok"], submission: "confirmed" },
   ]) {
     const time = new SteppedTime();
     const peer = new GuardDaemon("claude", IDLE_SCREEN);
     const frames: string[] = [];
     const daemon = socketDaemon(peer, time, (method) => {
-      const elapsedMs = method === "agent.prompt" ? 1800 : method === "pane.read" && peer.typed() ? readMs : 0;
+      const elapsedMs = method === "agent.prompt" ? replyMs : method === "pane.read" && peer.typed() ? readMs : 0;
       time.nowMs += elapsedMs;
       context.mock.timers.tick(elapsedMs);
     });
@@ -506,7 +507,7 @@ void test("a Windows Claude first brief still in the same composer gets only one
     [held, "replacement", "term_fixture", "win32", 0],
     [held, SESSION_ID, "replacement", "win32", 0],
     [held, SESSION_ID, "term_fixture", "darwin", 0],
-    [held.replace("one short", "oneshort"), SESSION_ID, "term_fixture", "win32", 0],
+    [held.replace("one short", "one long"), SESSION_ID, "term_fixture", "win32", 0],
     [QUESTION_SCREEN, SESSION_ID, "term_fixture", "win32", 0],
     [IDLE_SCREEN, SESSION_ID, "term_fixture", "win32", 0],
     [new Error("post-ack screen unreadable"), SESSION_ID, "term_fixture", "win32", 0],

@@ -1,8 +1,7 @@
 import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
-import type { ReviewPool } from "@cairn/contract/review-panel";
 import { spawnSync } from "node:child_process";
 import { runReviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate } from "./seat-cli-process.ts";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,13 +16,15 @@ export const committedServerName = "committed_view";
 export const committedToolPrefix = `mcp__${committedServerName}__`;
 const toolNames = (tools: readonly ToolSchema[]) => tools.map(tool => tool.function.name);
 const committedToolNames = (tools: readonly ToolSchema[]) => toolNames(tools).map(tool => `${committedToolPrefix}${tool}`);
+const offeredSeatTools = (discovery: SeatToolDiscovery | undefined) => discovery ? seatToolList(discovery, false) : repositoryTools;
+export const committedToolSurface = (discovery: SeatToolDiscovery | undefined) => committedToolNames(offeredSeatTools(discovery));
 export const viewProgram = fileURLToPath(import.meta.url.endsWith(".ts")
   ? new URL("./seat-tools-server.ts", import.meta.url) : new URL("./seat-tools-server.js", import.meta.url));
 
 type Binary = "codex" | "claude" | "muse";
 type Json = Record<string, unknown>;
 
-export type CodexGatewayRoute = Readonly<{ flags: readonly string[]; pool: ReviewPool; metered: boolean }>;
+export type CodexGatewayRoute = Readonly<{ flags: readonly string[] }>;
 
 /** What a Claude seat adds to its environment to reach the model through the account pool. */
 export type ClaudeGatewayRoute = Readonly<{ env: Readonly<Record<string, string>> }>;
@@ -87,7 +88,7 @@ interface CliProfile {
   gateway?: CodexGatewayRoute;
   codexStore?: ReviewCodexStore;
   claudeRoute?: ClaudeGatewayRoute;
-  review(model: string, effort: string, prompt: string, useTools?: boolean): CliSeatCommand;
+  review(model: string, effort: string, prompt: string): CliSeatCommand;
 }
 
 export const codexFeaturesOff = [
@@ -350,10 +351,10 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
       USERPROFILE: home, TEMP: scratch, TMP: scratch, NoDefaultCurrentDirectoryInExePath: "1" });
   }
-  const offered = discovery ? seatToolList(discovery, false) : repositoryTools;
+  const offered = offeredSeatTools(discovery);
   const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
   const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };
-  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolNames(offered) };
+  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolSurface(discovery) };
   if (binary === "codex") {
     const privateHome = join(scratch, "home");
     const config = join(scratch, "codex");
@@ -366,12 +367,12 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     writeFileSync(schema, JSON.stringify({
       type: "object", properties: { review: { type: "string", minLength: 1 } }, required: ["review"], additionalProperties: false,
     }), { mode: 0o600 });
-    return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input, useTools = true) => ({ command, cwd, env, input, args: [
+    return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input) => ({ command, cwd, env, input, args: [
       "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
       ...codexFeaturesOff.flatMap((feature) => ["--disable", feature]),
       // A model catalog entry can turn helper agents back on despite the multi_agent features; this key cannot be overridden by it.
       "-c", "agents.enabled=false",
-      "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined || !useTools ? "mcp_servers={}" :
+      "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined ? "mcp_servers={}" :
         `mcp_servers={${committedServerName}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify(viewArgs)},required=true,enabled_tools=${JSON.stringify(toolNames(offered))},default_tools_approval_mode="approve"}}`,
       "-c", "project_doc_max_bytes=0", "-c", "check_for_update_on_startup=false", "-c", 'history.persistence="none"',
       ...(gateway?.flags ?? ["-c", 'cli_auth_credentials_store="file"']), "-c", "tools.update_plan.enabled=false",
@@ -533,7 +534,10 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
       check = "bundled model catalog";
       const catalog = JSON.parse(await inspect(["debug", "models", "--bundled"])) as { models: Json[] };
       const selected = catalog.models.find(({ slug }) => slug === model);
-      if (!selected) throw new Error();
+      if (!selected) {
+        check = `bundled model catalog for ${model}`;
+        throw new Error();
+      }
       check = "model catalog setup";
       writeFileSync(join(profile.scratch, "models.json"), JSON.stringify({ models: [{
         ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,
@@ -549,23 +553,4 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
     if (check === "version" && !drainUnverified && !signal.aborted) throw new SeatVersionUnavailable(message);
     throw new SeatUnavailable(message);
   }
-}
-
-export async function qualifyCodexGateway(profile: CliProfile, model: string, effort: string, signal: AbortSignal,
-  gate: SeatProcessGate, unverifiedDrain: () => void): Promise<void> {
-  const marker = "Cairn gateway ready";
-  const launch = profile.review(model, effort, `Write exactly "${marker}" in the review field.`, false);
-  const capturePath = join(profile.scratch, "review.json");
-  let safeToRemove = true;
-  try {
-    const result = await runReviewPreparation({ ...launch, limit: 1_048_576, unverifiedDrain: () => {
-      safeToRemove = false;
-      unverifiedDrain();
-    } }, signal, gate);
-    if ((JSON.parse(readRegularFile(capturePath).body) as Json).review !== marker ||
-        !result.toString("utf8").split("\n").some(line => line && (JSON.parse(line) as Json).type === "turn.completed")) {
-      throw new Error("Gateway did not complete qualification");
-    }
-  } catch { throw new SeatUnavailable("Codex gateway qualification failed"); }
-  finally { if (safeToRemove) rmSync(capturePath, { force: true }); }
 }

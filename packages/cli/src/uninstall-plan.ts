@@ -1,8 +1,11 @@
+import { alertStatePath } from "@cairn/connector/yo-adapter";
 import type { UserEnvironment } from "./windows-user-environment.ts";
+import { INTERRUPTED_TAKE_OVER } from "./member-install-services.ts";
+import { launchdJobDisabled } from "./member-handoff-launchd.ts";
 import { memberHandoffLockFiles } from "./member-handoff-guard.ts";
 import { standalonePublisherAt } from "./member-handoff-config.ts";
 import type { ProgressContext } from "./install-progress.ts";
-import type { AdmissionClock } from "./admission-probe.ts";
+import type { AdmissionClock, AdmissionProbeInputs, AdmissionResult } from "./admission-probe.ts";
 import {
   CORPUS_SYNC_LAUNCHD_PREFIX, CORPUS_SYNC_WINDOWS_PREFIX, LEGACY_CORPUS_SYNC_LAUNCHD_LABEL, LEGACY_SNAPSHOT_PRODUCER_LABEL, SNAPSHOT_PRODUCER_LABEL, resolveCorpusSyncPaths,
   resolveSnapshotProducerPaths, unownedProducers, windowsLauncherPath, planProducerKeyLinks, type ProducerKeyLink,
@@ -14,7 +17,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST, parseExistingConfig, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX, herdrSocketPaths, resolveHostInstallPaths, resolveMemberInstallPaths } from "@cairn/contract/install-config";
 import { parseCorpusConfig } from "@cairn/corpus-core/corpus-write-guard";
-import { BACKUP_ROLES, checkWindowsTaskTimeLimits, PLANE_SERVICES, parseWindowsTaskName, serviceName, verifyDarwinStandalonePublisher, type DarwinConnectorInspectionOptions, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
+import { runDarwinLaunchctl, BACKUP_ROLES, checkWindowsTaskTimeLimits, PLANE_SERVICES, parseWindowsTaskName, serviceName, verifyDarwinStandalonePublisher, type DarwinConnectorInspectionOptions, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
 import { readOptionalText } from "./host-install-config.ts";
 import { isHerdrService, readInstallRecord, writeInstallRecord, type InstallRecord } from "./host-install-record.ts";
 import { cleanupHerdrSession, herdrDirectoryOfDefinition } from "./install-herdr-lanes.ts";
@@ -59,6 +62,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   agentMcp?: AgentMcpRemove;
   /** Only the CLI entry runs the real security, codesign and plutil; tests pass a fake. Without it, herdr signing and setup's snapshot job are never checked (CAI-3185, CAI-3251). */
   signingTools?: ToolRunner;
+  /** Reads which launch jobs are disabled. */
+  launchctl?: (args: readonly string[]) => ReturnType<typeof runDarwinLaunchctl>;
   darwinPublisherTool?: DarwinConnectorInspectionOptions["runTool"];
   /** The checkout this CLI runs from, named as kept. */
   sourceCheckout?: string;
@@ -68,6 +73,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   heldOpen?: (path: string) => Promise<boolean>;
   muxTools?: ToolRunner;
   muxNow?: () => number;
+  /** Tests pass a fake; otherwise the real probe asks the host. */
+  admission?: (inputs: AdmissionProbeInputs) => Promise<AdmissionResult>;
 }>;
 export type UninstallPlan = Readonly<{
   receiptOnly?: true;
@@ -248,7 +255,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   const notifications = inputs.config?.notifications;
   const layout = await stateLayout(inputs.paths, context.environment, context.platform, inputs.protectedRoots, context.runningProgram ?? process.execPath,
     recordRemovals, marked, proofs,
-    { roster: inputs.config?.fleet.dispatchRosterPath, fleetState: inputs.config?.sidecar.fleet?.statePath, notifications: notifications?.kind === "configured" ? notifications.config.stateDirectory : undefined });
+    { roster: inputs.config?.fleet.dispatchRosterPath, spawnRoot: inputs.config?.connector?.paths.spawnRoot, fleetState: inputs.config?.sidecar.fleet?.statePath, notifications: notifications?.kind === "configured" ? notifications.config.stateDirectory : undefined });
   const bootstrap = bootstrapPaths(context.environment, context.platform, inputs.paths.home);
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
@@ -290,6 +297,21 @@ function qualifySnapshotRoots(inputs: ArtifactInputs, snapshotRoots: readonly st
 async function refuseLoginsInside(paths: ReturnType<typeof resolveHostInstallPaths>, logins: readonly string[], folders: readonly string[]): Promise<void> {
   const inside = await loginsInside(logins, [paths.cairnState, dirname(paths.configPath), join(paths.home, ".cairn"), join(paths.home, ".local", "state", "cairn"), ...folders]);
   if (inside.length > 0) throw new Error(`agent login inside a Cairn folder: ${inside.join(", ")}; move it out, then rerun`);
+}
+
+/** The sign-in ask the yo adapter may still have open; uninstall removes its state, so the ID is named first. */
+async function openSignInAsk(home: string): Promise<string[]> {
+  const path = alertStatePath(home);
+  let id: unknown;
+  try {
+    const text = await readOptionalText(path);
+    if (text === undefined) return [];
+    ({ id } = JSON.parse(text) as { id?: unknown });
+  } catch (error) {
+    return [`Could not read the yo adapter's sign-in ask from ${path}: ${error instanceof Error ? error.name : "unknown error"}.`];
+  }
+  return typeof id === "string" && /^[0-9a-f-]{36}$/u.test(id)
+    ? [`A yo sign-in ask may still be open. Withdraw it with: cairn ask withdraw ${id}`] : [];
 }
 
 /** Folders install narrowed that this uninstall keeps; it cannot restore their earlier rules (CAI-3254). */
@@ -347,11 +369,20 @@ async function readRetainedMember(state: string): Promise<InstallRecord | undefi
   return record;
 }
 
+/** A take-over drops `externalHerdr` from the record, so a saved one the record lacks is no change. */
+function retainedMemberChanged(saved: InstallRecord["member"], member: NonNullable<InstallRecord["member"]>): boolean {
+  if (saved === undefined || member.externalHerdr !== undefined) return !isDeepStrictEqual(saved, member);
+  const before = { ...saved };
+  delete before.externalHerdr;
+  return !isDeepStrictEqual(before, member);
+}
+
 export async function saveRetainedMember(plan: UninstallPlan): Promise<void> {
   const { member } = plan.record;
   if (member?.retainedAdmission === undefined) throw new Error("Retained member record is missing.");
   const prior = await readRetainedMember(plan.paths.cairnState);
-  if (prior !== undefined && !isDeepStrictEqual(prior.member, member)) throw new Error("Retained member ownership changed.");
+  if (prior !== undefined && retainedMemberChanged(prior.member, member)) throw new Error("Retained member ownership changed.");
+  // The plan protects this file by inode, so an unneeded rewrite could hand that inode to a file it must remove.
   if (prior !== undefined && isDeepStrictEqual(prior.retainedGatewayPaths, plan.retainedGatewayPaths)) return;
   await writeInstallRecord(retainedOwnershipPath(plan.paths.cairnState), { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, member,
     ...(plan.retainedGatewayPaths === undefined ? {} : { retainedGatewayPaths: plan.retainedGatewayPaths }) });
@@ -368,22 +399,22 @@ function gatewayPaths(config: CairnConfig | undefined, previous: readonly string
 async function retainedMemberProtection(record: InstallRecord, paths: UninstallPlan["paths"], platform: NodeJS.Platform, config: CairnConfig | undefined) {
   const prior = await readRetainedMember(paths.cairnState);
   const member = record.member?.retainedAdmission === undefined ? prior?.member : record.member;
-  if (member === undefined) return { external: undefined, retainedServiceLabels: [], retainedRoots: [] };
-  if (prior !== undefined && !isDeepStrictEqual(prior.member, member)) throw new Error("Retained member ownership changed.");
+  if (member === undefined) return { adopted: false, external: undefined, retainedServiceLabels: [], retainedRoots: [] };
+  if (prior !== undefined && retainedMemberChanged(prior.member, member)) throw new Error("Retained member ownership changed.");
   if (platform !== "darwin") throw new Error("Adopted member ownership requires macOS.");
   const { retainedAdmission: retained, externalHerdr: external } = member;
-  const retainedServiceLabels = [retained!.legacyConnector.label, external!.label];
+  const retainedServiceLabels = [retained!.legacyConnector.label, ...(external === undefined ? [] : [external.label])];
   if (retainedServiceLabels.some(label => Object.hasOwn(record.services, label)
     || record.corpusSyncService !== undefined && label === serviceName(record.corpusSyncService.target))) throw new Error("Retained job ownership is ambiguous.");
   const retainedGatewayPaths = gatewayPaths(config, prior?.retainedGatewayPaths ?? []);
   const retainedRoots = [retained!.sourceCredentialPath, retained!.legacyConnector.plistPath, ...retained!.preservedPaths,
-    join(paths.cairnState, "model-gateway"), ...retainedGatewayPaths, external!.plistPath, external!.programPath,
-    ...external!.sockets.map(socket => socketPath(socket.url)!)];
+    join(paths.cairnState, "model-gateway"), ...retainedGatewayPaths,
+    ...(external === undefined ? [] : [external.plistPath, external.programPath, ...external.sockets.map(socket => socketPath(socket.url)!)])];
   const producer = resolveSnapshotProducerPaths(paths, platform);
   if (retainedServiceLabels.includes(SNAPSHOT_PRODUCER_LABEL)) retainedRoots.push(producer.savedPlist);
   if (retainedServiceLabels.includes(LEGACY_SNAPSHOT_PRODUCER_LABEL)) retainedRoots.push(producer.legacySavedPlist);
   retainedRoots.push(retainedOwnershipPath(paths.cairnState));
-  return { external, retainedServiceLabels, retainedRoots, retainedGatewayPaths };
+  return { adopted: true, external, retainedServiceLabels, retainedRoots, retainedGatewayPaths };
 }
 
 function uninstallLockFiles(context: Pick<UninstallContext, "platform" | "environment">): string[] {
@@ -400,6 +431,13 @@ export function planReceiptOnlyUninstall(context: UninstallContext): UninstallPl
     stateOnly: true, gateway: undefined, bootstrap: undefined, namedOnly: false, deployKeys: [],
     mcp: { readings: [], remove: undefined, unconfirmed: [] }, herdrSigning: { rollbacks: [], notices: [], unconfirmed: [] },
   };
+}
+
+/** Only a take-over disables the old job, and uninstall would remove the command that enables it again. */
+async function refuseInterruptedTakeOver(context: UninstallContext, external: Awaited<ReturnType<typeof retainedMemberProtection>>["external"]): Promise<void> {
+  if (external === undefined) return;
+  const run = context.launchctl ?? runDarwinLaunchctl;
+  if (await launchdJobDisabled(run, `gui/${String(process.getuid!())}`, external.label, "Old")) throw new Error(INTERRUPTED_TAKE_OVER);
 }
 
 async function standalonePublisherForUninstall(context: UninstallContext, paths: UninstallPlan["paths"], agents: string, record: InstallRecord,
@@ -422,8 +460,8 @@ async function standalonePublisherForUninstall(context: UninstallContext, paths:
 
 async function publisherArtifacts(context: UninstallContext, paths: UninstallPlan["paths"], agents: string, record: InstallRecord,
   recordMissing: boolean, parsedPublisher: ReturnType<typeof parseCorpusConfig>, retainedMember: Awaited<ReturnType<typeof retainedMemberProtection>>) {
-  const { external, retainedServiceLabels, retainedRoots } = retainedMember;
-  const adopted = external !== undefined && (recordMissing || record.member !== undefined);
+  const { retainedServiceLabels, retainedRoots } = retainedMember;
+  const adopted = retainedMember.adopted && (recordMissing || record.member !== undefined);
   const standalone = await standalonePublisherForUninstall(context, paths, agents, record, adopted, parsedPublisher);
   const producer = resolveSnapshotProducerPaths(paths, context.platform);
   const publisher = standalone === undefined ? parsedPublisher : null;
@@ -463,6 +501,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const recordValid = recordText !== undefined && !problems.some((problem) => problem.startsWith("invalid install record"));
   const retainedMember = await retainedMemberProtection(record, paths, context.platform, config);
   const { external, retainedGatewayPaths } = retainedMember;
+  await refuseInterruptedTakeOver(context, external);
   const agents = context.agentsDirectory ?? join(paths.home, "Library", "LaunchAgents");
   const { publisher, retained, producer, standaloneCorpusHome, publisherKeyMaterial, authoringRoot, setupPublisherPath, verifyPublisher } =
     await publisherArtifacts(context, paths, agents, record, recordText === undefined, parsedPublisher, retainedMember);
@@ -500,6 +539,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   await nameKeptCheckoutsAndLogins(inputs, plan.state, context.sourceCheckout);
   // A run that removes this machine's balancers takes its key's listing with them.
   if (plan.gateway !== undefined) left.splice(0, left.length, ...left.filter((line) => line !== GATEWAY_KEY_NOTICE));
+  left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
   return { ...withOutsideState(plan, mcp, herdrSigning, context.platform), retained, knownHosts, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
@@ -589,7 +629,7 @@ async function unverifiedServicesAbsent(context: UninstallContext, manager: Serv
     ? [...await discover(CORPUS_SYNC_LAUNCHD_PREFIX), ...await discover(LEGACY_CORPUS_SYNC_LAUNCHD_LABEL)].filter(label => !retained.service(label)) : [];
   let absent = (context.platform !== "win32" || await unverifiedWindowsTasksAbsent(context, left)) && listed.length === 0;
   const labels = new Set([...targets.keys(), ...listed, ...(context.platform === "darwin" ? [SNAPSHOT_PRODUCER_LABEL, LEGACY_SNAPSHOT_PRODUCER_LABEL] : []),
-    ...["herdr", "connector", "front", ...PLANE_SERVICES, ...BACKUP_ROLES.map((role) => `backup-${role}`)].map((name) => `${HOST_INSTALL_SERVICE_PREFIX}${name}`)]);
+    ...["herdr", "connector", "yo-adapter", "front", ...PLANE_SERVICES, ...BACKUP_ROLES.map((role) => `backup-${role}`)].map((name) => `${HOST_INSTALL_SERVICE_PREFIX}${name}`)]);
   for (const label of labels) {
     if (retained.service(label)) continue;
     const target: ServiceTarget = context.platform === "win32" ? { kind: "windows-task", taskName: label } : { kind: "launchd", label };
@@ -791,7 +831,7 @@ async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager
   if (retainedService) left.push(`Left ${paths.configPath}: retained services may depend on config and machine material.`);
   if (!producerStopped) left.push(`Left ${paths.corpusHome}: producer remains registered; snapshots and leases are retained.`);
   const recordRemovals = [...files, ...producerKeys.map((link) => link.path), ...keys.flatMap((key) => [key, `${key}.pub`]), ...cache, ...servicePaths,
-    ...record.member?.retainedAdmission === undefined && record.member?.externalHerdr === undefined ? [paths.recordPath] : []];
+    ...record.member?.retainedAdmission === undefined ? [paths.recordPath] : []];
   const state = problems.length === 0 ? await planNamedState(inputs, context, recordRemovals, record.member === undefined) : { remove: [], kept: [], folders: [] };
   return { paths, record, recordValid: true, nothingToRemove: false, services, files, keys, cache, producerKeys, left, problems, tunnelConfig: inputs.config,
     state, protectedRoots: inputs.protectedRoots, stateOnly: false, gateway: record.member?.retainedAdmission === undefined ? record.modelGateway : undefined,

@@ -17,13 +17,15 @@ import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type Tracke
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
-import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
+import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
@@ -113,10 +115,10 @@ async function detailsAfterPoll(refresher: TrackedWorkRefresher, calls: readonly
   return askedIds(calls.slice(sent), "IssueDetails");
 }
 
-void test("a poll that fails mid-read keeps the complete last good membership, the next poll reads every member in detail, and the one after reads none", async (context) => {
+void test("a poll that fails mid-read keeps the complete last good membership, the next poll reads details only after a failure that questions the content", async (context) => {
   const rows = [
-    { name: "an interrupted page", failure: "source-error", reply: () => ({ errors: [{ message: "boom" }], data: null }) },
-    { name: "a rate limit", failure: "rate-limited", reply: () => new Response(JSON.stringify({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }] }),
+    { name: "an interrupted page", failure: "source-error", next: ["a", "b", "c"], reply: () => ({ errors: [{ message: "boom" }], data: null }) },
+    { name: "a rate limit", failure: "rate-limited", next: [], reply: () => new Response(JSON.stringify({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }] }),
       { status: 429, headers: { "retry-after": "60" } }) },
   ];
   for (const row of rows) {
@@ -137,7 +139,78 @@ void test("a poll that fails mid-read keeps the complete last good membership, t
       assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.outcome, "read");
       failing = false;
       clock = new Date(NOW.getTime() + 15 * 60_000);
-      assert.deepEqual([await poll(), await poll()], [["a", "b", "c"], []]);
+      assert.deepEqual([await poll(), await poll()], [row.next, []]);
+    });
+  }
+});
+
+void test("polls the points budget refuses before any request leave the stored tickets reusable, unless a content failure came before them", async (context) => {
+  const rows = [
+    { name: "two refusals after a good read", broken: false, next: [] },
+    { name: "a refusal after a content failure", broken: true, next: ["a", "b", "c"] },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let failing = false;
+      let clock = NOW;
+      const quota = new LinearQuota(() => clock);
+      const { refresher, calls } = linearRefresher(store, () => ({ issues: [issue("a"), issue("b"), issue("c")],
+        respond: () => failing ? { errors: [{ message: "boom" }], data: null } : undefined }), undefined, () => clock, quota);
+      const poll = () => detailsAfterPoll(refresher, calls, itemId);
+      const later = (minutes: number) => { clock = new Date(clock.getTime() + minutes * 60_000); };
+      assert.deepEqual(await poll(), ["a", "b", "c"]);
+      if (row.broken) {
+        failing = true;
+        await poll();
+        failing = false;
+      }
+      later(61);
+      const admitted = quota.admit();
+      quota.settle("spend" in admitted ? admitted.spend : assert.fail(admitted.refusal), POINTS_BUDGET + 1);
+      const sent = calls.length;
+      await poll();
+      later(15);
+      await poll();
+      assert.equal(calls.length, sent);
+      assert.equal(stored(membershipOf(store)).latest.failure, "hourly-points-budget");
+      assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.failure, "hourly-points-budget");
+      later(61);
+      assert.deepEqual([await poll(), await poll()], [row.next, []]);
+    });
+  }
+});
+
+void test("a refusal that overwrites a content failure still leaves the next read full", async (context) => {
+  const rows = [
+    { name: "a failed read, then a restart", rejected: false, restart: true },
+    { name: "a rejected snapshot", rejected: true, restart: false },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let failing = false;
+      let clock = NOW;
+      const quota = new LinearQuota(() => clock);
+      const source = (): Source => ({ issues: [issue("a"), issue("b"), failing && row.rejected ? issue("c", "completed", { completedAt: null }) : issue("c")],
+        respond: () => failing && !row.rejected ? { errors: [{ message: "boom" }], data: null } : undefined });
+      const start = () => linearRefresher(store, source, undefined, () => clock, quota);
+      const later = (minutes: number) => { clock = new Date(clock.getTime() + minutes * 60_000); };
+      let running = start();
+      await running.refresher.refreshItem(itemId);
+      failing = true;
+      await running.refresher.refreshItem(itemId);
+      failing = false;
+      if (row.restart) running = start();
+      later(61);
+      const admitted = quota.admit();
+      quota.settle("spend" in admitted ? admitted.spend : assert.fail(admitted.refusal), POINTS_BUDGET + 1);
+      await running.refresher.refreshItem(itemId);
+      assert.equal(stored(membershipOf(store)).latest.failure, "hourly-points-budget");
+      later(61);
+      assert.deepEqual(await detailsAfterPoll(running.refresher, running.calls, itemId), ["a", "b", "c"]);
     });
   }
 });
@@ -509,7 +582,7 @@ const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connec
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[] } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[] } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -580,7 +653,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, onKeelSource: options.onKeelSource, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -985,6 +1058,20 @@ void test("a ready ticket that starts keeps its link and status reads on the sam
     await run.poll(5);
   }
   assert.deepEqual(reads, [[1, 1], [1, 2], [2, 3], [2, 4], [2, 5], [3, 6]]);
+  await run.refresher.stop();
+});
+
+void test("a pull request that a link sweep finds on a ready ticket ends its wait before the project is polled again", async () => {
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: statusGithub().status, linkedKeel: KEEL_SOURCE, fleet: () => ({ roster: [], stamping: new Set(["host"]), notReporting: new Map() }) });
+  run.link("1", [], X, "unstarted");
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  await run.poll(0);
+  const issueRef = { connectionId: "linear-work", externalId: "1" };
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: NOW.toISOString(), cover: null, planKey: "CAI-1" }]);
+  run.members[0]!.prs.push(cairnPr(1));
+  run.fireDue(30);
+  await run.refresher.idle();
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: null, cover: { kind: "pull-request", id: cairnPr(1) }, planKey: "CAI-1" }]);
   await run.refresher.stop();
 });
 
@@ -2553,7 +2640,7 @@ void test("a Settings connection's key reaches no diagnostic or store row when L
  * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
  * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
  */
-async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ keelNotices?: Parameters<typeof startTrackedWork>[0]["keelNotices"]; ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
   const statePath = join(directory, `${name}.json`);
   const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
   if (seeded.kind !== "opened") return assert.fail(seeded.kind);
@@ -2577,6 +2664,19 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   } });
   return { started, access: started.access!, printed, messages, logged };
 }
+
+void test("a list of lanes reaches the waits until the stop, and a fleet read that throws never reaches the feed", async () => {
+  const listeners = new Set<() => void>();
+  const { started, logged } = await startWith("lane-lists", vaultOf(() => Promise.resolve(undefined)), { keelNotices: {
+    reports: { submitNotice: () => {} }, director: () => undefined, fleet: () => { throw new Error("no feed"); },
+    onLaneList: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  } });
+  assert.equal(listeners.size, 1);
+  for (const listener of listeners) listener();
+  await logged("Tracked work: the lanes of ready tickets were not read: no feed");
+  await started.stop();
+  assert.equal(listeners.size, 0);
+});
 
 const CONFIG_ONLY = [{ connectionId: "config-work", workspace: "config-ws" }];
 const readOf = (connectionId: string) => `Tracked work: read ${connectionId}/`;
@@ -3091,7 +3191,7 @@ function linearWithHeldTickets() {
     counts.tickets += 1;
     sent.resolve();
     await answer.promise;
-    return Response.json({ data: { issue: { identifier: "CAI-1", title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { name: "Board" } } } });
+    return Response.json({ data: { issue: { identifier: "CAI-1", previousIdentifiers: [], title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { id: PROJECT_UUID, slugId: "project-1", name: "Board" } } } });
   }) as typeof fetch;
   return { fetchRequest, answer, sent: sent.promise, counts };
 }
@@ -3131,6 +3231,29 @@ void test("removing a connection or replacing its key during a ticket read relea
     // The read was aborted, so a connection that is listed again still shows nothing of it.
     assert.deepEqual([during, after, writtenEarly, written, linear.counts.tickets],
       [refusals("not-ready"), refusals(name === "removed" ? "not-connected" : "failed"), false, true, 1], name);
+  }
+});
+
+void test("removing a connection, replacing its key or stopping lookups ends a running may-start question at once", async () => {
+  type Run = Awaited<ReturnType<typeof startWith>>;
+  type Row = ReturnType<typeof settingsRow>;
+  const change = (next: (row: Row) => Row[]) => (run: Run, row: Row) => run.started.linear!.change([row], next(row), () => Promise.resolve());
+  for (const [name, end] of [
+    ["removed", change(() => [])],
+    ["replaced", change((row) => [{ ...row, generation: randomUUID() }])],
+    ["stopped", (run: Run) => Promise.resolve(run.started.stopLookups())],
+  ] as const) {
+    const linear = linearWithHeldTickets();
+    const row = settingsRow("first", "lin_api_a");
+    const run = await startWith(`may-start-${name}`, rowsVault([row]), { fetchRequest: linear.fetchRequest, configWork: false });
+    await listedOnce(run, ({ incomplete }) => incomplete === null);
+    const asked = run.access.mayStart!("CAI-1", (work) => work());
+    await linear.sent;
+    const ended = end(run, row);
+    assert.deepEqual(await asked, { kind: "not-read", reason: "Host stopped the read" }, name);
+    linear.answer.resolve();
+    await ended;
+    await run.started.stop();
   }
 });
 

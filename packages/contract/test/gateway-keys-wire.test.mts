@@ -29,9 +29,9 @@ void test("gateway defaults and image tables contain exactly the declared entrie
   const githubRegistry = ["ghcr", "io"].join(".");
   assert.deepEqual(MODEL_GATEWAY_IMAGES, {
     claude: {
-      reference: `${githubRegistry}/karpeleslab/teamclaude:1.1.32`,
-      repoDigest: `${githubRegistry}/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b`,
-      earlier: [],
+      reference: `${githubRegistry}/karpeleslab/teamclaude:1.1.37`,
+      repoDigest: `${githubRegistry}/karpeleslab/teamclaude@sha256:af72ebffea5b452614e43a5e09d4c882f3a4669eac7b46e71a4e9bd9a184adf1`,
+      earlier: [{ reference: `${githubRegistry}/karpeleslab/teamclaude:1.1.32`, repoDigest: `${githubRegistry}/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b`, keys: true }],
     },
     codex: {
       reference: `${githubRegistry}/soju06/codex-lb:1.25.0-beta.9`,
@@ -82,7 +82,8 @@ void test("an earlier pin stays known after it loses key work", (context) => {
   const repository = MODEL_GATEWAY_IMAGES.claude.reference.split(":")[0]!;
   const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}` };
   const list = MODEL_GATEWAY_IMAGES.claude.earlier as EarlierGatewayPin[];
-  context.after(() => { list.length = 0; });
+  const shipped = [...list];
+  context.after(() => { list.splice(0, list.length, ...shipped); });
   const reported = { reference: pin.reference, imageId: `sha256:${"a".repeat(64)}`, repoDigests: [pin.repoDigest] };
   for (const keys of [true, false]) {
     list.splice(0, list.length, { ...pin, keys });
@@ -232,4 +233,22 @@ void test("a managed name certifies its own key's fingerprint, and no other name
   assert.equal(managedGatewayKeyOwner(gatewayKeyName("office-mac", PRINT), "not-a-fingerprint"), undefined);
   assert.throws(() => gatewayKeyName("bad name", PRINT), RangeError);
   assert.throws(() => gatewayKeyName("office-mac", "abc"), RangeError);
+});
+
+void test("every pin Cairn shipped is the current one or listed as earlier", () => {
+  const registry = ["ghcr", "io"].join(".");
+  // Only ever add to this list: a machine can hold a container made from any line of it.
+  const shipped = {
+    claude: [
+      [`${registry}/karpeleslab/teamclaude:1.1.32`, `${registry}/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b`],
+      [`${registry}/karpeleslab/teamclaude:1.1.37`, `${registry}/karpeleslab/teamclaude@sha256:af72ebffea5b452614e43a5e09d4c882f3a4669eac7b46e71a4e9bd9a184adf1`],
+    ],
+    codex: [[`${registry}/soju06/codex-lb:1.25.0-beta.9`, `${registry}/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832`]],
+    gemini: [["eceasy/cli-proxy-api:v8.1.23", "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff"]],
+  };
+  for (const kind of MODEL_BALANCER_IDS) {
+    const { earlier, ...current } = MODEL_GATEWAY_IMAGES[kind];
+    const listed = [current, ...earlier].map(({ reference, repoDigest }) => [reference, repoDigest]);
+    assert.deepEqual(listed.sort(), [...shipped[kind]].sort(), kind);
+  }
 });

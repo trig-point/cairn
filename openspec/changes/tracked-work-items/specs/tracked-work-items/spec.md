@@ -294,7 +294,7 @@ For Linear progress, use the current workflow category and workflow transition h
 
 ### Requirement: Cairn derives staleness, owner, and next step
 
-Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. That selection SHALL skip a member that has not started while its task in the last accepted keel waits for an outside event, and SHALL give no next step when it skips every open member. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. That selection SHALL skip a member that has not started while its task in the last accepted keel waits for an outside event, and SHALL give no next step when it skips every open member. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. It SHALL also mark a member that has not started blocked while its task in a current keel read has an earlier task that is confirmed open, and show each such task. An earlier task in an unknown state, or a keel read that failed or is stale, SHALL mark nothing. The number of blocked members SHALL count each member once, and the page, the CLI and the list of blocked members SHALL use the same members. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
 
 #### Scenario: Fetching unchanged work leaves it stale
 
@@ -306,6 +306,12 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 - **WHEN** an open member has a blocked-by relation to an issue that is still open
 - **THEN** the item shows that member as blocked with the blocking issue's identifier
 - **AND** the member stops showing as blocked once a current read shows the blocking issue completed or canceled, or the relation removed
+
+#### Scenario: A member waits only for an earlier task of the keel
+
+- **WHEN** a member that has not started has a task whose earlier task is open, and Linear has no blocked-by relation between them
+- **THEN** the item counts that member as blocked and shows the earlier task
+- **AND** it stops counting the member once the member starts, the earlier task is finished, or the keel read is no longer current
 
 #### Scenario: Priorities and assignments change
 

@@ -149,16 +149,19 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   const logs: string[] = [];
   let reads = 0;
   let feedChanged: () => void = () => undefined;
+  let admitted: () => void = () => undefined;
+  let gone = false;
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
-      holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: () => () => undefined } as never,
-    feed: { locateSession: () => noticeTarget, locateOccurrence: () => ({ ...noticeTarget, paneId: PANE_ID }),
+      holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
+    feed: { locateSession: () => gone ? undefined : noticeTarget, locateOccurrence: () => gone ? undefined : { ...noticeTarget, paneId: PANE_ID },
       rosterGenerationFor: () => 1, onRosterComplete: () => () => undefined, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
     leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }),
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
   });
-  return { reports, payloads, leases, logs, reads: () => reads,
+  return { reports, payloads, leases, logs, clock, reads: () => reads,
+    connect: ({ targetGone = false } = {}) => { online = true; gone = targetGone; admitted(); },
     wake: () => { feedChanged(); clock.advance(REPORT_HOLD_MS); } };
 }
 
@@ -242,12 +245,46 @@ void test("a report's log lines name the sending lane and the target lane, and u
     [" from first to orch", " from first to orch", " from unknown to unknown", " from unknown to unknown"]);
 });
 
-void test("an offline target refuses a notice at submit time with a notice log", () => {
-  const { reports, logs, payloads } = noticeReportPath("", false, false);
-  const settled: (boolean | string)[] = [];
-  reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push(true), settled: outcome => settled.push(outcome) });
-  assert.match(logs[1] ?? "", /^notice not sent: machine-not-connected /u);
-  assert.deepEqual([payloads, settled], [[], ["not-written"]]);
+void test("a notice for a machine with no control link is written once when the link is admitted", async () => {
+  const { reports, logs, payloads, connect } = noticeReportPath("", false, false);
+  const receipts: string[] = [];
+  reports.submitNotice(noticeTarget, noticeText, { written: () => receipts.push("written"), settled: outcome => receipts.push(`settled ${outcome}`) });
+  await drainMicrotasks();
+  assert.deepEqual([payloads, receipts], [[], []]);
+  connect();
+  await drainMicrotasks();
+  connect();
+  await drainMicrotasks();
+  assert.deepEqual(payloads, [{ paneId: PANE_ID, text: noticeText }]);
+  assert.deepEqual(receipts, ["written", "settled written"]);
+  assert.equal(logs.filter(line => line.startsWith("notice not sent")).length, 0);
+});
+
+void test("a held notice ends unwritten when its machine never connects or its target is gone on return", async () => {
+  for (const [end, expected] of [["never", /^notice not sent: machine-not-connected Report wait expired: /u],
+    ["gone", /^notice not sent: not-found Report target changed: /u]] as const) {
+    const { reports, logs, payloads, clock, connect } = noticeReportPath("", false, false);
+    const settled: string[] = [];
+    reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push("written"), settled: outcome => settled.push(outcome) });
+    if (end === "gone") connect({ targetGone: true });
+    else {
+      clock.advance(REPORT_HOLD_MS - 1);
+      assert.deepEqual(settled, []);
+      clock.advance(1);
+    }
+    await drainMicrotasks();
+    assert.match(logs[1] ?? "", expected, end);
+    assert.deepEqual([payloads, settled], [[], ["not-written"]], end);
+  }
+});
+
+void test("a lane's report to a machine with no control link is refused at once", () => {
+  const { reports, logs } = noticeReportPath("", false, false);
+  const replies: ServerMessage[] = [];
+  const message = { ...promptMessage(noticeTarget.occurrenceId), prompt: "lane to orch: REPORT lane DONE [send 12345678]" };
+  reports.submit(message, { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } });
+  assert.deepEqual(replies, [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Report target is offline" }]);
+  assert.match(logs[1] ?? "", /^report failed: machine-not-connected Report target is offline: /u);
 });
 
 void test("menu and open-question refusals log a notice as not sent once", async () => {

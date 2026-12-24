@@ -125,7 +125,6 @@ export {
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsExpectedRepository,
   EXPECTED_REPOSITORY_REFUSALS,
-  supportsReviewSeatProtocol,
   type HelloBypass,
   RELEASE_BUILD_NOT_REPORTED,
   RELEASE_BUILD_UNKNOWN,
@@ -142,6 +141,8 @@ export {
   UPLINK_ACTION_NAMES,
   UPLINK_REFUSAL_CODES,
   SIGN_IN_START_REFUSALS,
+  type AgentNotBack,
+  type AgentRestartsResult,
   type AgentSessionsListActionResult,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
@@ -284,7 +285,6 @@ export {
   isFleetRelayUrl,
   isRefusalLastFolder,
 } from "./fleet/uplink-wire.ts";
-export * from "./fleet/review-seat-relay.ts";
 export {
   MEMBER_QUALIFICATION_PATH, MEMBER_QUALIFICATION_REPLY, memberQualificationUrl, readMemberQualificationTarget, type MemberLaunchExpectation,
 } from "./fleet/member-qualification.ts";
@@ -346,7 +346,7 @@ export {
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
   type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
-  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, authorizeReviewHistoryServe,
+  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewReportRequest, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
   type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryResult, type ReviewHistoryRelay,

@@ -27,7 +27,7 @@ import type {
   StartAttemptActionResult,
 } from "@cairn/contract/fleet";
 import type { LeaseCaller } from "../lease/index.ts";
-import type { RestartEffect } from "../restart/journal.ts";
+import type { RestartEffect } from "../restart/holds.ts";
 import { logPromptLine, promptSettlementLine, type ActionSendCheck, type ActionSendRefusal, type MutationLeaseAuthority, type UnresolvedUplinkMutation } from "./action-dispatcher.ts";
 
 /** A control leg as authority sees it: an opaque token compared by identity, never by value. */
@@ -215,7 +215,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    * acknowledgements; it refuses every dispatch by name rather than appearing to send one.
    */
   dispatcher?: AuthorityDispatcherPort;
-  managedStartRefusal?: (nodeId: string, action: string, paneId: string | undefined, effect: RestartEffect | undefined) => UplinkRefusalCode | undefined;
+  managedStartRefusal?: (nodeId: string, start: ManagedStart, effect: RestartEffect | undefined) => UplinkRefusalCode | undefined;
   /**
    * Sends one frame on the machine's current control leg, reporting whether the transport took it.
    * A raise nobody could be told about still stands: the fence has risen and nothing may dispatch.
@@ -282,10 +282,15 @@ const ACTION_AUTHORITY = {
   "agent.ticket.set": { mutation: true, scope: "spawn", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
   "agent.sessions.list": { mutation: false, scope: "read", evidence: "none" },
+  // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
+  "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },
   "gateway.keys.reconcile": { mutation: false, scope: "read", evidence: "none" },
+  // A list of the gateway's balancer accounts; no daemon or pane is touched.
+  "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
+  "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
   Record<
     UplinkActionName,
@@ -334,6 +339,9 @@ function freshMachineState(): MachineState {
     rejectedAcks: 0,
   };
 }
+
+/** A start or a workspace create, as the host is asked about it. */
+export type ManagedStart = Readonly<{ action: string; paneId?: string; resumeSessionId?: string }>;
 
 function restartSendCheck(effect: RestartEffect | undefined, action: string, caller: AuthorityCaller,
   payload: Readonly<{ paneId?: string; resumeSessionId?: string }>, operatorCurrent: (() => boolean) | undefined,
@@ -679,8 +687,8 @@ export class MachineAuthorityRegistry {
       if (action === "agent.prompt") this.promptNotDispatched("stale-daemon-generation", 0, options.correlationId);
       return { kind: "refused", reason: "stale-daemon-generation" };
     }
-    const paneId = (payload as { paneId?: string }).paneId;
-    const startRefusal = this.refuseManagedStart(nodeId, action, paneId, options.restartEffect);
+    const startRefusal = this.refuseManagedStart(nodeId, { ...(payload as Omit<ManagedStart, "action">), action },
+      options.restartEffect);
     if (startRefusal !== undefined) return { kind: "refused", reason: startRefusal };
     const fence = state.fence;
     options.beforeDispatch?.();
@@ -732,10 +740,9 @@ export class MachineAuthorityRegistry {
     };
   }
 
-  private refuseManagedStart(nodeId: string, action: UplinkActionName, paneId: string | undefined,
-    effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
-    return action === "workspace.create" || action === "agent.start"
-      ? this.managedStartRefusal?.(nodeId, action, paneId, effect) : undefined;
+  private refuseManagedStart(nodeId: string, start: ManagedStart, effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
+    return start.action === "workspace.create" || start.action === "agent.start"
+      ? this.managedStartRefusal?.(nodeId, start, effect) : undefined;
   }
 
   /** The settlement line for an agent.prompt that ended before the dispatcher gave it an action id. */

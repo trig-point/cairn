@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
-import { isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
+import { waitForHistory } from "../src/review-busy.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -225,27 +226,42 @@ void test("a judge-unavailable reply names its reason and exits four", async () 
 });
 
 void test("a member without a judge handoff or subscriptionJudge fails JUDGE_CREDENTIAL_UNAVAILABLE without sending, naming the command", async () => {
-  const observed = [];
-  for (const operationId of ["caller-judge", undefined]) {
-    const output: string[] = [], warnings: string[] = [];
-    const exitCode = await runReviewRequest([], {
-      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
-      write: value => output.push(value), warn: value => warnings.push(value),
-      dispatch: () => assert.fail("Judge reached generic dispatch"),
-      judge: () => assert.fail("Unenrolled judge request was sent"),
-      judgeUnenrolled: () => Promise.resolve(true),
-    });
-    observed.push({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) });
-  }
+  const output: string[] = [], warnings: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." } })]),
+    write: value => output.push(value), warn: value => warnings.push(value),
+    dispatch: () => assert.fail("Judge reached generic dispatch"),
+    judge: () => assert.fail("Unenrolled judge request was sent"),
+    judgeUnenrolled: () => Promise.resolve(true),
+  });
   const failure = { ok: false, status: "failed", code: "JUDGE_CREDENTIAL_UNAVAILABLE",
     message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. Run review_judge_round under the "
       + "credential owner: cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request",
     judgeRunId: null };
-  // A plain retry with the caller's ID may follow a paid request that spent; an ID this CLI minted names none.
-  assert.deepEqual(observed, [
-    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: null, costStatus: "unknown" }] },
-    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: 0, costStatus: "known" }] },
-  ]);
+  // An ID this CLI minted names no earlier request, so nothing was spent.
+  assert.deepEqual({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) },
+    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: 0, costStatus: "known" }] });
+});
+
+void test("a member without a judge sends a request that carries an operation ID and prints the connector's answer", async () => {
+  const operationId = "caller-judge";
+  const output: string[] = [], sent: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
+    write: value => output.push(value), warn: assert.fail,
+    dispatch: () => assert.fail("Judge reached generic dispatch"),
+    judge: request => {
+      sent.push(request.invocationId);
+      return Promise.resolve({ kind: "judge-unavailable", invocationId: operationId, reason: "not-enrolled" });
+    },
+    judgeUnenrolled: () => Promise.resolve(true),
+  });
+  assert.deepEqual(sent, [operationId]);
+  assert.deepEqual({ exitCode, output: output.map(line => JSON.parse(line) as unknown) }, { exitCode: 4, output: [{
+    ok: false, status: "failed", code: "JUDGE_NOT_ENROLLED",
+    message: "Connector has no subscription judge. Run the round with a paid judge handoff.",
+    judgeRunId: null, costUsd: null, costStatus: "unknown", reason: "not-enrolled", operationId,
+  }] });
 });
 
 void test("a skip request on an unenrolled member still sends", async () => {
@@ -490,4 +506,108 @@ void test("a subscription seat refused before its claim prints its own text, and
   assert.deepEqual(await run(null, "caller-id"), printed({ costUsd: null, costStatus: "unknown" }));
   assert.deepEqual(await run(null, undefined), printed({ costUsd: 0, costStatus: "known" }));
   assert.deepEqual(await run("run", undefined), { exitCode: 3, printed: [] });
+});
+
+void test("review-report prints yesterday's Markdown and fails when there is no report", async () => {
+  const run = async (args: readonly string[], report: object, isError?: true) => {
+    const printed: string[] = [], failed: string[] = [], asked: unknown[] = [];
+    const code = await runReviewReport(args, {
+      now: Date.parse("2026-12-24T12:00:00.000Z"), print: line => printed.push(line), fail: line => failed.push(line),
+      io: (input, write) => ({
+        input, write, warn: assert.fail, judge: () => assert.fail("judge"), judgeUnenrolled: () => assert.fail("enrollment"),
+        dispatch: operation => {
+          asked.push(operation);
+          return Promise.resolve({ kind: "fleet", result: { outcome: "tool-result",
+            result: { content: [{ type: "text", text: JSON.stringify(report) }], ...(isError === undefined ? {} : { isError }) } } });
+        },
+      }),
+    });
+    return { code, printed, failed: failed.length, asked };
+  };
+  const report = { date: "2026-12-23", markdown: "# Review report" };
+  const asked = [{ name: "review_report", arguments: { date: "2026-12-23" } }];
+  assert.deepEqual(await run([], report), { code: 0, printed: ["# Review report"], failed: 0, asked });
+  assert.deepEqual(await run([], report, true), { code: 1, printed: [], failed: 1, asked });
+  assert.deepEqual(await run(["2026-12-22"], report), { code: 1, printed: [], failed: 1,
+    asked: [{ name: "review_report", arguments: { date: "2026-12-22" } }] });
+  assert.deepEqual(await run(["yesterday"], report), { code: 2, printed: [], failed: 1, asked: [] });
+  const failures: string[] = [], warned: string[] = [];
+  await runReviewReport(["2026-12-23"], {
+    print: assert.fail, fail: line => failures.push(line),
+    io: (input, write) => ({
+      input, write, warn: line => warned.push(line), judge: () => assert.fail("judge"), judgeUnenrolled: () => assert.fail("enrollment"),
+      dispatch: () => Promise.resolve({ kind: "fleet", result: { outcome: "unavailable", reason: "data-host-unavailable" } }),
+    }),
+  });
+  assert.deepEqual([failures.length, warned], [1, []]);
+  assert.match(failures[0]!, /data-host-unavailable/u);
+  assert.doesNotMatch(failures[0]!, /no reply/u);
+});
+
+void test("a review query names the fix for a too-large answer and says when limit cut it off", async () => {
+  const run = async (name: string, result: Extract<Awaited<ReturnType<Parameters<typeof runReviewRequest>[1]["dispatch"]>>, { kind: "fleet" }>["result"]) => {
+    const output: string[] = [];
+    const warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name, arguments: {} })]),
+      write: body => output.push(body), warn: line => warnings.push(line),
+      judge: () => assert.fail("Query reached judge dispatch"), judgeUnenrolled: () => assert.fail("Query read judge enrollment"),
+      dispatch: () => Promise.resolve({ kind: "fleet", result }),
+    });
+    return { exitCode, output, warnings };
+  };
+  const tooLarge = { outcome: "unavailable", reason: "reply-too-large" } as const;
+  assert.deepEqual(await run("review_query", tooLarge), { exitCode: 1, output: [], warnings: [JSON.stringify({ ...tooLarge,
+    message: "The answer is too large. Ask for a shorter period or a lower `limit`." })] });
+  assert.deepEqual(await run("review_scorecard", tooLarge), { exitCode: 1, output: [], warnings: [JSON.stringify(tooLarge)] });
+  const cut = { content: [{ type: "text", text: "[]" }], _meta: { moreRoundsMatch: true } };
+  assert.deepEqual(await run("review_query", { outcome: "tool-result", result: cut }), { exitCode: 0, output: [JSON.stringify(cut)],
+    warnings: ["More rounds match than `limit` returned."] });
+});
+
+/** The command's history wait over scripted connector answers, on a clock that only its own pauses move. */
+async function requestAgainst(operation: object, answer: (asked: number) => object) {
+  let now = 0;
+  const sent: { operationId?: string }[] = [], output: string[] = [], progress: string[] = [], warnings: string[] = [];
+  const clock = { now: () => now, schedule: () => () => {}, wait: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); } };
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify(operation)]), write: body => output.push(body), warn: line => warnings.push(line),
+    judge: () => assert.fail("History request reached judge dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+    dispatch: operation => waitForHistory(operation.name,
+      () => { sent.push(operation as { operationId?: string }); return Promise.resolve(answer(sent.length) as never); },
+      { isTerminal: false, write: line => { progress.push(line); } }, clock),
+  });
+  return { exitCode, sent, output, progress, warnings, waited: now };
+}
+const busy = { kind: "local-unavailable", reason: "busy" };
+const answered = { kind: "fleet", result: { outcome: "tool-result", result: { content: [] } } };
+
+void test("a busy history request is asked again and answered", async () => {
+  for (const name of ["review_query", "review_scorecard", "review_report"]) {
+    const run = await requestAgainst({ name, arguments: {} }, asked => asked === 1 ? busy : answered);
+    assert.deepEqual([run.exitCode, run.sent.length, run.waited, run.warnings], [0, 2, 500, []], name);
+    assert.deepEqual(run.output, [JSON.stringify(answered.result.result)], name);
+    assert.equal(run.progress[0], "cairn: Waiting for review history (0s)\n", name);
+  }
+});
+
+void test("a history request that stays busy ends after twenty seconds with the busy refusal", async () => {
+  const run = await requestAgainst({ name: "review_query", arguments: {} }, () => busy);
+  assert.deepEqual([run.exitCode, run.waited, run.sent.length, run.output], [1, 20_000, 13, []]);
+  assert.deepEqual(run.warnings, [JSON.stringify(busy)]);
+  assert.equal(run.progress.at(-1), "cairn: Waiting for review history (20s)\n");
+});
+
+void test("a history request whose store stays busy ends with the connector's busy refusal", async () => {
+  const locked = { kind: "fleet", result: { outcome: "tool-result", result: { isError: true,
+    content: [{ type: "text", text: JSON.stringify({ code: "STORE_ERROR", message: "Review history lock is busy" }) }] } } };
+  const run = await requestAgainst({ name: "review_query", arguments: {} }, () => locked);
+  assert.deepEqual([run.exitCode, run.sent.length, run.output, run.warnings], [1, 13, [], [JSON.stringify(busy)]]);
+});
+
+void test("a busy record keeps one operation ID, and a record without one is never sent", async () => {
+  const run = await requestAgainst({ name: "review_record", arguments: {}, operationId: "caller-record" }, asked => asked < 3 ? busy : answered);
+  assert.deepEqual([run.exitCode, run.sent.map(operation => operation.operationId)], [0, ["caller-record", "caller-record", "caller-record"]]);
+  const unnamed = await requestAgainst({ name: "review_record", arguments: {} }, () => busy);
+  assert.deepEqual([unnamed.exitCode, unnamed.sent], [2, []]);
 });

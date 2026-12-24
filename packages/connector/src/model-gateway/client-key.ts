@@ -14,7 +14,7 @@ export type ClientKeyRead =
 type OpenKey = Readonly<{ descriptor: number; stats: BigIntStats; identity: string }>;
 const unsafe = { kind: "unusable", reason: "gateway-key-unsafe" } as const;
 
-function fileIdentity(stats: BigIntStats): string {
+export function fileIdentity(stats: BigIntStats): string {
   return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs, stats.uid, stats.mode].join(":");
 }
 

@@ -226,8 +226,8 @@ async function keepingHarness(context: TestContext, { opened = true, notKeptOn =
   context.after(async () => { await sentImages.close(); promptSender.close(); await rm(root, { recursive: true, force: true }); });
   if (opened) await sentImages.open();
   const world = harness("look", { promptSender, sentImages });
-  const send = (attachments: readonly EncodedPromptAttachment[], sender = OPERATOR, origin: "operator" | "automation" = "operator") =>
-    world.handler.handleClientMessage(promptMessage("look", attachments), OWNER_ID, undefined, undefined, undefined, origin, undefined, undefined, undefined, { sender });
+  const send = (attachments: readonly EncodedPromptAttachment[] | undefined, sender = OPERATOR, origin: "operator" | "automation" = "operator", requestId = "prompt-1", onPromptWriteIssued?: () => void) =>
+    world.handler.handleClientMessage(promptMessage("look", attachments, requestId), OWNER_ID, undefined, undefined, undefined, origin, undefined, onPromptWriteIssued, undefined, { sender });
   const states = () => {
     const [row] = promptSender.annotateTranscriptItems(NODE_ID, SESSION_ID, [{ kind: "you", itemId: "row", revision: 0, recordedAt: null,
       text: world.port.promptCalls.at(-1)?.prompt ?? "", clip: { clipped: false }, abandoned: false }], "after", true);
@@ -277,6 +277,49 @@ void test("a held and an unconfirmed prompt keep the image and its record, and a
     await sentImages.close();
     assert.deepEqual(states(), kept ? { recorded: true, images: ["kept"] } : { recorded: false, images: undefined }, failure.message);
     assert.equal((await readdir(directory)).length, kept ? 1 : 0, failure.message);
+  }
+});
+
+const PAGE_ID = "0123456789abcdef0123456789abcdef";
+
+void test("the page's own ID is the delivery ID of its live operator's prompt, and any other sender's is made by the host", async (context) => {
+  for (const [sender, origin, requestId, expected] of [
+    [OPERATOR, "operator", PAGE_ID, PAGE_ID],
+    [OPERATOR, "operator", "prompt-1", DELIVERY_ID],
+    [{ kind: "operator", via: "ask" }, "operator", PAGE_ID, DELIVERY_ID],
+    [{ kind: "lane", name: "build-a" }, "automation", PAGE_ID, DELIVERY_ID],
+  ] as const) {
+    const { port, send } = await keepingHarness(context);
+    assert.notEqual((await send([png(1)], sender, origin, requestId)).type, "error");
+    assert.ok(port.promptCalls[0]?.prompt.includes(` id=${expected}]`), `${sender.kind} ${requestId}`);
+  }
+});
+
+void test("an ID sent a second time types nothing, reads as unconfirmed and keeps the first delivery's pictures", async (context) => {
+  const { port, directory, sentImages, send, states } = await keepingHarness(context);
+  port.promptFailure = new PromptAttachmentRefusal("Images sent; delivery unconfirmed.", "delivery-unconfirmed");
+  await send([png(1)], OPERATOR, "operator", PAGE_ID);
+  port.promptFailure = undefined;
+  assert.deepEqual(errorOf(await send([png(2)], OPERATOR, "operator", PAGE_ID)), { code: "delivery-unconfirmed", message: "Message already sent" });
+  await sentImages.close();
+  assert.equal(port.promptCalls.length, 1);
+  assert.deepEqual(states(), { recorded: true, images: ["kept"] });
+  assert.deepEqual(await readdir(directory), [`${PAGE_ID}-1`]);
+  assert.equal((await readFile(join(directory, `${PAGE_ID}-1`))).toString("base64"), png(1).data);
+});
+
+void test("a send refused or broken off before typing shows its own reason and frees its ID", async (context) => {
+  const stopped = () => { throw new Error("the page went away"); };
+  for (const [failure, onWriteIssued, message] of [
+    [new PromptAttachmentRefusal("Images could not be saved on the machine.", "internal"), undefined, "Images could not be saved on the machine."],
+    [undefined, stopped, `Failed to deliver session prompt to pane ${PANE_ID}: the page went away`],
+  ] as const) {
+    const { port, send, states } = await keepingHarness(context);
+    port.promptFailure = failure;
+    assert.deepEqual(errorOf(await send([png(1)], OPERATOR, "operator", PAGE_ID, onWriteIssued)), { code: "internal", message });
+    port.promptFailure = undefined;
+    assert.notEqual((await send(undefined, OPERATOR, "operator", PAGE_ID)).type, "error", "the same ID can be sent again");
+    assert.deepEqual(states(), { recorded: true, images: undefined }, message);
   }
 });
 

@@ -1,10 +1,11 @@
 import type { ExternalRef, Observation, RefreshResult, StoredSnapshot } from "@cairn/contract/tracked-work";
 import { refKey } from "./tracked-work-keys.ts";
+import { BUDGET_REFUSALS } from "./tracked-work-linear-quota.ts";
 import { dueOnTick, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** The limits that stop a link read before it is sent. */
-export const OPEN_LINKS_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
+export const OPEN_LINKS_REFUSALS = BUDGET_REFUSALS;
 
 type TicketPrs = readonly Readonly<{ prRef: ExternalRef; row: Observation<"pr-status"> }>[];
 export type StartedPrReads = ReadonlyMap<string, TicketPrs>;

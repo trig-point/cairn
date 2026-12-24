@@ -108,6 +108,11 @@ export type MirrorStatusRead = Readonly<{ outcome: MirrorOutcome; reason: string
 export type StageResult = Readonly<{ kind: "staged" | "unchanged"; row: MirrorRow }> | Readonly<{ kind: "not-found" }> | Busy;
 export type CheckpointResult = Readonly<{ kind: "written"; row: MirrorRow }> | Readonly<{ kind: "conflict"; row: MirrorRow | undefined }> | Busy;
 
+/** What was last seen on a ready ticket. A lane is kept with its machine, since only that machine can say the lane ended. */
+export type WaitCover = Readonly<{ kind: "lane"; node: string; name: string }> | Readonly<{ kind: "pull-request"; id: string }>;
+/** `since` is null until a pass confirms that nobody is on the ticket. `planKey` is the key the plan last named it by; a move to another team changes the ticket's own. */
+export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | null; cover: WaitCover | null; planKey: string }>;
+
 /** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
 export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
 type RepositorySource = (typeof REPOSITORY_SOURCES)[number];
@@ -178,6 +183,8 @@ export const MIGRATIONS = [
   "ALTER TABLE tracked_items ADD COLUMN orchestrator_name TEXT",
   "ALTER TABLE tracked_items ADD COLUMN added_by TEXT; ALTER TABLE tracked_items ADD COLUMN orchestrator_set_by TEXT",
   "CREATE TABLE outside_tickets (connection_id TEXT PRIMARY KEY, entries TEXT NOT NULL) STRICT",
+  `CREATE TABLE ready_waits (item_id TEXT NOT NULL, connection_id TEXT NOT NULL, issue_id TEXT NOT NULL, since TEXT, covered_by TEXT,
+    plan_key TEXT NOT NULL, PRIMARY KEY (item_id, connection_id, issue_id)) STRICT`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -392,6 +399,7 @@ export class TrackedWorkStore {
     }
     this.#database.prepare("DELETE FROM mirrors WHERE item_id = ?").run(itemId);
     this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ?").run(itemId);
+    this.#database.prepare("DELETE FROM ready_waits WHERE item_id = ?").run(itemId);
     this.#database.prepare("DELETE FROM tracked_items WHERE item_id = ?").run(itemId);
     return true;
   }
@@ -456,6 +464,23 @@ export class TrackedWorkStore {
       const drop = this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ? AND issue_id = ?");
       for (const issueId of issueIds) drop.run(itemId, issueId);
       return { kind: "cleared" } as const;
+    });
+  }
+
+  /** The project's ready tickets, each with the time it was first seen with nobody on it. */
+  public readyWaits(itemId: string): readonly ReadyWaitRow[] {
+    return this.#database.prepare("SELECT * FROM ready_waits WHERE item_id = ? ORDER BY connection_id, issue_id").all(itemId).map(readWaitRow);
+  }
+
+  /** One transaction for the project; `not-found` when the item was removed first, leaving no orphan row. */
+  public saveReadyWaits(itemId: string, kept: readonly ReadyWaitRow[], gone: readonly ExternalRef[]): Busy | Readonly<{ kind: "saved" | "not-found" }> {
+    return writeTransaction(this.#database, () => {
+      if (this.item(itemId) === undefined) return { kind: "not-found" } as const;
+      const drop = this.#database.prepare("DELETE FROM ready_waits WHERE item_id = ? AND connection_id = ? AND issue_id = ?");
+      for (const { connectionId, externalId } of gone) drop.run(itemId, connectionId, externalId);
+      const save = this.#database.prepare("INSERT OR REPLACE INTO ready_waits VALUES (?, ?, ?, ?, ?, ?)");
+      for (const { issueRef, since, cover, planKey } of kept) save.run(itemId, issueRef.connectionId, issueRef.externalId, since, cover === null ? null : JSON.stringify(cover), planKey);
+      return { kind: "saved" } as const;
     });
   }
 
@@ -860,6 +885,16 @@ function readItem(row: Row): TrackedItem {
     abandonment: abandonedAt === null ? null : { recordedAt: abandonedAt },
     registeredAt: text(row.registered_at),
     version: positiveInteger(row.version),
+  };
+}
+
+function readWaitRow(row: Row): ReadyWaitRow {
+  const cover = row.covered_by === null ? null : JSON.parse(text(row.covered_by)) as Record<string, unknown>;
+  return {
+    issueRef: externalRefSchema.parse({ connectionId: row.connection_id, externalId: row.issue_id }),
+    since: row.since === null ? null : timestamp.parse(row.since),
+    cover: cover === null ? null : cover.kind === "lane" ? { kind: "lane", node: text(cover.node), name: text(cover.name) } : { kind: "pull-request", id: text(cover.id) },
+    planKey: text(row.plan_key),
   };
 }
 

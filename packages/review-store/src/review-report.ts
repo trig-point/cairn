@@ -1,7 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
-import { reportTimeZone, reportWindows, type Window } from "./report-window.ts";
+import { costProposal, tokenReport } from "./report-tokens.ts";
+import { reportWindows, type Window } from "./report-window.ts";
+import { reportTimeZone } from "@cairn/contract/review-report";
 
 const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
 const unreviewedShare = 0.1;
@@ -56,7 +58,7 @@ function countSelected(seats: Map<string, Tally>, detail: RoundDetail) {
 
 function countReviews(seats: Map<string, Tally>, detail: RoundDetail) {
   for (const [id, entry] of detail.seats) {
-    if (!entry.reviewed) continue;
+    if (!entry.reviewed || !entry.votes) continue;
     const { votes } = tally(seats, id);
     votes[entry.vote === "SHIP" ? "ship" : entry.vote === "HOLD" ? "hold" : "notRecorded"] += 1;
   }
@@ -71,7 +73,7 @@ function countReviews(seats: Map<string, Tally>, detail: RoundDetail) {
 }
 
 function countOnlyHold(seats: Map<string, Tally>, round: ReportRound, detail: RoundDetail, history: readonly ReportRound[]) {
-  const holds = [...detail.seats].filter(([, entry]) => entry.reviewed && entry.vote === "HOLD");
+  const holds = [...detail.seats].filter(([, entry]) => entry.reviewed && entry.votes && entry.vote === "HOLD");
   const [only] = holds;
   if (only === undefined || holds.length > 1) return;
   if (!history.some((later) => later.at > round.at && later.commit !== round.commit)) return;
@@ -100,8 +102,9 @@ function median(values: number[]): number | null {
 }
 
 function lost(detail: RoundDetail): boolean {
-  const selected = detail.selected.filter((seat) => !callerSeat(seat));
-  const returned = [...detail.seats].filter(([seat, entry]) => !callerSeat(seat) && entry.reviewed);
+  // A seat outside the vote can neither save a round nor lose it.
+  const selected = detail.selected.filter((seat) => !callerSeat(seat) && detail.seats.get(seat)?.votes !== false);
+  const returned = [...detail.seats].filter(([seat, entry]) => !callerSeat(seat) && entry.reviewed && entry.votes);
   return selected.length >= 2 && returned.length < 2;
 }
 
@@ -171,7 +174,7 @@ export type WindowMetrics = ReturnType<typeof windowMetrics>;
 
 const comparable = (metrics: WindowMetrics) => metrics.rounds > 0 && metrics.knownPr / metrics.rounds >= reportLimits.minimumKnownShare;
 
-function proposals(week: WindowMetrics, previous: WindowMetrics) {
+function proposals(week: WindowMetrics, previous: WindowMetrics, cost: string | null) {
   const items: string[] = [];
   const enoughPrs = comparable(week) && comparable(previous) &&
     Math.min(week.pullRequests.count, previous.pullRequests.count) >= reportLimits.minimumCases;
@@ -187,8 +190,9 @@ function proposals(week: WindowMetrics, previous: WindowMetrics) {
   for (const { seat, other } of failing) {
     items.push(`${seat.seat}: no review in ${other} of ${seat.selected} rounds, not for quota. Most frequent reason: ${shortReason(String(seat.topOtherReason))}`);
   }
-  const status = items.length > 0 ? "proposals" : enoughPrs || rated.length > 0 ? "no proposal" : "not enough data";
-  return { status, items: items.slice(0, maximumProposals) };
+  const kept = [...items, ...cost === null ? [] : [cost]].slice(0, maximumProposals);
+  const status = kept.length > 0 ? "proposals" : enoughPrs || rated.length > 0 ? "no proposal" : "not enough data";
+  return { status, items: kept };
 }
 
 export function reportData(database: DatabaseSync, date: string, now: string, clock: typeof hostJudgeClock) {
@@ -197,6 +201,8 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
   const rounds = readReportRounds(database,
     (at) => [windows.day, windows.week, windows.previousWeek].some((window) => inside(window, at)), now, clock);
   const day = windowMetrics(rounds, windows.day);
+  const tokens = tokenReport(rounds.filter((round) => !round.bot && inside(windows.day, round.at))
+    .map((round) => ({ ...round, runs: (round.detail as RoundDetail).runs })));
   const week = windowMetrics(rounds, windows.week);
   const { pullRequests, ...previous } = windowMetrics(rounds, windows.previousWeek);
   const previousWeek = { ...previous,
@@ -206,11 +212,12 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
     timeZone: reportTimeZone,
     generatedAt: now,
     limits: reportLimits,
-    day: { ...day, over: windows.over, recorded: day.rounds + day.botRounds > 0 },
+    day: { ...day, tokens, over: windows.over, recorded: day.rounds + day.botRounds > 0 },
     week,
     previousWeek,
     comparable: comparable(week) && comparable({ ...previous, pullRequests }),
-    proposals: proposals(week, { ...previous, pullRequests }),
+    proposals: proposals(week, { ...previous, pullRequests },
+      comparable(day) ? costProposal(tokens, reportLimits.minimumCases) : null),
   };
 }
 

@@ -27,7 +27,7 @@ import type {
 } from "../feed/index.ts";
 import type { InputOrigin } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
-import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission, type RestartEffect, type RestartProcess } from "./journal.ts";
+import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
 
 /** The prompt a working agent gets before it is stopped. */
 export const WRAP_UP_PROMPT = "Cairn is restarting you to change your permission mode. Finish your current step, then stop and wait.";
@@ -66,7 +66,7 @@ export interface RestartPort {
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
   sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void): Promise<RestartStep>;
+    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -89,7 +89,7 @@ export type AgentInputOrder = <Result>(
 ) => Promise<Result>;
 
 export type RestartHandlerOptions = Readonly<{
-  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; terminalId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
+  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
@@ -104,7 +104,7 @@ export type RestartHandlerOptions = Readonly<{
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
   trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
-    ((confirmedIdentity: string | null | undefined) => void) | undefined;
+    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
   stopWaitMs: number;
@@ -203,6 +203,9 @@ type Switch = Readonly<{
   launch: AgentLaunchRecord | undefined;
 }>;
 
+/** How far a switch got: once Enter is sent, its reply is all that is left to name the session. */
+type Progress = { enterSent: boolean; stopSeen: boolean; relaunchSent: boolean };
+
 type PhaseEnd =
   | Readonly<{ kind: "continue" }>
   | Readonly<{ kind: "reply"; reply: ServerMessage }>;
@@ -290,7 +293,7 @@ export class AgentRestartHandler {
     let admission: RestartAdmission | undefined;
     try {
       admission = this.#options.admitRestart?.(message.nodeId, {
-        paneId: target.record.paneId, terminalId: message.agentId, sessionId: target.sessionId,
+        paneId: target.record.paneId, sessionId: target.sessionId,
       }, target.caller);
     } catch {
       return errorMessage(message.requestId, "spawn-failed", "Source admission unavailable");
@@ -299,17 +302,24 @@ export class AgentRestartHandler {
       return errorMessage(message.requestId, "spawn-failed", "Source admission unavailable");
     }
     this.#inFlight.add(flightKey);
-    const response = await this.#run(target, admission).catch(() =>
-      errorMessage(message.requestId, "internal", "Restart evidence unavailable"));
-    this.#inFlight.delete(flightKey);
-    const approvalExpired = !operatorCurrent();
+    const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
-      admission?.finish(approvalExpired);
+      return await this.#run(target, admission, progress);
     } catch (error) {
-      if (!approvalExpired && response.type !== "error") throw error;
       this.#options.onDiagnostic?.(error);
+      return this.#interrupted(target, progress);
+    } finally {
+      this.#inFlight.delete(flightKey);
+      admission?.finish();
     }
-    return response;
+  }
+
+  #interrupted({ message, sessionId }: Switch, progress: Progress): ServerMessage {
+    // A sent relaunch may be running, whatever failed afterwards.
+    if (progress.relaunchSent) return this.#result(message, "start-unconfirmed", { sessionId });
+    if (progress.stopSeen) return this.#result(message, "start-failed", { sessionId, startCode: "internal" });
+    if (progress.enterSent) return this.#result(message, "stop-timeout", { sessionId });
+    return errorMessage(message.requestId, "internal", "Restart evidence unavailable");
   }
 
   #prepare(message: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
@@ -354,6 +364,9 @@ export class AgentRestartHandler {
     if (kind === "claude" && snapshot.observed_launch?.profilePinned === true) {
       return reply(this.#result(message, "profile-pinned"));
     }
+    if (kind === "claude" && snapshot.observed_launch?.homeFolder === true) {
+      return reply(this.#result(message, "home-folder"));
+    }
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
@@ -375,7 +388,7 @@ export class AgentRestartHandler {
     };
   }
 
-  async #run(target: Switch, admission: RestartAdmission | undefined): Promise<ServerMessage> {
+  async #run(target: Switch, admission: RestartAdmission | undefined, progress: Progress): Promise<ServerMessage> {
     const { message, sessionId } = target;
     const held = await this.#options.port.holdsConversation(message.nodeId, target.kind, target.workingDirectory, sessionId);
     if (held === "not-held") {
@@ -386,52 +399,44 @@ export class AgentRestartHandler {
     let releaseHold: (() => void) | undefined;
     let prior: RestartProcess | undefined;
     try {
-      this.#options.requireLaunchSlot?.(message.nodeId);
-      if (target.kind === "gemini") {
-        const beforeRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
-        if (beforeRead !== undefined) return this.#unavailable(message, beforeRead);
-        const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, sessionId);
-        const afterRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
-        if (process === undefined || admission?.canWrite() === false || this.#stillTheAgent(target) === undefined
-          || process.permissionMode === undefined || afterRead !== undefined) {
-          return this.#unavailable(message, afterRead);
+      try {
+        this.#options.requireLaunchSlot?.(message.nodeId);
+        if (target.kind === "gemini") {
+          const beforeRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
+          if (beforeRead !== undefined) return this.#unavailable(message, beforeRead);
+          const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, sessionId);
+          const afterRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
+          if (process === undefined || admission?.canWrite() === false || this.#stillTheAgent(target) === undefined
+            || process.permissionMode === undefined || afterRead !== undefined) {
+            return this.#unavailable(message, afterRead);
+          }
+          const loginRefusal = geminiLoginRefusal(process.conversation);
+          if (loginRefusal !== undefined) return this.#unavailable(message, loginRefusal);
+          if (process.permissionMode === message.permissionMode) {
+            return this.#result(message, "same-mode");
+          }
+          prior = process;
         }
-        const loginRefusal = geminiLoginRefusal(process.conversation);
-        if (loginRefusal !== undefined) return this.#unavailable(message, loginRefusal);
-        if (process.permissionMode === message.permissionMode) {
-          return this.#result(message, "same-mode");
+        const wrapped = await this.#wrapUp(target, watch, admission);
+        if (wrapped.kind === "reply") {
+          return wrapped.reply;
         }
-        prior = process;
-      }
-      const wrapped = await this.#wrapUp(target, watch, admission);
-      if (wrapped.kind === "reply") {
-        return wrapped.reply;
-      }
-      if (admission !== undefined) {
-        prior ??= await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind);
-        if (prior === undefined || !admission.canWrite() || this.#stillTheAgent(target) === undefined) {
-          return this.#unavailable(message);
+        if (admission !== undefined) {
+          prior ??= await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind);
+          if (prior === undefined || !admission.canWrite() || this.#stillTheAgent(target) === undefined) {
+            return this.#unavailable(message);
+          }
         }
-        admission.prior(prior);
+        releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
+        const stopped = await this.#stop(target, watch, admission, prior, progress);
+        if (stopped.kind === "reply") return stopped.reply;
+      } finally {
+        watch.close();
       }
-      releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
-      const stopped = await this.#stop(target, watch, admission, prior);
-      if (stopped.kind === "reply") {
-        releaseHold?.();
-        return stopped.reply;
-      }
-    } catch (error) {
-      releaseHold?.();
-      throw error;
+      return await this.#relaunch(target, admission, prior, progress);
     } finally {
-      watch.close();
-    }
-    const result = await this.#relaunch(target, admission, prior).catch((error: unknown) => {
       releaseHold?.();
-      throw error;
-    });
-    if (result.type === "error" || (result.type === "agent.restart.result" && result.outcome === "start-failed")) releaseHold?.();
-    return result;
+    }
   }
 
   /**
@@ -563,7 +568,8 @@ export class AgentRestartHandler {
    * Types the exit command at an empty input box, then waits until the agent has left the feed and
    * its box has left the pane, so a box seen after this was drawn by the relaunch.
    */
-  async #stop(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<PhaseEnd> {
+  async #stop(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
+    progress: Progress): Promise<PhaseEnd> {
     const { message, record } = target;
     const exited = await this.#inOrder(target, async (): Promise<PhaseEnd> => {
       if (target.kind === "gemini") {
@@ -595,8 +601,15 @@ export class AgentRestartHandler {
           return { kind: "reply", reply: this.#exitNotEntered(target, beforeEnter) };
         }
       }
-      const entered = await this.#effect(admission, "enter",
-        effect => this.#options.port.sendKeys(message.nodeId, target.caller, record.paneId, ["Enter"], effect));
+      const entered = await this.#effect(admission, "enter", effect => {
+        progress.enterSent = true;
+        return this.#options.port.sendKeys(message.nodeId, target.caller, record.paneId, ["Enter"], effect);
+      });
+      // A refused Enter never reached the pane; an unanswered one may have stopped the agent.
+      if (entered.kind === "refused") progress.enterSent = false;
+      if (entered.kind === "unknown" && progress.enterSent) {
+        return { kind: "reply", reply: this.#result(message, "stop-timeout", { sessionId: target.sessionId }) };
+      }
       return this.#writeResult(message, "Enter", entered);
     });
     if (exited.kind === "reply") {
@@ -605,8 +618,11 @@ export class AgentRestartHandler {
     for (;;) {
       if (this.#stillTheAgent(target) === undefined && await this.#boxGone(target)
         && (prior === undefined || await this.#options.port.processExited?.(message.nodeId, prior) === true)) {
-        if (admission?.canWrite() === false) return { kind: "reply", reply: this.#unavailable(message) };
-        if (prior !== undefined) admission?.stopped(prior);
+        progress.stopSeen = true;
+        if (admission?.canWrite() === false) {
+          return { kind: "reply", reply: this.#result(message, "start-failed", { sessionId: target.sessionId, startCode: "source-held" }) };
+        }
+        admission?.stopped();
         return CONTINUE;
       }
       if (await watch.next() === "expired") {
@@ -632,7 +648,7 @@ export class AgentRestartHandler {
       if (screen.kind !== "read") return false;
       if (recognizeClaudeDraft(screen.text, EXIT_COMMAND)) {
         const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind);
-        return prior !== undefined && current !== undefined && sameProcess(prior, current)
+        return !watch.expired && prior !== undefined && current !== undefined && sameProcess(prior, current)
           && admission?.canWrite() !== false && this.#stillTheAgent(target) !== undefined;
       }
       if (await watch.next() === "expired") return false;
@@ -664,9 +680,7 @@ export class AgentRestartHandler {
     dispatch: (effect: RestartEffect | undefined) => Promise<RestartStep>): Promise<RestartStep> {
     const effect = admission?.effect(phase);
     if (admission !== undefined && effect === undefined) return { kind: "unknown" };
-    const result = await dispatch(effect);
-    if (effect !== undefined && result.kind === "done") admission?.acknowledge(effect);
-    return result;
+    return await dispatch(effect);
   }
 
   #writeResult(message: AgentRestartMessage, write: string, result: RestartStep): PhaseEnd {
@@ -704,7 +718,8 @@ export class AgentRestartHandler {
       : !recognizeEmptyPrompt(screen.text, "gemini") && !recognizeGeminiDraft(screen.text, EXIT_COMMAND));
   }
 
-  async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<ServerMessage> {
+  async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
+    progress: Progress): Promise<ServerMessage> {
     const { message, record, sessionId } = target;
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
@@ -721,22 +736,26 @@ export class AgentRestartHandler {
     const watch = new AgentWatch(this.#options.feed, message.nodeId, back);
     let finishLaunch: ReturnType<NonNullable<RestartHandlerOptions["trackLaunch"]>>;
     let confirmedIdentity: string | null | undefined;
+    let launched: AgentStartActionResult | undefined;
     try {
       watch.arm(this.#schedule, this.#options.startWaitMs);
       const effect = admission?.effect("relaunch");
-      if (admission !== undefined && effect === undefined) return this.#unavailable(message);
+      if (admission !== undefined && effect === undefined) {
+        return this.#result(message, "start-failed", { sessionId, startCode: "source-held" });
+      }
       const payload = this.#startPayload(target);
       const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
         finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
-      });
+      }, () => { progress.relaunchSent = true; });
       const stopped = { sessionId };
+      if (started.kind === "done") launched = started.replacement;
       if (started.kind === "refused") {
         return this.#result(message, "start-failed", { ...stopped, startCode: started.code });
       }
       if (started.kind !== "done" || (admission !== undefined && (
         started.replacement?.agentId !== message.agentId || started.replacement.paneId !== record.paneId
         || (started.replacement.sessionId !== null && started.replacement.sessionId !== sessionId)))) return this.#result(message, "start-unconfirmed", stopped);
-      const confirmed = await this.#confirmRelaunch(target, watch, back, admission, effect, prior);
+      const confirmed = await this.#confirmRelaunch(target, watch, back, admission, prior);
       if (confirmed !== null) {
         confirmedIdentity = started.replacement?.cairnAgentId
           ?? (confirmed.cairn_agent_id_status === "bound" ? confirmed.cairn_agent_id : undefined) ?? null;
@@ -745,17 +764,17 @@ export class AgentRestartHandler {
       return this.#result(message, "start-unconfirmed", stopped);
     } finally {
       watch.close();
-      finishLaunch?.(confirmedIdentity);
+      finishLaunch?.(confirmedIdentity, launched);
     }
   }
 
   async #confirmRelaunch(target: Switch, watch: AgentWatch, back: (record: RawAgentSnapshot) => boolean,
-    admission: RestartAdmission | undefined, effect: RestartEffect | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null> {
+    admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null> {
     const { nodeId, agentId } = target.message;
     for (;;) {
       const latest = this.#snapshotOf(nodeId, agentId);
       if (watch.latest !== undefined && latest !== undefined && back(latest) && await this.#replacementPromptReady(target)) {
-        const confirmed = await this.#confirmReplacementProcess(target, latest, back, admission, effect, prior);
+        const confirmed = await this.#confirmReplacementProcess(target, latest, back, admission, prior);
         if (confirmed !== undefined) return confirmed;
       }
       if (await watch.next() === "expired") return null;
@@ -763,16 +782,15 @@ export class AgentRestartHandler {
   }
 
   async #confirmReplacementProcess(target: Switch, latest: RawAgentSnapshot, back: (record: RawAgentSnapshot) => boolean,
-    admission: RestartAdmission | undefined, effect: RestartEffect | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null | undefined> {
+    admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null | undefined> {
     if (admission === undefined && target.kind === "claude") return latest;
-    if ((admission !== undefined && effect === undefined) || prior === undefined) return null;
+    if (prior === undefined) return null;
     const { nodeId, agentId } = target.message;
     const process = await this.#options.port.readProcess?.(nodeId, target.record.paneId, target.kind);
     const current = this.#snapshotOf(nodeId, agentId);
     if (admission?.canWrite() === false || (process !== undefined && !differentProcess(prior, process))) return null;
     if (process === undefined || current === undefined || !back(current)
       || (target.kind === "gemini" && process.permissionMode !== target.message.permissionMode)) return undefined;
-    if (effect !== undefined) admission?.complete(effect, process);
     return current;
   }
 
@@ -784,8 +802,10 @@ export class AgentRestartHandler {
 
   #startPayload(target: Switch): AgentStartActionPayload {
     const { message, record, snapshot, launch } = target;
-    const model = launch?.model ?? snapshot.observed_launch?.model;
-    const effort = launch?.effort ?? snapshot.observed_launch?.effort;
+    // A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
+    const claude = target.kind === "claude";
+    const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
+    const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
     const self = rowIdentity(snapshot);
@@ -803,6 +823,7 @@ export class AgentRestartHandler {
       ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
+      ...(target.kind === "claude" ? { settingsAreFallback: true } : {}),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
       cairnAgentId: snapshot.cairn_agent_id ?? this.#mintAgentId(),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" as const } : {}),

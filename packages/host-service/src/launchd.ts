@@ -320,7 +320,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const definition: unknown = JSON.parse(parsed.stdout);
     if (typeof definition !== "object" || definition === null || Array.isArray(definition)) throw Error("Invalid restored launchd definition");
     if (!("KeepAlive" in definition) || definition.KeepAlive !== true) return true;
-    let unreadable: string | undefined;
+    // Set until a read finishes in time, so running out of time never counts as absence.
+    let unreadable: string | undefined = "launchctl print did not finish before the deadline";
     try {
       for (let check = 0; check < START_CHECK_LIMIT; check += 1) {
         const state = launchdInspectionState(await printJob(label, signal));
@@ -486,7 +487,11 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const { agentWinners } = planned;
     try {
       const identity = await daemon?.identity(spec.environment.HOME);
-      const { environment, pair } = await keptPathReading(spec, identity === undefined ? planned.environment : { ...planned.environment, USER: identity.username });
+      const asRecorded = spec.recordedEnvironment;
+      const proposed = asRecorded === undefined ? planned.environment
+        : withAntigravityEnvironment({ ...spec.environment, PATH: asRecorded.path }, asRecorded.antigravityPaths);
+      const identified = identity === undefined ? proposed : { ...proposed, USER: identity.username };
+      const { environment, pair } = asRecorded === undefined ? await keptPathReading(spec, identified) : { environment: identified, pair: undefined };
       return { label: name, definitionPath: definitionPathFor(name), plist: renderPlist(name, spec, environment, identity), environment,
         ...(pair === undefined ? {} : { pair }), ...(agentWinners === undefined ? {} : { agentWinners }) };
     } catch (error) { return refused(name, "invalid-spec", errorText(error)); }

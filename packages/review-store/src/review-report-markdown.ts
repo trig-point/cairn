@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
-import { reportTimeZone } from "./report-window.ts";
+import type { TokenSum } from "./report-tokens.ts";
+import { reportTimeZone } from "@cairn/contract/review-report";
 import { reportData, shortReason, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
 const eastern = new Intl.DateTimeFormat("en-US", {
@@ -57,6 +58,59 @@ function pullRequestLines(metrics: Section): string[] {
     ...list.map((entry) => `| ${cell(entry.repo)}#${entry.pr} | ${entry.rounds} | ${entry.commits} | ${entry.results.join(", ")} |`)];
 }
 
+const shownRounds = 20;
+
+const sumCells = (sum: TokenSum) => {
+  const shown = (tokens: number | null) => tokens === null ? "unknown" : `${sum.lowerBound ? "at least " : ""}${tokens}`;
+  return [sum.billing, shown(sum.input), shown(sum.cached), shown(sum.output), sum.unknownRuns];
+};
+
+type TokenRow = { cells: (string | number)[]; sums: TokenSum[]; after?: string };
+
+function tokenTable(title: string, names: string[], rows: TokenRow[], after?: string): string[] {
+  const head = [...names, "Billing", "Input", "Of it cached", "Output", "Runs with unknown tokens", ...(after === undefined ? [] : [after])];
+  const line = (cells: (string | number)[]) => `| ${cells.join(" | ")} |`;
+  return ["", `### ${title}`, "", line(head), line(head.map(() => "---")), ...rows.flatMap((row) => row.sums.map((sum, index) =>
+    line([...row.cells, ...sumCells(sum), ...(row.after === undefined ? [] : [index === 0 ? row.after : ""])])))];
+}
+
+function tokenLines({ day }: ReviewReport): string[] {
+  const { tokens } = day;
+  if (tokens.total.length === 0) return [];
+  const findings = new Map(day.seats.map((seat) => [seat.seat, `${seat.findings.accepted} of ${seat.findings.assessed} assessed`]));
+  const unknown = tokens.unknownSeats.map((entry) => `${cell(entry.seat)} ${entry.unknown} of ${entry.runs}`).join(", ");
+  return [
+    "",
+    "## Tokens of the day",
+    "",
+    unknown === "" ? "Every run has known tokens." : `Tokens are unknown for these runs, so the totals may be too low: ${unknown}.`,
+    "Claude cache writes are not stored. Each billing is summed apart.",
+    ...tokenTable("Total", [], [{ cells: [], sums: tokens.total }]),
+    ...tokenTable("Per seat and model", ["Seat", "Model"], tokens.seats.map((entry, index) => ({
+      cells: [cell(entry.seat), cell(entry.model)], sums: entry.sums,
+      after: tokens.seats[index - 1]?.seat === entry.seat ? "" : findings.get(entry.seat) ?? "not counted",
+    })), "Findings accepted by the recorder (seat)"),
+    ...tokenTable("Per pull request", ["Pull request", "Rounds"], tokens.pullRequests.map((entry) =>
+      ({ cells: [cell(entry.name ?? "no PR number"), entry.rounds], sums: entry.sums }))),
+  ];
+}
+
+const roundSize = (round: { sums: TokenSum[] }) => round.sums.reduce((total, sum) => total + (sum.input ?? 0) + (sum.output ?? 0), 0);
+
+/** The text lists the biggest rounds only; the data keeps them all. */
+function roundTokenLines({ day }: ReviewReport): string[] {
+  const { rounds } = day.tokens;
+  if (rounds.length === 0) return [];
+  const biggest = [...rounds].sort((left, right) => roundSize(right) - roundSize(left)).slice(0, shownRounds);
+  const left = rounds.length - biggest.length;
+  return ["", "## Tokens per round of the day",
+    ...(left === 0 ? [] : ["", `The ${shownRounds} rounds with the most tokens. Rounds left out: ${left}.`]),
+    ...tokenTable("Per round", ["Round", "Commit"], biggest.map((entry) => ({ cells: [
+      `${cell(entry.repo)}${entry.pr === null ? "" : `#${entry.pr}`}, ${at(entry.at)}`,
+      cell(entry.commit.slice(entry.commit.lastIndexOf("@") + 1).slice(0, 9))], sums: entry.sums }))),
+  ];
+}
+
 function reportMarkdown(report: ReviewReport): string {
   const { minimumCases, minimumKnownShare } = report.limits;
   const section = (title: string, metrics: Section) => ["", `## ${title}`, "", ...summaryLines(metrics, minimumCases),
@@ -75,8 +129,10 @@ function reportMarkdown(report: ReviewReport): string {
     "",
     ...(report.proposals.items.length === 0 ? [report.proposals.status] : report.proposals.items.map((item) => `- ${item}`)),
     ...section("Day", report.day),
+    ...tokenLines(report),
     ...section("Last 7 days", report.week),
     ...section("7 days before", report.previousWeek),
+    ...roundTokenLines(report),
     "",
   ].join("\n");
 }

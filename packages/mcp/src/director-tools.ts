@@ -1,14 +1,18 @@
 /*
- * The director's tools. They stay outside registerCorpusTools because they never touch the corpus:
- * each call is one message to the host over the machine's lane socket.
+ * The director's tools, kept outside registerCorpusTools because they never touch the corpus. All but the
+ * review report send one message to the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
 
-import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
-import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
+import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
+import {askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
+import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
+import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
+import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
@@ -21,6 +25,7 @@ interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: Pa
 
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const ROLES = ["director"] as const;
+const LANE_STARTERS = ["director", "orchestrator"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
@@ -185,6 +190,81 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
 
+/** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
+async function readMayStart(options: DirectorToolOptions, key: string) {
+	const answerWith = (read: MayStartAnswer) => line(JSON.stringify({key, ...read}));
+	const link = await connectHost(options, MAX_REPLY_BYTES, MAY_START_DEADLINE_MS);
+	if (typeof link === "string") return answerWith(link === "host-unreachable" ? MAY_START_UNREACHABLE : mayStartNotRead(FAILURE[link]));
+	try {
+		return answerWith(await askMayStart(() => sendAndWait(link.connection, {type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, link.signal),
+			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
+			error => { console.error("[cairn-mcp] no answer to a may-start read:", error instanceof Error ? error.name : typeof error); }));
+	} finally { link.connection.close("terminate"); }
+}
+
+type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
+type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];
+
+const REPORT_FAILURE: Readonly<Record<ReportUnavailable | ReportRefusal | "delivery-unconfirmed" | "invalid-reply" | "not-configured" | "config-error", string>> = {
+	stopped: "Could not reach the connector's review socket; see the connector log.",
+	auth: "The connector on this machine did not accept the request.",
+	"invalid-request": "The connector on this machine refused the request.",
+	busy: "The connector is busy with another review request; try again.",
+	"caller-not-admitted": "The review store does not admit this machine.",
+	"wrong-data-host": "This machine names a different review store host.",
+	"operation-denied": "The review store refused the read.",
+	"not-configured": "This machine has no review history configured.",
+	"config-error": "This machine's Cairn config could not be loaded.",
+	"unsupported-version": "Cairn is too old on this machine or the host; update it.",
+	"data-host-unavailable": "Could not reach the machine that holds the review store.",
+	"request-too-large": "The request is too large to send.",
+	"reply-too-large": "The report is too large to send.",
+	"delivery-unconfirmed": "No complete answer came back from the review store.",
+	"invalid-reply": "The review store's answer could not be read.",
+};
+
+const reportFailure = (code: keyof typeof REPORT_FAILURE) => ({...line(`[${code}] ${REPORT_FAILURE[code]}`), isError: true as const});
+
+function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
+	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
+	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
+	const {result} = reply;
+	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
+	if (result.outcome !== "tool-result") return reportFailure(result.outcome === "delivery-unconfirmed" ? result.outcome : "invalid-reply");
+	const parsed = reportReplyText.safeParse(result.result);
+	if (!parsed.success) return reportFailure("invalid-reply");
+	let value: unknown;
+	try { value = JSON.parse(parsed.data.content[0].text); }
+	catch (error) {
+		console.error("[cairn-mcp] review report reply not parsed:", error instanceof Error ? error.name : typeof error);
+		return reportFailure("invalid-reply");
+	}
+	if (parsed.data.isError === true) {
+		const error = reportStoreError.safeParse(value);
+		return error.success ? {...line(`[${error.data.code}] ${error.data.message}`), isError: true as const} : reportFailure("invalid-reply");
+	}
+	const report = storedReport.safeParse(value);
+	if (!report.success) return reportFailure("invalid-reply");
+	const {markdown, ...rest} = report.data;
+	const answered = line(markdown);
+	return data ? {content: [...answered.content, ...line(JSON.stringify(rest)).content]} : answered;
+}
+
+/** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
+async function readReviewReport({environment}: DirectorToolOptions, date: string, data: boolean) {
+	let config: Awaited<ReturnType<typeof loadConfig>>;
+	try { config = await loadConfig({environment, onWarning: warnOncePerProcess}); }
+	catch (error) {
+		console.error("[cairn-mcp] Cairn config not loaded:", error instanceof Error ? error.name : typeof error);
+		const missing = error instanceof ConfigResolutionError && error.failure === "missing";
+		return reportFailure(missing ? "not-configured" : "config-error");
+	}
+	const {connector, reviewHistory} = config;
+	if (connector === undefined || reviewHistory === undefined) return reportFailure("not-configured");
+	const paths = {stateRoot: connector.paths.stateRoot, credentialPath: connector.uplink.credentialPath};
+	return reportAnswer(await requestLocalReviewHistory(paths, {name: "review_report", arguments: {date}}), data);
+}
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator] = trackedWorkDirectorRequestSchema.shape.operation.options;
@@ -224,4 +304,21 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
+	registrar.registerTool("review_report_read", {
+		roles: ROLES,
+		title: "Read the daily review report",
+		description: "Returns the daily review report for one Eastern calendar day as Markdown, the same report as cairn review-request's review_report. " +
+			"data set to true adds the report's figures as JSON.",
+		inputSchema: reportReadInput,
+		annotations: {readOnlyHint: true},
+	}, ({date, data}) => readReviewReport(options, date, data === true));
+	registrar.registerTool("tracked_work_may_start", {
+		roles: LANE_STARTERS,
+		title: "Read whether a lane may start on a ticket",
+		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
+			"kind is ready, already-started, finished, waits-for-task, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
+			"not-read says nothing about the ticket.",
+		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
+		annotations: {readOnlyHint: true},
+	}, ({key}) => readMayStart(options, key));
 }

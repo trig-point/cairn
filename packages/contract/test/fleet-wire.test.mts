@@ -81,6 +81,15 @@ void test("the MCP list refusal cause table has exactly the fixed entries", () =
   });
 });
 
+void test("a listed restart reply parses unchanged, and an entry without a reason is refused by field", () => {
+  const entry = { cairnAgentId: "agent-1", name: "lane-1", kind: "claude", paneId: "w1:p1", reason: "no pane", working: true };
+  const reply = (entries: readonly object[]) => JSON.stringify({ type: "connector.action.reply", requestId: "not-back", action: "agent.restarts",
+    outcome: "ok", result: { state: "listed", since: "2026-12-23T12:00:00.000Z", entries } });
+  assert.deepEqual(parseConnectorFrame(reply([entry])), JSON.parse(reply([entry])));
+  const without = { ...entry, reason: undefined };
+  assert.throws(() => parseConnectorFrame(reply([without])), (error: unknown) => error instanceof UplinkWireError && error.message.includes("reason"));
+});
+
 void test("a Codex version refusal carries the required version and only a version, none or unreadable as found", () => {
   const frame = (reason: Readonly<Record<string, unknown>>) => JSON.stringify({ type: "connector.action.reply", requestId: "start-1",
     action: "agent.start", outcome: "refused", reason: { code: "codex-version-mismatch", requiredVersion: "0.175.0", ...reason } });
@@ -2034,8 +2043,6 @@ void test("a null completion_seq arrives absent and a malformed one is refused",
  * member missing from either list fails typecheck (AGENTS.md, totality over a lookup).
  */
 const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
-  "connector.review-seat.request": true,
-  "connector.review-seat.reply": true,
   "connector.hello": true,
   "connector.heartbeat": true,
   "connector.provider-usage": true,
@@ -2058,8 +2065,6 @@ const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
 };
 
 const SIDECAR_FRAME_TYPES: Record<SidecarToConnectorFrame["type"], true> = {
-  "connector.review-seat.request": true,
-  "connector.review-seat.reply": true,
   "connector.hello.ack": true,
   "connector.heartbeat.ack": true,
   "connector.action.request": true,

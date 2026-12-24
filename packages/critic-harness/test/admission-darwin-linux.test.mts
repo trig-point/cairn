@@ -14,11 +14,11 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { ReviewCapacityUnavailable, superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
-import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
+import { namesHoldingRun, provisionReviewAdmission, ReviewAdmission, reviewAdmissionNotSetUp } from "../src/review-admission/admission.ts";
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
-import { DRAIN_MS, preparationGroupGone, runSeatCli } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
@@ -239,7 +239,7 @@ void test("paid admission fences late permits and keeps ownership until group dr
     database.exec(`INSERT INTO panels (id,boot,pid,birth,profile,phase)
       SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='@paid:race'`);
     await permit.launch(fixture, capture);
-  } }), /Review ownership unknown/u);
+  } }), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   database.exec("DELETE FROM panels WHERE id='uncertain'");
 
   const ready = Promise.withResolvers<number>();
@@ -281,7 +281,7 @@ void test("paid admission fences late permits and keeps ownership until group dr
   assert.deepEqual(phases(), ["unresolved"]);
   assert.equal((await ReviewAdmission.readCapacity(service)).activity, null);
   now = 0;
-  await assert.rejects(admit("blocked", { work: () => assert.fail("held ownership was lost") }), /Review ownership unknown/u);
+  await assert.rejects(admit("blocked", { work: () => assert.fail("held ownership was lost") }), /^Error: Review held by run held; restart this machine to clear it$/u);
 });
 
 void test("paid admission returns the decision when scratch cleanup crosses the execution cutoff", async context => {
@@ -359,6 +359,27 @@ void test("admission opens after the device number changes and still refuses a r
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 
+void test("a missing admission folder names the command that sets it up and creates nothing", posix, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-unset-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "state", "admission"), message = "Review admission is not set up on this machine; run cairn review-panel activate";
+  await assert.rejects(ReviewAdmission.open(directory), { message });
+  const stderr = context.mock.method(process.stderr, "write", () => true);
+  const window = { executeUntil: 1_000, drainUntil: 2_000, now: () => 0, schedule: () => () => {} };
+  await assert.rejects(ReviewAdmission.runPaid({ directory, nodeId: "unset", uid: process.geteuid!() }, "judge", "fixture:fixture",
+    window, context.signal, () => assert.fail("a judge was admitted")), { message });
+  const written = stderr.mock.calls.map(call => String(call.arguments[0]));
+  stderr.mock.restore();
+  assert.deepEqual(written, [`${reviewAdmissionNotSetUp}\n`]);
+  assert.equal(existsSync(join(root, "state")), false);
+});
+
+void test("an admission folder without its marker file keeps the ownership text", posix, async context => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-unmarked-")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  await assert.rejects(ReviewAdmission.open(directory), { message: "Review ownership unknown" });
+});
+
 async function paidFixture(context: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-restart-")));
   const directory = join(root, "admission");
@@ -430,7 +451,7 @@ async function nativePaidRestart(context: TestContext, overrun: boolean) {
       const orphan = inspectReviewProcess(seatPid);
       assert.ok(orphan?.live && orphan.birth === seatIdentity.birth);
       evidence.push(orphan);
-      await assert.rejects(admit("blocked", () => assert.fail("A live orphan allowed a new paid reserve")), /Review ownership unknown/u);
+      await assert.rejects(admit("blocked", () => assert.fail("A live orphan allowed a new paid reserve")), /^Error: Review held by run old; restart this machine to clear it$/u);
     }
     assert.equal(await ReviewAdmission.paidReservationSettled(service, "old"), false);
 
@@ -494,7 +515,7 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
   for (const [phase, pid, birth, role] of invalid) {
     insert.run(boot, gone, ownerBirth, phase);
     launch.run(pid, birth, role);
-    await assert.rejects(admit("new", () => assert.fail("Incomplete receipt released a paid slot")), /Review ownership unknown/u);
+    await assert.rejects(admit("new", () => assert.fail("Incomplete receipt released a paid slot")), /^Error: Review held by run old; restart this machine to clear it$/u);
     assert.equal(panel("old")?.phase, phase);
     database.exec("DELETE FROM launches; DELETE FROM panels");
   }
@@ -504,7 +525,7 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
   insert.run(boot, gone, ownerBirth, "unresolved");
   launch.run(null, null, "paid-permit");
   launch.run(...live, "paid-permit");
-  await assert.rejects(admit("new", () => assert.fail("A live launch released a paid slot")), /Review ownership unknown/u);
+  await assert.rejects(admit("new", () => assert.fail("A live launch released a paid slot")), /^Error: Review held by run old; restart this machine to clear it$/u);
   const reported = stderr.mock.calls.map(call => String(call.arguments[0])).join("");
   stderr.mock.restore();
   assert.match(reported, /Paid review retained @paid:old PID \d+: seat process still running/u);
@@ -521,7 +542,7 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
   }
   for (const phase of ["running", "unresolved"]) {
     insert.run(boot, gone, ownerBirth, phase);
-    await assert.rejects(admit("new", () => assert.fail("Empty receipt set released a paid slot")), /Review ownership unknown/u);
+    await assert.rejects(admit("new", () => assert.fail("Empty receipt set released a paid slot")), /^Error: Review held by run old; restart this machine to clear it$/u);
     assert.equal(panel("old")?.phase, phase);
     database.exec("DELETE FROM panels");
   }
@@ -681,7 +702,7 @@ void test("paid proof retains rows on probe denial, cancellation, deadline and s
       const signal = AbortSignal.any([context.signal, cancellation.signal]);
       await assert.rejects(ReviewAdmission.runPaid(service, "refused", "fixture:fixture", { ...window, now: () => now }, signal,
         () => assert.fail("Unverified proof granted a paid slot")),
-      action === "cancel" ? { name: "AbortError" } : action === "deadline" ? { name: "TimeoutError" } : /Review ownership unknown/u);
+      action === "cancel" ? { name: "AbortError" } : action === "deadline" ? { name: "TimeoutError" } : /^Error: Review held by run old; restart this machine to clear it$/u);
       assert.ok(seen, action);
       assert.equal(panel("old")?.phase, "running", action);
       assert.equal(receipt("old")?.seat, action === "replace" ? "changed" : null, action);
@@ -763,7 +784,7 @@ void test("paid recovery clears a reused nonleader PID with a stable unrelated b
   database.prepare("INSERT INTO launches (run,role,pid,birth) VALUES ('@paid:reuse','paid-permit',?,?)").run(occupant.pid, recordedBirth);
   for (const pid of new Set([occupant.group, occupant.session!])) {
     database.prepare("UPDATE launches SET pid=?,birth=? WHERE run='@paid:reuse'").run(pid, birth(pid, recordedOrder));
-    await assert.rejects(admit("held", () => assert.fail("Old group or session released a slot")), /Review ownership unknown/u);
+    await assert.rejects(admit("held", () => assert.fail("Old group or session released a slot")), /^Error: Review held by run reuse; restart this machine to clear it$/u);
   }
   database.prepare("UPDATE launches SET pid=?,birth=? WHERE run='@paid:reuse'").run(occupant.pid, recordedBirth);
   evidence.push({ ...orphan, birth: birth(orphanPid, order + 1n) });
@@ -845,6 +866,46 @@ async function panelAdmission(context: TestContext, directory: string, host: Ret
   return admission;
 }
 
+void test("a killed panel's row is named to the next panel and judge until a restart releases it", posix, async context => {
+  const gone = 2 ** 31 - 2;
+  const { directory, database, host } = await assertHeldMachine(context, null,
+    `Review held by run killed (process ${gone}); restart this machine to clear it`);
+  const restarted = await panelAdmission(context, directory, { ...host, boot: "after-restart" });
+  await restarted.reserve("after", "fixture:fixture", context.signal);
+  assert.equal(database.prepare("SELECT 1 FROM panels WHERE id='killed'").get(), undefined);
+});
+
+void test("a refusal held by a calibration row offers no restart", posix, async context => {
+  await assertHeldMachine(context, "calibration-step", "Review ownership unknown");
+});
+
+void test("a live run whose process probe answers unknown offers no restart", posix, async context => {
+  const { database, directory, evidence } = await paidFixture(context);
+  database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('live',?,?,?,'fixture:fixture','running')")
+    .run(reviewBootIdentity(), process.ppid, reviewProcessIdentity(process.ppid));
+  // Only the holder's probe fails: the new panel still has to identify itself.
+  const host = panelHost(() => evidence, pid => pid === process.ppid ? "unknown" : reviewProcessIdentity(pid));
+  const admission = await panelAdmission(context, directory, host);
+  await assert.rejects(admission.reserve("next", "fixture:fixture", context.signal), { message: "Review ownership unknown" });
+});
+
+void test("a sentence with a path in it is not a holder refusal", () => {
+  assert.equal(namesHoldingRun("Review held by run /tmp/review; restart this machine to clear it"), false);
+});
+
+async function assertHeldMachine(context: TestContext, step: string | null, message: string) {
+  const { admit, database, directory, evidence } = await paidFixture(context);
+  const gone = 2 ** 31 - 2;
+  database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,step,phase) VALUES ('killed',?,?,?,'fixture:fixture',?,'running')")
+    .run(reviewBootIdentity(), gone, process.platform === "darwin" ? "darwin:1:0" : "linux:0", step);
+  database.prepare("INSERT INTO launches (run,pid,role) VALUES ('killed',?,'seat')").run(gone);
+  const host = panelHost(() => evidence);
+  const admission = await panelAdmission(context, directory, host);
+  await assert.rejects(admission.reserve("next", "fixture:fixture", context.signal), { message });
+  await assert.rejects(admit("judge", () => assert.fail("A held machine admitted a judge")), { message });
+  return { directory, database, host };
+}
+
 for (const entry of ["reserve", "admit then grant"] as const) {
   void test(`an ordinary panel through ${entry} is admitted after a connector dies before recording its launch`, noLaunchOptions, async context => {
     const fixture = await paidFixture(context);
@@ -913,7 +974,7 @@ void test("a live process left by a dead connector keeps an ordinary panel refus
   fixture.evidence.push(orphan);
   const admission = await panelAdmission(context, fixture.directory, panelHost(() => fixture.evidence));
   const stderr = context.mock.method(process.stderr, "write", () => true);
-  await assert.rejects(admission.reserve("panel", "fixture:fixture", context.signal), /Review ownership unknown/u);
+  await assert.rejects(admission.reserve("panel", "fixture:fixture", context.signal), /^Error: Review held by run old; restart this machine to clear it$/u);
   const written = stderr.mock.calls.map(call => String(call.arguments[0])).join("");
   stderr.mock.restore();
   assert.match(written, new RegExp(`Paid review retained @paid:old PID ${orphanPid}: seat process still running`, "u"));
@@ -1050,3 +1111,24 @@ for (const path of ["scorer transport", "unsupervised transport"] as const) {
     assert.deepEqual([connections, requests], [1, ["/probe"]]);
   });
 }
+
+void test("a review group that ignores SIGTERM is killed", { skip: process.platform === "win32", timeout: readTestTimeout() }, async context => {
+  const ready = Promise.withResolvers<number>();
+  const server = createServer(socket => socket.once("data", data => ready.resolve(Number(data.toString()))));
+  context.after(() => server.close());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const script = `process.on("SIGTERM", () => {}); require("node:net").connect(${(server.address() as AddressInfo).port}, "127.0.0.1").write(String(process.pid)); setInterval(() => {}, 60_000);`;
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const stop = new AbortController();
+  const run = runReviewPreparation({ command: process.execPath, args: ["-e", script], cwd: tmpdir(), env: process.env, limit: 1024,
+    unverifiedDrain: () => undefined }, stop.signal, gate);
+  const stopped = assert.rejects(run, { code: null });
+  const pid = await ready.promise;
+  context.after(() => { if (!preparationGroupGone(pid)) process.kill(-pid, "SIGKILL"); });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  stop.abort();
+  context.mock.timers.tick(DRAIN_MS / 3);
+  await stopped;
+  assert.equal(preparationGroupGone(pid), true);
+});

@@ -361,6 +361,8 @@ const localProviderUsageSchema = zod.strictObject({
   codex: zod.strictObject({
     port: loopbackPortSchema,
     guestPasswordPath: usageCredentialPathSchema,
+    /** A codex-lb dashboard user with the Operator role, for Settings. Its reader can create proxy API keys and write settings. */
+    adminLoginPath: usageCredentialPathSchema.optional(),
   }).optional(),
 });
 
@@ -812,6 +814,8 @@ export const configSchemaForHome = (home?: string) => zod
           "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
         reviewPanelSlots: zod.number().int().min(1).max(8).optional().describe(
           "How many review panels may run at once on this machine while no capacity measurement is valid. Without the key, 1."),
+        reviewNeonSignInFolder: zod.string().min(1).optional().describe(
+          "The absolute folder agy uses as its home for the Neon review seat, holding that account's sign-in: a subscription sign-in and no API key. Without it the seat is unavailable."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
@@ -912,7 +916,8 @@ export const configSchemaForHome = (home?: string) => zod
       }),
     reviewHistory: zod.strictObject({
       dataHostNodeId: zod.string().refine(isGatewayKeyNodeId, "Must be a fleet node ID"),
-      seatWorkerNodeId: zod.string().refine(nodeId => nodeId === "" || isGatewayKeyNodeId(nodeId), "Must be a fleet node ID").optional(),
+      // Older releases keep this retired key in shared configs.
+      seatWorkerNodeId: zod.unknown().optional(),
       databasePath: zod.string().refine(isReviewHistoryDatabasePath, "Must be an absolute local path").optional(),
       serveOnDataHost: zod.boolean().optional(),
       judgeWrites: zod.boolean().optional(),
@@ -1133,7 +1138,6 @@ export const identityBearingConfigPaths = [
   "corpus.authoringRoot",
   "corpus.databasePath",
   "reviewHistory.dataHostNodeId",
-  "reviewHistory.seatWorkerNodeId",
   "reviewHistory.databasePath",
   "tunnel.name",
   "fleet.reviewResearchHostNodeId",
@@ -1188,6 +1192,7 @@ export const externalizedConfigPaths = [
   "connector.providerUsage.claude.keyPath",
   "connector.providerUsage.codex.port",
   "connector.providerUsage.codex.guestPasswordPath",
+  "connector.providerUsage.codex.adminLoginPath",
   "notifications.keywords",
   "sidecar.webBuildDirectory",
   "connector.uplink.keepaliveIntervalMilliseconds",

@@ -12,10 +12,11 @@ import { readProtectedText } from "./admission-files.ts";
 import { admissionClock, probeAdmission, checkAdmission, type AdmissionResult, type AdmissionProbeInputs } from "./admission-probe.ts";
 import { canonicalMemberUplink, planMemberConfig, preflightMemberPrograms, type MemberConfigPlan } from "./member-install-config.ts";
 import { antigravityRecordMatches } from "./install-antigravity.ts";
-import { memberServiceTarget, planMemberServices } from "./member-install-services.ts";
+import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { resolveMemberRegistryHelper, runMemberInstall, resolveMemberContext } from "./install-member.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { digest, type ServicePlan } from "./host-install-record.ts";
+import { checkMemberCodexDefault } from "./member-codex-default.ts";
 import type { MemberInstallContext, MemberInstallOptions, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { InstallOutcome } from "./install-types.ts";
 import type { SetupCheck, SetupContext } from "./setup-runner.ts";
@@ -26,7 +27,7 @@ import { checkSetupGateway, type SetupDockerContext } from "./setup-gateway-runt
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
-import { createSetupCommandRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
+import { createSetupCommandRunner, uncancelledRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
 import { runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 export interface SetupMemberRuntime {
@@ -126,7 +127,7 @@ async function memberAdmission(plan: MemberConfigPlan, context: ResolvedMemberCo
   if (credential.nodeId !== plan.nodeId) return conflict();
   if (plan.record.member?.retainedAdmission !== undefined) {
     const saved = configSchema.parse(plan.config).connector?.modelGateway;
-    if (!isDeepStrictEqual(saved, withGatewayClientPorts(saved, request.gatewayClientPorts))) return { state: "absent" };
+    if (portsPending(saved, request.gatewayClientPorts)) return { state: "absent" };
     return admissionOnly ? unknown() : { state: "done-and-ours" };
   }
   const connector = configSchema.parse(plan.config).connector;
@@ -146,6 +147,19 @@ async function memberAdmission(plan: MemberConfigPlan, context: ResolvedMemberCo
   return admissionOnly ? { state: "done-and-ours" } : checkAppliedMember(plan, admitted, gateway, request.gatewayClientPorts);
 }
 
+function portsPending(block: Parameters<typeof withGatewayClientPorts>[0], requested: MemberInstallRequest["gatewayClientPorts"]): boolean {
+  return !isDeepStrictEqual(block, withGatewayClientPorts(block, requested));
+}
+
+// With no gateway named, the install can only change a port the saved client route already has.
+function checkKeptRoute(block: Parameters<typeof gatewayClientPorts>[0], requested: MemberInstallRequest["gatewayClientPorts"]): SetupCheck {
+  const saved = gatewayClientPorts(block);
+  const unroutable = Object.entries(requested ?? {}).find(([kind]) => saved[kind as keyof typeof saved] === undefined);
+  if (unroutable !== undefined) return { state: "conflicting",
+    reason: `Gateway port ${unroutable[1]} not applied: the host names no gateway. Run cairn setup on the host, then rerun here.` };
+  return portsPending(block, requested) ? { state: "absent" } : { state: "done-and-ours" };
+}
+
 function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionResult, { kind: "admitted" }>,
   gateway: Exclude<MemberGatewayDecision, { kind: "refuse" }>, ports: MemberInstallRequest["gatewayClientPorts"]): SetupCheck {
   const config = configSchema.parse(plan.config);
@@ -158,7 +172,7 @@ function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionR
     if (gateway.kind === "keep" && mode.record.gatewayNodeId !== undefined) return { state: "conflicting", reason: `Spawns held for gateway ${mode.record.gatewayNodeId}; the host names no gateway.` };
     return { state: "absent" };
   }
-  if (gateway.kind === "keep") return { state: "done-and-ours" };
+  if (gateway.kind === "keep") return checkKeptRoute(connector.modelGateway, ports);
   const record = gateway.kind === "own-logins" ? { mode: "own-logins" }
     : { mode: "gateway", gatewayNodeId: gateway.kind === "client" ? gateway.gatewayNodeId : plan.nodeId, relayUrl: gateway.relayUrl };
   if (mode.kind !== "record" || !isDeepStrictEqual(mode.record, record)) return { state: "absent" };
@@ -205,6 +219,7 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     if (plan.record.member === undefined) return conflict();
     if (admissionOnly) return await memberAdmission(plan, context, request, signal, true);
     const external = plan.record.member.externalHerdr;
+    if (request.takeOverHerdr === true && external !== undefined) return { state: "absent" };
     const herdr = await preflightMemberPrograms(external === undefined ? request : { ...request, herdr: external.programPath }, context, problems);
     if (herdr === undefined || problems.length > 0) return unknown();
     const text = effectiveMemberConfigText(plan.config, plan.paths.configPath);
@@ -212,13 +227,16 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
       if ((await context.manager.inspect(memberServiceTarget(context, name))).status === "unreadable") return unknown();
     }
     const reading = { uncertain: false };
-    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading);
+    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading, false, request.restartHerdr === true);
     if (reading.uncertain) return unknown();
-    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem)));
+    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem) || problem === INTERRUPTED_TAKE_OVER));
     const admitted = await memberAdmission(plan, context, request, signal, false);
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
-    return checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
+    const registry = checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
+    if (registry.state !== "done-and-ours") return registry;
+    const { environment, platform, nodeProgram, codexPort } = context;
+    return await checkMemberCodexDefault(plan, { environment, platform, nodeProgram, codexPort });
   } catch (error) { signal.throwIfAborted(); return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot check the member install.") }; }
 }
 
@@ -238,7 +256,7 @@ export function createSetupMemberRuntime(context: SetupDockerContext, interactiv
   const suppliedFor = (signal: AbortSignal): MemberInstallContext => {
     const tool = { ...context, signal, architecture: process.arch };
     const runTool = createSetupCommandRunner(tool);
-    return { ...supplied, member: { ...supplied.member, signal, runTool,
+    return { ...supplied, member: { ...supplied.member, signal, runTool, recoveryTool: uncancelledRunner(tool),
       windows: { tokenRunner: runTool }, keyRunner: args => runTool("ssh-keygen", args),
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };

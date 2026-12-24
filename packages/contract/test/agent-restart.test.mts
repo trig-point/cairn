@@ -70,6 +70,11 @@ void test("an observed launch carries the names of the flags a relaunch would no
     OTHER_ARGUMENTS_ENTRY,
   ]);
   assert.deepEqual(otherFlagsOf(listWith({ source: "observed", otherFlags: [] })), []);
+  const atHome = parseRawFeedEvent(listWith({ source: "observed", homeFolder: true }));
+  assert.equal(atHome.event === "agent.list" && atHome.agents[0]?.observed_launch?.homeFolder, true);
+  for (const homeFolder of [false, "true", 1, null]) {
+    assert.throws(() => parseRawFeedEvent(listWith({ source: "observed", homeFolder })), /homeFolder/u);
+  }
   assert.equal(otherFlagsOf(listWith({ source: "observed", model: "opus" })), undefined);
   assert.throws(() => parseRawFeedEvent(listWith({ source: "observed", otherFlags: "--add-dir" })), /otherFlags/u);
   assert.throws(() => parseRawFeedEvent(listWith({ source: "observed", otherFlags: [7] })), /otherFlags/u);

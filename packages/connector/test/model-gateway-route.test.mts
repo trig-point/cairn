@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
+import { createConnection, createServer, Server, type AddressInfo, type Socket } from "node:net";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway } from "../src/model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
+import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
@@ -83,29 +86,6 @@ function flagsOf(outcome: Awaited<ReturnType<GatewayLaunchRoute["launchArgs"]>>)
   return outcome.flags;
 }
 
-void test("leases a key-free Codex client route with subscription billing", posixOnly, async context => {
-  const launch = routeFor(scratch(context));
-  const qualified = await launch.openReviewCodexRoute("client");
-  assert.ok("route" in qualified);
-  assert.equal(qualified.route.pool, "codex-cap");
-  assert.equal(qualified.route.metered, false);
-  const forwarded = /base_url='http:\/\/127\.0\.0\.1:(\d+)\/backend-api\/codex'/u.exec(qualified.route.flags.join(" "));
-  assert.ok(forwarded);
-  assert.equal(qualified.route.flags.join(" ").includes(KEY), false);
-  const socket = createConnection({ host: "127.0.0.1", port: Number(forwarded[1]) });
-  context.after(() => socket.destroy());
-  try { await once(socket, "connect"); }
-  finally { qualified.release(); }
-  await once(socket, "close");
-  const afterRelease = createConnection({ host: "127.0.0.1", port: Number(forwarded[1]) });
-  context.after(() => afterRelease.destroy());
-  await assert.rejects(once(afterRelease, "connect"), { code: "ECONNREFUSED" });
-  assert.deepEqual(await launch.openReviewCodexRoute("unknown"),
-    { refusal: "unknown-gateway-route", reason: "No review seat route is named unknown" });
-  assert.deepEqual(await routeFor(scratch(context), {}).openReviewCodexRoute("client"),
-    { refusal: "gateway-unqualified", reason: "The pool route is unusable: missing-route-key" });
-});
-
 void test("a local Codex review route opens only once the gateway accepts the key on its configured port", posixOnly, async context => {
   const paths = scratch(context);
   const heads: string[] = [];
@@ -127,7 +107,11 @@ void test("a local Codex review route opens only once the gateway accepts the ke
   assert.doesNotMatch(JSON.stringify(opened.route), new RegExp(KEY, "u"));
   assert.equal(existsSync(connector.paths.stateRoot), false);
   const lane = Number(/127\.0\.0\.1:(\d+)/u.exec(opened.route.flags.join(" "))![1]);
-  opened.release();
+  const held = createConnection(lane, "127.0.0.1");
+  context.after(() => held.destroy());
+  try { await once(held, "connect"); }
+  finally { opened.release(); }
+  await once(held, "close");
   await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
 
   const refusal = async (options?: Parameters<typeof openReviewCodexRoute>[1], target = connector) => {
@@ -457,6 +441,62 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
     assert.equal(flags.some((flag) => flag.includes(MARKER) || flag.includes(paths.keyPath)), false, `${mode}: no launch argument names the key or its file`);
     assert.notEqual(codexPort(flags), 18455, `${mode}: the lane's port sits in front of the gateway port`);
   }
+});
+
+void test("the connector moves this member's Codex block to its live port and release at start, and no other member's", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const config = join(paths.root, "codex.toml");
+  const record = join(paths.root, "install-record.json");
+  await writeCodexDefault(config, { port: 1, node: "/node", entry: "/releases/older/packages/cli/dist/bin.js" });
+  const start = async (recordedNode: string) => {
+    writeFileSync(record, JSON.stringify({ member: { nodeId: recordedNode }, codexDefaultConfig: config }));
+    const gateway = new ModelGateway({
+      secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"), claudeHome: paths.root, installRecordPath: record,
+      onDiagnostic: () => undefined,
+      config: { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
+    });
+    context.after(() => gateway.stop());
+    await gateway.start();
+    const port = (await gateway.route.openCodexIngress()).port;
+    await gateway.stop();
+    return port;
+  };
+  await start("other-node");
+  assert.match(readFileSync(config, "utf8"), /127\.0\.0\.1:1\//u);
+  const port = await start("test-node");
+  const moved = readFileSync(config, "utf8");
+  assert.ok(moved.includes(`127.0.0.1:${String(port)}/`));
+  const entry = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
+  assert.ok(moved.includes(JSON.stringify([entry, "codex-gateway-check", String(port)])), moved);
+});
+
+void test("a start takes the block out once Codex has no gateway, and keeps it when only the port fails", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const config = join(paths.root, "codex.toml");
+  const record = join(paths.root, "install-record.json");
+  const state = join(paths.root, "state");
+  mkdirSync(join(state, "codex-ingress-port"), { recursive: true });
+  writeFileSync(record, JSON.stringify({ member: { nodeId: "test-node" }, codexDefaultConfig: config }));
+  const present = async () => {
+    await writeCodexDefault(config, { port: 1, node: "/node", entry: "/bin.js" });
+    assert.match(readFileSync(config, "utf8"), /cairn model gateway/u);
+  };
+  const drop = (codex: object | undefined) => dropCodexDefaultWithoutGateway({ codex, stateRoot: state, nodeId: "test-node",
+    installRecordPath: record, onDiagnostic: () => undefined });
+  await present();
+  const gatewayConfig = { mode: "gateway" as const, relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18456 } };
+  const gateway = new ModelGateway({ secret: FLEET_SECRET, nodeId: "test-node", stateRoot: state, claudeHome: paths.root,
+    installRecordPath: record, onDiagnostic: () => undefined, config: gatewayConfig });
+  context.after(() => gateway.stop());
+  await drop(gatewayConfig.codex);
+  await assert.rejects(gateway.start(), "the port file cannot be written");
+  assert.match(readFileSync(config, "utf8"), /cairn model gateway/u);
+  await drop(undefined);
+  assert.equal(readFileSync(config, "utf8"), "");
+  await present();
+  writeFileSync(fleetModeRecordPath(state), JSON.stringify({ mode: "own-logins" }));
+  await drop(gatewayConfig.codex);
+  assert.equal(readFileSync(config, "utf8"), "");
 });
 
 async function recordingUpstream(context: TestContext): Promise<Readonly<{ port: number; heads: string[] }>> {
@@ -1266,4 +1306,132 @@ void test("a refused upload past the body limit is closed without waiting for th
     ["chunked, sent with the refusal", "read to the limit"], ["declared, sent with the refusal", "not waited for"],
     ["chunked, sent after the refusal", "read to the limit"], ["declared, nothing sent", "not waited for"],
   ]);
+});
+
+function claudeGateway(paths: Scratch, upstreamPort: number, diagnostics: string[] = []): ModelGateway {
+  return new ModelGateway({
+    secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"), claudeHome: paths.root,
+    onDiagnostic: (line) => { diagnostics.push(line); },
+    config: { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, claude: { port: upstreamPort, caCertPath: paths.caPath } },
+  });
+}
+
+const MODEL_CONNECT = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n";
+const claudePortFile = (paths: Scratch): string => join(paths.root, "state", "claude-ingress-port");
+const claudePort = (paths: Scratch): number => Number(readFileSync(claudePortFile(paths), "utf8").trim());
+
+void test("the connector's Claude port adds the key to a model tunnel and its file names it", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const upstream = await recordingUpstream(context);
+  const gateway = claudeGateway(paths, upstream.port);
+  context.after(() => gateway.stop());
+  await gateway.start();
+  assert.equal(statSync(claudePortFile(paths)).mode & 0o777, 0o600);
+  const port = claudePort(paths);
+  assert.match(await exchange(port, MODEL_CONNECT), /^HTTP\/1\.1 200 /u);
+  assert.equal(upstream.heads[0]?.includes(`Proxy-Authorization: Bearer ${KEY}\r\n`), true, "upstream sees the connector's key");
+  await gateway.stop();
+  await assert.rejects(exchange(port, MODEL_CONNECT), { code: "ECONNREFUSED" });
+});
+
+void test("the Claude port comes back on the same number after a restart", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const first = claudeGateway(paths, 18456);
+  await first.start();
+  const before = claudePort(paths);
+  await first.stop();
+  const second = claudeGateway(paths, 18456);
+  context.after(() => second.stop());
+  await second.start();
+  assert.equal(claudePort(paths), before);
+  assert.match(await exchange(before, "not a request\r\n\r\n"), /^HTTP\/1\.1 400 /u, "the saved number is listening");
+});
+
+void test("a port file that cannot be written closes the listener and lanes still start", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const diagnostics: string[] = [];
+  mkdirSync(claudePortFile(paths), { recursive: true });
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- applied below with the server as its own this.
+  const listen = Server.prototype.listen;
+  const servers: Server[] = [];
+  context.mock.method(Server.prototype, "listen", function (this: Server, ...args: Parameters<Server["listen"]>) {
+    servers.push(this);
+    return listen.apply(this, args);
+  });
+  const gateway = claudeGateway(paths, 18456, diagnostics);
+  context.after(() => gateway.stop());
+  await gateway.start();
+  assert.equal(diagnostics.filter((line) => line.includes("Claude port for programs started by hand is unavailable")).length, 1);
+  assert.deepEqual(servers.map((server) => server.listening), [false], "the one listener opened was closed again");
+  const lane = await gateway.route.launchArgs("claude", "w1:p1");
+  context.after(() => { if (lane.accepted) lane.release?.(); });
+  assert.equal(lane.accepted, true);
+});
+
+/** A state folder whose Claude port file is left from an earlier start. */
+function leftPortFile(context: TestContext, text = "18999\n"): Scratch {
+  const paths = scratch(context);
+  mkdirSync(join(paths.root, "state"), { recursive: true });
+  writeFileSync(claudePortFile(paths), text, { mode: 0o600 });
+  return paths;
+}
+
+void test("a start with Claude taken out of the gateway removes the Claude port file", posixOnly, (context) => {
+  const paths = leftPortFile(context);
+  dropClaudePortWithoutClaude({}, join(paths.root, "state"), () => undefined);
+  assert.equal(existsSync(claudePortFile(paths)), false);
+});
+
+void test("a start with no gateway removes the Claude port file", posixOnly, (context) => {
+  const paths = leftPortFile(context);
+  dropClaudePortWithoutClaude(undefined, join(paths.root, "state"), () => undefined);
+  assert.equal(existsSync(claudePortFile(paths)), false);
+});
+
+void test("a failed Claude port opening removes the saved port file", posixOnly, async (context) => {
+  const paths = leftPortFile(context);
+  context.mock.method(Server.prototype, "listen", function (this: Server) {
+    process.nextTick(() => this.emit("error", Object.assign(new Error("listen refused"), { code: "EADDRINUSE" })));
+    return this;
+  });
+  const gateway = claudeGateway(paths, 18456);
+  context.after(() => gateway.stop());
+  await gateway.start();
+  assert.equal(existsSync(claudePortFile(paths)), false);
+});
+
+void test("a Claude port file that cannot be removed is one line and a missing one is none", posixOnly, (context) => {
+  const paths = scratch(context);
+  const lines: string[] = [];
+  const start = () => dropClaudePortWithoutClaude(undefined, join(paths.root, "state"), (line) => { lines.push(line); });
+  start();
+  assert.deepEqual(lines, [], "a missing file");
+  mkdirSync(claudePortFile(paths), { recursive: true });
+  start();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /the Claude port file could not be removed/u);
+});
+
+void test("only a plain port number in a regular file is taken back", posixOnly, async (context) => {
+  const saved = await freePort();
+  const rows: ReadonlyArray<Readonly<{ name: string; text: string; link?: true; reused: boolean }>> = [
+    { name: "CRLF", text: `${String(saved)}\r\n`, reused: true },
+    { name: "a symlink", text: `${String(saved)}\n`, link: true, reused: false },
+    { name: "a leading zero", text: `0${String(saved)}\n`, reused: false },
+    { name: "past the last port", text: "70000\n", reused: false },
+  ];
+  for (const row of rows) {
+    const paths = leftPortFile(context, row.text);
+    if (row.link === true) {
+      const target = join(paths.root, "elsewhere");
+      renameSync(claudePortFile(paths), target);
+      symlinkSync(target, claudePortFile(paths));
+    }
+    const diagnostics: string[] = [];
+    const gateway = claudeGateway(paths, 18456, diagnostics);
+    context.after(() => gateway.stop());
+    await gateway.start();
+    assert.deepEqual([claudePort(paths) === saved, diagnostics], [row.reused, []], row.name);
+    await gateway.stop();
+  }
 });

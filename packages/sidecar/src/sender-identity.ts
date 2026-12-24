@@ -7,14 +7,15 @@ import {
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
-  type SentImage, type TranscriptPageMessage, type TranscriptReadMessage,
+  type SentId, type SentImage, sentImageId, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { sentImageId, type KeptDelivery, type SentImageRow } from "./sent-images.ts";
+import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "./sent-images.ts";
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
+import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
 export type AgentRoleRef = AgentParentLink["ref"];
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
@@ -115,6 +116,16 @@ function attributedPieces(item: YouItem, verified: readonly VerifiedHeader[]): Y
     ? { clipped, shownBytes: shown, totalBytes: Math.max(1, shown + totalBytes - shownBytes) }
     : item.clip;
   return pieces;
+}
+
+/** Each piece names the sends whose markers appear in it; the last one also takes those past the shown text. */
+function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHeader[], sends: readonly SentId[]): YouItem[] {
+  return pieces.map((piece, index) => {
+    const start = index === 0 ? 0 : verified[index]?.header.start ?? 0;
+    const end = index === pieces.length - 1 ? Infinity : verified[index + 1]?.header.start ?? Infinity;
+    const own = sends.filter(({ offset }) => offset >= start && offset < end);
+    return own.length === 0 ? piece : { ...piece, sends: own.map(({ id }) => id) };
+  });
 }
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
@@ -248,16 +259,16 @@ export class SenderIdentityStore {
     }
   }
 
-  public recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; images?: readonly SentImageRow[] | undefined }>): boolean {
-    if (this.#closed) return false;
+  /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */
+  public recordDelivery(record: DeliveryRecord): DeliveryClaim {
+    if (this.#closed) return "failed";
     try {
       const db = this.#store();
       const recordedAt = this.#nowMs();
+      let claimed = false;
       inTransaction(db, () => {
-        db.prepare("INSERT OR REPLACE INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?)")
-          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt);
-        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
-        for (const image of record.images ?? []) addImage.run(record.deliveryId, image.number, image.type, image.sizeBytes, image.state);
+        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
+          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt).changes) > 0;
         // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
         const expired = recordedAt - DELIVERY_RETENTION_MS;
         db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
@@ -266,9 +277,24 @@ export class SenderIdentityStore {
           + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)").run(expired);
       });
       this.#loggedFailure = false;
-      return true;
+      return claimed ? "recorded" : "taken";
     } catch (error: unknown) {
       this.#logStoreFailure("record prompt delivery", error);
+      return "failed";
+    }
+  }
+
+  public recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean {
+    if (this.#closed) return false;
+    try {
+      const db = this.#store();
+      inTransaction(db, () => {
+        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
+        for (const image of images) addImage.run(deliveryId, image.number, image.type, image.sizeBytes, image.state);
+      });
+      return true;
+    } catch (error: unknown) {
+      this.#logStoreFailure("record sent images", error);
       return false;
     }
   }
@@ -302,9 +328,9 @@ export class SenderIdentityStore {
       .map(row => ({ id: sentImageId(deliveryId, Number(row.number)), type: row.type as SentImage["type"], sizeBytes: Number(row.size_bytes), state: row.state as SentImage["state"] }));
   }
 
-  /** `namesImages` is true only for a live operator; any other reader's page never says that images were sent. */
+  /** `operator` is true only for a live operator; any other reader's page never names sent images or sends. */
   public annotateTranscriptItems(
-    nodeId: string, sessionId: string, items: readonly TranscriptPageItem[], direction: TranscriptPageDirection, namesImages = false,
+    nodeId: string, sessionId: string, items: readonly UncheckedTranscriptItem[], direction: TranscriptPageDirection, operator = false,
   ): TranscriptPageItem[] {
     if (this.#closed) return [...items];
     try {
@@ -312,21 +338,25 @@ export class SenderIdentityStore {
       const lookup = this.#store().prepare("SELECT sender_json, rowid AS inserted FROM prompt_deliveries WHERE delivery_id = ? AND node_id = ? AND session_id = ?");
       const annotated = items.flatMap<TranscriptPageItem>((item) => {
         if (item.kind !== "you") return [item];
+        const sends = (operator ? item.sentIds ?? [] : []).filter(({ id }) => {
+          const senderJson = lookup.get(id, nodeId, sessionId)?.sender_json;
+          const sender = typeof senderJson === "string" ? JSON.parse(senderJson) as PromptSender : undefined;
+          return sender?.kind === "operator" && sender.via === "web";
+        });
         const parsed = parsePromptSenderHeaders(item.text);
-        if (parsed === undefined) return [item];
         const verified: VerifiedHeader[] = [];
         let lastInserted = 0;
-        for (const header of [parsed.leading, ...parsed.later]) {
+        for (const header of parsed === undefined ? [] : [parsed.leading, ...parsed.later]) {
           // A line cut by the clip may have more text after it, so it needs its visible line break.
           const cut = item.clip.clipped && header.end === item.text.length && !item.text.endsWith("\n");
           const row = cut ? undefined : lookup.get(header.deliveryId, nodeId, sessionId);
           if (typeof row?.sender_json === "string" && Number(row.inserted) > lastInserted) {
-            verified.push({ header, senderJson: row.sender_json, images: namesImages ? this.#imagesOf(header.deliveryId) : [] });
+            verified.push({ header, senderJson: row.sender_json, images: operator ? this.#imagesOf(header.deliveryId) : [] });
             lastInserted = Number(row.inserted);
           }
-          if (verified.length === 0) return [item];
+          if (verified.length === 0) break;
         }
-        const pieces = attributedPieces(item, verified);
+        const pieces = namingSends(verified.length === 0 ? [item] : attributedPieces(item, verified), verified, sends);
         return direction === "before" ? pieces.reverse() : pieces;
       });
       this.#loggedFailure = false;

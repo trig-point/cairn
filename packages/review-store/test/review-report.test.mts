@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { openReviewHistory } from "../src/index.ts";
 import { loadSql } from "./support.mts";
 
-type Seat = { id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number };
+type Seat = { id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
 type Round = {
   label?: string; commit?: string; repo?: string; pr?: number; verdict?: string; recordedAt?: string; supersedes?: string;
   selected?: string[]; seats?: Seat[]; findings?: { foundBy: string; assessment: string }[];
@@ -32,7 +32,8 @@ function store(context: TestContext) {
     const { seats = [{ id: "codex", start: noon("2026-12-22") }] } = round;
     const payload = {
       pr: round.pr, roundVerdict: round.verdict, selectedSeatIds: round.selected,
-      census: seats.map(({ id, status = "reviewed", reason, vote }) => ({ seatId: id, outcome: { status, reason, verdict: vote } })),
+      census: seats.map(({ id, status = "reviewed", reason, vote, usage, model }) =>
+        ({ seatId: id, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
       findings: round.findings ?? [],
     };
     writer.prepare(`INSERT INTO review_round (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable,
@@ -132,6 +133,19 @@ void test("seats report their own votes, accepted findings, missing reviews and 
   assert.equal(unlisted.lostRounds, 1);
 });
 
+void test("a seat outside the vote reports no vote and no lone hold, and keeps its findings", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  add({ pr: 1, commit: "one", seats: [{ id: "codex", vote: "SHIP", start }, { id: "neon-agy", vote: "HOLD", start }],
+    findings: [{ foundBy: "neon-agy", assessment: "accepted" }] });
+  add({ pr: 1, commit: "two", seats: [{ id: "codex", vote: "SHIP", start: noon("2026-12-22").replace("17", "18") }] });
+  // One voting review of two seats is no lost round: the seat outside the vote cannot lose it.
+  assert.equal(report().day.lostRounds, 0);
+  const neon = report().day.seats.find((seat) => seat.seat === "neon-agy");
+  assert.deepEqual([neon?.votes, neon?.findings, neon?.onlyHoldThenNewCommit],
+    [{ ship: 0, hold: 0, notRecorded: 0 }, { accepted: 1, assessed: 1 }, { withAcceptedFinding: 0, without: 0 }]);
+});
+
 void test("each round's judge is counted once by its furthest result", (context) => {
   const { writer, add, report } = store(context);
   const run = (round: string, id: string, status: string, failure: string | null = null, time = noon("2026-12-22")) => writer.prepare(
@@ -168,4 +182,129 @@ void test("proposals need twenty cases and name their numbers", (context) => {
   const unknown = report();
   assert.equal(unknown.comparable, false);
   assert.equal(unknown.proposals.items.length, 1);
+});
+
+const spent = (pool: string, inputTokens: number | null, cachedInputTokens: number | null, outputTokens: number | null) =>
+  ({ pool, inputTokens, cachedInputTokens, outputTokens });
+const sum = (billing: string, input: number | null, cached: number | null, output: number | null, knownRuns: number, unknownRuns: number,
+  lowerBound: boolean) => ({ billing, input, cached, output, knownRuns, unknownRuns, lowerBound });
+
+void test("a round with unknown token runs gives lower bounds and names the seats", (context) => {
+  const { writer, add, report } = store(context);
+  const start = noon("2026-12-22");
+  const key = add({ pr: 4, seats: [
+    { id: "sonnet", model: "claude-sonnet", usage: spent("claude-cap", 10, 90, 5), start },
+    { id: "codex", start },
+    { id: "empty", usage: spent("gateway-budget", 0, 0, 0), start },
+    { id: "muse", usage: spent("muse-cap", null, null, null), start },
+  ], findings: [{ foundBy: "sonnet", assessment: "accepted" }] });
+  writer.prepare("INSERT INTO review_judge_run VALUES (?, ?, 'judge-model', 'high', 0, 'unknown', 'Subscription seat', 'completed', NULL, '', ?, ?)")
+    .run("run", key, start, start);
+  const { day, markdown } = report();
+  assert.deepEqual(day.tokens.total, [
+    sum("gateway budget", null, null, null, 0, 1, true), sum("not recorded", null, null, null, 0, 1, true),
+    sum("subscription", 100, 90, 5, 1, 2, true),
+  ]);
+  assert.deepEqual(day.tokens.unknownSeats.map((entry) => entry.seat), ["codex", "empty", "judge", "muse"]);
+  assert.match(markdown, /## Tokens of the day\n\nTokens are unknown for these runs, so the totals may be too low: codex 1 of 1, /u);
+  assert.match(markdown, /\| codex \| not recorded \| not recorded \| unknown \| unknown \| unknown \| 1 \| 0 of 0 assessed \|/u);
+  assert.match(markdown, /\| sonnet \| claude-sonnet \| subscription \| at least 100 \| at least 90 \| at least 5 \| 0 \| 1 of 1 assessed \|/u);
+  assert.match(markdown, /\| subscription \| at least 100 \| at least 90 \| at least 5 \| 2 \|/u);
+});
+
+void test("subscription tokens stay apart from paid ones and the busiest pull request is proposed", (context) => {
+  const { add, report } = store(context);
+  const seats = [
+    { id: "a", usage: spent("dollars", 100, 40, 10) },
+    { id: "b", usage: spent("codex-cap", 1000, 400, 100) },
+    { id: "c", usage: spent("gateway-budget", 7, 0, 1) },
+  ];
+  for (let index = 0; index < 3; index += 1) add({ pr: 9, seats });
+  for (let pr = 10; pr < 27; pr += 1) add({ pr, seats: [seats[1] as Seat] });
+  const { day, proposals } = report();
+  assert.deepEqual(day.tokens.total, [
+    sum("gateway budget", 21, 0, 3, 3, 0, false), sum("paid", 300, 120, 30, 3, 0, false),
+    sum("subscription", 20_000, 8000, 2000, 20, 0, false),
+  ]);
+  assert.deepEqual(day.tokens.pullRequests[0]?.sums.map((entry) => [entry.billing, entry.input]),
+    [["gateway budget", 21], ["paid", 300], ["subscription", 3000]]);
+  assert.equal(day.tokens.rounds.length, 20);
+  assert.deepEqual(proposals, { status: "proposals",
+    items: ["owner/repo#9 took 330 of the day's 330 paid tokens over 3 rounds. Read why it took 3 rounds."] });
+});
+
+void test("a day without any token data shows unknown, never zero", (context) => {
+  const { add, report } = store(context);
+  add({ pr: 1 });
+  const { day, proposals, markdown } = report();
+  assert.deepEqual(day.tokens.total, [sum("not recorded", null, null, null, 0, 1, true)]);
+  assert.match(markdown, /\| not recorded \| unknown \| unknown \| unknown \| 1 \|/u);
+  assert.deepEqual(proposals.items, []);
+  assert.doesNotMatch(report("2026-12-20").markdown, /Tokens of the day/u);
+});
+
+void test("a run that may belong to a row or lacks some tokens makes it a lower bound", (context) => {
+  const { add, report } = store(context);
+  add({ seats: [
+    { id: "sonnet", model: "claude-sonnet", usage: spent("claude-cap", 1, 2, 3) },
+    { id: "a", model: "m1", usage: spent("dollars", 10, 0, 1) },
+    { id: "cut", model: "m2", status: "no_output", usage: spent("codex-cap", 5, 0, 1) },
+    { id: "short", model: "m3", status: "truncated", usage: spent("gateway-budget", 6, 0, 1) },
+    { id: "caller:model" },
+    { id: "caller:metered", model: "m4", usage: spent("codex-cap", 4, 0, 1) },
+  ] });
+  add({ seats: [{ id: "a", status: "no_output" }] });
+  const { seats } = report().day.tokens;
+  assert.deepEqual(seats.map((entry) => [entry.seat, entry.model, entry.sums[0]?.input, entry.sums[0]?.lowerBound]), [
+    ["a", "m1", 10, true], ["a", "not recorded", null, true], ["caller:metered", "m4", 4, false],
+    ["cut", "m2", 5, true], ["short", "m3", 6, true], ["sonnet", "claude-sonnet", 3, true],
+  ]);
+});
+
+void test("a judge counts under its billing and not at all when it made no model call", (context) => {
+  const { writer, add, report } = store(context);
+  const judge = (id: string, status: string, cost: string, unavailable: string | null) => writer.prepare(
+    "INSERT INTO review_judge_run VALUES (?, ?, 'judge-model', 'high', 0, ?, ?, ?, NULL, '', ?, ?)")
+    .run(id, add(), cost, unavailable, status, noon("2026-12-22"), noon("2026-12-22"));
+  judge("gateway", "completed", "unknown", "Gateway budget usage has no dollar rate");
+  judge("empty", "completed", "known", null);
+  judge("refused", "failed", "known", null);
+  const runs = report().day.tokens.total.map((entry) => [entry.billing, entry.unknownRuns]);
+  assert.deepEqual(runs, [["gateway budget", 1], ["not recorded", 3]]);
+});
+
+void test("the cost proposal takes only a free place and needs known pull request numbers", (context) => {
+  const paid = { id: "a", usage: spent("dollars", 100, 0, 10) };
+  const day = () => {
+    const made = store(context);
+    for (let index = 0; index < 20; index += 1) made.add({ pr: index < 3 ? 9 : 10 + index, seats: [paid] });
+    return made;
+  };
+  const costs = (items: string[]) => items.filter((item) => item.includes("tokens")).length;
+  const free = day();
+  assert.equal(costs(free.report().proposals.items), 1);
+  for (let index = 0; index < 6; index += 1) free.add({ seats: [paid] });
+  assert.equal(costs(free.report().proposals.items), 0);
+  const full = day();
+  const failed = ["f1", "f2", "f3"].map((id) => ({ id, status: "config_error", reason: "broken" }));
+  for (let index = 0; index < 20; index += 1) {
+    full.add({ pr: 100, selected: ["f1", "f2", "f3"], seats: failed, recordedAt: noon("2026-12-20") });
+  }
+  const { items } = full.report().proposals;
+  assert.deepEqual([items.length, costs(items)], [3, 0]);
+});
+
+void test("the text lists the biggest rounds after the weeks and each seat's findings once", (context) => {
+  const { add, report } = store(context);
+  for (let index = 1; index <= 21; index += 1) {
+    add({ pr: index, commit: `branch@${String(index).padStart(2, "0")}abcdef0123`, seats: [
+      { id: "a", model: index <= 2 ? "m1" : "m2", usage: spent(index === 2 ? "codex-cap" : "dollars", index, 0, 0) },
+    ] });
+  }
+  const { day, markdown } = report();
+  assert.equal(day.tokens.rounds.length, 21);
+  assert.match(markdown, /## 7 days before[\s\S]*## Tokens per round of the day\n\nThe 20 rounds with the most tokens\. Rounds left out: 1\./u);
+  assert.match(markdown, /\| 21abcdef0 \| paid \| 21 \|/u);
+  assert.doesNotMatch(markdown, /01abcdef0/u);
+  assert.match(markdown, /\| a \| m1 \| paid \|[^\n]*\| 0 of 0 assessed \|\n\| a \| m1 \| subscription \|[^\n]*\| {2}\|\n\| a \| m2 \| paid \|[^\n]*\| {2}\|/u);
 });

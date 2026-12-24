@@ -81,6 +81,46 @@ export const TRACKED_WORK_NOT_REPORTING_REASONS = [
 export const notReportingReasonSchema = zod.enum(TRACKED_WORK_NOT_REPORTING_REASONS);
 export type NotReportingReason = zod.output<typeof notReportingReasonSchema>;
 
+/** Why the host cannot tell whether a ready ticket waits for a lane, in the words the page and the command share. */
+export const READY_DOUBT_TEXT = {
+  "readiness-not-confirmed": "plan or tickets not up to date",
+  "lanes-not-read": "lanes not read",
+  "machine-list-not-current": "a machine's lane list is not up to date",
+  "last-lane-machine-not-reporting": "its last lane's machine is not reporting",
+  "lane-ticket-not-read": "a lane's ticket was not read",
+  "host-just-started": "Cairn just started",
+  "pull-requests-not-read": "pull requests not read yet",
+  "pull-requests-refused": "pull request read limit reached",
+  "pull-requests-failed": "pull request read failed",
+  "pull-requests-too-old": "pull requests not up to date",
+} as const;
+export type ReadyDoubt = keyof typeof READY_DOUBT_TEXT;
+
+/** `longestSince` is null while `waiting` is 0. `notConnected` names machines, and is empty unless a ticket waits or cannot be judged. */
+const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, notConnected: zod.array(label(200)) }).strict();
+export type ReadyWaitsCount = zod.output<typeof readyWaitsSchema>;
+
+const readyTicketFields = { issueRef: externalRefSchema, identifier: label(200), task: taskNumber.nullable() };
+/** A ready ticket with nobody on it, or one the host cannot judge. `task` is null when the plan on the page does not name it. */
+const readyTicketSchema = zod.union([
+  zod.object({ ...readyTicketFields, since: timestamp }).strict(),
+  zod.object({ ...readyTicketFields, reason: zod.enum(Object.keys(READY_DOUBT_TEXT) as [ReadyDoubt, ...ReadyDoubt[]]) }).strict(),
+]);
+export type ReadyTicket = zod.output<typeof readyTicketSchema>;
+
+export const readyTicketText = (ticket: ReadyTicket, formatTime: (timestamp: string) => string): string =>
+  "since" in ticket ? `Ready, no lane, seen since ${formatTime(ticket.since)}` : `Cannot tell if waiting: ${READY_DOUBT_TEXT[ticket.reason]}`;
+
+/** A project's waiting tickets, then those that cannot be judged, one line each; the machines are apart so the command can print them after the tickets. */
+export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: (timestamp: string) => string): Readonly<{ counts: string[]; machines: string[] }> {
+  if (waits === undefined) return { counts: [], machines: [] };
+  const counts = [
+    ...(waits.longestSince === null ? [] : [`${waits.waiting} ready, no lane, oldest seen ${formatTime(waits.longestSince)}`]),
+    ...(waits.cannotTell === 0 ? [] : [`Cannot tell if waiting: ${waits.cannotTell} ${waits.cannotTell === 1 ? "ticket" : "tickets"}`]),
+  ];
+  return { counts, machines: waits.notConnected.length === 0 ? [] : [`${waits.notConnected.join(", ")} not connected`] };
+}
+
 const freeLanesSchema = zod.discriminatedUnion("kind", [
   zod.object({ kind: zod.literal("known"), count: zod.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
   zod.object({ kind: zod.literal("unknown") }).strict(),
@@ -157,7 +197,8 @@ export const projectStatusSchema = zod.discriminatedUnion("word", [
   zod.object({ word: zod.literal("not-read-yet") }).strict(),
   zod.object({ word: zod.literal("missing"), reason: statusReason }).strict(),
   zod.object({ word: zod.literal("done") }).strict(),
-  zod.object({ word: zod.literal("blocked"), reason: statusReason }).strict(),
+  /** No open ticket can move. `notConnected` names the machines whose lanes this read could not see, sorted; absent when there are none. */
+  zod.object({ word: zod.literal("blocked"), reason: statusReason, needYou: count.optional(), notConnected: zod.array(notReportingMachineSchema.shape.machine).min(1).optional() }).strict(),
   zod.object({ word: zod.literal("in-progress"), blocked: count, needYou: count }).strict(),
   /** `needYou` is present only when a ticket in the project needs the operator. */
   zod.object({ word: zod.literal("not-started"), needYou: count.optional() }).strict(),
@@ -192,6 +233,8 @@ export const railEntrySchema = zod.object({
   /** Order within the tier; null keeps the server's stable order. */
   priority: count.nullable(),
   staleness: stalenessSchema,
+  /** The project's ready tickets with nobody on them. Absent when lanes were never set up. */
+  readyWaits: readyWaitsSchema.optional(),
 }).strict();
 export type RailEntry = zod.output<typeof railEntrySchema>;
 
@@ -243,6 +286,8 @@ const memberSchema = zod.object({
   }).strict()),
   /** Absent when the issue has no class change and no unreadable reclassification comment. */
   classChanges: classChangesSchema.optional(),
+  /** The open earlier tasks that hold this ticket in the plan, with their ticket's key when they have one. Absent when there are none. */
+  earlierTasks: zod.array(zod.object({ task: taskNumber, ticket: label(200).optional() }).strict()).min(1).optional(),
   /** Set when a different project's keel names this open member. */
   inAnotherKeel: zod.literal(true).optional(),
 }).strict();
@@ -319,6 +364,8 @@ export const projectDetailSchema = zod.object({
   nextStep: zod.object({ issueRef: externalRefSchema, identifier: label(200) }).strict().nullable(),
   /** Null when the project has no keel the host could read. */
   keel: keelSchema.nullable(),
+  /** The tickets the rail's `readyWaits` counts: the longest wait first, then those that cannot be judged. Absent with it. */
+  readyTickets: zod.array(readyTicketSchema).optional(),
   /** The change whose keel is not on the default branch yet. Absent otherwise; an older open page skips it. */
   keelNotMerged: zod.object({ changeId: keelSourceSchema.shape.changeId }).strict().optional(),
   /** Members outside the keel; a member is never both here and in the task mapping. */

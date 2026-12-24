@@ -142,10 +142,12 @@ export class KeelNotices {
   #recipient({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass): Recipient | "nobody" | undefined {
     if (evaluatedAt - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return undefined;
     const fleet = this.#fleetOf(pass);
-    if (fleet === null || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return undefined;
-    if (item.orchestratorName !== undefined) {
-      const found = findOrchestrator(item.orchestratorName, fleet);
-      if (found.state === "running") return toPane(paneOf(found.agent));
+    if (fleet === null) return undefined;
+    const found = item.orchestratorName === undefined ? undefined : findOrchestrator(item.orchestratorName, fleet);
+    if (found?.state === "running") return toPane(paneOf(found.agent));
+    // A missing list may hide the orchestrator, but never one that is already found by its name.
+    if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return undefined;
+    if (item.orchestratorName !== undefined && found !== undefined) {
       if (found.state === "unknown") return undefined;
       return this.#directed(item, evidence) ? toPane(this.#directorPane(fleet), { director: true, why: missedText(item.orchestratorName, found.state) }) : "nobody";
     }

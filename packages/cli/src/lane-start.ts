@@ -25,9 +25,11 @@ import { runLaneRecentCommand } from "./lane-recent.ts";
 import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
+import { LANE_PARENT_USAGE } from "./lane-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
+import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
@@ -45,8 +47,8 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
-  + `${LANE_SET_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
-  + LANE_STOP_USAGE;
+  + `${LANE_SET_PARENT_USAGE}\n${LANE_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
+  + `${LANE_STOP_USAGE}\n${LANE_NOT_BACK_USAGE}`;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
@@ -510,7 +512,7 @@ function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; paren
 }
 
 function printPlacementReply(reply: Extract<SpawnRelayReply, { outcome: "placement" }>, warn: (line: string) => void): number {
-  warn(reasonLine("placement", reply.message ?? (reply.status === "confirm" ? "Launch route changed" : "Start unconfirmed")));
+  warn(reasonLine("placement", reply.message ?? reply.reason ?? (reply.status === "confirm" ? "Launch route changed" : "Start unconfirmed")));
   if ((reply.status === "replay" && reply.message !== undefined) || reply.message === "Start ID already used") {
     warn("Confirm no lane started before choosing a new lane name.");
   } else if (reply.status !== "reusable") warn("Repeat the same command and brief.");
@@ -620,7 +622,7 @@ async function runGuardedLaneStart(
       const reply = replayedLane(result);
       if (reply !== result) {
         endLine();
-        return printReply(reply, { name, parentName: parsed.parentName }, " (grouping unconfirmed)", options, true);
+        return printReply(reply, { name, parentName: parsed.parentName }, describeGrouping(undefined, parsed.parentName !== undefined), options, true);
       }
       if (result.outcome === "placement" && result.status === "replay") {
         endLine();
@@ -738,12 +740,13 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   }
 }
 
-/** set-parent, set-ticket and stop, which act through this machine's lane connection to the plane. */
+/** set-parent, set-ticket, stop and not-back, which act through this machine's lane connection to the plane. */
 function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions): Promise<number> | undefined {
   const connect = (signal: AbortSignal, report: (line: string) => void) => connectLanePlane(options.environment, signal, report);
   if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect });
   if (args[0] === "set-ticket") return runLaneSetTicketCommand(args.slice(1), { ...options, connect });
   if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
+  if (args[0] === "not-back") return runLaneNotBackCommand(args.slice(1), { ...options, connect });
   return undefined;
 }
 

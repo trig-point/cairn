@@ -151,11 +151,16 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
+- `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
+  puts the old one back if the new one fails. Run it again if it was stopped partway.
 - The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
   lanes keep their machine's own login. Setup doesn't ask about it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
 
 ## Keel wave map
+
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
+earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
@@ -171,6 +176,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
+- In Issues, a ready ticket that nobody works on says since when. See
+  [Tracked work states](tracked-work-states.md#ready-tickets-with-nobody-on-them).
 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
@@ -208,6 +215,20 @@ committed, so commit the map and the files it points at first.
 It prints one line when the map passes. Otherwise it prints one line per problem and exits non-zero.
 A symlink, a binary file, or files too large or too many also fail.
 
+## Daily review report
+
+From 6:00 AM Eastern, the director gets one notice about the day before: panel rounds, seats with no
+review, and tokens. It says when no panel rounds were recorded, or why the report could not be made.
+Days not yet reported come together in one line. The notice needs a named director and a review data
+host (`reviewHistory.dataHostNodeId`).
+
+To read a day's report yourself:
+
+```sh
+cairn review-report              # yesterday
+cairn review-report 2026-12-23
+```
+
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
@@ -217,7 +238,7 @@ that start to an approved ticket:
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
+- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
   Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
 - The lane's name gains the ticket key in lower case, unless it already has it.
 - Cairn checks that the ticket is approved for a lane before it starts anything.
@@ -248,11 +269,21 @@ including `--template` for saved spawn templates.
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
-finished on each machine, with **Check pane**, **Release** and **Cancel** for each. If a released
-start still holds the machine's launch slot, its row reads `Launch slot is still held` and has no
-buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
-lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
+The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
+reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
+**Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
+freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
+day and holds nothing. From a terminal, `cairn lane starts list --machine <node>` lists them, marking
+ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
+has not ended.
+
+After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
+each with its reason and, where one can be given, the command that resumes it on that machine. Add
+`--machine <node>` for another machine or `--all` for every machine.
+`cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
+stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
+unless it is set to resume agents after a Herdr restart.
 
 ## Corpus and agent documents
 

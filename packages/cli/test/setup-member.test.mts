@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:net";
 import type WebSocket from "ws";
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
-import { test } from "node:test";
+import { access, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
+import { test, type TestContext } from "node:test";
 import { fleetGatewayCaPath, fleetModeRecordPath } from "@cairn/sidecar/registry-install";
 import type { CairnConfigInput } from "@cairn/contract/config";
-import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
+import { runUninstallCommand } from "../src/uninstall.ts";
+import { memberFixture, memberUninstallContext, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { runMemberInstall } from "./support/isolated-install-commands.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { checkSetupMember, checkSetupMemberCorpus, createSetupMemberRuntime, probeSetupMemberAdmission } from "../src/setup-member-runtime.ts";
@@ -385,6 +387,142 @@ await test("member setup moves off a held saved gateway port to a free override"
   assert.equal(config.connector?.modelGateway?.codex?.port, newAddress.port);
   assert.equal((await checkSetupMember(request, setupContext, signal())).state, "done-and-ours");
 });
+
+await test("a member install keeps Codex's gateway block while Codex has a gateway, and uninstall removes it", { ...options, skip: process.platform === "win32" }, async context => {
+  const input = await memberFixture("darwin");
+  context.after(() => input.close());
+  const ingress = createHttpServer((_request, response) => { response.writeHead(403).end(); });
+  const reserved = createServer();
+  ingress.listen(0, "127.0.0.1");
+  reserved.listen(0, "127.0.0.1");
+  await Promise.all([once(ingress, "listening"), once(reserved, "listening")]);
+  context.after(() => new Promise<void>(resolve => ingress.close(() => resolve())));
+  const clientPort = (reserved.address() as { port: number }).port;
+  const port = (ingress.address() as { port: number }).port;
+  await new Promise<void>(resolve => reserved.close(() => resolve()));
+  const modelGateway = { mode: "gateway" as const, gatewayNodeId: "host", relayUrl: "wss://relay.example.test", balancers: ["codex" as const] };
+  input.control.admission = { kind: "admitted", nodeId: answers.nodeId, modelGateway };
+  // This case reads the real port file and ingress, so the fixture's stand-in answer goes.
+  input.context = { ...input.context, member: { ...input.context.member, codexPort: undefined } };
+  const request = { ...memberRequest, gatewayClientPorts: { codex: clientPort } };
+  const home = input.context.environment.HOME!;
+  const config = join(home, ".codex", "config.toml");
+  const recorded = async () => (JSON.parse(await readFile(input.paths.recordPath, "utf8")) as { codexDefaultConfig?: string }).codexDefaultConfig;
+  const install = async () => { const outcome = await runMemberInstall(request, input.context); assert.equal(outcome.status, "written", JSON.stringify(outcome)); };
+  // A first install: no launcher exists yet, so the block runs the installing release's own CLI.
+  const stateRoot = join(input.paths.cairnState, "connector");
+  await mkdir(stateRoot, { recursive: true, mode: 0o700 });
+  await writeFile(join(stateRoot, "codex-ingress-port"), `${String(port)}\n`);
+  await install();
+  await assert.rejects(access(join(home, ".local", "bin", "cairn.mjs")), "no launcher was published");
+  const entry = join(input.context.repositoryRoot, "packages", "cli", "dist", "bin.js");
+  assert.ok((await readFile(config, "utf8")).includes(JSON.stringify([entry, "codex-gateway-check", String(port)])));
+  assert.ok((await readFile(config, "utf8")).includes(`base_url='http://127.0.0.1:${String(port)}/backend-api/codex'`));
+  assert.equal(await recorded(), config);
+  assert.equal((await checkSetupMember(request, input.context, signal())).state, "done-and-ours");
+  const current = await readFile(config, "utf8");
+  await writeFile(config, current.replace(JSON.stringify(entry), JSON.stringify("/releases/older/packages/cli/dist/bin.js")));
+  assert.equal((await checkSetupMember(request, input.context, signal())).state, "absent", "another release is stale");
+  await writeFile(config, "model = 'mine'\n");
+  assert.equal((await checkSetupMember(request, input.context, signal())).state, "absent");
+  await install();
+  // A config that became a link after the install: Codex still follows it to the block.
+  await rename(config, `${config}.real`);
+  await symlink(`${config}.real`, config);
+  assert.deepEqual(await checkSetupMember(request, input.context, signal()),
+    { state: "conflicting", reason: `Codex uses Cairn's block in ${config}, but it is not a regular file.` });
+  await rm(config);
+  await rename(`${config}.real`, config);
+  const elsewhere = { ...input.context, environment: { ...input.context.environment, CODEX_HOME: join(home, "other") } };
+  assert.equal((await runMemberInstall(request, elsewhere)).status, "written");
+  assert.ok(input.output.includes(`Codex gateway default: using ${config}, not CODEX_HOME.`), input.output.join("\n"));
+  input.control.admission = { kind: "admitted", nodeId: answers.nodeId, modelGateway: { mode: "own-logins" } };
+  assert.equal((await checkSetupMember(request, { ...input.context, member: { ...input.context.member, guidedSetup: true,
+    qualifyGateway: () => Promise.resolve({ nodeId: answers.nodeId, modelGateway: { mode: "own-logins" } }) } }, signal())).state, "absent");
+  await install();
+  assert.equal(await readFile(config, "utf8"), "model = 'mine'\n");
+  assert.equal(await recorded(), undefined);
+  input.control.admission = { kind: "admitted", nodeId: answers.nodeId, modelGateway };
+  await install();
+  await runUninstallCommand(["--yes"], memberUninstallContext(input));
+  assert.equal(await readFile(config, "utf8"), "model = 'mine'\n");
+});
+
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  return address.port;
+}
+
+// A host that cannot read its install record admits the member and sends no gateway choice.
+async function memberBesideSilentHost(context: TestContext, installedPort?: number) {
+  const input = await memberFixture("darwin");
+  context.after(() => input.close());
+  const modelGateway = { mode: "gateway" as const, gatewayNodeId: "host", relayUrl: "wss://relay.example.test", balancers: ["codex" as const] };
+  const silent = { kind: "admitted" as const, nodeId: answers.nodeId };
+  input.control.admission = installedPort === undefined ? silent : { ...silent, modelGateway };
+  const installed = installedPort === undefined ? memberRequest : { ...memberRequest, gatewayClientPorts: { codex: installedPort } };
+  assert.equal((await runMemberInstall(installed, input.context)).status, "written");
+  input.control.admission = silent;
+  const guided = { ...input.context,
+    member: { ...input.context.member, guidedSetup: true, qualifyGateway: () => Promise.resolve({ nodeId: answers.nodeId }) } };
+  return { input, guided };
+}
+
+await test("member setup applies a new gateway port when the host names no gateway", { ...options, skip: process.platform === "win32" }, async context => {
+  const [installedPort, askedPort] = [await freePort(), await freePort()];
+  const { input, guided } = await memberBesideSilentHost(context, installedPort);
+  const request = { ...memberRequest, gatewayClientExpected: true, gatewayClientPorts: { codex: askedPort } };
+  assert.deepEqual(await checkSetupMember(request, guided, signal()), { state: "absent" });
+  const outcome = await runMemberInstall(request, guided);
+  assert.equal(outcome.status, "written", JSON.stringify(outcome));
+  const config = JSON.parse(await readFile(input.paths.configPath, "utf8")) as CairnConfigInput;
+  assert.equal(config.connector?.modelGateway?.codex?.port, askedPort);
+  assert.deepEqual(await checkSetupMember(request, guided, signal()), { state: "done-and-ours" });
+});
+
+await test("member setup stays done with the saved gateway port when the host names no gateway", { ...options, skip: process.platform === "win32" }, async context => {
+  const installedPort = await freePort();
+  const { guided } = await memberBesideSilentHost(context, installedPort);
+  assert.deepEqual(await checkSetupMember(memberRequest, guided, signal()), { state: "done-and-ours" });
+  assert.deepEqual(await checkSetupMember({ ...memberRequest, gatewayClientPorts: { codex: installedPort } }, guided, signal()), { state: "done-and-ours" });
+});
+
+await test("member setup refuses a gateway port it has no route for when the host names no gateway", { ...options, skip: process.platform === "win32" }, async context => {
+  const { guided } = await memberBesideSilentHost(context);
+  assert.deepEqual(await checkSetupMember({ ...memberRequest, gatewayClientPorts: { codex: 23_456 } }, guided, signal()),
+    { state: "conflicting", reason: "Gateway port 23456 not applied: the host names no gateway. Run cairn setup on the host, then rerun here." });
+});
+
+await test("a member install leaves a person's own choice and a linked config alone, waits for no port, and counts them done",
+  { ...options, skip: process.platform === "win32" }, async context => {
+    const input = await memberFixture("darwin");
+    context.after(() => input.close());
+    // No connector answers, so a pass that waited for the port would refuse.
+    input.context = { ...input.context, member: { ...input.context.member, codexPort: () => Promise.resolve(undefined) } };
+    input.control.admission = { kind: "admitted", nodeId: answers.nodeId,
+      modelGateway: { mode: "gateway", gatewayNodeId: "host", relayUrl: "wss://relay.example.test", balancers: ["codex"] } };
+    const request = { ...memberRequest, gatewayClientPorts: { codex: await freePort() } };
+    const folder = join(input.context.environment.HOME!, ".codex");
+    const config = join(folder, "config.toml");
+    await mkdir(folder, { recursive: true });
+    const leftAlone = async (content: string, reason: string) => {
+      const outcome = await runMemberInstall(request, input.context);
+      assert.equal(outcome.status, "written", JSON.stringify(outcome));
+      assert.equal(await readFile(config, "utf8"), content);
+      assert.ok(input.output.includes(`Codex gateway default not changed: ${config}, ${reason}.`), input.output.join("\n"));
+      assert.equal((await checkSetupMember(request, input.context, signal())).state, "done-and-ours");
+    };
+    await writeFile(config, "model_provider = \"openai\"\n");
+    await leftAlone("model_provider = \"openai\"\n", "it already sets model_provider");
+    await writeFile(join(folder, "mine.toml"), "model = 'mine'\n");
+    await rm(config);
+    await symlink(join(folder, "mine.toml"), config);
+    await leftAlone("model = 'mine'\n", "it is not a regular file");
+  });
 
 await test("member setup accepts its own macOS connector holding the planned port", { ...options, skip: process.platform !== "darwin" }, async context => {
   const input = await memberFixture("darwin");

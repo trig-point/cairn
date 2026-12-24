@@ -73,6 +73,24 @@ void test("a failure after the stop says so and tells how to resume by hand", ()
   assert.equal(restartDetail(store.get(target)), `Resume by hand: claude --resume ${SESSION_ID} (bypass-unrecorded)`);
 });
 
+void test("a stop not confirmed says only that, and tells how to resume if the agent is gone", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass",
+    outcome: "stop-timeout", sessionId: SESSION_ID });
+  assert.equal(restartNotice(store.get(target)), "Agent stop not confirmed");
+  assert.equal(restartDetail(store.get(target)), `If it is not running: claude --resume ${SESSION_ID}`);
+});
+
+void test("a switch refused for the home folder says so on the row", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass", outcome: "home-folder" });
+  assert.equal(restartNotice(store.get(target)), "Claude can't restart in the home folder");
+});
+
 void test("a result or error settles only the switch it answers", () => {
   const store = new RestartStateStore();
   store.begin(target, "bypass", "claude", "scratch-lane");

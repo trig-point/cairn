@@ -7,17 +7,22 @@ import type {
   PromptDeliveredMessage,
   PromptPendingMessage,
   ServerMessage,
+  TranscriptPageMessage,
 } from "@cairn/contract";
 import { isSlashPrompt } from "@cairn/contract";
 
 export type SendKind = "input" | "prompt";
-/** Pane acknowledgements track progress; a transcript receipt marks a prompt as seen. */
+/**
+ * Pane acknowledgements track progress; a transcript receipt marks a prompt as seen. `not-received`
+ * is the time limit passing without one, which a later receipt still settles.
+ */
 type SendStatus =
   | "sent"
   | "delivered"
   | "started"
   | "pending"
   | "seen"
+  | "not-received"
   | "not-seen"
   | "unconfirmed"
   | "failed"
@@ -37,6 +42,8 @@ export interface SendRecord {
   readonly sentAt: string;
   /** When the send became `seen`. */
   readonly seenAt?: string;
+  /** The IDs of the pictures on the page that received the send. */
+  readonly pageImageIds?: readonly string[];
   readonly status: SendStatus;
   readonly errorCode?: ErrorMessage["code"];
   /** The sidecar's line for a refused image send, which is short enough to show as written. */
@@ -146,9 +153,7 @@ export class SendStateStore {
         const record = this.records.get(input.requestId);
         if (record === undefined || record.status === "seen" || record.status === "failed") return;
         // A missing receipt does not prove the agent never received the prompt.
-        this.records.set(input.requestId, {
-          ...record, status: "failed", errorMessage: "Receipt not confirmed",
-        });
+        this.records.set(input.requestId, { ...record, status: "not-received" });
         this.publish();
       }, PROMPT_RECEIPT_TIMEOUT_MS));
     }
@@ -289,12 +294,18 @@ export class SendStateStore {
     this.publish();
   }
 
-  public confirmReceipt(requestId: string): boolean {
-    const record = this.records.get(requestId);
-    if (record?.kind !== "prompt" || record.status === "seen" || record.status === "failed") return false;
-    this.records.set(requestId, { ...record, status: "seen", seenAt: this.now() });
+  /** A send is received once the host's page of its own machine and session names its ID. */
+  public receivePage({ nodeId, sessionId, items }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items">): void {
+    const received = items.flatMap((item) => (item.kind === "you" ? item.sends ?? [] : []))
+      .flatMap((requestId) => this.records.get(requestId) ?? [])
+      .filter((record) => record.nodeId === nodeId && record.sessionId === sessionId
+        && record.status !== "seen" && record.status !== "failed");
+    if (received.length === 0) return;
+    const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
+    for (const record of received) {
+      this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
+    }
     this.publish();
-    return true;
   }
 
   private publish(): void {

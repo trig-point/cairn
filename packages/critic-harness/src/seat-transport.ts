@@ -103,7 +103,7 @@ export function providerEndpoint(route: CredentialProviderRoute): URL {
   return credentialEndpoint(route.kind, route.baseUrl);
 }
 
-// Owned by trig-point/agent-config review-gateway/src: REFUSALS (request-policy.mts) and FailureCode (response-policy.mts).
+// Owned by trig-point/cairn packages/connector/src/yo-adapter: REFUSALS (request-policy.ts) and FailureCode (response-policy.ts).
 export const gatewayRefusalCodes: ReadonlySet<string> = new Set([
   "request-refused", "unauthorized", "request-timeout", "request-too-large", "yo-refused", "overloaded",
   "models-unavailable", "gateway-unavailable", "yo-login-required", "yo-timeout", "yo-response-invalid",
@@ -158,6 +158,31 @@ function parseResponse(output: string, gateway = false): Response {
   }
 }
 
+// True once an event stream's body holds its [DONE] line: a provider may keep the connection open after it.
+export function streamDoneWatcher(): (chunk: Buffer) => boolean {
+  let pending = "";
+  let status = 0;
+  let eventStream = false;
+  let inBody = false;
+  const streams = () => eventStream && status < 300;
+  const readHeader = (line: string) => {
+    if (line === "") inBody = status >= 200;
+    else if (line.startsWith("HTTP/")) { status = Number(line.split(" ")[1]); eventStream = false; }
+    else if (/^content-type:\s*text\/event-stream\b/iu.test(line)) eventStream = true;
+  };
+  return chunk => {
+    // Nothing in this body can end the request, so no unfinished line is kept.
+    if (inBody && !streams()) { pending = ""; return false; }
+    const lines = (pending + chunk.toString("latin1")).split("\n");
+    pending = lines.pop()!;
+    return lines.some(raw => {
+      const line = raw.replace(/\r$/u, "");
+      if (!inBody) { readHeader(line); return false; }
+      return streams() && line.startsWith("data:") && line.slice("data:".length).trim() === "[DONE]";
+    });
+  };
+}
+
 function requestArguments(endpoint: string, protocol: string, headerFile: string, post = true): string[] {
   return [
     "-q", "--silent", "--no-buffer", "--suppress-connect-headers", "--dump-header", "-",
@@ -178,6 +203,9 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
     const chunks: Buffer[] = [];
     let size = 0;
     let checks = 0;
+    const answered = new AbortController();
+    const holdsDone = streamDoneWatcher();
+    let oversized = false;
     try {
       const job = await runWindowsReviewJob({
         cwd: windows.cwd, command: join(windows.cwd, curlExecutable), args: requestArguments(endpoint, "https", header),
@@ -188,18 +216,24 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
           stderr.resume();
           stdout.on("data", (chunk: Buffer) => {
             size += chunk.length;
-            if (size > MAX_RESPONSE_BYTES) return fail(new SeatRouteUnavailable("Seat response exceeded the output limit"));
+            if (size > MAX_RESPONSE_BYTES) {
+              oversized = true;
+              return fail(new SeatRouteUnavailable("Seat response exceeded the output limit"));
+            }
             chunks.push(chunk);
             idleTimer.refresh();
             activity?.();
+            if (holdsDone(chunk)) answered.abort();
           });
         },
-      }, requestSignal, windows.start);
+      }, AbortSignal.any([requestSignal, answered.signal]), windows.start);
       if (!job.drained) unverifiedDrain?.();
       if (checks < 2) {
         throw new SeatRequestNotSent(job.failure instanceof SeatRouteUnavailable ? job.failure.message : "Seat launch was refused");
       }
-      if (!job.started || !job.drained || job.failure !== undefined || job.code !== 0 || requestSignal.aborted) {
+      // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
+      const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
+      if (!job.started || !job.drained || curlFailed || requestSignal.aborted || oversized) {
         throw new SeatRouteUnavailable(idle.signal.aborted ? "Seat route stopped sending data" : "Seat route could not be reached");
       }
       try { return parseResponse(Buffer.concat(chunks, size).toString("utf8")); }
@@ -240,6 +274,8 @@ function sendSeatRequest(
     let attempted = false;
     let started = false;
     let guarded = false;
+    let answered = false;
+    const holdsDone = streamDoneWatcher();
     // A paid launch must not run before its receipt commits, whatever the caller supervises.
     const held = supervised || record.paid === true;
     try {
@@ -285,6 +321,12 @@ function sendSeatRequest(
         chunks.push(chunk);
         idleTimer.refresh();
         activity?.();
+        if (!answered && holdsDone(chunk)) {
+          answered = true;
+          // Behind the guard, its death closes curl's socket; "close" waits for curl to let go of stdout.
+          child.kill("SIGKILL");
+          waitForClose();
+        }
       });
       // Curl can close stdin after receiving an early HTTP response.
       child.stdin?.on("error", () => {});
@@ -301,7 +343,7 @@ function sendSeatRequest(
         if (guarded && code === LISTENER_NOT_SENT_EXIT && !requestSignal.aborted) {
           return reject(new SeatRequestNotSent("Seat route could not be reached"));
         }
-        if (code !== 0 || requestSignal.aborted || oversized) return failed();
+        if ((!answered && code !== 0) || requestSignal.aborted || oversized) return failed();
         try { resolve(parseResponse(Buffer.concat(chunks, size).toString("utf8"), protocol === "http")); }
         catch (error: unknown) {
           reject(error instanceof SeatRouteUnavailable

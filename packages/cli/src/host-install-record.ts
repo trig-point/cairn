@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { AgentWinner, ServiceApplyOptions, ServiceDefinition, ServiceInspectionOptions, ServiceInspection, ServiceManager, ServiceResult, ServiceSpec } from "@cairn/host-service";
-import { enabledTaskDefinitions, launchdPlistDifferences, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
+import { enabledTaskDefinitions, LAUNCHD_SYSTEM_PATH, launchdPathStillServes, launchdPlistDifferences, launchdPriorAgents, launchdRecordedEnvironment, servicePathLead, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
 import { writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS } from "@cairn/contract/config-values";
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS, MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
@@ -32,9 +32,15 @@ export type ServicePlan = Readonly<{
   herdrChangedFields?: readonly string[];
   /** The real release a service run from the release link starts from; recorded the moment it starts (CAI-5917). */
   startedRelease?: string;
+  /** Set on a Herdr plan left on its recorded definition although today's render adds to it. */
+  keptBack?: true;
+  /** The release a restored definition started through the link, when the replace failed. */
+  restartedRelease?: () => string | undefined;
   /** What the live definition changed from its record; the replace rewrites it. */
   changed?: readonly string[];
 }>;
+
+export const HERDR_ADDITION_KEPT = "Rerun with --restart-herdr to add new agents to Herdr (ends its panes).";
 
 export function isHerdrService(name: string): boolean { return name.toLowerCase().endsWith(".herdr"); }
 
@@ -183,9 +189,9 @@ function validRetainedOwnership(raw: Record<string, unknown>): boolean {
   if (raw.retainedReplayComplete !== undefined && (raw.retainedReplayComplete !== true || retainedAdmission === undefined)) return false;
   if (raw.retainedGatewayPaths !== undefined && (retainedAdmission === undefined
     || !Array.isArray(raw.retainedGatewayPaths) || !raw.retainedGatewayPaths.every(retainedPath))) return false;
-  if (retainedAdmission === undefined || externalHerdr === undefined) return true;
-  const labels = [retainedAdmission.legacyConnector.label, externalHerdr.label];
-  return labels[0] !== labels[1] && labels.every(label => !Object.hasOwn(record.services, label))
+  if (retainedAdmission === undefined) return true;
+  const labels = [retainedAdmission.legacyConnector.label, ...(externalHerdr === undefined ? [] : [externalHerdr.label])];
+  return new Set(labels).size === labels.length && labels.every(label => !Object.hasOwn(record.services, label))
     && (record.corpusSyncService === undefined || validRecordedService(record.corpusSyncService) && !labels.includes(serviceName(record.corpusSyncService.target)));
 }
 
@@ -304,10 +310,11 @@ export function upgradeOwnsDefinitions(name: string, saved: OwnershipRecord | un
 }
 
 /** A supplied inspection is the caller's one read of this service; planning never inspects it again. */
-export async function planService(manager: ServiceManager, spec: ServiceSpec, configDigest: string, record: InstallRecord, overwrite: boolean, problems: string[],
-  supplied?: ServiceInspection): Promise<ServicePlan | undefined> {
-  const unsupported = antigravitySetupProblem(spec);
+export async function planService(manager: ServiceManager, proposed: ServiceSpec, configDigest: string, record: InstallRecord, overwrite: boolean, problems: string[],
+  supplied?: ServiceInspection, restartHerdr = false): Promise<ServicePlan | undefined> {
+  const unsupported = antigravitySetupProblem(proposed);
   if (unsupported !== undefined) { problems.push(unsupported); return undefined; }
+  const spec = withRecordedHerdrPath(proposed, record);
   const rendered = await manager.render(spec);
   const name = serviceName(spec.target);
   if (rendered.status !== "rendered") {
@@ -333,6 +340,8 @@ export async function planService(manager: ServiceManager, spec: ServiceSpec, co
   }
   const adopted = serviceAdoption(spec, inspection, saved, owned, overwrite, problems);
   if (adopted === undefined) return undefined;
+  const kept = await keptHerdrPlan(manager, spec, rendered, inspection, changes, record, restartHerdr);
+  if (kept !== undefined) return { ...kept, adopted };
   const pairing = prepareServicePairing(spec, rendered, inspection.status === "present" ? inspection.definitions : [], problems);
   if (pairing === undefined) return undefined;
   const unchanged = changes?.length === 0 && saved !== undefined && sameDefinitions(saved.recorded, rendered.definitions)
@@ -348,6 +357,62 @@ export async function planService(manager: ServiceManager, spec: ServiceSpec, co
     : planned;
   return { spec: plannedConnectorSpec(spec, rendered.definitions), definitions: rendered.definitions, digest: configDigest, adopted,
     ...pairing, ...operation, ...plannedDefinitionEdits(rendered, inspection, changes, pairing.apply) };
+}
+
+// Added after the digest is taken, so carrying the recorded PATH never reads as a changed Herdr config.
+function withRecordedHerdrPath(spec: ServiceSpec, record: InstallRecord): ServiceSpec {
+  if (spec.target.kind !== "launchd" || !isHerdrService(spec.target.label)) return spec;
+  const recorded = record.services[spec.target.label]?.recorded;
+  const keptPath = recorded?.length === 1 ? launchdPriorAgents(recorded[0]!.text)?.path : undefined;
+  return keptPath === undefined ? spec : { ...spec, keptPath };
+}
+
+/**
+ * Replacing Herdr ends every pane, so a definition that today's render only adds to stays as recorded. The plan can
+ * only skip or start; anything that would replace returns undefined and is planned from today's render.
+ */
+async function keptHerdrPlan(manager: ServiceManager, spec: ServiceSpec, rendered: Extract<Awaited<ReturnType<ServiceManager["render"]>>, { status: "rendered" }>,
+  inspection: ServiceInspection, changes: ServicePlan["changed"], record: InstallRecord, restartHerdr: boolean): Promise<Omit<ServicePlan, "adopted"> | undefined> {
+  // An empty change list means the live definition is owned and is what the record holds.
+  if (spec.target.kind !== "launchd" || !isHerdrService(spec.target.label) || inspection.status !== "present" || changes?.length !== 0) return undefined;
+  const name = serviceName(spec.target);
+  const saved = record.services[name]!;
+  const definitions = saved.recorded;
+  if (definitions?.length !== 1 || saved.appliedDigest === null || record.pendingRestarts.includes(name)
+    || !sameDefinitions(definitions, inspection.definitions)) return undefined;
+  const environment = launchdRecordedEnvironment(definitions[0]!.text);
+  if (environment === undefined) return undefined;
+  const added = !sameDefinitions(definitions, rendered.definitions);
+  if (added && (restartHerdr || !await onlyAdds(manager, spec, environment, rendered, definitions[0]!.text, record))) return undefined;
+  const paths = environment.antigravityPaths;
+  const antigravity = paths === undefined ? undefined : { paths, path: environment.path };
+  const plan = { spec, definitions, digest: saved.appliedDigest, ...(added ? { keptBack: true as const } : {}) };
+  const operation = await keptOperation(manager, spec, definitions, inspection, antigravity);
+  return operation === undefined ? undefined : { ...plan, ...operation };
+}
+
+async function keptOperation(manager: ServiceManager, spec: ServiceSpec, definitions: readonly ServiceDefinition[],
+  inspection: Extract<ServiceInspection, { status: "present" }>, antigravity: ServicePlan["antigravity"]): Promise<Pick<ServicePlan, "operation" | "antigravity"> | undefined> {
+  if (antigravity === undefined) {
+    if (inspection.loaded && inspection.running) return { operation: "skip" };
+    return !inspection.running && inspection.jobHoldsProcesses !== true ? { operation: "start" } : undefined;
+  }
+  if (!inspection.loaded || !inspection.running) return undefined;
+  return await inspectReadyPair(manager, spec, definitions, antigravity) === undefined ? undefined : { operation: "skip", antigravity };
+}
+
+/** Whether today's render differs from the recorded definition only by folders and Antigravity paths it lacks. */
+async function onlyAdds(manager: ServiceManager, spec: ServiceSpec, environment: NonNullable<ServiceSpec["recordedEnvironment"]>,
+  today: Extract<Awaited<ReturnType<ServiceManager["render"]>>, { status: "rendered" }>, recorded: string, record: InstallRecord): Promise<boolean> {
+  const paths = environment.antigravityPaths;
+  if (paths !== undefined && (paths.binary !== spec.antigravityPaths?.binary
+    || paths.launcher !== undefined && paths.launcher !== spec.antigravityPaths.launcher)) return false;
+  const again = await manager.render({ ...spec, recordedEnvironment: environment });
+  if (again.status !== "rendered" || again.definitions.length !== 1 || again.definitions[0]!.text !== recorded) return false;
+  const connector = record.services[serviceName(spec.target).replace(/herdr$/iu, "connector")]?.recorded;
+  const path = today.environment?.PATH;
+  return path !== undefined && launchdPathStillServes(environment.path, path, [servicePathLead(spec, (program) => posix.dirname(program)), ...LAUNCHD_SYSTEM_PATH],
+    connector?.length === 1 ? launchdPriorAgents(connector[0]!.text) : undefined);
 }
 
 function plannedConnectorSpec(spec: ServiceSpec, definitions: readonly ServiceDefinition[]): ServiceSpec {
@@ -509,10 +574,16 @@ function permitsHerdrRestart(name: string, restartHerdr: boolean | undefined): b
 }
 
 /** Admission, revoke and rollback read the release from here, so it is saved before any later check can throw. */
-async function saveStartedRelease(saved: RecordedService, plan: ServicePlan, record: InstallRecord, path: string, operations: ConfigWriteOperations | undefined): Promise<void> {
-  if (plan.startedRelease === undefined) return;
-  saved.startedRelease = plan.startedRelease;
+async function saveStartedRelease(saved: RecordedService, release: string | undefined, record: InstallRecord, path: string, operations: ConfigWriteOperations | undefined): Promise<void> {
+  if (release === undefined) return;
+  saved.startedRelease = release;
   await writeInstallRecord(path, record, operations);
+}
+
+/** A failed disable never stopped the old process, so it still runs what it ran. */
+function releaseStartedBy(result: ServiceResult, expected: "registered" | "replaced", plan: ServicePlan): string | undefined {
+  if (result.outcome === expected) return plan.startedRelease;
+  return result.outcome === "failed" && result.previousStarted === true && result.step !== "disable" ? plan.restartedRelease?.() : undefined;
 }
 
 export async function applyServicePlan(manager: ServiceManager, plan: ServicePlan, record: InstallRecord, path: string, operations?: ConfigWriteOperations, confirmApplication?: () => Promise<boolean>, progress: ServiceProgress = {},
@@ -549,7 +620,7 @@ export async function applyServicePlan(manager: ServiceManager, plan: ServicePla
   }
   requireReplacementAllowed(result);
   const expected = appliedOutcome(operation);
-  if (result.outcome === expected) await saveStartedRelease(saved, plan, record, path, operations);
+  await saveStartedRelease(saved, releaseStartedBy(result, expected, plan), record, path, operations);
   installPhase(progress, `inspecting ${shortName}`, result.outcome === expected ? "0" : "failed");
   const inspection = await inspectAfterOperation(manager, plan);
   if (result.outcome !== expected) {

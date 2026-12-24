@@ -631,6 +631,8 @@ void test("CAI-5428: the page and the notices read a stored name the same way, a
   const cases: readonly Readonly<{ name: string; fleet: Partial<FleetReading>; state: string; to: NoticeTarget | null; why?: string }>[] = [
     { name: "running, beside the lanes' own orchestrator", fleet: { roster: [BOSS, BUILDER, named("providers-orch")] }, state: "running", to: target("providers-orch") },
     { name: "running under its restored name", fleet: { roster: [BOSS, BUILDER, withOccurrence(restoredAgent({ id: "pane-4", node: "mini" }, "providers-orch"), "occ-pane-4")] }, state: "running", to: target("pane-4") },
+    { name: "running, while another machine sends no list", fleet: { roster: [BOSS, BUILDER, named("providers-orch")], notReporting: silent("roster-not-sent") }, state: "running", to: target("providers-orch") },
+    { name: "none, while another machine sends no list", fleet: { notReporting: silent("roster-not-sent") }, state: "unknown", to: null },
     { name: "running with no session yet", fleet: { roster: [BOSS, BUILDER, { ...noSession, message: { ...noSession.message, sessionId: null } }] }, state: "running", to: null },
     { name: "two agents of that name", fleet: { roster: [BOSS, BUILDER, named("providers-orch"), agent({ id: "providers-orch" })] }, state: "ambiguous", to: DIRECTOR, why: "More than one agent is named providers-orch, its orchestrator." },
     { name: "none, with its machine offline", fleet: { notReporting: silent("offline") }, state: "not-running", to: DIRECTOR, why: "Its orchestrator providers-orch is not running." },

@@ -271,22 +271,20 @@ export function AgentChat({
   const threadRead = sessionId === null || segmentStates.at(-1)?.state.status === "ready";
   const footer = footerFor(inputState, baselineRef, threadRead, items, toolCalls);
   const echoes = useUnchangedList(
-    cache.echoes.pending({ nodeId, vendor, paneId }, sentPrompts, items, sessionId),
+    cache.echoes.pending({ nodeId, vendor, paneId }, sentPrompts, sessionId),
     sameEcho,
   );
   const copies = useMemo((): SentCopies => {
     const scope = { nodeId, vendor, paneId };
     return {
-      of: (itemId) => cache.echoes.copiesOf(scope, itemId),
-      drawn: (itemId, index) => cache.echoes.releaseCopy(scope, itemId, index),
+      of: (imageId) => cache.echoes.copyOf(scope, imageId),
+      drawn: (imageId) => cache.echoes.releaseCopy(scope, imageId),
     };
   }, [cache, nodeId, paneId, vendor]);
-  // A receipt can arrive before its echo renders.
+  // Not undone on unmount: a closed chat's echoes still end with their sends.
   useEffect(() => {
-    for (const requestId of cache.echoes.received({ nodeId, vendor, paneId })) {
-      sendTransport?.store.confirmReceipt(requestId);
-    }
-  });
+    if (sendTransport !== null) cache.echoes.follow(sendTransport.store);
+  }, [cache, sendTransport]);
   // The page builds its availability afresh on each render; the scope changes only with its value.
   const fullOutputKind = fullOutput?.kind ?? "unavailable";
   const fullOutputReason = fullOutput?.kind === "unavailable" ? fullOutput.reason : `the connector on ${nodeId} does not serve full output`;

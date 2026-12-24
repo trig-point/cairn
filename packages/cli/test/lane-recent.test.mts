@@ -87,7 +87,7 @@ void test("cairn lane recent merges fleet and local lanes, finds home ended mark
   // Test contract corrected because: cairn lane start refuses --resume for muse (spawn-relay.ts:80-82), so muse reopen template must print "-".
   assert.deepEqual(output.filter((line) => line.startsWith("   reopen template: ")).slice(1, 4), [
     `   reopen template: cairn lane start remote-ended --machine node-beta --kind claude --cwd '<folder>' --resume ${remoteId} --brief '<brief-file>'`,
-    `   reopen template: cairn lane start shared-local --machine node-alpha --kind claude --cwd '<folder>' --resume ${sharedId} --brief '<brief-file>' --model 'opus 5' --effort medium`,
+    `   reopen template: cairn lane start shared-local --machine node-alpha --kind claude --cwd '<folder>' --resume ${sharedId} --brief '<brief-file>'`,
     "   reopen template: -",
   ]);
 });
@@ -117,7 +117,7 @@ void test("cairn lane recent fails closed on unreadable Herdr liveness and repor
   await writeFile(join(sandbox.configDir, "agent-identities.json"), JSON.stringify({ version: 1, records: { "00000000-0000-4000-8000-000000000031": identityOf("claude", localId) } }), "utf8");
   await writeFile(join(sandbox.configDir, "dispatch-roster.json"), "{broken", "utf8");
   await writeFile(join(sandbox.endedDir, "herdr-state-bad.ended.json"), "{broken", "utf8");
-  writeAttemptsDb(sandbox.attemptsPath, [["req-bad", "{broken"], ["req-good", { request: { requestId: "req-good", nodeId: "node-beta", name: "valid-remote", kind: "codex" }, phase: "done", reply: { sessionId: remoteId, effort: "bogus" } }]]);
+  writeAttemptsDb(sandbox.attemptsPath, [["req-bad", "{broken"], ["req-good", { request: { requestId: "req-good", nodeId: "node-beta", name: "valid-remote", kind: "gemini" }, phase: "done", reply: { sessionId: remoteId, effort: "bogus" } }]]);
   // Test contract corrected because: unreadable Herdr liveness must print no rows and exit non-zero instead of treating live lanes as ended.
   const downOut: string[] = [];
   const downWarn: string[] = [];

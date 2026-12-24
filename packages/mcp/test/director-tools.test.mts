@@ -4,15 +4,18 @@ import {join} from "node:path";
 import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
+import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
 import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import {withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
 import {askHost, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
@@ -21,7 +24,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read", "tracked_work_may_start"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -31,7 +34,12 @@ const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:1
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
+const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
+const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
+type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
+const stored = (value: unknown, isError?: boolean): StoreResult => ({outcome: "tool-result",
+	result: {...(isError === true ? {isError} : {}), content: [{type: "text", text: JSON.stringify(value)}]}});
 const FAILURES = [{nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: ["alpha"], withoutKeyNodeIds: ["beta"]}];
 const healthReply = (gatewayKeyFailures?: typeof FAILURES) => ({type: ["fleet", "health", "snapshot"].join("."), version: "1",
 	readings: [{kind: "host", nodeId: "host", source: "host-reply", state: "live", ageMs: 0, expiresInMs: 15_000}],
@@ -39,14 +47,19 @@ const healthReply = (gatewayKeyFailures?: typeof FAILURES) => ({type: ["fleet", 
 type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
-async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined)) {
+async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined),
+	stateRoot?: string) {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
 		environment: {HOME: home.XDG_CONFIG_HOME}, nodeProgram: process.execPath, connectorLabel: "fixture"});
-	const credentialPath = join(home.XDG_CONFIG_HOME, "credential.json");
+	const credentialPath = join(stateRoot ?? home.XDG_CONFIG_HOME, "credential.json");
 	config.connector!.uplink.credentialPath = credentialPath;
-	await writeFile(credentialPath, JSON.stringify({nodeId: "member", secret: SIDECAR_AUTH_TOKEN}));
+	await writeFile(credentialPath, JSON.stringify({nodeId: "member", secret: SIDECAR_AUTH_TOKEN}), {mode: 0o600});
+	if (stateRoot !== undefined) {
+		config.connector!.paths.stateRoot = stateRoot;
+		config.reviewHistory = {dataHostNodeId: "host"};
+	}
 	const configured = await configHome(config);
 	context.after(() => rm(configured.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const server = new McpServer({name: "director-tools-test", version: "1"});
@@ -59,11 +72,11 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | ReturnType<typeof report>) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
-	return {call, credentialPath, options};
+	return {call, credentialPath, options, configPath: configured.configPath};
 }
 
 const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[0], options?: FakeOptions) => {
@@ -136,7 +149,7 @@ void test("a call with a Claude background session's environment is refused by n
 		const {call} = await machine(context, sidecar.port, environment);
 		const answer = await call(ADD);
 		assert.equal(answer.isError, true);
-		assert.match(answer.text, /^\[background-session\] [^\n]+ through Cairn\.$/u);
+		assert.equal(answer.text, "[background-session] This session has a Claude background session's environment; start or resume it through Cairn.");
 	}
 	assert.equal(sidecar.connections.length, 0);
 	for (const blank of ["", " "]) {
@@ -231,6 +244,28 @@ void test("the gateway keys read returns the host's list, and says so when the h
 	}
 });
 
+void test("the may-start read returns the host's answer as JSON, asks again once after too-soon, and an older, busy or unreachable host reads as not-read", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
+	const unreachable = {kind: "not-read", reason: "Cannot reach the host"};
+	const waits = {kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it"};
+	const ready = {type: "tracked-work.may-start.result", answer: {kind: "ready"}};
+	for (const [replies, options, asked, answer] of [
+		[[{type: "tracked-work.may-start.result", answer: waits}], {}, 1, waits],
+		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, {kind: "not-read", reason: "Update Cairn on the host"}],
+		[[tooSoon, ready], {}, 2, {kind: "ready"}],
+		[[tooSoon, tooSoon, ready], {}, 2, {kind: "not-read", reason: "Host is busy"}],
+		[[ready], {closeOnRequest: 1011}, 1, unreachable],
+		[[ready], {startingConnections: Number.POSITIVE_INFINITY}, 0, unreachable],
+	] as [Record<string, unknown>[], FakeOptions, number, object][]) {
+		const sidecar = await host(context, () => replies.shift(), options);
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(MAY_START), {text: JSON.stringify({key: "CAI-1", ...answer}), isError: false});
+		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.may-start.get");
+		assert.deepEqual(frames.map(({version, key}) => [version, key]), Array.from({length: asked}, () => ["1", "CAI-1"]));
+	}
+});
+
 void test("the start-up asks read sends the pane ID, returns the list and says in words when it is empty", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
@@ -283,7 +318,7 @@ void test("the start line names the role, every registered tool and the tools th
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [extra, role, hidden] of [[{}, "none", "none"], [{CAIRN_AGENT_KIND: "lane"}, '"lane"', DIRECTOR_TOOLS.join(", ")]] as const) {
+	for (const [extra, role, hidden] of [[{}, "none", "none"], [{CAIRN_AGENT_KIND: ""}, "none", "none"], [{CAIRN_AGENT_KIND: "lane"}, '"lane"', DIRECTOR_TOOLS.join(", ")]] as const) {
 		const transport = new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "pipe"});
 		const startLine = new Promise<string>(resolve => {
 			let logged = "";
@@ -305,17 +340,63 @@ void test("an agent session lists the director tools, and the publisher child an
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 5], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, DIRECTOR_TOOLS.length], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
-		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 5 ? DIRECTOR_TOOLS : []);
+		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
+		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? DIRECTOR_TOOLS : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
-		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 5 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 5 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 5 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });
+
+/** A machine whose connector's review socket answers with `answer`. The state folder is short, as a socket path must be. */
+async function reviewMachine(context: TestContext, answer: () => StoreResult) {
+	const stateRoot = await makePrivateFixtureDirectory("rr-");
+	context.after(() => rm(stateRoot, {recursive: true, force: true}));
+	const asked: unknown[] = [];
+	const member = await machine(context, 1, {}, undefined, stateRoot);
+	await setFixturePrivacy(member.credentialPath, "file", true);
+	const listener = await startLocalReviewHistoryListener({stateRoot, credentialPath: member.credentialPath}, {nodeId: "member", secret: SIDECAR_AUTH_TOKEN},
+		operation => { asked.push(operation); return Promise.resolve(answer()); });
+	context.after(() => listener.close());
+	return {...member, asked, listener};
+}
+
+// One case and one helper scope: on Windows each further scope starts another powershell.exe.
+void test("the daily review report arrives as Markdown with figures on request, and each failure says why with no report", context => withNativeFileHelper(async () => {
+	let answer: StoreResult;
+	const figures = {date: "2026-12-22", day: {rounds: 3}};
+	answer = stored({...figures, markdown: "# Review report\n\n3 rounds."});
+	const {call, asked, listener, configPath} = await reviewMachine(context, () => answer);
+	assert.deepEqual(await call(report("2026-12-22")), {text: "# Review report\n\n3 rounds.", isError: false});
+	assert.deepEqual(await call(report("2026-12-22", true)), {text: `# Review report\n\n3 rounds.\n${JSON.stringify(figures)}`, isError: false});
+	assert.deepEqual(asked, Array(2).fill({name: "review_report", arguments: {date: "2026-12-22"}}));
+
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
+	const refused = async (date: string, reason: RegExp) => {
+		const reply = await call(report(date));
+		assert.equal(reply.isError, true, reply.text);
+		assert.match(reply.text, reason);
+	};
+	await refused("2026-12-22", /^\[data-host-unavailable\] Could not reach/u);
+	answer = {outcome: "unavailable", reason: "reply-too-large"};
+	await refused("2026-12-22", /^\[reply-too-large\] The report is too large/u);
+	answer = stored({code: "STORE_ERROR", message: "Review history could not be opened"}, true);
+	await refused("2026-12-22", /^\[STORE_ERROR\] Review history could not be opened$/u);
+	answer = stored({date: "2026-12-22", markdown: ""});
+	await refused("2026-12-22", /^\[invalid-reply\]/u);
+	const reached = asked.length;
+	await refused("2026-02-30", /date/u);
+	assert.equal(asked.length, reached);
+	await listener.close();
+	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
+	await writeFile(configPath, "{");
+	await refused("2026-12-22", /^\[config-error\] /u);
+}));

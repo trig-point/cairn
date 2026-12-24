@@ -1,10 +1,10 @@
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
+import { readyTicketText, type PageMember, type ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 
-import { UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
-import { ownerName, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
+import { issuesByLane, ROW_STATE_WORDS, UNKEELED_LABEL, type IssueRow, type TaskOpenRequest } from "./issues/issuesModel.ts";
+import { ownerName, readyTicketOf, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
 import { splitTaskText, type TaskTextPart } from "./taskText.ts";
 
 type KeelTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
@@ -27,6 +27,8 @@ export type TaskDetail = Readonly<{
   waitsFor: string | null;
   complexity: string | null;
   lane: string;
+  /** The Issues rows that open this panel, so it shows their state as they do. */
+  rows: readonly IssueRow[];
   prerequisites: readonly string[] | null;
   blocks: readonly string[] | null;
   ticket: Readonly<{ identifier: string; url: string }> | null;
@@ -44,6 +46,12 @@ const spoken = (word: string) => {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
 
+/** The Issues row's words for a counted ready ticket, so the panel says the same; null for any other. */
+function readyText(detail: ProjectDetail, task: string | null, issueRef: ExternalRef | null): string | null {
+  const ready = readyTicketOf(detail, task, issueRef);
+  return ready === undefined ? null : readyTicketText(ready, formatEastern);
+}
+
 /** Lanes on the task itself win over lanes on its ticket; with neither, a task with no proven ticket stays Unknown. */
 function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumber: string | null, lanesSetUp: boolean): string {
   const { assignments } = detail;
@@ -52,7 +60,13 @@ function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumbe
     ? onTask
     : assignments.filter((entry) => entry.issueRef !== null && sameRef(entry.issueRef, issueRef));
   if (matches.length === 0 && issueRef === null) return UNKNOWN;
-  return matches.length > 0 ? matches.map((entry) => `${entry.lane.name} · ${spoken(entry.rowState)}`).join(", ") : lanesSetUp ? "No lane" : "Lanes not set up";
+  return matches.length > 0 ? matches.map((entry) => `${entry.lane.name} · ${ROW_STATE_WORDS[entry.rowState]}`).join(", ") : lanesSetUp ? "No lane" : "Lanes not set up";
+}
+
+function rowsOpening(detail: ProjectDetail, request: TaskOpenRequest): readonly IssueRow[] {
+  return issuesByLane(detail, null).flatMap((group) => group.rows).filter(({ request: opened }) => request.kind === "task"
+    ? opened?.kind === "task" && opened.task === request.task
+    : opened?.kind === "ticket" && sameRef(opened.issueRef, request.issueRef));
 }
 
 const WITHOUT_REASON = { none: "no reason recorded", "not-read": "reason not read", truncated: "too many comments to read the reason" } as const;
@@ -96,7 +110,8 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     state: spoken(task.state),
     waitsFor: task.waitsFor ?? null,
     complexity: task.complexity,
-    lane: elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp),
+    lane: readyText(detail, task.task, issueRef) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp)),
+    rows: rowsOpening(detail, { kind: "task", task: task.task }),
     prerequisites: task.dependsOn,
     blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),
     ticket: ticket ? { identifier: ticket.identifier, url: ticket.url } : null,
@@ -122,7 +137,8 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     state: ticket.workflowStateName,
     waitsFor: null,
     complexity: null,
-    lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
+    lane: readyText(detail, null, ticket.issueRef) ?? laneText(detail, ticket.issueRef, null, lanesSetUp),
+    rows: rowsOpening(detail, request),
     prerequisites: null,
     blocks: null,
     ticket: { identifier: ticket.identifier, url: ticket.url },

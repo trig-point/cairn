@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { PROTOCOL_VERSION_MAX, type PromptSender, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
+import { findSentIds, PROTOCOL_VERSION_MAX, type PromptSender, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 import { laneSenderSuffix, withLaneSender } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
@@ -220,7 +220,7 @@ async function deliveryStore(context: TestContext, senders: Readonly<Record<stri
   let clockMs = 1_000;
   const store = new SenderIdentityStore({ path: join(dir, "sender.sqlite"), nowMs: nowMs ?? (() => clockMs++) });
   context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
-  for (const [deliveryId, sender] of Object.entries(senders)) assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), true);
+  for (const [deliveryId, sender] of Object.entries(senders)) assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), "recorded");
   return store;
 }
 
@@ -364,10 +364,10 @@ void test("an empty image prompt in the middle of a turn keeps its image", { tim
 });
 
 /** Records one operator send with this many kept images. */
-const sendImages = (store: SenderIdentityStore, deliveryId: string, count: number, sender: PromptSender = OPERATOR) => assert.equal(store.recordDelivery({
-  deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender,
-  images: Array.from({ length: count }, (_, position) => ({ number: position + 1, type: "png", sizeBytes: 9, state: "kept" })),
-}), true);
+function sendImages(store: SenderIdentityStore, deliveryId: string, count: number, sender: PromptSender = OPERATOR, state: "kept" | "not-kept" = "kept"): void {
+  assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), "recorded");
+  assert.equal(store.recordImages(deliveryId, Array.from({ length: count }, (_, position) => ({ number: position + 1, type: "png", sizeBytes: 9, state }))), true);
+}
 /** Each returned item's image IDs, for a live operator. */
 const imageIds = (store: SenderIdentityStore, item: TranscriptPageMessage["items"][number]) =>
   store.annotateTranscriptItems("worker-a", "session-neon", [item], "after", true).map(row => row.kind === "you" ? row.images?.map(image => image.id) : null);
@@ -413,7 +413,7 @@ void test("a record outlives 30 days while its image is kept or gone for room, a
   sendImages(store, SEND_ONE, 1);
   sendImages(store, SEND_TWO, 1);
   store.markImagesGone(SEND_TWO);
-  store.recordDelivery({ deliveryId: SEND_THREE, nodeId: "worker-a", sessionId: "session-neon", sender: OPERATOR, images: [{ number: 1, type: "png", sizeBytes: 9, state: "not-kept" }] });
+  sendImages(store, SEND_THREE, 1, OPERATOR, "not-kept");
   nowMs += 31 * 24 * 60 * 60 * 1_000;
   sendImages(store, SEND_FOUR, 0);
   const states = [SEND_ONE, SEND_TWO, SEND_THREE].map(deliveryId => store.annotateTranscriptItems("worker-a", "session-neon", [turn(`${stamp(deliveryId)}\nx`)], "after", true)
@@ -461,4 +461,60 @@ void test("pasted prompts after blank lines show their sender and text only, alo
   assert.deepEqual(annotate(store, `\n\n[Image #1]\n\n${stamp(SEND_ONE)}\none`), [["[Image #1]\none", OPERATOR]]);
   const unknown = pasted("eeeeeeeeeeeeeeee", "one");
   assert.deepEqual(annotate(store, unknown), [[unknown, undefined]]);
+});
+
+/** One history page of these texts as a connector sends it, with each sender ID and its place, read by this connection. */
+async function pageOf(store: SenderIdentityStore | undefined, texts: readonly (string | Readonly<{ shown: string; whole: string }>)[], connection: Partial<RouterHandlerContext>, sessionId = "session-neon", nodeId = "worker-a") {
+  const items = texts.map((text) => {
+    const { shown, whole } = typeof text === "string" ? { shown: text, whole: text } : text;
+    return { ...turn(shown), ...(shown === whole ? {} : { clip: { clipped: true, shownBytes: shown.length, totalBytes: whole.length } as const }), sentIds: findSentIds(whole).ids };
+  });
+  const { authority } = recordingAuthority({ requestId: "tr", action: "transcript.read", outcome: "ok", cause: "reply", result: { items, cursor: "c1", reachedEnd: true } });
+  const page = await new SessionTranscriptReader({
+    authority, capabilitiesFor: () => ["transcript.read"], isConnectedFor: () => true, listsSession: () => true, departedSessionGraceMs: 60_000, callDeadlineMs: 5_000,
+    ...(store === undefined ? {} : { annotateItems: (node, session, list, direction, operator) => store.annotateTranscriptItems(node, session, list, direction, operator) }),
+  }).read({ type: "transcript.read", requestId: "read", nodeId, sessionId, vendor: "claude", direction: "after", limit: 5 }, makeContext({ sent: [], ...connection }));
+  assert.ok(page.type === "transcript.page");
+  assert.ok(!JSON.stringify(page).includes("sentIds"), "no page carries the unchecked IDs");
+  return page.items.map(item => item.kind === "you" ? [item.text, item.sends] : null);
+}
+const LIVE_OPERATOR = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
+
+void test("a live operator's page names each of his web sends, wherever its ID stands in the record", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: OPERATOR, [SEND_THREE]: ASK, [SEND_FOUR]: AUTOMATION });
+  const unknown = stamp("e".repeat(16));
+  const same = (id: string) => `${stamp(id)}\nsame`;
+  for (const [name, texts, expected] of [
+    ["the same text twice", [same(SEND_ONE), same(SEND_TWO)], [["same", [SEND_ONE]], ["same", [SEND_TWO]]]],
+    ["a merged turn, newest delivery first", [`${same(SEND_TWO)}\n${same(SEND_ONE)}`], [[`same\n${same(SEND_ONE)}`, [SEND_TWO, SEND_ONE]]]],
+    ["typed text before the line", [`typed ${stamp(SEND_ONE)}`], [[`typed ${stamp(SEND_ONE)}`, [SEND_ONE]]]],
+    ["a first line that is not verified", [`${unknown}\n${same(SEND_ONE)}`], [[`${unknown}\n${same(SEND_ONE)}`, [SEND_ONE]]]],
+    ["an ID past the cut", [{ shown: "long", whole: `long text\n${stamp(SEND_ONE)}` }], [["long", [SEND_ONE]]]],
+    ["an answer, an automation and an unknown ID", [`x ${stamp(SEND_THREE)} ${stamp(SEND_FOUR)} ${unknown}`], [[`x ${stamp(SEND_THREE)} ${stamp(SEND_FOUR)} ${unknown}`, undefined]]],
+  ] as const) assert.deepEqual(await pageOf(store, texts, LIVE_OPERATOR), expected, name);
+  assert.deepEqual(await pageOf(store, [`x ${stamp(SEND_ONE)}`], LIVE_OPERATOR, "another-session"), [[`x ${stamp(SEND_ONE)}`, undefined]], "wrong session");
+  assert.deepEqual(await pageOf(store, [`x ${stamp(SEND_ONE)}`], LIVE_OPERATOR, "session-neon", "worker-b"), [[`x ${stamp(SEND_ONE)}`, undefined]], "wrong machine");
+});
+
+void test("each piece of a split turn names the sends inside it, and the last one those past the cut", { timeout: ceiling }, async (context) => {
+  const [five, six] = ["5".repeat(16), "6".repeat(16)] as const;
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [five]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: OPERATOR, [six]: OPERATOR });
+  const shown = `${stamp(SEND_ONE)}\none ${stamp(five)}\n${stamp(SEND_TWO, "automation")}\nnotice\n${stamp(SEND_THREE)}\nthree`;
+  assert.deepEqual(await pageOf(store, [{ shown, whole: `${shown} and more\n${stamp(six)}` }], LIVE_OPERATOR),
+    [[`one ${stamp(five)}`, [SEND_ONE, five]], ["notice", undefined], ["three", [SEND_THREE, six]]]);
+});
+
+void test("no reader but a live operator gets sends, and no failure lets the unchecked IDs through", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR });
+  const text = `${stamp(SEND_ONE)}\nlook`;
+  for (const connection of [{ laneNodeId: "worker-a", inputOrigin: "automation" }, { operatorAccess: { expiresAt: 0 } as NonNullable<RouterHandlerContext["operatorAccess"]>, inputOrigin: "operator" }] as const) {
+    assert.deepEqual(await pageOf(store, [text], connection), [["look", undefined]]);
+  }
+  // The store's folder is a file, so every lookup fails.
+  const failing = new SenderIdentityStore({ path: join(import.meta.filename, "sender.sqlite") });
+  const closed = await deliveryStore(context, {});
+  closed.close();
+  for (const [name, broken] of [["failing", failing], ["closed", closed], ["absent", undefined]] as const) {
+    assert.deepEqual(await pageOf(broken, [text], LIVE_OPERATOR), [[text, undefined]], name);
+  }
 });

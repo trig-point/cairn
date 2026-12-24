@@ -505,7 +505,7 @@
   },
   "packages/cli/src/model-gateway-install.ts": {
     "count": 28,
-    "reason": "dockerGroupHint: catch without a binding; dockerAvailable: catch without a binding; installModelGateway: catch without a binding; recordImageId: silent rejection handler; keepTeamClaudeCa: caught error not rethrown, returned or recorded; output: catch without a binding; stopTeamClaudeLogin: catch without a binding; restartTeamClaudeLogin: catch without a binding; inspectGatewayBalancer: catch without a binding; cliproxyDebugSafe: catch without a binding; volumeLabelState: catch without a binding; inspectTeamClaudeAccountState: catch without a binding; inspectTeamClaudeServing: catch without a binding; writeTeamClaudeCaAtomically: catch without a binding (x2); waitForTeamClaudeHealth: catch without a binding; checkCaPath: caught error not rethrown, returned or recorded; parseContainerMounts: catch without a binding; parseEffectivePorts: catch without a binding; parseNullableStringArray: catch without a binding; inspectImageSettings: catch without a binding; verifyPinnedImageDigest: catch without a binding (x2); runCaptured: catch without a binding; runDiscardingOutput: catch without a binding; codexLoginReady: catch without a binding; normalizePublicCertificateBundle: catch without a binding; runDockerProgramWithInput: caught error not rethrown, returned or recorded."
+    "reason": "dockerGroupHint: catch without a binding; dockerAvailable: catch without a binding; installModelGateway: catch without a binding; recordImageId: silent rejection handler; keepTeamClaudeCa: caught error not rethrown, returned or recorded; output: catch without a binding; stopTeamClaudeLogin: catch without a binding; restartTeamClaudeLogin: catch without a binding; inspectGatewayBalancer: catch without a binding; cliproxyDebugSafe: catch without a binding; volumeLabelState: catch without a binding; inspectTeamClaudeAccountState: catch without a binding; inspectTeamClaudeServing: catch without a binding; writeTeamClaudeCaAtomically: catch without a binding (x2); waitForTeamClaudeHealth: catch without a binding; checkCaPath: caught error not rethrown, returned or recorded; parseContainerMounts: catch without a binding; parseEffectivePorts: catch without a binding; parseJson: catch without a binding; inspectImageSettings: catch without a binding; verifyPinnedImageDigest: catch without a binding (x2); runCaptured: catch without a binding; runDiscardingOutput: catch without a binding; codexLoginReady: catch without a binding; normalizePublicCertificateBundle: catch without a binding; runDockerProgramWithInput: caught error not rethrown, returned or recorded."
   },
   "packages/cli/src/plane-config-digest.ts": {
     "count": 1,
@@ -745,7 +745,7 @@
   },
   "packages/connector/src/actions/executor.ts": {
     "count": 15,
-    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; markedEnvironmentMatches: silent rejection handler; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; prepareGitHubLaneShell: silent rejection handler; resolvePaneExecutable: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
+    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; markedEnvironmentMatches: silent rejection handler; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; resolvePaneExecutable: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
   },
   "packages/connector/src/actions/launch-flags.ts": {
     "count": 3,
@@ -987,10 +987,6 @@
     "count": 4,
     "reason": "requestLocalReviewHistory: catch without a binding; handle: catch without a binding (x2); startLocalReviewHistoryListener: silent rejection handler."
   },
-  "packages/connector/src/local-review-seat.ts": {
-    "count": 2,
-    "reason": "requestLocalReviewSeat: caught error not rethrown, returned or recorded; startLocalReviewSeat: caught error not rethrown, returned or recorded."
-  },
   "packages/connector/src/machine-load.ts": {
     "count": 1,
     "reason": "read: catch without a binding."
@@ -1095,10 +1091,6 @@
     "count": 7,
     "reason": "hasSafeAncestry: caught error not rethrown, returned or recorded; prepareDirectory: catch without a binding; resolveWritableDestination: catch without a binding; resolveTokenHome: catch without a binding; failedDirectorySync: catch without a binding; inspectReviewRoundReceipt: catch without a binding; reviewRoundWriter: catch without a binding."
   },
-  "packages/connector/src/review-seat-worker.ts": {
-    "count": 3,
-    "reason": "runReviewSeatWorker: silent rejection handler; runReviewSeatWorker: catch without a binding; isEntryPoint: catch without a binding."
-  },
   "packages/connector/src/self-revoke.ts": {
     "count": 2,
     "reason": "request: catch without a binding; startSelfRevokeListener: catch without a binding."
@@ -1193,7 +1185,7 @@
   },
   "packages/connector/src/uplink/codex-lb-usage.ts": {
     "count": 1,
-    "reason": "parsePassword: catch without a binding."
+    "reason": "parseLoginFile: catch without a binding."
   },
   "packages/connector/src/uplink/credential.ts": {
     "count": 1,
@@ -1219,10 +1211,6 @@
     "count": 3,
     "reason": "cancel: silent rejection handler; callLocal: catch without a binding; serve: catch without a binding."
   },
-  "packages/connector/src/uplink/review-seat.ts": {
-    "count": 2,
-    "reason": "serve: catch without a binding; reviewSeatHubName: catch without a binding."
-  },
   "packages/connector/src/uplink/socket.ts": {
     "count": 1,
     "reason": "neverThrows: catch without a binding."
@@ -1246,6 +1234,34 @@
   "packages/connector/src/windows-private-pipe.ts": {
     "count": 1,
     "reason": "startWindowsPrivatePipe: silent rejection handler."
+  },
+  "packages/connector/src/yo-adapter/adapter-config.ts": {
+    "count": 2,
+    "reason": "openPrivate: caught error not rethrown, returned or recorded; parseSettings: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/adapter.ts": {
+    "count": 1,
+    "reason": "requiresYoLogin: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/login-alert.ts": {
+    "count": 1,
+    "reason": "markPosted: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/request-policy.ts": {
+    "count": 2,
+    "reason": "readBody: catch without a binding; answerCompletion: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/response-policy.ts": {
+    "count": 2,
+    "reason": "judgeBuffered: catch without a binding; push: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/service.ts": {
+    "count": 3,
+    "reason": "tryWrite: catch without a binding; stop: caught error not rethrown, returned or recorded; serve: caught error not rethrown, returned or recorded."
+  },
+  "packages/connector/src/yo-adapter/yo-credential.ts": {
+    "count": 2,
+    "reason": "acquire: catch without a binding; kill: catch without a binding."
   },
   "packages/contract/src/config-writer.ts": {
     "count": 2,
@@ -1560,12 +1576,12 @@
     "reason": "clearEmptyCodexCapture: catch without a binding; record: catch without a binding."
   },
   "packages/critic-harness/src/seat-cli-process.ts": {
-    "count": 15,
-    "reason": "preparationGroupGone: caught error not rethrown, returned or recorded; stopReviewGroup: catch without a binding; runGatewayReview: caught error not rethrown, returned or recorded; stop: catch without a binding (x2); runReviewPreparation: caught error not rethrown, returned or recorded; seatProcessBinder: catch without a binding; windowsSeatOutcome: catch without a binding; start: catch without a binding (x2); verifyStop: catch without a binding; killChild: catch without a binding; verifyBoundedDrain: catch without a binding; checkDrain: catch without a binding; bindAndRelease: catch without a binding."
+    "count": 14,
+    "reason": "preparationGroupGone: caught error not rethrown, returned or recorded; stopReviewGroup: catch without a binding; stop: catch without a binding (x2); runReviewPreparation: caught error not rethrown, returned or recorded; seatProcessBinder: catch without a binding; windowsSeatOutcome: catch without a binding; start: catch without a binding (x2); verifyStop: catch without a binding; killChild: catch without a binding; verifyBoundedDrain: catch without a binding; checkDrain: catch without a binding; bindAndRelease: catch without a binding."
   },
   "packages/critic-harness/src/seat-cli-profile.ts": {
-    "count": 9,
-    "reason": "qualifyingLogin: catch without a binding; absent: catch without a binding; emptyClaudePolicy: catch without a binding; reviewMachinePolicy: catch without a binding; reviewCodexStore: catch without a binding; readMuseContributorMode: catch without a binding; prepareMuse: catch without a binding; qualifyCli: catch without a binding; qualifyCodexGateway: catch without a binding."
+    "count": 8,
+    "reason": "qualifyingLogin: catch without a binding; absent: catch without a binding; emptyClaudePolicy: catch without a binding; reviewMachinePolicy: catch without a binding; reviewCodexStore: catch without a binding; readMuseContributorMode: catch without a binding; prepareMuse: catch without a binding; qualifyCli: catch without a binding."
   },
   "packages/critic-harness/src/seat-launcher.ts": {
     "count": 3,
@@ -1592,8 +1608,8 @@
     "reason": "killToolProcess: catch without a binding; startJobToolProcess: caught error not rethrown, returned or recorded; startToolProcess: caught error not rethrown, returned or recorded (x2)."
   },
   "packages/critic-harness/src/seat-tools.ts": {
-    "count": 4,
-    "reason": "verifyPatchDelivery: catch without a binding; patchReader: catch without a binding; accessible: catch without a binding; ambientDirectory: catch without a binding."
+    "count": 2,
+    "reason": "accessible: catch without a binding; ambientDirectory: catch without a binding."
   },
   "packages/critic-harness/src/seat-transport.ts": {
     "count": 2,
@@ -1979,10 +1995,6 @@
     "count": 1,
     "reason": "handle: catch without a binding."
   },
-  "packages/sidecar/src/restart/journal.ts": {
-    "count": 1,
-    "reason": "constructor: catch without a binding."
-  },
   "packages/sidecar/src/router/feed-lease.ts": {
     "count": 2,
     "reason": "resizePane: caught error not rethrown, returned or recorded; setParent: catch without a binding."
@@ -2017,7 +2029,7 @@
   },
   "packages/sidecar/src/spawn-relay.ts": {
     "count": 2,
-    "reason": "startOnly: catch without a binding; startupReason: catch without a binding."
+    "reason": "startOnly: catch without a binding; readStartupScreen: catch without a binding."
   },
   "packages/sidecar/src/spawn/index.ts": {
     "count": 1,

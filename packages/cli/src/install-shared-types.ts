@@ -176,7 +176,7 @@ export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; caus
 
 export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted"; paneId: string; name: string; reason: string }>;
 
-export type CheckedHostInstall = Readonly<{ status: "checked" }>;
+export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
 
 export type InstallOutcome = (
   | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly ("claude" | "codex")[]; modelRegistry?: "installed" | "skipped" }>
@@ -199,6 +199,10 @@ export type MemberInstallRequest = Readonly<{
   overwrite: boolean; session?: string; herdr?: string;
   /** Consent to stop or replace Herdr, which ends its panes. It never changes what the install plans. */
   restartHerdr?: boolean;
+  /** Replaces a recorded external Herdr with Cairn's own, which ends its panes. macOS only. */
+  takeOverHerdr?: boolean;
+  /** With takeOverHerdr, prints what would change and changes nothing. */
+  check?: boolean;
   launchDaemon?: boolean;
   corpusRepository?: string; snapshotProducerRoot?: string; scheduledReviewRepository?: string; reviewDataHost?: string;
 }>;
@@ -225,6 +229,8 @@ export type MemberHerdrRead = (method: "agent.list" | "pane.list" | "pane.get" |
 export type MemberInstallOptions = Readonly<{
   herdrRead?: MemberHerdrRead;
   runTool?: ToolRunner;
+  /** Runs launchctl after a cancel, where `runTool` is bound to the cancel signal. */
+  recoveryTool?: ToolRunner;
   runHerdrPlist?: DarwinHerdrVerificationTools["runPlist"];
   signal?: AbortSignal;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
@@ -232,6 +238,8 @@ export type MemberInstallOptions = Readonly<{
   nodeProgram?: string; servicePrefix?: string; clock?: AdmissionClock; socket?: AdmissionSocketFactory;
   connectorDigest?: (repositoryRoot: string) => string;
   random?: () => Uint8Array;
+  /** The connector's live Codex ingress port; a test answers for a connector it does not run. */
+  codexPort?: ((stateRoot: string) => Promise<number | undefined>) | undefined;
   preflight?: (inputs: Pick<AdmissionProbeInputs, "url" | "clock" | "socket">) => Promise<boolean>;
   admission?: (inputs: AdmissionProbeInputs) => Promise<AdmissionResult>;
   qualifyGateway?: (url: string, credential: MachineCredential, signal: AbortSignal | undefined) => Promise<Pick<MemberQualification, "nodeId" | "modelGateway">>;
@@ -247,7 +255,7 @@ export type MemberInstallOptions = Readonly<{
   }>;
 }>;
 export type MemberInstallContext = InstallContext & Readonly<{ member?: MemberInstallOptions }>;
-export type ResolvedMemberContext = InstallContext & MemberInstallOptions & Readonly<{ servicePrefix: string; manager: ServiceManager }>;
+export type ResolvedMemberContext = InstallContext & MemberInstallOptions & Readonly<{ servicePrefix: string; recoveryManager?: ServiceManager; manager: ServiceManager }>;
 
 export type RecordedService = {
   target: ServiceTarget;
@@ -276,6 +284,8 @@ export type InstallRecord = {
   notificationRetry?: Readonly<{ operation: "application" | "retirement" }>;
   member?: MemberInstallMetadata;
   modelRegistry?: "pending" | "installed" | "skipped";
+  /** The Codex config a member install wrote its gateway block into. */
+  codexDefaultConfig?: string;
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;

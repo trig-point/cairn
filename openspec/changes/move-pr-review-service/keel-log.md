@@ -5,3 +5,22 @@
 - 2026-12-23 | 10.83 | added | bug | Three seats refused a patch that did not fit while five others ran and were paid for.
 - 2026-12-23 | 10.84 | added | operator | The operator wants Neon back in the reviews.
 - 2026-12-23 | 10.85 | added | operator | A 2 to 1 round without a critical finding passes.
+- 2026-12-23 | 10.86 | added | missed | The launcher has its own copy of the check that 10.72 corrects in Cairn.
+- 2026-12-23 | 7.5 | dependency | missed | The launcher on the UM870 refuses a clean checkout until 10.86 is done.
+- 2026-12-24 | 10.87 | added | operator | The operator wants a second Codex seat until Jan 3.
+- 2026-12-24 | 10.88 | added | operator | The launcher and the vote have to know the second Codex seat.
+- 2026-12-24 | 10.89 | added | operator | The test with Neon worked, and the operator said to build the seat.
+- 2026-12-24 | 10.90 | added | missed | 10.80 leaves the seat launcher alone because 10.87 and 10.89 change it now.
+- 2026-12-24 | 10.91 | added | bug | The launcher named no reason when it could not read the last round.
+- 2026-12-24 | 10.92 | added | bug | Two machines had never set up review admission, and the refusal did not say so.
+- 2026-12-24 | 10.93 | added | bug | The bot sweep on one machine made two review starts there fail with "busy".
+- 2026-12-24 | 10.46 | out-of-order | other | The code of 10.77 is merged and only its live proof is open. 10.46 needed the code.
+- 2026-12-24 | 10.94 | added | missed | The review launcher and the vote do not know the Neon seat of 10.89.
+- 2026-12-24 | 10.95 | added | missed | The test failed once in CI on Dec 24 and passed on the rerun.
+- 2026-12-24 | 10.96 | added | split | The approach gate of 10.29 cut it at the store and the claim, which change stored data.
+- 2026-12-24 | 10.97 | added | split | The judge helper in agent-config knows only the Sonnet setting.
+- 2026-12-24 | 10.98 | added | bug | The macOS job cut the test file at its time limit twice on one pull request.
+- 2026-12-24 | 10.29 | dependency | other | It no longer waits for the live Sonnet judge of 10.28; it needs 10.96 and 10.97.
+- 2026-12-24 | 10.28 | stalled | other | The judge's sign-in is at its weekly limit. The reason is now in waitsFor.
+- 2026-12-24 | 10.50 | stalled | operator | The gate wants one signed-in request on Windows before the build. The reason is now in waitsFor.
+- 2026-12-24 | 10.64 | stalled | operator | It waits for the operator's sign-in there. The reason is now in waitsFor.

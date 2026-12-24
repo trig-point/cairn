@@ -1,39 +1,52 @@
 import { randomUUID } from "node:crypto";
-import { TRACKED_WORK_SLICES_CAPABILITY } from "@cairn/contract";
+import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
+import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, sendAndWait, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
   "  cairn tracked-work show <item id> [--json]",
+  "  cairn tracked-work may-start <ticket key> [--json]",
 ].join("\n");
 
 const REQUEST_DEADLINE_MS = 10_000;
+const MAY_START_MAX_REPLY_BYTES = 64 * 1024;
+/** Not a refusal: a script that decides on the exit code lets the lane start. */
+export const MAY_START_NOT_READ_EXIT = 75;
 const REGISTER_LINE = "Register projects with the Track form on the Tracked work page.";
 
 type ItemsContext = Pick<ProgressContext, "progress"> & Readonly<{ environment: NodeJS.ProcessEnv; print: (line: string) => void; warn: (line: string) => void }>;
+type MayStartClock = Readonly<{ deadline: (milliseconds: number) => AbortSignal; wait: (milliseconds: number, signal: AbortSignal) => Promise<void> }>;
+const mayStartClock: MayStartClock = { deadline: (milliseconds) => AbortSignal.timeout(milliseconds), wait: (milliseconds, signal) => admissionClock.wait(milliseconds, signal) };
+
+/** On a terminal the progress line owns its line, so stdout stays clean for the result. */
+function waiting<Result>({ progress: terminal }: ItemsContext, label: string, run: () => Promise<Result>): Promise<Result> {
+  const progress = terminal?.isTerminal === true ? { isTerminal: true, write: (text: string) => terminal.write(text === "\n" ? "\r\u001b[2K" : text) } : terminal;
+  return installWait({ progress, elapsed: true }, label, admissionClock, run);
+}
 
 /** One summary read over the lane uplink, the connection `cairn ask post` uses; the host meters lane reads. */
 function readSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
-  const terminal = context.progress;
-  // The progress line owns the terminal line; stdout stays clean for the result.
-  const progress = terminal?.isTerminal === true ? { isTerminal: true, write: (text: string) => terminal.write(text === "\n" ? "\r\u001b[2K" : text) } : terminal;
-  return installWait({ progress, elapsed: true }, "Reading tracked work", admissionClock, () => fetchSummary(context, project));
+  return waiting(context, "Reading tracked work", () => fetchSummary(context, project));
+}
+
+/** The cause is left out: a JSON error can quote the credential file. */
+function loadEndpoint(environment: NodeJS.ProcessEnv, signal: AbortSignal, maxReplyBytes: number): Promise<PlaneEndpoint> {
+  return loadLanePlaneEndpoint(environment, signal, maxReplyBytes).catch(() => { throw new Error("Could not load the Cairn connection"); });
 }
 
 async function fetchSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
   const request = encodeTrackedWorkPageRequest({ directors: { scope: "all" }, project });
   if (!request.ok) throw new Error("Invalid item id");
   const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-  const endpoint = await loadLanePlaneEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES)
-    .catch(() => { throw new Error("Could not load the Cairn connection"); });
-  const plane = await openPlaneConnection(endpoint, signal);
+  const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
   try {
     const ack = plane.history().find(message => message.type === "hello.ack");
     if (ack?.type !== "hello.ack" || !ack.capabilities.includes(TRACKED_WORK_SLICES_CAPABILITY)) throw new Error("Host does not support tracked work reads");
@@ -55,9 +68,13 @@ const printable = escapeUnprintable;
 
 function statusText(status: ProjectStatus): string {
   const word = status.word.replaceAll("-", " ");
-  if ("reason" in status) return `${word}: ${printable(status.reason)}`;
-  if (status.word === "in-progress" && (status.blocked > 0 || status.needYou > 0)) return `${word} (${status.blocked} blocked, ${status.needYou} need you)`;
-  return word;
+  const line = "reason" in status ? `${word}: ${printable(status.reason)}` : word;
+  if (status.word === "in-progress") return status.blocked > 0 || status.needYou > 0 ? `${line} (${status.blocked} blocked, ${status.needYou} need you)` : line;
+  if (status.word !== "blocked" && status.word !== "not-started") return line;
+  const { needYou = 0 } = status;
+  const machines = status.word === "blocked" ? status.notConnected ?? [] : [];
+  const notes = [...(needYou > 0 ? [`${needYou} need you`] : []), ...(machines.length > 0 ? [`${machines.map(printable).join(", ")} not connected`] : [])];
+  return notes.length === 0 ? line : `${line} (${notes.join(", ")})`;
 }
 
 function sourceText(source: SourceStatus): string {
@@ -78,6 +95,20 @@ function orchestratorText({ namedOrchestrator: named, orchestrator }: RailEntry)
   return `${printable(orchestrator.name)} on ${printable(orchestrator.node)}${named === undefined ? " (from lanes)" : ""}`;
 }
 
+const easternTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** The page's form for a time, owned by apps/web/src/shared/easternTime.ts, which a command cannot import. */
+const formatEastern = (timestamp: string): string => `${easternTime.format(new Date(timestamp))} ET`;
+
+/** The project's ready tickets with nobody on them, in the page's words. */
+const readyLines = ({ readyWaits }: RailEntry, { readyTickets = [] }: SummaryDetail): string[] => {
+  const { counts, machines } = readyWaitsLines(readyWaits, formatEastern);
+  return [
+    ...counts,
+    ...readyTickets.map(ticket => `  ${printable(ticket.identifier)}  ${readyTicketText(ticket, formatEastern)}`),
+    ...machines.map(printable),
+  ];
+};
+
 function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: SummaryDetail): string[] {
   const members = (detail.members ?? []).map(member =>
     `  ${printable(member.identifier)}  ${printable(member.workflowStateName)}  ${member.stage}  ${printable(member.title)}`);
@@ -91,6 +122,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `Orchestrator: ${orchestratorText(entry)}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
     ...waits,
+    ...readyLines(entry, detail),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
     ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),
@@ -116,17 +148,55 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
   return 0;
 }
 
-/** Runs list or show, or points register at the web form; undefined means the arguments are not one of them. */
-export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext): Promise<number | undefined> {
+async function readMayStart({ environment, warn }: ItemsContext, key: string, clock: MayStartClock): Promise<MayStartAnswer> {
+  const signal = clock.deadline(MAY_START_DEADLINE_MS);
+  const report = (error: unknown) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); };
+  let plane: PlaneConnection;
+  try {
+    plane = await openPlaneConnectionWithRetry(await loadEndpoint(environment, signal, MAY_START_MAX_REPLY_BYTES), signal, { clock: { now: () => admissionClock.now(), wait: clock.wait } });
+  } catch (error) {
+    report(error);
+    return MAY_START_UNREACHABLE;
+  }
+  try {
+    return await askMayStart(() => sendAndWait(plane, { type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key }, signal), clock.wait, signal, report);
+  } finally { plane.close("terminate"); }
+}
+
+function mayStartText(answer: MayStartAnswer): string {
+  switch (answer.kind) {
+    case "waits-for-task": return `waits for ${answer.ticket ?? `task ${answer.task}`} (${answer.title})`;
+    case "waits-for-event": return `waits for: ${answer.event}`;
+    case "not-in-plan": return `not in the plan: ${answer.repository} ${answer.file} on ${answer.ref ?? "the default branch"}`;
+    case "no-project": return "has no project";
+    case "project-not-on-board": return "project is not on the board";
+    case "project-has-no-plan": return "project has no plan";
+    case "not-read": return `not read: ${answer.reason}`;
+    default: return answer.kind.replaceAll("-", " ");
+  }
+}
+
+async function printMayStart(context: ItemsContext, key: string, json: boolean, clock: MayStartClock): Promise<number> {
+  const answer = await waiting(context, "Reading the plan and Linear", () => readMayStart(context, key, clock));
+  context.print(json ? escapeUnprintable(JSON.stringify({ key, ...answer })) : `${key}  ${printable(mayStartText(answer))}`);
+  return answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
+}
+
+/** Runs list, show or may-start, or points register at the web form; undefined means the arguments are not one of them. */
+export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext, clock: MayStartClock = mayStartClock): Promise<number | undefined> {
   const [verb, ...rest] = args;
   if (verb === "register") {
     context.warn(REGISTER_LINE);
     return 1;
   }
-  if (verb !== "list" && verb !== "show") return undefined;
+  if (verb !== "list" && verb !== "show" && verb !== "may-start") return undefined;
   const json = rest.includes("--json");
   const operands = rest.filter(argument => argument !== "--json");
   if (rest.length - operands.length > 1 || operands.length !== (verb === "list" ? 0 : 1) || operands.some(operand => operand.startsWith("-"))) return undefined;
+  if (verb === "may-start") {
+    const key = normalizeTicketKey(operands[0]!);
+    return key === undefined ? undefined : printMayStart(context, key, json, clock);
+  }
   try {
     return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
   } catch (error) {

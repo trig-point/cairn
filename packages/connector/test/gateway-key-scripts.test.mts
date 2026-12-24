@@ -12,6 +12,8 @@ import { createHash } from "node:crypto";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, managedGatewayKeyOwner } from "@cairn/contract/fleet";
 import { CODEX_LB_KEYS_SCRIPT } from "../src/model-gateway/scripts/codex-lb-keys.ts";
 import { TEAMCLAUDE_KEYS_SCRIPT } from "../src/model-gateway/scripts/teamclaude-keys.ts";
+import { createClaudeAccounts } from "../src/uplink/claude-accounts.ts";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
@@ -368,4 +370,92 @@ void test("codex-lb script: a delete removes the named rows that certify their h
   const { reply, state } = await codexLbRun(before, { op: "delete", names: [nameOf("alpha", KEY), WRONG, "operator"] });
   assert.deepEqual(reply, { done: true });
   assert.deepEqual(state.keys.map((row) => row.name), [WRONG, "operator"]);
+});
+
+/** Docker as the Claude account list uses it: two inspects, then the script, run here against the stand-ins. */
+function claudeDocker(directory: string, digest: string, input: Readonly<Record<string, string>>, execs: string[] = []): Parameters<typeof createClaudeAccounts>[0]["docker"] {
+  return async (argumentsList, script) => {
+    if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${"a".repeat(64)} true image\n` };
+    if (argumentsList[0] === "image") return { exitCode: 0, stdout: JSON.stringify([digest]) };
+    const body = script!.slice(script!.indexOf("\n") + 1);
+    const ran = await run(process.execPath, ["--input-type=module", "-"], `const INPUT = ${JSON.stringify(input)};\n${body}`, directory,
+      { STUB_CONFIG_PATH: input.configPath });
+    execs.push(ran.stdout);
+    return { exitCode: ran.code, stdout: ran.stdout };
+  };
+}
+
+const account = (name: string, id: string) => ({ id, name, type: "oauth", accountUuid: `uuid-${id}`, accessToken: `token-${id}-000000` });
+const row = (name: string) => ({ name, provider: "anthropic", status: "active",
+  entitlementDenial: { reason: "reason-text" },
+  errorReason: { code: "other", detail: "reason-text", remedy: "reason-text", link: "reason-text" } });
+
+/** A TeamClaude with trustLoopback off, holding these entries and reporting these status rows. */
+async function claudeRig(context: test.TestContext, accounts: readonly object[], rows: readonly object[]) {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-claude-list-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const configPath = join(directory, "teamclaude.json");
+  writeFileSync(configPath, JSON.stringify({ proxy: { apiKey: KEY, trustLoopback: false, clientKeys: [OPERATOR] }, accounts }));
+  const configModule = join(directory, "config.mjs");
+  writeFileSync(configModule, TEAMCLAUDE_STUB);
+  const server = createServer((request, response) => {
+    if (request.headers["x-api-key"] !== KEY) { response.writeHead(401).end(); return; }
+    response.end(JSON.stringify({ accounts: rows }));
+  });
+  context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const logged: string[] = [];
+  const stdout: string[] = [];
+  const port = createClaudeAccounts({ onDiagnostic: (message) => logged.push(message),
+    docker: claudeDocker(directory, MODEL_GATEWAY_IMAGES.claude.repoDigest, {
+      configModule: pathToFileURL(configModule).href, configPath,
+      statusUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/teamclaude/status` }, stdout) });
+  const list = async () => {
+    const result = await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.ok(result.status === "available");
+    return result;
+  };
+  return { list, logged, stdout };
+}
+const shownRows = (result: { accounts: readonly { displayLabel: string | null; accountState: string }[] }) =>
+  result.accounts.map((entry) => [entry.displayLabel, entry.accountState]).sort();
+
+void test("the Claude account list and the script's output hold no email, key, token or error text", options, async (context) => {
+  const accounts = [account("Work", "one"), account("someone@example.invalid", "two"), account(`a ${KEY}`, "three"),
+    account("b token-four-000000", "four"), account(`c ${OPERATOR.key}`, "five")];
+  const rig = await claudeRig(context, accounts, accounts.map(({ name }) => row(name)));
+  const first = await rig.list();
+  assert.deepEqual(shownRows(first), [["Work", "active"], [null, "active"], [null, "unknown"], [null, "unknown"], [null, "unknown"]].sort());
+  assert.equal(new Set(first.accounts.map((entry) => entry.handle)).size, 5);
+  assert.deepEqual((await rig.list()).accounts.map((entry) => entry.handle), first.accounts.map((entry) => entry.handle));
+  assert.doesNotMatch(rig.stdout.join("\n"), /token-|fixture-key|operator-own-key|reason-text/u);
+  assert.doesNotMatch(JSON.stringify(first), /@|fixture-key|token-|uuid-/u);
+  assert.doesNotMatch(rig.logged.join("\n"), /@|fixture-key|token-|Work/u);
+});
+
+void test("two Claude entries with one status row read state unknown", options, async (context) => {
+  const rig = await claudeRig(context, [account("Twin", "one"), account("Twin", "two")], [{ ...row("Twin"), errorReason: null }]);
+  assert.deepEqual(shownRows(await rig.list()), [["Twin", "unknown"], ["Twin", "unknown"]]);
+});
+
+void test("one Claude entry with two status rows reads state unknown", options, async (context) => {
+  const active = { ...row("Double"), errorReason: null };
+  const rig = await claudeRig(context, [account("Double", "one")], [active, active]);
+  assert.deepEqual(shownRows(await rig.list()), [["Double", "unknown"]]);
+});
+
+void test("an earlier TeamClaude pin is not asked for its accounts and reads as needing an update", options, async () => {
+  const execs: string[] = [];
+  const port = createClaudeAccounts({ onDiagnostic: () => undefined,
+    docker: claudeDocker(tmpdir(), MODEL_GATEWAY_IMAGES.claude.earlier[0]!.repoDigest, {}, execs) });
+  assert.deepEqual(await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS)), { status: "unavailable", reason: "unsupported" });
+  assert.deepEqual(execs, [], "nothing ran in the container");
+});
+
+void test("TeamClaude reads as not running only when Docker answers that", options, async () => {
+  for (const [exitCode, reason] of [[1, "not-teamclaude"], [124, "read-failed"], [127, "read-failed"]] as const) {
+    const port = createClaudeAccounts({ onDiagnostic: () => undefined, docker: () => Promise.resolve({ exitCode, stdout: "" }) });
+    assert.deepEqual(await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS)), { status: "unavailable", reason }, String(exitCode));
+  }
 });

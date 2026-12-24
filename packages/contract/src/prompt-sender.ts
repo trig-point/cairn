@@ -10,6 +10,9 @@ export const PROMPT_SENDER_VIAS = ["web", "ask"] as const;
 export const PROMPT_SENDER_REF_KINDS = ["cairn", "session", "pane"] as const;
 export const PROMPT_SENDER_ID_PATTERN = /^[0-9a-f]{12,32}$/u;
 
+/** One image of a delivery, numbered from 1 in the order it was sent. */
+export const sentImageId = (deliveryId: string, number: number): string => `${deliveryId}-${String(number)}`;
+
 export type PromptSenderKind = (typeof PROMPT_SENDER_KINDS)[number];
 export type PromptSenderRelation = (typeof PROMPT_SENDER_RELATIONS)[number];
 export type PromptSenderVia = (typeof PROMPT_SENDER_VIAS)[number];
@@ -98,6 +101,28 @@ export function parsePromptSenderHeaders(
     return { deliveryId: found[2] ?? "", imagePrefix: ownLine ? "" : prefix, start: leading.end + start, end: leading.end + found.index + found[0].length };
   });
   return { leading, later };
+}
+
+/** One send's delivery ID and where its marker starts in the prompt's whole text, before any cut. */
+export type SentId = Readonly<{ id: string; offset: number }>;
+/** The most distinct IDs one prompt record reports, so the list always leaves its page room for the text. */
+export const MAX_SENT_IDS = 64;
+const SENDER_MARKER_PATTERN = /cairn-sender:(?:(?!cairn-sender:)[^\r\n\]])*/gu;
+const MARKER_ID_PATTERN = /[ \t]id=([0-9A-Za-z]*)/u;
+
+/**
+ * The ID in every sender marker, wherever it appears and whether or not its bracket closes. An agent can
+ * record typed text before the line, so these are claims to check against the saved deliveries.
+ */
+export function findSentIds(text: string): Readonly<{ ids: readonly SentId[]; unreadable: number }> {
+  const offsets = new Map<string, number>();
+  let unreadable = 0;
+  for (const marker of text.matchAll(SENDER_MARKER_PATTERN)) {
+    const id = MARKER_ID_PATTERN.exec(marker[0])?.[1];
+    if (id === undefined || !PROMPT_SENDER_ID_PATTERN.test(id)) unreadable += 1;
+    else if (!offsets.has(id) && offsets.size < MAX_SENT_IDS) offsets.set(id, marker.index);
+  }
+  return { ids: [...offsets].map(([id, offset]) => ({ id, offset })), unreadable };
 }
 
 const visitKey = (agent: Pick<FleetResolvableAgent, "nodeId" | "agentId">) => `${agent.nodeId}\u0000${agent.agentId}`;

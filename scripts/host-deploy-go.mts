@@ -8,7 +8,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,7 +19,7 @@ import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/hos
 import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_HOURS, KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
-import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
+import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -41,6 +41,9 @@ const START_WINDOW_MS = 90_000;
 const POLL_DEADLINE_MS = 16 * 60_000;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
+const COMMAND_TIMEOUT_MS = 2 * 60_000;
+/** For the download and the copy to the host: 222 MB at 0.4 MB/s takes over 9 minutes, and the build grows. */
+const BUILD_TRANSFER_TIMEOUT_MS = 15 * 60_000;
 const PUBLICATION_READ_ATTEMPTS = 3;
 const PUBLICATION_READ_TIMEOUT_MS = 8_000;
 const PUBLICATION_READ_INTERVAL_MS = 1_000;
@@ -178,9 +181,9 @@ const isHeldOutcome = (outcome: unknown): outcome is HeldOutcome => outcome === 
 
 /** Task Scheduler also reports Queued and Unknown; only these two states show the runner is not running. */
 const STOPPED_STATES: unknown[] = ["Ready", "Disabled"];
-const isStopped = (taskState: unknown): boolean => STOPPED_STATES.includes(taskState);
+export const isStopped = (taskState: unknown): boolean => STOPPED_STATES.includes(taskState);
 
-function receiptOutcome(receipt: { outcome?: unknown }): string {
+export function receiptOutcome(receipt: { outcome?: unknown }): string {
   return typeof receipt.outcome === "string" && RECEIPT_OUTCOMES.includes(receipt.outcome) ? receipt.outcome : "FAILED";
 }
 
@@ -223,7 +226,7 @@ export function unwindFrom(progress: Progress, retired: Retired): { step: Step; 
   return { step: settled.reached, reading: classifyReading(settled.reached, retired), outcome: settled.outcome };
 }
 
-function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
+export function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
   if (isHeldOutcome(outcome)) return { watchdog: "alert-only", exitCode: 3 };
   if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
   if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
@@ -277,8 +280,11 @@ const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).dig
 const literal = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/proxy|^GH_TOKEN$|^GITHUB_TOKEN$|^CAIRN_LOOP_ACTIVE$|^HERDR_/iu.test(name)));
 
-function run(file: string, args: string[], input?: string): string {
-  const result = spawnSync(file, args, { input, encoding: "utf8", env: cleanEnv, maxBuffer: 64 * 1024 ** 2, timeout: 120_000, windowsHide: true });
+const limitInWords = (ms: number): string => ms % 60_000 === 0 ? `${String(ms / 60_000)} min` : `${String(ms / 1000)} s`;
+
+export function run(file: string, args: string[], input?: string, timeout = COMMAND_TIMEOUT_MS): string {
+  const result = spawnSync(file, args, { input, encoding: "utf8", env: cleanEnv, maxBuffer: 64 * 1024 ** 2, timeout, windowsHide: true });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw new Error(`${file} was stopped after ${limitInWords(timeout)}`);
   if (result.status !== 0) throw new Error(`${file} ${args[0] ?? ""} exited ${String(result.status)}: ${(result.stderr || "").trim().slice(0, 300)}`);
   return result.stdout;
 }
@@ -365,7 +371,7 @@ export function readTargetArchive(target: string, api = gh): { asset: Asset } | 
 }
 
 /** Runs one script on the host and returns the one object it emits. cmd.exe on the host caps the line at 8,191 characters. */
-function hostJson(alias: string, operation: string, script: string, timeout = 120_000): Record<string, unknown> {
+export function hostJson(alias: string, operation: string, script: string, timeout = 120_000): Record<string, unknown> {
   const invocation = encodedInvocation(operation, `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${ASCII_EMIT}${script}`);
   if ("failure" in invocation) throw new Error(invocation.failure.message);
   const command = `${invocation.executable} -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(invocation.script, "utf16le").toString("base64")}`;
@@ -378,7 +384,7 @@ function hostJson(alias: string, operation: string, script: string, timeout = 12
 
 const RUNNER_ROOT = "$root=Join-Path $env:USERPROFILE '.local\\cairn-deploy-runner'";
 const RUNNER_ROOT_LABEL = "%USERPROFILE%\\.local\\cairn-deploy-runner";
-const SERVED_BUILD = String.raw`$config=Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.config\cairn\config.json') -Raw | ConvertFrom-Json
+export const SERVED_BUILD = String.raw`$config=Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.config\cairn\config.json') -Raw | ConvertFrom-Json
 $port=$config.sidecar.port
 $stampAt='http://127.0.0.1:'+$port+'/source-sha.txt'
 try { $served="$(Invoke-RestMethod -TimeoutSec 5 -Uri $stampAt)".Trim() } catch { $served='unreadable: '+$_ }`;
@@ -422,12 +428,12 @@ function goUpload(local: string, digest: string): Upload {
   return { local, remote: ".local/cairn-deploy-runner/go.json", final: "(Join-Path $root 'go.json')", sha256: digest };
 }
 
-function sendGo(alias: string, bytes: Buffer, digest: string): void {
+export function sendGo(alias: string, bytes: Buffer, digest: string, command = run): void {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-host-deploy-"));
   try {
     const local = join(scratch, "go.json");
     writeFileSync(local, bytes, { flag: "wx", mode: 0o600 });
-    run("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch([goUpload(local, digest)]));
+    command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch([goUpload(local, digest)]));
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
@@ -523,7 +529,7 @@ function replaceFile(path: string, body: string | Buffer): void {
 
 type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string; restartRequired?: true };
 type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string; receipt?: unknown };
-const heldPath = (statePath: string): string => `${statePath}.held.json`;
+export const heldPath = (statePath: string): string => `${statePath}.held.json`;
 
 export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveRecord: () => string): string | undefined {
   const { statePath, originalState, outcome, target, digest, folder, receiptDir } = files;
@@ -582,6 +588,12 @@ export function stagePlan(files: StageFile[], mode: Go["mode"]): { problems: str
   return { problems, send };
 }
 
+export function copyToStage(alias: string, uploads: Upload[], folders: string[], command = run): void {
+  const megabytes = uploads.reduce((total, upload) => total + statSync(upload.local).size, 0) / 1e6;
+  console.error(`Copying ${megabytes.toFixed(1)} MB to the host (up to ${limitInWords(BUILD_TRANSFER_TIMEOUT_MS)})`);
+  command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, folders), BUILD_TRANSFER_TIMEOUT_MS);
+}
+
 /** Sends the stage files the plan names, under temp names, then places them; the archive is downloaded and checked first. */
 function stage(alias: string, asset: Asset, target: string, targetStage: string, kitDir: string, kit: { leaf: string; sha256: string }[], send: string[]): void {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-host-deploy-"));
@@ -591,7 +603,7 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string,
       const local = join(scratch, archiveName(target));
       const handle = openSync(local, "wx", 0o600);
       try {
-        const download = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPOSITORY}/releases/assets/${String(asset.id)}`], { stdio: ["ignore", handle, "pipe"], env: cleanEnv, timeout: 600_000, windowsHide: true });
+        const download = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPOSITORY}/releases/assets/${String(asset.id)}`], { stdio: ["ignore", handle, "pipe"], env: cleanEnv, timeout: BUILD_TRANSFER_TIMEOUT_MS, windowsHide: true });
         if (download.status !== 0) throw new Error("asset download failed");
       } finally { closeSync(handle); }
       if (sha256(readFileSync(local)) !== asset.digest) throw new Error("downloaded asset does not match the release digest");
@@ -600,7 +612,7 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string,
     for (const { leaf, sha256: digest } of kit.filter((file) => send.includes(file.leaf))) {
       uploads.push({ local: join(kitDir, leaf), remote: `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts/${leaf}`, final: literal(`${STAGE_ROOT_WIN}\\${targetStage}\\desktop-receipts\\${leaf}`), sha256: digest });
     }
-    run("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]));
+    copyToStage(alias, uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]);
     hostJson(alias, "host-deploy-stage", `${placeScript(uploads)}\nEmit ([pscustomobject]@{staged=$true})`);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
@@ -725,11 +737,11 @@ function publishReleaseAndPages(target: string, rollback: string, record: (step:
   const workflowRun = dispatchReleasePages(tag, command);
   record("release-pages", { tag, workflowRun });
   console.error("Waiting for release notes in workflow " + workflowRun);
-  const watched = spawnSync("gh", ["run", "watch", workflowRun, "--repo", REPOSITORY, "--exit-status"], { stdio: ["ignore", 2, 2], env: cleanEnv, timeout: 20 * 60_000, windowsHide: true });
+  const watched = spawnSync("gh", ["run", "watch", workflowRun, "--repo", REPOSITORY], { stdio: ["ignore", 2, 2], env: cleanEnv, timeout: 20 * 60_000, windowsHide: true });
   if (watched.error) throw watched.error;
-  if (watched.status !== 0 || run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "jobs", "--jq", '.jobs[] | select(.name == "page") | .conclusion']).trim() !== "success") {
-    throw new Error("Pages publication did not pass in workflow " + workflowRun);
-  }
+  // The watch only waits; a skipped run is judged from its conclusion and jobs.
+  const outcome = releasePagesOutcome(workflowRun, run("gh", ["run", "view", workflowRun, "--repo", REPOSITORY, "--json", "conclusion,jobs"]));
+  if (outcome === "off") console.error("Public downloads are off; no downloads page was published.");
   return tag;
 }
 

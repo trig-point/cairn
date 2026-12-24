@@ -53,14 +53,15 @@ Tasks 4.2 and 4.3 follow the share command (4.1). Blockers outside this keel: CA
 
 - [x] 5.1 Find what on the host Mac still opens a review store that is not the live one, before the writer switch
 - [x] 5.2 Keep each round's repository and PR number as their own review store fields, with the repository from one closed list (CAI-5381); canceled in Linear, no PR: a round has its own pull request field, and 10.74 fills it
-- [ ] 5.3 Convert existing review rounds once into the structured repository and PR fields, listing every unsure row for the operator (CAI-5382)
+- [x] 5.3 OPS (no PR): convert existing review rounds once into the structured repository and PR fields, listing every unsure row for the operator (CAI-5382)
+  - Done on Dec 24 by a script: 1,444 rounds got their number, and the 144 without one are listed on the ticket by reason.
 - [x] 5.4 Copy review history written to the old file after the switch time into Cairn's store once, with counts and every unplaced row listed (CAI-5599, Done with no PR, copied on Dec 22)
-- [ ] 5.5 Cairn makes the daily review report from its own store: rounds per pull request, seat votes and how many of their findings were accepted, lost rounds, time, the week before, and at most three proposals (CAI-5389)
+- [x] 5.5 Cairn makes the daily review report from its own store: rounds per pull request, seat votes and how many of their findings were accepted, lost rounds, time, the week before, and at most three proposals (CAI-5389, #570 merged, 0d7d86e13)
 - [x] 5.6 Make the daily review report read each round's stored repository and PR fields when present (CAI-5384); merged into 5.5, no PR
 - [x] 5.7 Run the daily bot-round sweep against the live store on the M5 through Cairn, and switch off the host Mac's sweep job
-- [ ] 5.8 The machine that holds the review store makes the daily review report every morning, and a missing report or a day without rounds reaches the director the same morning (CAI-5265)
-- [ ] 5.9 The director reads the daily review report through an MCP tool (CAI-6784)
-- [ ] 5.10 The daily review report says what the reviews cost: tokens per pull request, round and seat, beside how often each seat was right (CAI-6801)
+- [x] 5.8 The machine that holds the review store makes the daily review report every morning, and a missing report or a day without rounds reaches the director the same morning (CAI-5265, #655 merged, 148ef0bd8)
+- [x] 5.9 The director reads the daily review report through an MCP tool (CAI-6784, #591 merged, 1217c9e8a)
+- [x] 5.10 The daily review report says what the reviews cost: tokens per pull request, round and seat, beside how often each seat was right (CAI-6801, #586 merged, e80d604bc)
 
 Tasks 5.2 to 5.6 wait on the switch (2.2). Task 5.2 comes first for 5.3 and 5.6, and 5.5 comes first for 5.6. Task 5.1 also blocks the switch in Linear (CAI-4181), but the row for 2.2 does not list it.
 
@@ -98,7 +99,7 @@ Tasks 6.2 and 6.4 follow the first runner task (6.1), and 6.4 also needs the sub
 - [x] 7.1 End a review seat that makes no provider call and writes no tool output for 5 minutes, and retry it once
 - [x] 7.3 Install the review entrypoints and keep the review runtime current in the hourly sync on native Windows members (CAI-5062, agent-config #599 merged, e7a6fc756)
 - [x] 7.4 OPS (no PR): run review shares natively on the Windows host, recorded in the M5 store with their seat artifacts (CAI-5065); canceled in Linear, no PR: the Windows host runs whole rounds itself
-- [ ] 7.5 OPS (no PR): member-b runs one whole three-seat review round itself, recorded in the live review store (CAI-5066)
+- [x] 7.5 OPS (no PR): member-b runs one whole three-seat review round itself, recorded in the live review store (CAI-5066)
 - [x] 7.6 Review a real PR diff with the member-b Codex seat after agent-config #336, and join codex-member-b to rounds as a remote share
 - [x] 7.7 Run a member-b Codex review share again once the Windows system config layer is qualified, instead of refusing it on Windows (CAI-5552); canceled in Linear, no PR
 - [x] 7.8 Let a Codex review share of a large PR on native Windows review from the pinned patch file, instead of being capped at the inline prompt size
@@ -158,7 +159,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.18 agent-config: the review launcher gives native Windows its Claude and Gemini seats, instead of refusing every panel on jetragon with 1 of 5 seats (CAI-6479, agent-config #631 merged, 2ed28d028)
   - Standard. Seen on jetragon on Dec 21, when no other machine could review. Proved on Dec 22 by a complete, recorded round of cairn #330 on jetragon.
 - [x] 10.19 Cairn's Claude review seats return their review on Claude Code 2.1.354, instead of being refused as "CLI tool configuration is unqualified" (CAI-6487, cairn #170 merged, bc27f3246)
-- [ ] 10.20 The daily bot-round sweep installs on a Mac that is not the review data host, so bot review rounds reach the live store again (CAI-6488)
+- [x] 10.20 The daily bot-round sweep installs on a Mac that is not the review data host, so bot review rounds reach the live store again (CAI-6488)
   - cairn #173 merged (2df342cb5); done when the M5 runs the sweep and has caught up from Nov 25.
 - [x] 10.21 Cairn's review panel reviews a repository that has committed symlinks, instead of failing every CLI seat with "CLI review checkout or inputs could not be prepared" (CAI-6501, cairn #178 merged, 455742026)
 - [x] 10.22 agent-config: the panel runner stops calling the old cairn-aidb review tools, so they can be removed (CAI-6502, agent-config #633 merged, b79799e38)
@@ -168,7 +169,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.25 `cairn review-panel` pauses Gemini 4 Neon in its default review and approach seats, and refuses an explicit request for it (CAI-6562, cairn #260 merged, 06eb17796)
 - [x] 10.26 The Sonnet review judge works on the Claude Code versions the fleet runs, instead of only on 2.1.336 (CAI-4682, cairn #286 merged, e38b484e7)
 - [x] 10.27 agent-config: the judge helper uses the machine's subscription judge when one is set up, instead of always calling Google (CAI-6578, agent-config #674 merged, 8ad0cb4)
-- [ ] 10.28 OPS (no PR): the Sonnet judge scores real review rounds on the M5, after a check that it does not favour Claude seats (CAI-6579)
+- [x] 10.28 OPS (no PR): the Sonnet judge scores real review rounds on the M5, after a check that it does not favour Claude seats (CAI-6579)
 - [ ] 10.29 The review judge can run on a Codex subscription seat, with the same prompt and rules as the Sonnet judge (CAI-6575)
 - [ ] 10.30 A review round picks the Claude or the Codex judge by which subscription has more room, and says so when neither has (CAI-6576)
 - [x] 10.31 `review_query` names the judge that ran each round, with its model and effort, also when the round had no findings (CAI-5305, cairn #281 merged, 9d579f307)
@@ -194,9 +195,9 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.44 OPS (no PR): Windows review admission passes a whole round on jetragon's installed release (CAI-4385, Done with no PR, proved by the same round as 10.18)
 - [ ] 10.45 The review calibration harness runs natively on Windows (CAI-4386)
   - Waits for 10.43: it measures how many whole panels a Windows machine carries, and no whole panel runs there yet.
-- [ ] 10.46 A review refused because an ended run still holds the machine says which run holds it and that a restart clears it (CAI-4777)
+- [x] 10.46 A review refused because an ended run still holds the machine says which run holds it and that a restart clears it (CAI-4777, #628 merged, 960a31f65)
   - Waits for 10.77, which changes the same check. The proof there ends a panel by closing its pane; if that leaves the slot taken, this row comes before the M5 moves.
-- [ ] 10.47 Cairn's native review seat finishes at the stream's [DONE] instead of waiting for the connection to close (CAI-4854)
+- [x] 10.47 Cairn's native review seat finishes at the stream's [DONE] instead of waiting for the connection to close (CAI-4854, #615 merged, b892888ff)
 - [x] 10.48 A host deploy's verification checks the review route from a member, so a broken review gateway is caught at deploy time (CAI-4987, Done with no PR, reported by the jetragon deploy of Dec 3)
 - [ ] 10.49 The gateway and direct review seats run natively on Windows (CAI-6184)
   - Container. The direct seat is done (CAI-6219); 10.50 is the rest.
@@ -227,7 +228,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.69 The daily bot-round sweep reads many pull requests per GitHub request, so a two-day window of 435 pull requests finishes within its limits (CAI-6678, #416 merged, a32df529f)
 - [x] 10.70 A Cairn review round that stops early says what stopped it, instead of leaving every open seat at "Seat stopped" (CAI-6695, #422 merged, 446ac1e1d)
 - [x] 10.71 One review seat's failed network request ends only that seat, instead of stopping the whole Cairn review round (CAI-6708, #441 merged, 503eb0410)
-- [ ] 10.72 On native Windows, `cairn review-panel` accepts a clean checkout whose files have CRLF line endings, instead of refusing it as not clean (CAI-6759)
+- [x] 10.72 On native Windows, `cairn review-panel` accepts a clean checkout whose files have CRLF line endings, instead of refusing it as not clean (CAI-6759, #579 merged, 983c2b3f1)
   - Until then a clone with `core.autocrlf=false` works.
 - [x] 10.73 OPS (no PR): the M1 runs a full nine-seat `cairn review-panel` (CAI-6767)
   - Split from 10.43, which waits for the Windows gateway seat.
@@ -240,15 +241,33 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - Judgment; the approach round is done and its requirements are on the ticket. Mac and Windows together. The M5 leaves the old launcher only after four panels and their judges have run there at the same time.
 - [x] 10.78 On native Windows, Cairn's review seats go through the account pool when the setting is on (CAI-6775, #530 merged, 5d7d36697)
 - [ ] 10.79 OPS (no PR): member-b runs a full `cairn review-panel` (CAI-6778)
-- [ ] 10.80 The unused code for a Codex review seat on another machine is removed (CAI-6779)
-- [ ] 10.81 A review query whose answer is too large says so, instead of reporting a lost connection (CAI-6780)
+- [x] 10.80 The unused code for a Codex review seat on another machine is removed (CAI-6779, #589 merged, a69115f2e)
+- [x] 10.81 A review query whose answer is too large says so, instead of reporting a lost connection (CAI-6780, #594 merged, 786db8747)
 - [x] 10.82 On native Windows the Codex review seat goes through the account pool when the setting is on (CAI-6786, #536 merged, 0e509bf84)
-- [ ] 10.83 A review round whose patch does not fit a seat's prompt is refused before any seat starts (CAI-6791)
-- [ ] 10.84 SPIKE (no PR): Neon reviews a pull request through the real Antigravity program, on a Google account of its own (CAI-6813)
-- [ ] 10.85 agent-config: a review round passes when most seats that answered say SHIP and no finding is critical, even when the weights say HOLD (CAI-5001)
+- [x] 10.83 A review round whose patch does not fit a seat's prompt is refused before any seat starts (CAI-6791, #643 merged, 75927ef47)
+- [x] 10.84 SPIKE (no PR): Neon reviews a pull request through the real Antigravity program, on a Google account of its own (CAI-6813)
+- [x] 10.85 agent-config: a review round passes when most seats that answered say SHIP and no finding is critical, even when the weights say HOLD (CAI-5001, trig-point/agent-config#734 merged, 6a4ac79e4)
   - The operator's rule: 2 to 1 with only P1 or P2 findings means fix them and merge. A critical finding still goes to the operator.
+- [x] 10.86 agent-config: the review launcher accepts a clean Windows checkout whose files have CRLF line endings (CAI-6823, trig-point/agent-config#726 merged, 220d74f88)
+- [x] 10.87 The review panel has a second Codex seat on Terra, on the subscription, recorded apart from Sol (CAI-6826, #622 merged, 75b2fb1b1)
+  - In the default panel until Jan 3, 2027. Then the operator decides with the report's numbers.
+- [x] 10.88 agent-config: the review launcher starts Terra in the fast and normal panels, and the vote counts Sol and Terra as one family (CAI-6828, trig-point/agent-config#742 merged, 4a47cc409)
+- [x] 10.89 The normal panel can include a Neon seat through the real Antigravity program, for trig-point repositories only (CAI-6827, #629 merged, 8e7d2dd55)
+  - Its first 20 reviews are recorded without a vote. Then the operator decides about the vote.
+- [x] 10.90 What is still left of the Codex seat on another machine is removed from the seat launcher (CAI-6830, #683 merged, 77b25375d)
+  - After 10.80, 10.87 and 10.89.
+- [x] 10.91 agent-config: the review launcher says why it could not read the last round (CAI-6833, trig-point/agent-config#728 merged, 5b5e960b5)
+- [x] 10.92 A review on a machine without review admission says that it is not set up and names the command (CAI-6847, #656 merged, 3dc7da2fd)
+- [x] 10.93 `cairn review-request` waits for its turn when another review request runs on the machine, instead of failing at once with "busy" (CAI-6850, #667 merged, 213ca47bc)
+- [x] 10.94 agent-config: the normal panel starts the Neon seat where its sign-in is set up, and the vote leaves it out (CAI-6853, trig-point/agent-config#747 merged, 23751b3fe)
+  - The first real review with the seat follows the M5's switch to Cairn's own panel route in 10.77.
+- [ ] 10.95 The test "a round that waited longer than its seats' limit still gives them their full time" does not fail now and then (CAI-6865)
+- [x] 10.96 A subscription judge's claim names its judge, and the review store records and recovers a round under the judge that claimed it (CAI-6870, #681 merged, 1561e7232)
+- [x] 10.97 agent-config: the judge helper and the model registry know the Codex review judge (CAI-6871, trig-point/agent-config#748 merged, 310bf88f0)
+  - Before the Codex judge of 10.29 is turned on anywhere.
+- [x] 10.98 The seat launcher's tests stay well under their time limit on the macOS job (CAI-6872, #685 merged, bf8e10251)
 
-The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.84 and 10.85.
+The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31, 10.32 and 10.66, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -286,7 +305,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "5.1", "ticket": "CAI-5391", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
     {"task": "5.7", "ticket": "CAI-5726", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "5.2", "ticket": "CAI-5381", "noPr": null, "dependsOn": ["2.2"], "complexity": null, "gate": "none"},
-    {"task": "5.3", "ticket": "CAI-5382", "noPr": null, "dependsOn": ["2.2", "5.8"], "complexity": null, "gate": "none"},
+    {"task": "5.3", "ticket": "CAI-5382", "noPr": "OPS", "dependsOn": ["2.2", "5.8"], "complexity": null, "gate": "none"},
     {"task": "5.4", "ticket": "CAI-5599", "noPr": null, "dependsOn": ["2.2"], "complexity": null, "gate": "none"},
     {"task": "5.5", "ticket": "CAI-5389", "noPr": null, "dependsOn": ["2.2", "10.74", "10.75"], "complexity": "judgment", "gate": "none"},
     {"task": "5.8", "ticket": "CAI-5265", "noPr": null, "dependsOn": ["5.5"], "complexity": "judgment", "gate": "none"},
@@ -320,7 +339,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "7.1", "ticket": "CAI-5498", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
     {"task": "7.3", "ticket": "CAI-5062", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation"},
     {"task": "7.4", "ticket": "CAI-5065", "noPr": "OPS", "dependsOn": ["4.1", "7.3"], "complexity": "judgment", "gate": "none"},
-    {"task": "7.5", "ticket": "CAI-5066", "noPr": "OPS", "dependsOn": ["10.3", "4.1", "7.3", "10.72", "10.78"], "complexity": "judgment", "gate": "none"},
+    {"task": "7.5", "ticket": "CAI-5066", "noPr": "OPS", "dependsOn": ["10.3", "4.1", "7.3", "10.72", "10.78", "10.86"], "complexity": "judgment", "gate": "none"},
     {"task": "7.6", "ticket": "CAI-5345", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
     {"task": "7.7", "ticket": "CAI-5552", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
     {"task": "7.8", "ticket": "CAI-5473", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
@@ -371,7 +390,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.26", "ticket": "CAI-4682", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.27", "ticket": "CAI-6578", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.28", "ticket": "CAI-6579", "noPr": "OPS", "dependsOn": ["10.26", "10.27", "10.31", "10.32", "10.66"], "complexity": "judgment", "gate": "none"},
-    {"task": "10.29", "ticket": "CAI-6575", "noPr": null, "dependsOn": ["10.28"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.29", "ticket": "CAI-6575", "noPr": null, "dependsOn": ["10.96", "10.97"], "complexity": "judgment", "gate": "none"},
     {"task": "10.30", "ticket": "CAI-6576", "noPr": null, "dependsOn": ["10.29"], "complexity": "judgment", "gate": "none"},
     {"task": "10.31", "ticket": "CAI-5305", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.32", "ticket": "CAI-6585", "noPr": null, "dependsOn": ["10.26"], "complexity": "judgment", "gate": "none"},
@@ -392,7 +411,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.47", "ticket": "CAI-4854", "noPr": null, "dependsOn": ["10.41"], "waitsFor": "A Cairn review seat with a finished answer ends only at its 20-minute silence limit.", "complexity": "standard", "gate": "none"},
     {"task": "10.48", "ticket": "CAI-4987", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.49", "ticket": "CAI-6184", "noPr": null, "dependsOn": ["10.50"], "complexity": "judgment", "gate": "none"},
-    {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "waitsFor": "The operator says whether the Windows machines get the review gateway key.", "complexity": "judgment", "gate": "none"},
     {"task": "10.51", "ticket": "CAI-2718", "noPr": null, "dependsOn": ["10.41", "10.42"], "complexity": "judgment", "gate": "none"},
     {"task": "10.52", "ticket": "CAI-6010", "noPr": null, "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"},
     {"task": "10.53", "ticket": "CAI-6632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
@@ -406,7 +425,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.61", "ticket": "CAI-6658", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.62", "ticket": "CAI-6659", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.63", "ticket": "CAI-6661", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.64", "ticket": "CAI-6662", "noPr": "OPS", "dependsOn": ["10.65", "10.66"], "complexity": "standard", "gate": "none"},
+    {"task": "10.64", "ticket": "CAI-6662", "noPr": "OPS", "dependsOn": ["10.65", "10.66"], "waitsFor": "The operator's sign-in on the host Mac, with the account approved for that work.", "complexity": "standard", "gate": "none"},
     {"task": "10.65", "ticket": "CAI-6666", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.66", "ticket": "CAI-6667", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.67", "ticket": "CAI-6671", "noPr": null, "dependsOn": [], "waitsFor": "Judge rounds are lost to a short connection drop on three days of one week, or a merge waits for one.", "complexity": "judgment", "gate": "none"},
@@ -427,7 +446,20 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.82", "ticket": "CAI-6786", "noPr": null, "dependsOn": ["10.60", "10.78"], "complexity": "standard", "gate": "none"},
     {"task": "10.83", "ticket": "CAI-6791", "noPr": null, "dependsOn": [], "waitsFor": "A second review round is lost because its patch did not fit a seat's prompt.", "complexity": "standard", "gate": "none"},
     {"task": "10.84", "ticket": "CAI-6813", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.85", "ticket": "CAI-5001", "noPr": null, "dependsOn": ["10.75"], "complexity": "judgment", "gate": "none"}
+    {"task": "10.85", "ticket": "CAI-5001", "noPr": null, "dependsOn": ["10.75"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.86", "ticket": "CAI-6823", "noPr": null, "dependsOn": ["10.72"], "complexity": "standard", "gate": "none"},
+    {"task": "10.87", "ticket": "CAI-6826", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.88", "ticket": "CAI-6828", "noPr": null, "dependsOn": ["10.87"], "complexity": "standard", "gate": "none"},
+    {"task": "10.89", "ticket": "CAI-6827", "noPr": null, "dependsOn": ["10.84"], "complexity": "standard", "gate": "none"},
+    {"task": "10.90", "ticket": "CAI-6830", "noPr": null, "dependsOn": ["10.80", "10.87", "10.89"], "complexity": "standard", "gate": "none"},
+    {"task": "10.91", "ticket": "CAI-6833", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.92", "ticket": "CAI-6847", "noPr": null, "dependsOn": ["10.46"], "complexity": "standard", "gate": "none"},
+    {"task": "10.93", "ticket": "CAI-6850", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.94", "ticket": "CAI-6853", "noPr": null, "dependsOn": ["10.88", "10.89"], "complexity": "standard", "gate": "none"},
+    {"task": "10.95", "ticket": "CAI-6865", "noPr": null, "dependsOn": [], "waitsFor": "A second failure of this test in CI.", "complexity": "standard", "gate": "none"},
+    {"task": "10.96", "ticket": "CAI-6870", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.97", "ticket": "CAI-6871", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.98", "ticket": "CAI-6872", "noPr": null, "dependsOn": ["10.89"], "complexity": "standard", "gate": "none"}
   ]
 }
 ```

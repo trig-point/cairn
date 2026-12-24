@@ -80,7 +80,7 @@ const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
   "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
   // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
-  "terminal.run", "terminal.run.read",
+  "terminal.run", "terminal.run.read", "agent.restarts",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -92,6 +92,8 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 // (CAI-3396).
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 const NOT_OFFERED_HERE: readonly string[] = [
+  "balancer.accounts",
+  "balancer.gatewayEndpoints",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
@@ -373,6 +375,21 @@ void test("lane history leaves an older sidecar connected and settles on disconn
     assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent.at(-1) ?? ""), { type: "connector.lane-attempts.read", after: 7 });
     socket.remoteClose("host stopped", 1001);
     assert.deepEqual(await pending, { kind: "sidecar-unreachable" });
+  } finally { await connector.stop(); }
+});
+
+void test("a machine without restart resume answers that its restart list is off", async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.reject(new Error("a restart list never asks the daemon")) });
+  try {
+    connector.start();
+    socket.open();
+    assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), { type: "connector.hello", agentRestarts: true });
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId: "not-back", nodeId: "node-a", action: "agent.restarts", budgetMs: 1000, fence: 0, daemonGeneration: 0, payload: {} }));
+    const replies = () => socket.sent.map((frame) => parseConnectorFrame(frame)).filter((frame) => frame.type === "connector.action.reply");
+    assert.equal(await waitUntil(() => replies().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+    assert.partialDeepStrictEqual(replies()[0], { action: "agent.restarts", outcome: "ok", result: { state: "off" } });
   } finally { await connector.stop(); }
 });
 

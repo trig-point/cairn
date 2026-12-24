@@ -11,7 +11,9 @@ import { verifyCredentialAncestors } from "./seat-credential.ts";
 import { type CliSeatCapture, type ReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
 import { InvalidScorerOutputError } from "./validity-judge.ts";
 
-const { model, effort, role } = subscriptionJudgeIdentity;
+/** This seat launches, claims and stamps judgments as this one identity. */
+export const nativeJudgeIdentity = subscriptionJudgeIdentity;
+const { model, effort, role } = nativeJudgeIdentity;
 const isolatedClaudeArgs = [
   "--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
   "--setting-sources", "", "--disable-slash-commands", "--settings", claudeSettings,

@@ -389,10 +389,11 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [x] 9.5 CAI-6243 An agy lane with a background task strip reads as working during a turn, instead of Input state unknown
   - Done (cairn #3176 merged, 64aacee1d).
 - [x] 9.6 CAI-6757 On Windows, "Switch to bypass permissions" works for an orchestrator that Cairn did not start itself, instead of "Can't restart this agent"
-- [ ] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn (depends on: 9.9)
+- [x] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn (depends on: 9.9)
   - Starts after 9.9, which changes the same restart.
-- [ ] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file
-- [ ] 9.9 CAI-6785 A permission switch that does not finish no longer blocks the starts and switches of its machine: it holds only its own agent, and only while it runs
+- [x] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file (depends on: 9.9)
+  - It waited for the next change to the relaunch, and 9.9 was that change.
+- [x] 9.9 CAI-6785 A permission switch that does not finish no longer blocks the starts and switches of its machine: it holds only its own agent, and only while it runs
   - 9.6 made the switch work for the host's own agents, so an update of the host waits for this row.
 
 ## 10. Orchestrator skill checks
@@ -433,8 +434,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Holds CAI-5095, CAI-4773, CAI-4579 and CAI-4301. The rule has to cover an agent that exited while its shell pane stays open.
 - [ ] 12.9 CAI-5926 A real lane of every kind closes itself within a minute of its DONE report and reopens for a fix round, then the close is turned on (depends on: 1.66, 1.69, 1.70)
   - Holds CAI-5798. A start without `--ticket` or `--keep-open` saves no row on a host without `laneCapacityMode`, and the close skips a lane without one, so settle that first.
-- [ ] 12.10 CAI-5253 `gh` in a lane started outside a GitHub checkout says which repository is missing, and `gh auth status` gets a useful answer
+- [x] 12.10 CAI-5253 `gh` in a lane started outside a GitHub checkout says which repository is missing, and `gh auth status` gets a useful answer
   - Holds CAI-5000.
+  - Closed without a change: such a lane no longer gets the wrapper that refused, and uses the machine's own `gh`.
 - [ ] 12.11 CAI-5875 OPS (no PR): Claude and Codex lanes on the M1 can read Linear
   - A lane on the M1 checks first whether this is still missing.
 - [ ] 12.12 CAI-5872 OPS (no PR): the M1 has an SSH config, so the machine check reaches the Windows host by name
@@ -445,13 +447,14 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Holds CAI-3168.
 - [ ] 12.15 CAI-6180 `cairn lane start --standalone --resume` clears a saved parent link
   - `cairn lane set-parent --clear` does it by hand. #486 was closed without a merge; the ticket says why.
-- [ ] 12.16 CAI-4972 A resumed Codex lane takes its brief instead of `startup-unrecognized`
+- [x] 12.16 CAI-4972 A resumed Codex lane takes its brief instead of `startup-unrecognized`
   - Needs one live resume first; the known screens are recognized now.
-- [ ] 12.17 CAI-3874 `cairn lane start` names an expired Codex sign-in instead of timing out
-- [ ] 12.18 CAI-5675 A GitHub lane start logs how long its shell setup took
+- [x] 12.17 CAI-3874 `cairn lane start` names an expired Codex sign-in instead of timing out
+- [x] 12.18 CAI-5675 A GitHub lane start logs how long its shell setup took
   - Waits for its trigger: the next start that runs into the 10-second limit.
-- [ ] 12.19 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
-- [ ] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
+- [x] 12.19 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
+  - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
+- [x] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
 - [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.9)
   - Holds CAI-4745 and CAI-6003. An approach gate first. It starts from the close that 12.9 turns on, because replacing the pane's shell with the agent (exec) would cover macOS only.
@@ -461,7 +464,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Waits for its trigger: a parent really missed a second prompt after a connection loss, seen once.
 - [x] 12.24 CAI-6680 The card of an agent that is slow to start keeps its live terminal, instead of "No terminal for this agent"
 - [x] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
-- [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
+- [x] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
 - [x] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
   - Also waits for CAI-6529. Covered by the approach gate of 4.13.
 - [x] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
@@ -478,17 +481,28 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
 - [x] 12.38 CAI-6737 After a Herdr restart the connector can tell what each pane holds, and the attached mark follows its agent and says whether it was working (depends on: 12.37)
   - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
-- [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31)
+- [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31, 12.48, 12.51)
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
   - The director tool is 12.43.
 - [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
   - Reaches the machines together with 12.31 or before it, never after it.
-- [ ] 12.41 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
-- [ ] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
+- [x] 12.41 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
+- [x] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
 - [ ] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
   - Split from 12.39 for size.
 - [x] 12.44 CAI-6809 agent-config: a lane never waits at a Claude permission prompt; it is refused at once and told what to do instead (merged: agent-config#724)
-- [ ] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
+- [x] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
+- [x] 12.46 CAI-6825 agent-config: the lane hooks ask Cairn who an agent's parent is now, instead of reading the roster only (depends on: 12.45)
+  - Split from 12.45, because it changes another repository.
+- [x] 12.47 CAI-6836 A lane start on a Mac waits up to 10 seconds for its GitHub shell setup, instead of refusing after 2
+- [x] 12.48 CAI-6838 After a Herdr restart, an agent that was resumed by hand counts as back, and only its own closed pane takes it off the list
+  - Split from 12.39: the connector's part, before its command and tool.
+- [x] 12.49 CAI-6848 An agent's knowledge-base server on the host loads the search index at the first search, instead of at every start
+  - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
+- [ ] 12.50 CAI-6857 `cairn lane parent` starts without loading the whole CLI, so a lane hook on a Windows machine gets its answer in time (depends on: 12.45)
+  - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
+- [ ] 12.51 CAI-6858 The messages that list and dismiss agents that did not come back are in the wire contract
+  - Split from 12.39 for size: the contract part, before its command.
 
 ## Keel
 
@@ -650,7 +664,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "9.5", "ticket": "CAI-6243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6757", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6761", "noPr": null, "dependsOn": ["9.9"], "complexity": "standard", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6773", "noPr": null, "dependsOn": [], "waitsFor": "Someone switches the permissions of an agent that runs in the home folder or was started with its own settings file, or the relaunch in packages/sidecar/src/restart/index.ts changes.", "complexity": "standard", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6773", "noPr": null, "dependsOn": ["9.9"], "complexity": "standard", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6785", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -665,12 +679,12 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.39"], "complexity": "judgment", "gate": "none" },
     { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "complexity": "standard", "gate": "none" },
+    { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "waitsFor": "The operator lifts his stop of Dec 12 on lanes that close themselves.", "complexity": "standard", "gate": "none" },
     { "task": "12.10", "ticket": "CAI-5253", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.11", "ticket": "CAI-5875", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.12", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.11", "ticket": "CAI-5875", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator signs in to Linear once for Claude and once for Codex on the M1.", "complexity": "standard", "gate": "none" },
+    { "task": "12.12", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator allows a key and an Access token entry for the M1.", "complexity": "standard", "gate": "none" },
     { "task": "12.13", "ticket": "CAI-3851", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.14", "ticket": "CAI-3171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.14", "ticket": "CAI-3171", "noPr": null, "dependsOn": [], "waitsFor": "Two real lanes have run and ended on the Windows host under the new cleanup rule.", "complexity": "standard", "gate": "none" },
     { "task": "12.15", "ticket": "CAI-6180", "noPr": null, "dependsOn": [], "waitsFor": "Someone meets a lane that stayed under its old orchestrator after a resume with --standalone.", "complexity": "standard", "gate": "none" },
     { "task": "12.16", "ticket": "CAI-4972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.17", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -678,8 +692,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
-    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "complexity": "standard", "gate": "none" },
+    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The design check of CAI-5477 picks the macOS way: the agent replaces the shell of its pane.", "complexity": "judgment", "gate": "none" },
+    { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13", "12.27"], "complexity": "standard", "gate": "none" },
     { "task": "12.26", "ticket": "CAI-6683", "noPr": null, "dependsOn": ["4.13"], "complexity": "standard", "gate": "none" },
@@ -690,18 +704,24 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30", "12.37", "12.38"], "complexity": "judgment", "gate": "none" },
     { "task": "12.32", "ticket": "CAI-6692", "noPr": null, "dependsOn": ["12.6"], "complexity": "judgment", "gate": "none" },
     { "task": "12.33", "ticket": "CAI-6693", "noPr": null, "dependsOn": ["12.6", "12.39"], "complexity": "standard", "gate": "none" },
-    { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "waitsFor": "A stop is refused after a rename, or the rename changes.", "complexity": "standard", "gate": "none" },
+    { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator misses such a finish, or the finished notice changes.", "complexity": "standard", "gate": "none" },
     { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" },
     { "task": "12.38", "ticket": "CAI-6737", "noPr": null, "dependsOn": ["12.37"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" },
+    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31", "12.48", "12.51"], "complexity": "standard", "gate": "none" },
     { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.41", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.43", "ticket": "CAI-6804", "noPr": null, "dependsOn": ["12.39"], "complexity": "standard", "gate": "none" },
     { "task": "12.44", "ticket": "CAI-6809", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.45", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.45", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.46", "ticket": "CAI-6825", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
+    { "task": "12.47", "ticket": "CAI-6836", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.48", "ticket": "CAI-6838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.50", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
+    { "task": "12.51", "ticket": "CAI-6858", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

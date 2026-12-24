@@ -4,6 +4,22 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./codex-gateway-check": {
+      "types": "./dist/model-gateway/codex-gateway-check.d.ts",
+      "import": "./dist/model-gateway/codex-gateway-check.js"
+    },
+    "./local-review-history": {
+      "types": "./dist/local-review-history.d.ts",
+      "import": "./dist/local-review-history.js"
+    },
+    "./yo-adapter": {
+      "types": "./dist/yo-adapter/setup.d.ts",
+      "import": "./dist/yo-adapter/setup.js"
+    },
+    "./dispatch-roster": {
+      "types": "./dist/dispatch-roster.d.ts",
+      "import": "./dist/dispatch-roster.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"

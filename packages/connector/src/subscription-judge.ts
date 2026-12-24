@@ -1,6 +1,6 @@
 import { ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import {
-  JudgePhaseTimer, withQualifiedSubscriptionJudge,
+  JudgePhaseTimer, nativeJudgeIdentity, withQualifiedSubscriptionJudge,
   type JudgeRoundBudget, type NativeJudgeLauncher, type PlannedSeatWindow, type SubscriptionRound,
 } from "@cairn/critic-harness/judge-execution";
 import type { SubscriptionJudgeAdmission } from "@cairn/review-store/judge-round";
@@ -29,6 +29,7 @@ export function createSubscriptionJudge(launcher: NativeJudgeLauncher, service: 
   const { account } = launcher;
   const admit = (signal: AbortSignal, budget: JudgeRoundBudget): SubscriptionJudgeAdmission => ({
     ...(account !== undefined && { account }),
+    identity: nativeJudgeIdentity,
     settled: id => ReviewAdmission.paidReservationSettled(service, id),
     withSeat: (id, count, run) => {
       const window = budget.plan(count);
