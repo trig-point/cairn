@@ -13,7 +13,7 @@ import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { type KeptDelivery, type SentImageRow } from "./sent-images.ts";
+import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "./sent-images.ts";
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
@@ -33,10 +33,6 @@ export type ResolvePromptSenderInput = Readonly<{
   senderRef?: PromptSenderRef | undefined; targetNodeId: string; targetSessionId: string;
   targetOccurrenceId?: string | undefined;
 }>;
-
-export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>;
-/** `taken`: an earlier delivery holds the ID. `failed`: the store could not answer. */
-export type DeliveryClaim = "recorded" | "taken" | "failed";
 
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;

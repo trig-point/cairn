@@ -70,6 +70,11 @@ const echoProperty = fc.property(fc.array(echoActionArbitrary, { minLength: 1, m
     agent.sessionId = nextSession;
     check(agent);
   };
+  const refuse = (send: ModelSend | undefined): void => {
+    if (send === undefined) return;
+    store.receive({ type: "error", requestId: send.requestId, code: "internal", message: "refused" });
+    if (send.outcome === "waiting") send.outcome = "refused";
+  };
   /** The host names the picked sends in one record; a page can name them again, or after a refusal. */
   const deliver = (agent: Agent, picks: readonly number[]): void => {
     for (const pick of picks) {
@@ -90,11 +95,7 @@ const echoProperty = fc.property(fc.array(echoActionArbitrary, { minLength: 1, m
     } else if (action.kind === "session") {
       agents[action.agent]!.sessionId ??= "session";
     } else if (action.kind === "fail") {
-      const send = pickSend(agents[action.agent]!, action.pick);
-      if (send !== undefined) {
-        store.receive({ type: "error", requestId: send.requestId, code: "internal", message: "refused" });
-        if (send.outcome === "waiting") send.outcome = "refused";
-      }
+      refuse(pickSend(agents[action.agent]!, action.pick));
     } else if (action.kind === "rename") {
       agents[action.agent]!.scope.agentName = action.name;
     } else if (action.kind === "send") {

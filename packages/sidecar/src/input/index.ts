@@ -46,8 +46,7 @@ import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
-import type { DeliveryClaim, DeliveryRecord } from "../sender-identity.ts";
-import type { SentImageRow, SentImageStore } from "../sent-images.ts";
+import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
@@ -1897,7 +1896,10 @@ export class SessionInputHandler {
     return false;
   }
 
-  #deleteRecordedDelivery(deliveryId: string): void {
+  /** Frees the ID and its pictures unless the prompt may have been typed. */
+  #endClaim(deliveryId: string, kept: boolean, imagesSaved: boolean): void {
+    if (imagesSaved) this.#sentImages?.[kept ? "settle" : "discard"](deliveryId);
+    if (kept) return;
     try {
       this.#promptSender?.deleteDelivery(deliveryId);
     } catch {
@@ -2017,10 +2019,7 @@ export class SessionInputHandler {
         ...((outcome.note ?? baselineNote) === undefined ? {} : { deliveryNote: outcome.note ?? baselineNote }),
       });
     } finally {
-      if (typeof claim === "object") {
-        if (!claimKept) this.#deleteRecordedDelivery(claim.deliveryId);
-        if (imagesSaved) this.#sentImages?.[claimKept ? "settle" : "discard"](claim.deliveryId);
-      }
+      if (typeof claim === "object") this.#endClaim(claim.deliveryId, claimKept, imagesSaved);
       this.#stopPromptWatch(watch);
     }
   }

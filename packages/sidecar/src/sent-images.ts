@@ -1,10 +1,13 @@
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MAX_PROMPT_ATTACHMENTS, promptImageTypeOf, sentImageId, type EncodedPromptAttachment, type PromptImageType, type SentImage } from "@cairn/contract";
+import { MAX_PROMPT_ATTACHMENTS, promptImageTypeOf, sentImageId, type EncodedPromptAttachment, type PromptImageType, type PromptSender, type SentImage } from "@cairn/contract";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
 
 /** One image of a delivery, numbered from 1 in the order it was sent. */
 export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
+export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>;
+/** `taken`: an earlier delivery holds the ID. `failed`: the store could not answer. */
+export type DeliveryClaim = "recorded" | "taken" | "failed";
 export type KeptDelivery = Readonly<{ deliveryId: string; sizeBytes: number }>;
 
 /** All kept images together; the oldest finished message makes room for a new one. */

@@ -102,10 +102,10 @@ void test("each recorded form of an image's words leaves the prompt's text and g
 
 void test("a picture copy belongs to its send's id and the picture's number, whatever the pictures look like", () => {
   // Equal text, type and size: only the ID tells the two sends apart.
-  const pictures: Readonly<Record<string, readonly Readonly<{ data: string }>[]>> = {
-    first: [{ data: "iVBORw0KGgoA" }, { data: "/9j/4AAA" }], second: [{ data: "iVBORw0KGgoB" }, { data: "/9j/4AAB" }],
-  };
-  const { sends, echoes, shown } = openChat(["first", "second"], "look", (sendId) => pictures[sendId]!);
+  const pictures = new Map([
+    ["first", [{ data: "iVBORw0KGgoA" }, { data: "/9j/4AAA" }]], ["second", [{ data: "iVBORw0KGgoB" }, { data: "/9j/4AAB" }]],
+  ]);
+  const { sends, echoes, shown } = openChat(["first", "second"], "look", (sendId) => pictures.get(sendId)!);
   assert.deepEqual(shown().map(({ images }) => images),
     [["data:image/png;base64,iVBORw0KGgoA", "data:image/jpeg;base64,/9j/4AAA"], ["data:image/png;base64,iVBORw0KGgoB", "data:image/jpeg;base64,/9j/4AAB"]]);
   sends.receivePage(page("look", ["second"]));
