@@ -915,13 +915,19 @@ void test("CAI-5558: registration and input updates cannot set the canonical pro
   store.close();
 });
 
-void test("CAI-6167: a store one version behind migrates, keeps its items and records outside-keel notices", (context) => {
-  const path = versionOneCopy(context, MIGRATIONS.length);
-  const store = openStore(path);
-  assert.equal(userVersion(path), MIGRATIONS.length + 1);
-  assert.deepEqual(store.listItems().map((item) => item.itemId), ["item-1", "item-2"]);
-  assert.equal(store.saveKeelNotices("item-1", []).kind, "saved");
-  assert.deepEqual([...store.keelNotices("item-1")], ["issue-a"]);
+void test("CAI-6840: a version 10 store keeps each notice's time and reads it as told to no crew, and what is stored later survives a reopen", (context) => {
+  const path = versionOneCopy(context, 10);
+  const raw = new DatabaseSync(path);
+  raw.exec(`INSERT INTO keel_notices VALUES ('item-1', 'issue-a', '${at(1)}'), ('item-2', 'issue-b', '${at(2)}')`);
+  raw.close();
+  let store = openStore(path);
+  const moved = (issueId: string, time: string) => ({ issueId, outsideSince: time, crew: null, toldTimes: 0, directorToldAt: time, lastNoticeAt: time });
+  assert.deepEqual(["item-1", "item-2"].map((itemId) => store.keelNotices(itemId)), [[moved("issue-a", at(1))], [moved("issue-b", at(2))]]);
+  const row = { issueId: "issue-c", outsideSince: at(3), crew: "providers-orch", toldTimes: 1, directorToldAt: null, lastNoticeAt: at(4) };
+  assert.equal(store.saveKeelNotices("item-1", [row], ["issue-a"]).kind, "saved");
+  store.close();
+  store = openStore(path);
+  assert.deepEqual([store.keelNotices("item-1"), store.keelNotices("item-2").length, store.listItems().length], [[row], 1, 2]);
   store.close();
 });
 

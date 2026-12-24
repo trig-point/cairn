@@ -146,6 +146,19 @@ void test("CAI-5428: guarded restore refuses to drop an orchestrator named after
   assert.deepEqual(live(), before);
 });
 
+void test("CAI-6840: guarded restore puts a backup of the old schema back after the update stored tickets outside the plan", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const opened = TrackedWorkStore.open(storePath);
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  const outsideSince = "2026-12-24T12:00:00.000Z";
+  try {
+    assert.equal(opened.store.saveKeelNotices("item-1", [{ issueId: "issue-1", outsideSince, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null }]).kind, "saved");
+  } finally { opened.store.close(); }
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.deepEqual(live(), ["tracked-work", "operator-asks"].map(name => sha256(join(folder, name))));
+});
+
 void test("guarded restore refuses an asks write held only in the WAL", async (context) => {
   const { run, asksPath, folder, live } = await fixture(context);
   assert.equal((await run("backup", folder)).code, 0);

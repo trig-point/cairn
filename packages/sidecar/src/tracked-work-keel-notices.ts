@@ -286,6 +286,8 @@ export class KeelNotices {
   #record(itemId: string, audience: Audience, named: readonly OutsideKeelMember[], typed: boolean): void {
     if (this.#stopped) return;
     const { store } = this.#options;
+    // Kept beside the stored time, which goes when the told tickets enter the keel.
+    this.#itemFloors.set(itemId, this.#now() + KEEL_NOTICE_PROJECT_GAP_MS);
     const at = new Date(this.#now()).toISOString();
     const issueIds = new Set(named.map(({ issueRef }) => issueRef.externalId));
     const rows = store.keelNotices(itemId).filter(({ issueId }) => issueIds.has(issueId)).map((row) => noticed(row, audience, at, typed));

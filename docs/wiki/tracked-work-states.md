@@ -40,6 +40,16 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
 
+## Tickets outside the plan
+
+When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:" and is one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
+
+- **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour.
+- **What it names.** Up to 40 tickets, the first 10 with their titles. "and 5 more" counts the rest, which come in the next message. Tickets in triage are not named.
+- **What counts as told.** Only a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
+- **A new orchestrator.** When you name another orchestrator for the project, that one hears of every ticket again.
+- **How to end it.** Add the ticket to the plan, close it or move it to another project.
+
 ## Ready tickets with nobody on them
 
 A ready ticket waits when no lane and no open pull request is on it. The host stores when it first saw that, so the time is "seen", and a restart keeps it. The page and `cairn tracked-work show` print the same answer (`readyWaits`, `packages/sidecar/src/tracked-work-ready-waits.ts`), and `--json` carries it as `readyWaits` and `readyTickets`.
