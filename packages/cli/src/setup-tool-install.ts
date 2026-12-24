@@ -156,9 +156,10 @@ async function existingToolDirectory(context: SetupToolContext, tool: "herdr" | 
   } catch (error) { if (!hasCode(error, "ENOENT")) throw error; return undefined; }
 }
 
-async function checkToolUser(context: SetupToolContext): Promise<void> {
+/** Setup asks this before anything else: an elevated run would start programs from the user's Path as administrator. */
+export async function checkToolUser(context: SetupToolContext, probe: typeof runToolPowerShell = runToolPowerShell): Promise<void> {
   if (context.platform === "win32") {
-    const elevated = await runToolPowerShell(context, "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)");
+    const elevated = await probe(context, "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)");
     if (elevated.trim() !== "False") throw new SetupToolConflict("Run setup in a non-admin terminal");
   }
 }
@@ -166,7 +167,6 @@ async function checkToolUser(context: SetupToolContext): Promise<void> {
 export async function preflightToolInstall(context: SetupToolContext, tool: SetupTool): Promise<void> {
   if (tool === "claude" || tool === "codex") return;
   herdrAsset(context);
-  await checkToolUser(context);
   if (context.platform !== "win32") await toolShellProfile(context);
   await prepareToolsDirectory(context, false);
   if ((tool === "herdr" || tool === "cloudflared") && await existingToolDirectory(context, tool) !== undefined) return;
@@ -179,7 +179,6 @@ export async function installToolFiles(context: SetupToolContext, tool: SetupToo
 async function installFiles(context: SetupToolContext, tool: SetupTool): Promise<void> {
   if (tool === "claude" || tool === "codex") throw new Error(`Install ${tool} before running setup.`);
   herdrAsset(context);
-  await checkToolUser(context);
   if (context.platform !== "win32") await toolShellProfile(context);
   await prepareToolsDirectory(context);
   const { tools, join } = toolPaths(context);

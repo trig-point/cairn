@@ -44,6 +44,7 @@ import { setupGatewayReadinessSteps, setupHostConfigStep, setupHostSteps, setupW
 import { planSetupWebhookRoute } from "./setup-host-runtime.ts";
 import type { PlannedWebhookRoute } from "./setup/webhook-route.ts";
 import { createSetupToolSteps } from "./setup-tools.ts";
+import { checkToolUser } from "./setup-tool-install.ts";
 
 import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-check.ts";
 import { runSetupCheck } from "./setup-check.ts";
@@ -84,6 +85,8 @@ interface SetupCommandOptions {
   browser?: DashboardBrowser;
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
+  /** Answers the Windows administrator question; tests pass a fake, as their runners may be elevated. */
+  toolUserProbe?: Parameters<typeof checkToolUser>[1];
   /** Runs the connector handoff for --adopt-connector; tests pass a fake. */
   adopt?: typeof adoptExistingConnector;
   /** Answers the handoff saved; the run after it asks nothing and installs nothing. */
@@ -590,6 +593,7 @@ export async function runSetupCommand(argumentsList: readonly string[], options:
       exitCode = 0;
       return exitCode;
     }
+    await checkToolUser({ platform: options.platform, architecture: process.arch, environment: options.environment, signal: controller.signal }, options.toolUserProbe);
     await preflightCorpusHome(options.environment, options.platform);
     const checkOnly = parsed.positionals.length === 1 && parsed.positionals[0] === "check"
       && Object.keys(parsed.values).every(key => key === "machine-only" || key === "machine");
