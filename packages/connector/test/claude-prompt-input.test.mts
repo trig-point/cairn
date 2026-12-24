@@ -154,7 +154,9 @@ function pastedBrief(name: string): readonly [visible: string, brief: string] {
 void test("a placeholder with the brief's count of new lines is a held first brief", () => {
   const [visible, brief] = pastedBrief("placeholder-12-lines");
   assert.equal(holdsFirstBrief(visible, brief), "held");
-  assert.equal(holdsFirstBrief(visible, `${brief}\r\n`), "held");
+  assert.equal(holdsFirstBrief(visible, brief.replaceAll("\n", "\r\n")), "held");
+  assert.equal(holdsFirstBrief(visible, `${brief}\n`), "unclear");
+  assert.equal(holdsFirstBrief(visible.replace("+12", "+13"), `${brief}\r\n`), "held");
 });
 
 void test("a later paste of the session is unclear, even with this brief's own text", () => {
@@ -165,14 +167,10 @@ void test("a later paste of the session is unclear, even with this brief's own t
   }
 });
 
-void test("a placeholder without a line count holds only a brief of one line", () => {
-  const visible = pastedBrief("placeholder-12-lines")[0].replace("#1 +12 lines", "#1");
-  assert.equal(holdsFirstBrief(visible, "x".repeat(801)), "held");
-  assert.equal(holdsFirstBrief(visible, "first\nsecond"), "unclear");
-});
-
 void test("a first brief wrapped by the composer, inside words too, is held", () => {
-  assert.equal(holdsFirstBrief(...pastedBrief("wrapped")), "held");
+  const [visible, brief] = pastedBrief("wrapped");
+  assert.equal(holdsFirstBrief(visible, brief), "held");
+  assert.equal(holdsFirstBrief(visible, `${brief}\r\n`), "held");
 });
 
 void test("a placeholder that is not exactly this brief's is unclear", () => {

@@ -35,7 +35,7 @@ const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
-const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1(?: \+(\d+) lines?)?\]$/u;
+const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -171,14 +171,11 @@ export function holdsFirstBrief(screen: string, brief: string): PromptScreenRead
   if (composer === undefined || menuOpen(lines, composer)) return "unclear";
   if (lines.slice(0, composer.topRuleIndex).some(line => USER_TURN_LINE.test(line))) return "unclear";
   const content = composer.contentLines.join("\n").trim();
-  // The file's final line ending can disappear in the composer.
-  const expected = brief.replaceAll("\r\n", "\n").replace(/\n$/u, "");
   const placeholder = PASTED_TEXT_PLACEHOLDER.exec(content);
-  if (placeholder !== null) {
-    return Number(placeholder[1] ?? 0) === expected.split("\n").length - 1 ? "held" : "unclear";
-  }
+  // Claude counts every new line, a final one included.
+  if (placeholder !== null) return Number(placeholder[1]) === brief.split("\n").length - 1 ? "held" : "unclear";
   // Wrapping adds line breaks, also inside words, that the screen cannot tell from the brief's own.
-  return content !== "" && withoutWhitespace(content) === withoutWhitespace(expected) ? "held" : "unclear";
+  return content !== "" && withoutWhitespace(content) === withoutWhitespace(brief) ? "held" : "unclear";
 }
 
 /** A badge can bound the transcript only after the composer is confirmed. */
