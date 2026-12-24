@@ -794,6 +794,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "review-round.checkpoint",
   "terminal.list",
   "terminal.run.read",
+  "agent.command.proof",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -2624,11 +2625,13 @@ export class ActionExecutor {
     if (firstBriefTarget !== undefined && sameClaudeOccupant(prompted.agent, firstBriefTarget)) {
       await this.submitHeldFirstBrief(entry, firstBriefTarget, payload.text);
     }
+    // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
+    const mark = transcriptMark === undefined ? {} : { transcriptMark };
     if (images === undefined && payload.verifySubmission === true) {
-      return this.textPromptResult(entry, payload.text, prompted.agent, textBaseline);
+      return { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark };
     }
     if (images === undefined || asOptionalRecord(prompted.agent)?.agent !== "claude") {
-      return images?.result ?? { accepted: true, ...(transcriptMark === undefined ? {} : { transcriptMark }) };
+      return { ...images?.result ?? { accepted: true }, ...mark };
     }
     const submission = baseline === undefined
       ? "unconfirmed"
@@ -2636,7 +2639,7 @@ export class ActionExecutor {
         text: payload.text,
         imagePaths: images.result.attachmentPaths ?? [],
       });
-    return { ...images.result, submission };
+    return { ...images.result, submission, ...mark };
   }
 
   /**

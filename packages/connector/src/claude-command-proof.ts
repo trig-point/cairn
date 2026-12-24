@@ -67,8 +67,9 @@ export function createCommandProofReader(claudeHome: string): CommandProofReader
       const output = entries.filter((entry) => entry.parentUuid === id)
         .map((entry) => OUTPUT.exec(content(entry))?.[1]).find((text) => text !== undefined);
       if (output === undefined) return undefined;
-      return output === success ? { state: "done", entryId: id }
-        : { state: "not-confirmed", entryId: id, reason: output.split("\n", 1)[0]! };
+      if (output === success) return { state: "done", entryId: id };
+      const reason = output.split("\n").find((line) => line.trim() !== "");
+      return { state: "not-confirmed", entryId: id, ...(reason === undefined ? {} : { reason }) };
     },
   };
 }
