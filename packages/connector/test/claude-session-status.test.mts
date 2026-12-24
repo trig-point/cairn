@@ -1,3 +1,4 @@
+import { fakeSource as fakeFiles, type FakeSource } from "./fake-claude-session-source.mts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -40,32 +41,13 @@ function fileText(changes: Readonly<Record<string, unknown>> = {}): string {
   return JSON.stringify({ ...CAPTURED, ...changes });
 }
 
-type FakeSource = ClaudeSessionFileSource & { opened: string[]; tableReads: number };
-
-/** A pid is alive exactly while the fake table lists it, so a test kills or reuses a pid by editing the map. */
+/** The captured process, running. */
 function fakeSource(
   files: Readonly<Record<string, string>>,
   startedAtByPid: Map<number, number> | "unreadable" = new Map([[CAPTURED.pid, CAPTURED_STARTED_AT_MS]]),
   listing: "ok" | "fails" = "ok",
 ): FakeSource {
-  const opened: string[] = [];
-  const source: FakeSource = {
-    opened,
-    tableReads: 0,
-    listFileNames: () => listing === "fails"
-      ? Promise.reject(new Error("EACCES: sessions directory"))
-      : Promise.resolve(Object.keys(files)),
-    readFile: (fileName) => {
-      opened.push(fileName);
-      return Promise.resolve(files[fileName]);
-    },
-    readProcessStartTimes: () => {
-      source.tableReads += 1;
-      return Promise.resolve(startedAtByPid === "unreadable" ? undefined : new Map(startedAtByPid));
-    },
-    isAlive: (pid) => startedAtByPid !== "unreadable" && startedAtByPid.has(pid),
-  };
-  return source;
+  return fakeFiles(files, startedAtByPid, listing);
 }
 
 function claudeAgent(sessionId: string | undefined, paneId = "w1:p1"): RawAgentSnapshot {
@@ -127,6 +109,15 @@ void test("only pid-named json files are opened, never the key files beside them
   const reader = new ClaudeSessionStatusReader({ source });
   await stampAfterRead(reader, listOf(claudeAgent(CAPTURED.sessionId)));
   assert.deepEqual([...new Set(source.opened)], [CAPTURED_FILE]);
+});
+
+void test("sessions by process leave out a file whose process start could not be read", async () => {
+  const other = CAPTURED.pid + 1;
+  const files = { [CAPTURED_FILE]: fileText(), [`${other}.json`]: fileText({ pid: other }) };
+  const source = fakeSource(files);
+  const readProcessStartTimes = () => Promise.resolve(new Map<number, number | "unread">([[CAPTURED.pid, CAPTURED_STARTED_AT_MS], [other, "unread"]]));
+  const reader = new ClaudeSessionStatusReader({ source: { ...source, readProcessStartTimes } });
+  assert.deepEqual([...await reader.sessionsByProcess()], [[CAPTURED.pid, CAPTURED.sessionId]]);
 });
 
 void test("a live Claude agent with no file reads unread", async () => {
