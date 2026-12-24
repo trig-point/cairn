@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, request as send } from "node:http";
 import { test, type TestContext } from "node:test";
-import { PROVIDER_ACCOUNTS_PATH } from "@cairn/contract";
+import { PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH } from "@cairn/contract";
 import { createProviderAccountsDispatch, createProviderAccountsHandler } from "../src/provider-accounts.ts";
+import { createProviderEndpointsDispatch, createProviderEndpointsHandler } from "../src/provider-endpoints.ts";
 
 const origin = "https://localhost:8443";
 const available = { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [] } as const;
@@ -17,9 +18,10 @@ const operator = (expiresAt = Date.now() + 60_000) => ({ verify: () => Promise.r
   operatorAccess: { email: "operator@localhost", assertion: "verified", expiresAt },
 }) }) as unknown as Verifier;
 
-async function route(context: TestContext, verifier: Verifier | undefined) {
+async function route(context: TestContext, verifier: Verifier | undefined, create: typeof createProviderAccountsHandler = createProviderAccountsHandler,
+  path: string = PROVIDER_ACCOUNTS_PATH) {
   const reached: unknown[] = [];
-  const handle = createProviderAccountsHandler(config, (request) => { reached.push(request); return Promise.resolve(available); }, verifier);
+  const handle = create(config, (request) => { reached.push(request); return Promise.resolve(available); }, verifier);
   const server = createServer((request, response) => { handle(request, response); });
   context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
   server.listen(0, "127.0.0.1");
@@ -27,7 +29,7 @@ async function route(context: TestContext, verifier: Verifier | undefined) {
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const call = (headers: Record<string, string>, method = "POST", text = body) => new Promise<number>((resolve, reject) => {
-    const outgoing = send({ host: "127.0.0.1", port: address.port, path: PROVIDER_ACCOUNTS_PATH, method, agent: false,
+    const outgoing = send({ host: "127.0.0.1", port: address.port, path, method, agent: false,
       headers: { "content-type": "application/json", ...headers } }, (response) => { response.resume(); resolve(response.statusCode ?? 0); });
     outgoing.on("error", reject);
     outgoing.end(method === "GET" ? undefined : text);
@@ -80,4 +82,28 @@ void test("a change whose reply never settles is unconfirmed, and a list is read
   });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true), { status: "unconfirmed" });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "list" }, () => true), { status: "unavailable", reason: "read-failed" });
+});
+
+void test("only an Access operator on the exact origin reaches the endpoints action", async (context) => {
+  const list = JSON.stringify({ balancer: "endpoints", op: "list" });
+  const { reached, call } = await route(context, operator(), createProviderEndpointsHandler as never, PROVIDER_ENDPOINTS_PATH);
+  assert.equal(await call({}, "POST", list), 403);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", list), 403);
+  assert.equal(await call({ origin }, "POST", body), 400);
+  assert.deepEqual(reached, []);
+  assert.equal(await call({ origin }, "POST", list), 200);
+  assert.deepEqual(reached, [JSON.parse(list)]);
+});
+
+void test("an endpoint request needs a Gemini gateway, and a change that never settles is unconfirmed", async () => {
+  const dispatch = (balancers: readonly string[], capabilities: readonly string[]) => createProviderEndpointsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers } as never,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement: { outcome: "unknown" } }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
+  });
+  const list = { balancer: "endpoints", op: "list" } as const;
+  assert.deepEqual(await dispatch(["codex"], ["balancer.endpoints"])(list, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await dispatch(["gemini"], ["balancer.accounts"])(list, () => true), { status: "unavailable", reason: "unsupported" });
+  const remove = { balancer: "endpoints", op: "remove", name: "local", revision: "a".repeat(43) } as const;
+  assert.deepEqual(await dispatch(["gemini"], ["balancer.endpoints"])(remove, () => true), { status: "unconfirmed" });
 });
