@@ -1512,7 +1512,8 @@ function readAgain(store: TrackedWorkStore, time: number): void {
       const again = outcome === "failed" ? { outcome, failure } : { outcome, ...project.confirmed?.outcome === "read" ? { snapshot: project.confirmed.snapshot } : {} };
       commit(store, projectRef, { role: "project" }, again, time);
     }
-    for (const scope of [{ role: "membership" }, { role: "keel", ...KEEL_SOURCE }] as const) {
+    const planRead = !("latest" in project) || project.latest.outcome !== "absent";
+    for (const scope of [{ role: "membership" } as const, ...planRead ? [{ role: "keel", ...KEEL_SOURCE } as const] : []]) {
       const row = store.readObservation(projectRef, scope);
       if ("latest" in row && row.latest.outcome === "failed") commit(store, projectRef, scope, { outcome: "failed", failure: row.latest.failure }, time);
     }
@@ -1583,6 +1584,10 @@ void test("CAI-6921: which plans count, since when and with which reason", async
     { name: "no plan", reads: { members, membershipFails: true } },
     { name: "the project is not found any more", reads: { members, keel: ["CAI-2"], linked: true }, reason: "Project not found",
       change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "absent" }, NOW + 1) },
+    { name: "the project is gone after its plan read failed", reads: { members, keel: ["CAI-2"], linked: true, keelFails: true }, reason: "Project not found",
+      change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "absent" }, NOW + 2) },
+    { name: "a failure stored before a second sleep", reads: { members, keel: ["CAI-2"] }, reason: "Keel not read: source-error", asleep: true,
+      change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "source-error" }, NOW + 30 * HOUR) },
     { name: "the project read failed", reads: { members, keel: ["CAI-2"], linked: true }, reason: "Project not read: source-error",
       change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "failed", failure: "source-error" }, NOW + 1) },
     { name: "a plan that is not merged", reads: { members }, change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-not-found" }, NOW) },
@@ -1604,9 +1609,9 @@ void test("CAI-6921: which plans count, since when and with which reason", async
       planRound(store, run);
     };
     const day = Math.max(from, 0) + 24;
-    if (asleep) { round(48, false); assert.equal(run.sent.length, 0); }
+    if (asleep) { round(48, false); round(50, false); assert.equal(run.sent.length, 0); }
     else { round(day - 3); round(day - 1); assert.equal(run.sent.length, 0); }
-    round(asleep ? 49 : day);
+    round(asleep ? 51 : day);
     assert.deepEqual(run.sent.map(({ text }) => text), reason === undefined ? []
       : [`Automated notice: Cairn could not read the plan of 1 project for a day. ${reason}, for Board project-1${plan === false ? "" : ` (${PLAN_FILE})`}.`]);
   });
@@ -1698,10 +1703,11 @@ void test("CAI-6921: the round that a sweep starts ends with the message about u
   const store = storeFor(context);
   directedSibling(store, "project-1");
   observe(store, "project-1", { members: [member("CAI-2")], keel: ["CAI-2"], keelFails: true });
-  readAgain(store, NOW + DAY);
   const run = harness(store);
   run.state.clock = NOW + DAY - HOUR;
   planRound(store, run);
+  assert.equal(run.sent.length, 0);
+  readAgain(store, NOW + DAY);
   run.state.clock = NOW + DAY;
   const refuse = () => Promise.reject(new Error("no read in this sweep"));
   const registry = new TrackerDriverRegistry(new Map<string, TrackerDriver>([["linear", { refreshIntervalMs: INTERVAL, readMembership: refuse, readLinks: refuse, readInitiative: refuse }]]));

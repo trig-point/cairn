@@ -154,32 +154,32 @@ function memoryRows(): NoticeRows {
 }
 
 /**
- * The failed read that keeps a plan from being read, the longest unread first; null when none failed. An old good read
+ * The failed reads that keep a plan from being read, the longest unread first; none when none failed. An old good read
  * alone is none, since a host that slept has only old ones. Only a good project read without a link means no plan.
  */
-function unreadablePlan(item: TrackedItem, evidence: ItemEvidence): Unreadable | null {
+function unreadablePlan(item: TrackedItem, evidence: ItemEvidence): readonly Unreadable[] {
   const projectRow = evidence.project[0];
   // A project that is not found any more, or whose read fails, keeps the plan of its last good read.
   const good = projectRow !== undefined && "latest" in projectRow ? projectRow.lastGood?.snapshot : undefined;
   const source = item.keelSource ?? good?.keelSource ?? null;
   const linkUnreadable = item.keelSource == null && good?.keelLinkUnreadable === true;
-  if (source === null && good !== undefined && !linkUnreadable) return null;
+  if (source === null && good !== undefined && !linkUnreadable) return [];
   const keel = source === null ? undefined : evidence.keel?.find((row) => scopeKey(row.scope) === scopeKey({ role: "keel", ...source }));
-  if (keel !== undefined && "latest" in keel && keel.latest.failure === KEEL_NOT_FOUND && keel.lastGood === null) return null;
+  if (keel !== undefined && "latest" in keel && keel.latest.failure === KEEL_NOT_FOUND && keel.lastGood === null) return [];
   const anyPlanRead = (evidence.keel ?? []).flatMap((row) => "lastGood" in row && row.lastGood !== null ? [row.lastGood.readAt] : []).sort().at(-1);
   const projectName = good?.name ?? item.words;
   const plan = source === null ? null : `${source.repository} ${keelFilePath(source)}${source.ref === undefined ? "" : ` on ${source.ref}`}`;
   const failed = (reason: string, lastGood: string | undefined, readFailedAt: string): Unreadable =>
     ({ reason, since: lastGood ?? item.registeredAt, readFailedAt, projectName, plan });
-  if (linkUnreadable && projectRow !== undefined && "latest" in projectRow) return failed("Keel link is not an OpenSpec change on GitHub", anyPlanRead, projectRow.latest.readAt);
+  const link = linkUnreadable && projectRow !== undefined && "latest" in projectRow ? [failed("Keel link is not an OpenSpec change on GitHub", anyPlanRead, projectRow.latest.readAt)] : [];
   // The words are the page's, which only the web app holds.
   const reads = [["Keel", keel], ["Issue list", evidence.membership[0]], ["Project", projectRow]] as const;
-  return reads.flatMap(([words, row]) => {
+  return [...link, ...reads.flatMap(([words, row]) => {
     if (row === undefined || !("latest" in row) || row.latest.outcome === "read") return [];
     const reason = row.latest.outcome === "absent" ? "not found" : "not read";
     return [failed(`${words} ${reason}${row.latest.failure === null ? "" : `: ${row.latest.failure}`}`, // Another plan's read stands in for the plan's own only: it would start the day of the other reads again each round.
       row.lastGood?.readAt ?? (words === "Keel" ? anyPlanRead : undefined), row.latest.readAt)];
-  }).sort((left, right) => Date.parse(left.since) - Date.parse(right.since))[0] ?? null;
+  })].sort((left, right) => Date.parse(left.since) - Date.parse(right.since));
 }
 
 /** When the director was last told, or may have been, that the project's plan could not be read. */
@@ -279,17 +279,18 @@ export class KeelNotices {
     for (const input of inputs) {
       const { item: { itemId, abandonment }, evidence } = input;
       const stored = this.#rows.keelNotices(itemId).find(({ kind }) => kind === "plan");
-      const failure = abandonment === null ? unreadablePlan(input.item, evidence) : null;
-      if (failure === null) {
+      const failures = abandonment === null ? unreadablePlan(input.item, evidence) : [];
+      if (failures.length === 0) {
         this.#planFailingSince.delete(itemId);
         if (stored !== undefined && abandonment === null) this.#rows.saveKeelNotices(itemId, [], [stored.issueId]);
         continue;
       }
       const seenSince = this.#planFailingSince.get(itemId) ?? now;
       this.#planFailingSince.set(itemId, seenSince);
-      if (now - seenSince < PLAN_SEEN_FAILING_MS) continue;
-      // A read that failed a day after the last good one: the day is over, and the host has tried since.
-      if (Date.parse(failure.readFailedAt) - Date.parse(failure.since) < PLAN_UNREADABLE_AFTER_MS) continue;
+      // Each read on its own: it failed a day after its last good one, and an hour after the failing was first seen.
+      const failure = failures.find(({ readFailedAt, since }) => Date.parse(readFailedAt) - Date.parse(since) >= PLAN_UNREADABLE_AFTER_MS
+        && Date.parse(readFailedAt) - seenSince >= PLAN_SEEN_FAILING_MS);
+      if (failure === undefined) continue;
       if (!planDue(stored, failure.since, now) || !this.#directedPlan(input, pass)) continue;
       due.push({ input, failure, row: { kind: "plan", issueId: "", outsideSince: failure.since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null } });
     }
@@ -312,9 +313,8 @@ export class KeelNotices {
     const item = this.#options.store.item(input.item.itemId);
     if (item === undefined || item.abandonment !== null) return false;
     const now = { ...input, item, evidence: loadItemEvidence(this.#options.store, item), evaluatedAt: Math.max(input.evaluatedAt, this.#now()) };
-    const current = unreadablePlan(item, now.evidence);
-    return current !== null && current.since === failure.since && current.reason === failure.reason && current.plan === failure.plan
-      && this.#directedPlan(now, this.pass());
+    const unchanged = unreadablePlan(item, now.evidence).some(({ since, reason, plan }) => since === failure.since && reason === failure.reason && plan === failure.plan);
+    return unchanged && this.#directedPlan(now, this.pass());
   }
 
   #sendUnreadable(target: NoticeTarget, due: readonly UnreadableDue[]): void {
