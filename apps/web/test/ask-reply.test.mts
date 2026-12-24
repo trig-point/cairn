@@ -272,8 +272,9 @@ void test("a click on a review option only selects it, and Send reply sends it w
     assert.deepEqual(await sentFrames(page, "operator.ask.request"), []);
     await page.getByRole("button", { name: "Send reply" }).click();
     await nextFrame(page, "operator.ask.request");
-    assert.partialDeepStrictEqual(await sentFrames(page, "operator.ask.request"),
-      [{ operation: { action: "answer", answer: `${APPROVE_REVIEW_ROUND}: Why again?`, option: APPROVE_REVIEW_ROUND } }]);
+    const sent = await sentFrames(page, "operator.ask.request");
+    assert.equal(sent.length, 1);
+    assert.partialDeepStrictEqual(sent[0], { operation: { action: "answer", answer: `${APPROVE_REVIEW_ROUND}: Why again?`, option: APPROVE_REVIEW_ROUND } });
   }));
 
 void test("an answered ask opened from the list has both hovers", () =>
