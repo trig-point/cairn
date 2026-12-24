@@ -1,46 +1,79 @@
 # Go back after a Windows host update
 
-Use this when a host update left Cairn broken and you want the release you had before.
+Use this when the deploy watchdog alerts, or a host update left Cairn broken. The watchdog only says
+what it sees. It never goes back by itself, and you decide here.
+
+## Do you need to go back?
+
+Look at Cairn first, whatever the alert says. Sign in to the host as the user who installed Cairn,
+and run these in PowerShell:
+
+```powershell
+(Invoke-RestMethod "http://127.0.0.1:8420/healthz").status
+[Text.Encoding]::ASCII.GetString([byte[]](Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8420/source-sha.txt).Content).Trim()
+Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | Format-Table TaskName,State -AutoSize
+```
+
+Good is: `ok`, the release you expect, and every task `Running`. (8420 is the sidecar's port unless
+you changed it.)
+
+- **All three good: do not go back**, also after an alert that says `FAILED`, `REFUSED` or
+  `ROLLED-BACK`. Going back would only lose data.
+- The host cannot be reached: going back does not help. Look at whether the machine is on and online,
+  and whether its SSH service answers.
+- Only the public address fails: going back does not help. Look at the tunnel task and at
+  Cloudflare.
+
+Go back only when Cairn does not work on the new release.
+
+## Find the update and its backup
 
 **What was written after the backup to tracked work, operator asks and rulings is lost.** Restoring
 replaces them with the copies in the backup. A backup without rulings leaves the current rulings.
 
-The deploy watchdog only alerts. It never goes back by itself.
+The update task must not be running. Its state must not be `Running`:
 
-## Before you start
+```powershell
+Get-ScheduledTask -TaskName 'Cairn-deploy-runner' | Format-Table TaskPath,TaskName,State -AutoSize
+```
 
-- Do not go back if the update ended `REFUSED` or `ROLLED-BACK`. The release you had before is
-  already running, and restoring would only lose data.
-- Sign in to the host as the user who installed Cairn, and use PowerShell.
-- The update task must not be running. Its state must not be `Running`:
+`No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
 
-  ```powershell
-  Get-ScheduledTask -TaskName 'Cairn-deploy-runner' | Format-Table TaskPath,TaskName,State -AutoSize
-  ```
+An update that died has no receipt, so start from its claim:
 
-  `No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
+```powershell
+$runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
+$digest  = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name
+$go      = Get-Content "$runner\go-$digest.json" -Raw | ConvertFrom-Json
+$go.target.sha
+$go.rollback.sha
+$backup  = "$runner\private\$digest.stores"
+$release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.rollback.sha)"
+Test-Path $backup, $release
+Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
+```
 
-- Find the update's receipt,
-  `%USERPROFILE%\.local\cairn-deploy-runner\receipts\<digest>.json`. It names the backup folder in
-  `storeBackup.path` and the old release's SHA in `rollback.sha`. **If there is no receipt, or it
-  has no `storeBackup.path`, stop: there is nothing to restore.**
-  If you updated by hand, the backup is the folder you gave to `cairn tracked-work backup`, and the
-  old SHA is the one `cairn --version` showed before the update. That backup works only while the
-  sidecar task is stopped; otherwise it says `A sidecar holds the stores. Stop it first.`
-- Find the old release folder, `%LOCALAPPDATA%\Cairn\tools\releases\cairn-<old SHA>`.
-- Find `herdr.exe` and `node.exe` in the `herdr-<version>` and `node-v<version>` folders under
-  `%LOCALAPPDATA%\Cairn\tools`.
-- Find the fleet state file. It is `sidecar.fleet.statePath` in
-  `%USERPROFILE%\.config\cairn\config.json`, and `fleet-revocation.json` in
-  `%USERPROFILE%\.local\state\cairn` if you did not set it.
+- `$go.target.sha` must begin with the release named in the alert. If it does not, stop.
+- `$go.rollback.sha` is the old release.
+- Both paths must be `True`.
+- **No backup folder:** the update stopped before it changed the stored data. Do not restore. Start the
+  stopped tasks with `Start-ScheduledTask -TaskPath '\' -TaskName <name>` and look again.
+- **The steps have `store-backup` but no `install`:** the backup did not finish. Do not restore it.
+  `restore` refuses a backup with a missing file (`The backup folder has no operator-asks file.`), but
+  it takes a file that was cut short as an empty store without saying so.
+
+If you updated by hand, `$backup` is the folder you gave to `cairn tracked-work backup`, and the old
+SHA is the one `cairn --version` showed before the update. That backup works only while the sidecar
+task is stopped; otherwise it says `A sidecar holds the stores. Stop it first.`
+
+Find `herdr.exe` and `node.exe` in the `herdr-<version>` and `node-v<version>` folders under
+`%LOCALAPPDATA%\Cairn\tools`.
 
 ## Steps
 
-Set the paths first:
+Set the other paths, in the same window:
 
 ```powershell
-$backup  = '<backup folder>'
-$release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-<old SHA>"
 $herdr   = "$env:LOCALAPPDATA\Cairn\tools\herdr-<version>\herdr.exe"
 $node    = "$env:LOCALAPPDATA\Cairn\tools\node-v<version>\node.exe"
 $state   = "$env:USERPROFILE\.local\state\cairn"
@@ -93,14 +126,21 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    It prints the numbered Cloudflare setup list again. There is nothing to do there: the tunnel is
    already set up.
 
-6. Check that it worked. `cairn --version` names the old release, the sidecar serves the same build,
-   and every task is `Running`:
+6. Check that it worked. Run the three commands in
+   [Do you need to go back?](#do-you-need-to-go-back) again: `ok`, the old release, and every task
+   `Running`.
 
-   ```powershell
-   cairn --version
-   (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8420/source-sha.txt).Content
-   Get-ScheduledTask -TaskPath '\' -TaskName 'cairn*' | Format-Table TaskName,State -AutoSize
-   ```
+## If the restore or the install fails
+
+The sidecar is still stopped, so Cairn does not answer. Start it again:
+
+```powershell
+Start-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
+```
+
+Run the three commands in [Do you need to go back?](#do-you-need-to-go-back) to see which release
+serves now. If the restore had succeeded, the stored data is the backup's; if it had not, the data is
+as it was.
 
 ## What the watchdog says afterwards
 

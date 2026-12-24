@@ -15,8 +15,8 @@ build and archive digest to a successful agent start and confirmed stop over a H
 Every live Windows deploy refuses until CAI-6271 adds the receipt writer.
 A host deploy that finishes and verifies tags its commit, publishes a GitHub release and
 republishes the Pages site (`scripts/host-deploy-go.mts`, `scripts/deploy-release.mts`).
-A watchdog on another machine alerts when an update or the host fails, and names
-[the way back](wiki/install/go-back.md) (`scripts/deploy-watchdog.mts`). It never changes the host.
+A watchdog on another machine alerts when an update or the host fails, and names the page that says
+[what to do](wiki/install/go-back.md) (`scripts/deploy-watchdog.mts`). It never changes the host.
 Members are upgraded after the host, so a capability marked LIVE below runs on the host but may be
 older on a member that has not been upgraded yet.
 
