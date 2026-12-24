@@ -29,7 +29,6 @@ import type {
 import type { LeaseCaller } from "../lease/index.ts";
 import type { RestartEffect } from "../restart/holds.ts";
 import { logPromptLine, promptSettlementLine, type ActionSendCheck, type ActionSendRefusal, type MutationLeaseAuthority, type UnresolvedLimit, type UnresolvedUplinkMutation } from "./action-dispatcher.ts";
-import { occurrenceIdFromLeaseKey } from "../lease/index.ts";
 
 /** A control leg as authority sees it: an opaque token compared by identity, never by value. */
 export type AuthorityLeg = object;
@@ -65,7 +64,8 @@ type UnresolvedWrite = Pick<UnresolvedUplinkMutation, "requestId" | "action" | "
 /** One key a lease event changed; a grant names the new holder, and any other loss names none. */
 type KeyChange = Readonly<{
   sessionId: string;
-  kind: "granted" | "released" | "moved";
+  /** `mismatched` is a release that names a holder other than the one on record. */
+  kind: "granted" | "released" | "moved" | "mismatched";
   holder?: Readonly<{ ownerId: string; epoch: number }>;
 }>;
 
@@ -441,7 +441,7 @@ export class MachineAuthorityRegistry {
       if (matches) state.holders.delete(sessionId);
       // A release that does not match the holder on record is no clean end of that key.
       const clean = event.reason === "expired" || matches && (event.reason === "released" || event.reason === "disconnected");
-      const write = this.dependentWrite(nodeId, { sessionId, kind: clean ? "released" : "moved" });
+      const write = this.dependentWrite(nodeId, { sessionId, kind: clean ? "released" : "mismatched" });
       if (write === undefined) return;
       const detail = event.reason === "expired" ? "expired" : clean ? "unresolved-write" : "mismatch";
       this.raise(nodeId, detail === "expired" ? "lease-expired" : "lease-released", detail, sessionId, { write });
@@ -467,7 +467,7 @@ export class MachineAuthorityRegistry {
   }
 
   private dependentWrite(nodeId: string, change: KeyChange): UnresolvedWrite | undefined {
-    return this.dispatcher?.unresolvedMutations(nodeId).find((write) => writeDependsOn(write, change));
+    return this.dispatcher?.unresolvedMutations(nodeId).find((write) => writeDependsOn(write, change, this.stateOf(nodeId).holders));
   }
 
   public flushUnresolvedMutations(nodeId: string, cause: FlushCause): void {
@@ -1029,30 +1029,31 @@ function mutationLeaseAuthority(
   if (scope === "view") return { keys: checked };
   if (scope !== "lease" && restartRelaunch !== true) return undefined;
   const own = { sessionId: caller.sessionKey.sessionId || undefined, holder: { ownerId: caller.ownerId, epoch: caller.epoch } };
-  if (action !== "pane.close") return { keys: [own] };
-  const held = state.holders.get(caller.sessionKey.sessionId);
-  // Without its own lease a close cannot tell which key the pane will be taken under next.
-  const holdsOwn = held?.ownerId === caller.ownerId && held.epoch === caller.epoch;
-  return { keys: [own, ...checked, ...(holdsOwn ? [] : [{ sessionId: undefined, holder: undefined }])] };
+  // The caller's own key stays first: a close is judged by whether it is still held.
+  return { keys: action === "pane.close" ? [own, ...checked] : [own] };
 }
 
-function isOccurrenceKey(sessionId: string): boolean {
-  return occurrenceIdFromLeaseKey({ nodeId: "", sessionId }) !== undefined;
-}
-
-/** A write that names no key, or an unknown one, depends on every key. */
-function writeDependsOn({ action, leaseAuthority }: UnresolvedWrite, change: KeyChange): boolean {
+/** Whether the unresolved write may no longer be written after this change to a key. */
+function writeDependsOn({ action, leaseAuthority }: UnresolvedWrite, change: KeyChange,
+  holders: ReadonlyMap<string, AuthorityHolder>): boolean {
   if (leaseAuthority === undefined) return false;
+  if (action === "pane.close") {
+    // Losing a lease takes no pane, and the session's own end releases its key under a running close.
+    if (change.kind === "released") return false;
+    // Without its own lease a close cannot tell under which key the pane was taken.
+    if (change.kind !== "mismatched" && !holdsOwnKey(leaseAuthority, holders)) return true;
+  }
   if (leaseAuthority.keys.length === 0) return true;
   return leaseAuthority.keys.some(({ sessionId, holder }) => {
-    // A release elsewhere cannot take the pane a close is aimed at.
-    if (sessionId === undefined) return action !== "pane.close" || change.kind !== "released";
+    if (sessionId === undefined) return true;
     if (sessionId !== change.sessionId) return false;
-    // The session's own end releases its key while the close is still running. An occurrence key
-    // gets no such pass: its pane can be taken again under a session key.
-    if (change.kind === "released" && action === "pane.close" && !isOccurrenceKey(sessionId)) return false;
     return change.holder === undefined || holder?.ownerId !== change.holder.ownerId || holder.epoch !== change.holder.epoch;
   });
+}
+
+function holdsOwnKey({ keys: [own] }: MutationLeaseAuthority, holders: ReadonlyMap<string, AuthorityHolder>): boolean {
+  const held = own?.sessionId === undefined ? undefined : holders.get(own.sessionId);
+  return held !== undefined && held.ownerId === own?.holder?.ownerId && held.epoch === own.holder.epoch;
 }
 
 function refusedByFence(reason: unknown): boolean {

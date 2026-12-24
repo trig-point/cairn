@@ -270,10 +270,9 @@ async function runTrace(transitions: readonly Transition[]): Promise<RunResult> 
     const previous = model.holders.get(sessionId);
     if (kind === "released" && previous === undefined) return;
     const epoch = kind === "released" ? previous! : (model.grants.get(sessionId) ?? 0) + 1;
-    // A cleanup close cannot name the key its pane is taken under next, so any grant conflicts with it.
-    // A release takes no pane, and the session's own end releases its key under a running close.
-    const conflicts = model.expectedUnresolved.some(entry => entry.close && kind === "granted"
-      || entry.keys.includes(sessionId) && !(entry.close && sessionId === SESSION));
+    // A cleanup close holds no lease of its own, so any grant conflicts with it. A release takes no pane.
+    const conflicts = model.expectedUnresolved.some(entry =>
+      entry.close ? kind === "granted" : entry.keys.includes(sessionId));
     const starts = (): number => model.dispatched.filter(entry => entry.keys.length === 0).length;
     const startsBefore = starts();
     if (conflicts) {

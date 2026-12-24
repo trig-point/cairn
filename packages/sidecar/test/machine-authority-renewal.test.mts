@@ -186,6 +186,7 @@ type LeaseEventCase = (typeof EVENTS)[number];
 const ALWAYS = [true, true, true, true, true, true];
 const NEVER = [false, false, false, false, false, false];
 const OWN_CLOSE = [true, false, false, true, true, true];
+const UNHELD_CLOSE = [true, false, false, false, true, true];
 
 type ActionName = keyof typeof RECORDS;
 type KeyCase = "own" | "other" | "unknown";
@@ -221,10 +222,11 @@ async function raisedAfterWrite(action: ActionName, which: KeyCase, event: Lease
   return world.raisedBy(acts[event]);
 }
 
-// A close that holds no lease of its own has the unknown key, which only a grant or a move matches.
+// A close that holds no lease of its own, the "unknown" case, depends on a grant or move of any key.
 function expectedRaises(records: string, which: KeyCase): readonly boolean[] {
   if (records === "none" || which === "other") return NEVER;
-  return records === "close" ? OWN_CLOSE : ALWAYS;
+  if (records !== "close") return ALWAYS;
+  return which === "own" ? OWN_CLOSE : UNHELD_CLOSE;
 }
 
 void test("a lease event raises the fence only when an unresolved write depends on its key", async () => {
@@ -244,15 +246,32 @@ void test("a restart's start on a released session is left alone when another se
   assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
 });
 
+void test("a restart's start is voided when its own session is granted to somebody else", () => {
+  const world = writeWorld();
+  world.send(world.caller("restarted"), "agent.start", { restartRelaunch: true });
+  assert.equal(world.raisedBy(() => world.grant("restarted", "taker", 2)), true);
+});
+
 void test("kill's close, which names no pane keys, is left alone by its own release and by other sessions", () => {
   const world = writeWorld();
   world.grant("killed", "writer", 1);
   world.acknowledge();
   world.send(world.caller("killed"), "pane.close");
+  assert.equal(world.raisedBy(() => world.grant(OCCURRENCE, "delivery", 1)), false, "the caller still holds its lease");
   assert.equal(world.raisedBy(() => world.release("killed", "writer", 1)), false);
-  assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
   assert.equal(world.raisedBy(() => world.grant("killed", "taker", 2)), true);
   assert.match(world.lines.at(-1) ?? "", /lease-granted .*write=pane\.close request=request-1$/u);
+});
+
+void test("kill's close is voided by a grant on a new occurrence key once its own lease is gone", () => {
+  for (const reason of ["released", "expired", "disconnected"] as const) {
+    const world = writeWorld();
+    world.grant("killed", "writer", 1);
+    world.acknowledge();
+    world.send(world.caller("killed"), "pane.close");
+    assert.equal(world.raisedBy(() => world.emit({ key: world.key("killed"), kind: "released", ownerId: "writer", epoch: 1, reason })), false, reason);
+    assert.equal(world.raisedBy(() => world.grant(OCCURRENCE, "taker", 1)), true, reason);
+  }
 });
 
 void test("a spawn cleanup's close is voided when a key of its pane is granted", async () => {
@@ -275,12 +294,13 @@ void test("a spawn cleanup's close is voided when its pane's session changes and
   assert.equal(world.raisedBy(() => world.grant("session-after-clear", "taker", 1)), true);
 });
 
-void test("a close under an occurrence key is voided at that key's release, before a session can take the pane", () => {
+void test("a close under an occurrence key is voided when its pane is taken under a session key", () => {
   const world = writeWorld();
   world.grant(OCCURRENCE, "writer", 1);
   world.acknowledge();
   world.send(world.caller(OCCURRENCE), "pane.close");
-  assert.equal(world.raisedBy(() => world.release(OCCURRENCE, "writer", 1)), true);
+  assert.equal(world.raisedBy(() => world.release(OCCURRENCE, "writer", 1)), false);
+  assert.equal(world.raisedBy(() => world.grant("session-of-pane", "taker", 1)), true);
 });
 
 void test("a start the fence refuses is logged with its request ID", async () => {
@@ -288,4 +308,9 @@ void test("a start the fence refuses is logged with its request ID", async () =>
   const started = world.send(world.caller("restarted"), "agent.start");
   if (started.kind === "dispatched") await started.settled;
   assert.match(world.lines.at(-1) ?? "", /agent\.start refused: stale-fence request=request-1$/u);
+  world.authority.credentialGenerationChanged([NODE_ID]);
+  const early = world.authority.dispatch(NODE_ID, world.caller("restarted"), "agent.start", { paneId: "pane" } as never,
+    { deadline: Deadline.after(1_000, () => 0), mutation: true });
+  assert.equal(early.kind, "refused");
+  assert.match(world.lines.at(-1) ?? "", /agent\.start refused: stale-fence request=-$/u);
 });

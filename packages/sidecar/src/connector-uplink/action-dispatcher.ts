@@ -814,6 +814,9 @@ export class UplinkActionDispatcher {
     if (resolved) this.clearUnresolved(leg.nodeId, frame.requestId);
     if (expiredEntry !== undefined) this.cleanup(expiredEntry, "deadline");
     if (resolved && terminalRefusal) this.clearLateReply(frame.requestId);
+    if (frame.action === "agent.start" && frame.outcome === "refused" && frame.reason.code === "stale-fence") {
+      this.onDiagnostic(`${new Date().toISOString()} machine ${leg.nodeId} agent.start refused late: stale-fence request=${frame.requestId}`);
+    }
 
     const retained = this.lateRepliesByRequest.get(frame.requestId);
     if (retained?.leg !== leg || retained.action !== frame.action

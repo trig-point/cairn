@@ -832,11 +832,11 @@ void test("a terminal open or close goes out only under its own operator grant",
 });
 
 void test("a lane's lease is granted while an open is unanswered", () => {
-  const unresolved: { fence: number; leaseAuthority?: MutationLeaseAuthority }[] = [];
+  const unresolved: { action: UplinkActionName; fence: number; leaseAuthority?: MutationLeaseAuthority }[] = [];
   let listener: ((event: LeaseTransition) => void) | undefined;
   const dispatcher: AuthorityDispatcherPort = {
-    dispatch: (_node, _action, _payload, options) => {
-      unresolved.push({ fence: options.fence, ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }) });
+    dispatch: (_node, action, _payload, options) => {
+      unresolved.push({ action, fence: options.fence, ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }) });
       return new Promise(() => undefined);
     },
     resolveMutations: () => undefined,
