@@ -20,7 +20,7 @@ async function gateway(context: TestContext, {
   loginStatus = 200, role = "operator", accounts = [] as { accountId: string; alias?: unknown }[], onLogin = undefined as undefined | (() => Promise<void>),
   listHeld = false, session = undefined as object | undefined, writeReply = "ok",
   onWrite = undefined as undefined | (() => Promise<void>), refusal = "read_only_access",
-  started = {}, startLost = false, onStart = undefined as undefined | (() => Promise<void>), startRefused = false,
+  started = {}, lostStart = 0, onStart = undefined as undefined | (() => Promise<void>), startRefused = false,
 } = {}) {
   const stored = [...accounts] as { accountId: string; alias?: unknown; status?: string }[];
   const flows = new Map<string, { status: string; errorMessage: string | null }>();
@@ -50,8 +50,9 @@ async function gateway(context: TestContext, {
       if (request.url === "/api/oauth/start") {
         const flowId = `sentinel-flow-${flows.size + 1}`;
         flows.set(flowId, { status: "pending", errorMessage: null });
+        const number = flows.size;
         void (onStart?.() ?? Promise.resolve()).then(() => {
-          if (startLost) return void response.destroy();
+          if (number === lostStart) return void response.destroy();
           if (startRefused) { response.writeHead(403); response.end(JSON.stringify({ error: { code: "read_only_access" } })); return; }
           response.end(JSON.stringify({ flowId, verificationUrl: "https://auth.openai.com/codex/device", userCode: `CODE-0000${flows.size}`, expiresInSeconds: 900, ...started }));
         });
@@ -107,7 +108,7 @@ async function gateway(context: TestContext, {
   });
   const failLists = () => { listsFail = true; };
   const add = (account: { accountId: string }) => { stored.push(account); };
-  return { requests, cookies, dropped, listing, messages, open, port: address.port, failLists, add, finish, signedIn };
+  return { requests, cookies, dropped, listing, messages, open, port: address.port, failLists, add, finish, signedIn, forget: () => flows.clear() };
 }
 
 const row = (accountId: string, alias: string | null, status = "active") =>
@@ -498,9 +499,33 @@ void test("a targeted sign-in codex-lb has forgotten is not reported as success"
 });
 
 void test("a lost start shows no code, and the next start works", async (context) => {
-  const lost = await gateway(context, { startLost: true });
-  assert.deepEqual(await lost.open().signIn(add, signal), { status: "unavailable", reason: "sign-in-failed" });
-  await codeOf((await gateway(context)).open());
+  const { requests, open } = await gateway(context, { lostStart: 2 });
+  const accounts = open();
+  const older = await codeOf(accounts);
+  assert.deepEqual(await accounts.signIn(add, signal), { status: "unconfirmed" });
+  requests.length = 0;
+  assert.deepEqual(await poll(accounts, older.attemptId), { status: "unconfirmed" });
+  assert.deepEqual(requests, [], "the flow the lost start replaced is not asked about");
+  await codeOf(accounts);
+});
+
+void test("a success that leaves the account needing sign-in is not confirmed", async (context) => {
+  const { open, finish } = await gateway(context, { accounts: expiredAccount() });
+  const accounts = open();
+  const started = await codeOf(accounts, signInAgain(await handleOf(accounts, "Work")));
+  finish(1);
+  assert.deepEqual(await poll(accounts, started.attemptId), { status: "unconfirmed" });
+});
+
+void test("a sign-in that was done stays done when codex-lb forgets the flow", async (context) => {
+  const { open, finish, signedIn, forget } = await gateway(context, { accounts: expiredAccount() });
+  const accounts = open();
+  const started = await codeOf(accounts, signInAgain(await handleOf(accounts, "Work")));
+  signedIn("acct_first");
+  finish(1);
+  assert.deepEqual(await poll(accounts, started.attemptId), { status: "done" });
+  forget();
+  assert.deepEqual(await poll(accounts, started.attemptId), { status: "done" });
 });
 
 void test("a link or code in another shape is not shown", async (context) => {

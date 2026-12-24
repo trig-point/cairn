@@ -243,8 +243,8 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
     const current = session;
     return {
       isCurrent: file.isCurrent,
-      /** Sends one request with the cookie of the last read, never twice. Undefined: nothing was sent. */
-      async send({ method, path, body }: CodexLbChange, requestSignal: AbortSignal): Promise<Readonly<{ refusal: string | undefined; body?: unknown }> | undefined> {
+      /** Sends one request with the cookie of the last read, never twice. Undefined: nothing was sent; `answered` false: no reply came. */
+      async send({ method, path, body }: CodexLbChange, requestSignal: AbortSignal): Promise<Readonly<{ answered: boolean; refusal: string | undefined; body?: unknown }> | undefined> {
         const { cookie } = current;
         if (cookie === undefined || !await file.requireCurrent(requestSignal)) return undefined;
         return await withUsageDeadline(requestSignal, async (limit) => {
@@ -253,7 +253,8 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
             headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) }) },
             ...(body === undefined ? {} : { body }),
           });
-          return reply.ok ? { refusal: undefined, body: reply.body } : { refusal: reply.code };
+          const answered = reply.status !== undefined;
+          return reply.ok ? { answered, refusal: undefined, body: reply.body } : { answered, refusal: reply.code };
         });
       },
       async read(requestSignal: AbortSignal): Promise<CodexLbInventory | Failure | NotCodexLb> {

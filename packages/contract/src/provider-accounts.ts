@@ -54,10 +54,11 @@ export const providerAccountsResultSchema = z.discriminatedUnion("status", [
 /** A device code lives this long at most. */
 export const DEVICE_SIGN_IN_LONGEST_SECONDS = 60 * 60;
 
-/** Whether a sign-in's poll ended it. One that could not be answered is asked again. */
+/** Whether a sign-in's poll ended it. Only the flow's own end does: any other answer is asked again. */
 export function providerSignInEnded(result: ProviderAccountsResult): boolean {
-  if (result.status === "pending") return false;
-  return result.status !== "unavailable" || !["read-failed", "unreachable", "busy"].includes(result.reason);
+  if (result.status === "done" || result.status === "unconfirmed") return true;
+  return result.status === "unavailable"
+    && ["sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed"].includes(result.reason);
 }
 
 export type ProviderAccountsWrite = Extract<ProviderAccountsRequest, { op: "rename" | "remove" }>;

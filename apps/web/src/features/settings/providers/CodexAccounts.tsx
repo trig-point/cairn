@@ -69,7 +69,7 @@ function AccountActions({ account, name, open, pending, starting, onOpen, onWrit
     return (
       <form className="grid gap-2" onSubmit={rename}>
         <Input name="label" aria-label={`New name for ${name}`} defaultValue={account.displayLabel ?? ""} maxLength={80} required />
-        <EditorButtons pending={pending} onCancel={() => onOpen(undefined)} />
+        <EditorButtons pending={pending || starting} onCancel={() => onOpen(undefined)} />
       </form>
     );
   }
@@ -80,7 +80,7 @@ function AccountActions({ account, name, open, pending, starting, onOpen, onWrit
       {account.accountState === "sign-in-required" && !confirming ? (
         <Button type="button" variant="outline" className="w-fit" disabled={pending || starting} onClick={() => onSignIn({ balancer: "codex", op: "sign-in", handle })}>Sign in again</Button>
       ) : null}
-      <RowActions confirming={confirming} pending={pending} replaceLabel="Rename"
+      <RowActions confirming={confirming} pending={pending || starting} replaceLabel="Rename"
         onReplace={() => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
         onConfirm={() => onWrite({ balancer: "codex", op: "remove", handle })} onCancel={() => onOpen(undefined)} />
     </>
@@ -160,6 +160,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     retry: false,
     networkMode: "always",
     onMutate: () => {
+      write.reset();
       // A new start replaces the older code.
       setFlow(undefined);
       setSignedIn(undefined);
@@ -229,7 +230,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
           <div className="grid justify-items-start gap-2">
             <p className="m-0">A listed account is refreshed</p>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" disabled={start.isPending} onClick={() => signIn({ balancer: "codex", op: "add" }, "")}>Show code</Button>
+              <Button type="button" variant="outline" disabled={start.isPending || write.isPending} onClick={() => signIn({ balancer: "codex", op: "add" }, "")}>Show code</Button>
               <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
             </div>
           </div>

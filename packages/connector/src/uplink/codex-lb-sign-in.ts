@@ -15,7 +15,7 @@ const FAILURES: readonly (readonly [string, ProviderAccountsUnavailable])[] = [
 
 export type SignInRead = Readonly<{
   inventory: CodexLbInventory;
-  witness: Readonly<{ send(change: CodexLbChange, signal: AbortSignal): Promise<Readonly<{ refusal: string | undefined; body?: unknown }> | undefined> }>;
+  witness: Readonly<{ send(change: CodexLbChange, signal: AbortSignal): Promise<Readonly<{ answered: boolean; refusal: string | undefined; body?: unknown }> | undefined> }>;
 }>;
 
 type Attempt = {
@@ -66,8 +66,10 @@ export function createCodexLbSignIn({ read, handle, needsSignIn, now, onDiagnost
     const body = JSON.stringify({ forceMethod: "device", ...(accountId === undefined ? {} : { accountId }) });
     const sent = await before.witness.send({ method: "POST", path: CODEX_LB_ROUTES.signInStart, body }, signal);
     if (sent === undefined) return unavailable("read-failed");
+    // With no reply at all a flow may be running.
+    if (!sent.answered) return unconfirmed;
     // As for a change: a login without the right is refused by name.
-    if (sent.refusal !== undefined) return unavailable(sent.refusal === "account_not_found" ? "unknown-account" : "write-refused");
+    if (sent.refusal !== undefined && sent.refusal !== "account_not_found") return unavailable("write-refused");
     const flow = record(sent.body);
     const code = deviceSignInCode.safeParse(flow?.userCode);
     const seconds = flow?.expiresInSeconds;

@@ -92,7 +92,7 @@ void test("of a sign-in's polls only its end is logged", async (context) => {
   let answer: object = { status: "pending" };
   const { call } = await route(context, operator(), () => answer, logged);
   const ask = () => call({ origin }, "POST", JSON.stringify({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }));
-  for (const next of [{ status: "pending" }, { status: "unavailable", reason: "unreachable" }, { status: "unavailable", reason: "read-failed" }, { status: "done" }]) {
+  for (const next of [{ status: "pending" }, { status: "unavailable", reason: "unreachable" }, { status: "unavailable", reason: "read-failed" }, { status: "unavailable", reason: "authentication-failed" }, { status: "done" }]) {
     answer = next;
     assert.equal(await ask(), 200);
   }
