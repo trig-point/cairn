@@ -6,9 +6,9 @@ import { checkInstallReceipt, receiptSite, recordInstallWrite, type ReceiptSite 
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "./setup-tool-registry.ts";
 import { runToolProcess } from "./setup-tool-process.ts";
 import { SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupToolContext } from "./setup-tool-spec.ts";
-import { quotePowerShell } from "@cairn/host-service/shell-command";
+import { quotePowerShell } from "@cairn/host-service";
 
-export { quotePowerShell, shellCommandLine } from "@cairn/host-service/shell-command";
+export { quotePowerShell, shellCommandLine } from "@cairn/host-service";
 
 /** Setup's receipt; it is named by the environment and platform alone. */
 export const setupSite = (context: SetupToolContext): ReceiptSite => receiptSite(context.environment, context.platform, "setup");

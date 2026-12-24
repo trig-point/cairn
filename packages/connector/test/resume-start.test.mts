@@ -1977,6 +1977,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     ? Promise.reject(new HerdrDaemonResponseError("agent_pane_busy", "busy")) : Promise.resolve();
   const sweep = new RestartSweep({
     gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    wallClock: () => new Date(0),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },

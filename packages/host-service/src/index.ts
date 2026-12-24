@@ -1,3 +1,4 @@
+export { quotePowerShell, shellCommandLine } from "./shell-command.ts";
 export { transportDebugEnabled } from "./transport-debug.ts";
 export { DARWIN_CONNECTED_PEER } from "./darwin-socket-peer.ts";
 export type {

@@ -14,17 +14,15 @@ const BUDGET_MILLISECONDS = 30_000;
 type Machine = AgentRestartsResultMessage["machines"][number];
 type Command = Readonly<{ machine: string | undefined; all: boolean; dismiss: string | undefined }>;
 
-function parseCommand(args: readonly string[]): Command | undefined {
-  let parsed;
-  try {
-    parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true,
-      options: { machine: { type: "string" }, all: { type: "boolean" } } });
-  } catch { return undefined; }
-  const { positionals, values: { machine, all = false } } = parsed;
+function parseCommand(args: readonly string[]): Command {
+  const { positionals, values: { machine, all = false } } = parseArgs({ args: [...args], allowPositionals: true, strict: true,
+    options: { machine: { type: "string" }, all: { type: "boolean" } } });
   const [action, dismiss] = positionals;
-  if (machine?.trim() === "" || (all && machine !== undefined)) return undefined;
-  if (positionals.length === 0) return { machine, all, dismiss: undefined };
-  if (action !== "dismiss" || positionals.length !== 2 || !dismiss || all) return undefined;
+  const listing = positionals.length === 0;
+  const dismissing = action === "dismiss" && positionals.length === 2 && !!dismiss && !all;
+  if (machine?.trim() === "" || (all && machine !== undefined) || (!listing && !dismissing)) {
+    throw new Error("invalid lane not-back command");
+  }
   return { machine, all, dismiss };
 }
 
@@ -76,9 +74,10 @@ export async function runLaneNotBackCommand(args: readonly string[], runtime: La
     runtime.print(LANE_NOT_BACK_USAGE);
     return LANE_EXIT.done;
   }
-  const command = parseCommand(args);
-  if (command === undefined) {
-    runtime.warn(`cairn: invalid lane not-back command\n${LANE_NOT_BACK_USAGE}`);
+  let command: Command;
+  try { command = parseCommand(args); }
+  catch (error) {
+    runtime.warn(`cairn: ${messageOf(error)}\n${LANE_NOT_BACK_USAGE}`);
     return LANE_EXIT.usage;
   }
   const started = process.hrtime.bigint();

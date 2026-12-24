@@ -662,7 +662,7 @@ void test("a dismissal removes the listed agent's mark, and a second one or an u
   made.state.ready = false;
   await made.list([pane(1), pane(2)]);
   assert.deepEqual((await listed(made, idOf(9))).map((entry) => entry.cairnAgentId), [idOf(1), idOf(2)]);
-  for (const _ of [1, 2]) assert.deepEqual((await listed(made, idOf(1))).map((entry) => entry.cairnAgentId), [idOf(2)]);
+  for (let call = 0; call < 2; call += 1) assert.deepEqual((await listed(made, idOf(1))).map((entry) => entry.cairnAgentId), [idOf(2)]);
   assert.deepEqual([await marked(made, 1), await marked(made, 2)], [false, true]);
   made.state.ready = true;
   await made.list([pane(1), pane(2)]);

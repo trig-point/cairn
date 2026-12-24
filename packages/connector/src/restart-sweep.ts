@@ -1,7 +1,7 @@
 import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, RawAgentSnapshot, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
-import { shellCommandLine } from "@cairn/host-service/shell-command";
+import { shellCommandLine } from "@cairn/host-service";
 
 import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
