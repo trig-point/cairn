@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { isUtf8 } from "node:buffer";
-import { createHash } from "node:crypto";
 import { dirname, join, posix } from "node:path";
 import { checkoutGit } from "./seat-checkout.ts";
 import { reviewPreparation, runReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
@@ -22,8 +21,6 @@ const LISTED_LINK_LIMIT = 50;
 const LISTED_PATH_LENGTH = 200;
 /** The most patch a local review seat reads from git, far above what a prompt holds, so a refusal can name the size. */
 const LOCAL_PATCH_BOUND = 8 * 1024 * 1024;
-
-export const reviewDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export interface SnapshotFile {
   readonly path: string;
