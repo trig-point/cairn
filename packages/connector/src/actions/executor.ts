@@ -178,6 +178,8 @@ import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/k
 import type { ProviderAccountsPort } from "../uplink/codex-lb-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
+import type { ProviderEndpointsRequest, ProviderEndpointsResult } from "@cairn/contract";
+import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import type { CorpusPublisherPort } from "../corpus/publisher.ts";
 import { isDefinitePublisherReply, isUnconfirmedPublisherCode } from "../corpus/publisher-reply.ts";
@@ -408,6 +410,7 @@ export type ActionExecutorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: ProviderAccountsPort;
+  providerEndpoints?: GatewayEndpointsPort;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
    * that carries any is refused before anything is typed.
@@ -515,6 +518,7 @@ type ActionResult =
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
+  | ProviderEndpointsResult
   | GatewayKeyStoreActionResult
   | GatewayKeysReconcileActionResult
   | TranscriptReadResult
@@ -745,6 +749,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.keys.reconcile": new Map(),
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
+  "balancer.endpoints": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
@@ -760,6 +765,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   ...TRANSCRIPT_ACTIONS,
   ...GATEWAY_KEY_ACTIONS,
   "balancer.accounts",
+  "balancer.endpoints",
   "pane.read",
   "corpus.approval.read",
   "review-round.checkpoint",
@@ -888,6 +894,7 @@ export class ActionExecutor {
   private readonly transcripts: ActionExecutorOptions["transcripts"];
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly providerAccounts: ProviderAccountsPort | undefined;
+  private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
   private readonly transcriptTails = new Map<string, PendingAction>();
@@ -946,6 +953,7 @@ export class ActionExecutor {
     this.transcripts = options.transcripts;
     this.gatewayKeys = options.gatewayKeys;
     this.providerAccounts = options.providerAccounts;
+    this.providerEndpoints = options.providerEndpoints;
     this.controlBufferedBytes = options.controlBufferedBytes;
     this.corpusInbox = options.corpusInbox;
     this.corpusApproval = options.corpusApproval;
@@ -964,7 +972,8 @@ export class ActionExecutor {
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
-        && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)),
+        && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
+        && (actionName !== "balancer.endpoints" || options.providerEndpoints !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1412,6 +1421,9 @@ export class ActionExecutor {
       case "balancer.accounts":
         if (this.providerAccounts === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no balancer accounts");
         return await this.executeBalancerAccounts(this.providerAccounts, entry.request.payload, entry);
+      case "balancer.endpoints":
+        if (this.providerEndpoints === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway endpoints");
+        return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
   }
@@ -1421,6 +1433,13 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     return request.op === "list" ? await accounts.list(signal) : await accounts.write(request, signal);
+  }
+
+  private async executeBalancerEndpoints(
+    endpoints: GatewayEndpointsPort, request: ProviderEndpointsRequest, entry: PendingAction,
+  ): Promise<ActionResult> {
+    const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    return request.op === "list" ? await endpoints.list(signal) : await endpoints.write(request, signal);
   }
 
   /** A refusal carries only its code: nothing about a key reaches the reply or a diagnostic. */

@@ -81,6 +81,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
+import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -1890,6 +1891,10 @@ async function composeStartedSidecar(
           authority: () => machineAuthority,
           uplink: () => uplink,
         }),
+        onDiagnostic: diagnostics,
+      },
+      providerEndpoints: {
+        dispatch: createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink }),
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,

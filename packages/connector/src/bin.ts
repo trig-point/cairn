@@ -759,6 +759,7 @@ export async function buildConnector(
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
     ...providerAccountOptions(config, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,

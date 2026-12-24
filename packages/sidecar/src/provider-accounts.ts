@@ -48,11 +48,18 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
 }
 
 /** Takes only a Cloudflare Access operator: a bearer token, or a host with no verifier, is refused. */
-export function createProviderAccountsHandler(
-  config: CairnConfig["sidecar"], dispatch: ProviderAccountsDispatch, verifier: AccessAssertionVerifier | undefined,
-  onDiagnostic: (message: string) => void = () => undefined,
+export function createOperatorPostHandler<
+  Request extends Readonly<{ balancer: string; op: string }>, Result extends Readonly<{ status: string; reason?: string }>,
+>(
+  config: CairnConfig["sidecar"], { path, schema, label, dispatch }: Readonly<{
+    path: string;
+    schema: Readonly<{ safeParse(value: unknown): { success: true; data: Request } | { success: false } }>;
+    label: string;
+    dispatch: (request: Request, live: () => boolean) => Promise<Result | undefined>;
+  }>, verifier: AccessAssertionVerifier | undefined, onDiagnostic: (message: string) => void,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
-  const refused = { error: "Provider accounts request refused" };
+  const refused = { error: `${label} request refused` };
+  const diagnosticName = label.toLowerCase();
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (verifier === undefined) return replySettings(response, 403, { error: "Operator sign-in required" });
@@ -62,10 +69,10 @@ export function createProviderAccountsHandler(
     const sameOrigin = origin?.startsWith("https://") === true
       && config.allowedOrigins.some((allowed) => canonicalBrowserOrigin(allowed) === origin);
     if (request.method !== "POST" || !sameOrigin) return replySettings(response, 403, refused);
-    const parsed = providerAccountsRequestSchema.safeParse(await readSettingsJson(request));
+    const parsed = schema.safeParse(await readSettingsJson(request));
     if (!parsed.success) return replySettings(response, 400, refused);
     const { balancer, op } = parsed.data;
-    onDiagnostic(`provider accounts: ${balancer} ${op} requested`);
+    onDiagnostic(`${diagnosticName}: ${balancer} ${op} requested`);
     let outcome = "failed";
     try {
       const result = await dispatch(parsed.data, live);
@@ -73,18 +80,27 @@ export function createProviderAccountsHandler(
         outcome = "operator session ended";
         return replySettings(response, 403, { error: "Operator sign-in required" });
       }
-      outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
+      outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason ?? result.status : result.status;
       replySettings(response, 200, result);
     } finally {
-      onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);
+      onDiagnostic(`${diagnosticName}: ${balancer} ${op} answered: ${outcome}`);
     }
   }
 
   return (request, response) => {
-    if (request.url !== PROVIDER_ACCOUNTS_PATH) return false;
+    if (request.url !== path) return false;
     void serve(request, response).catch(() => {
-      if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Provider accounts unavailable" });
+      if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: `${label} unavailable` });
     });
     return true;
   };
+}
+
+export function createProviderAccountsHandler(
+  config: CairnConfig["sidecar"], dispatch: ProviderAccountsDispatch, verifier: AccessAssertionVerifier | undefined,
+  onDiagnostic: (message: string) => void = () => undefined,
+) {
+  return createOperatorPostHandler(config, {
+    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema, label: "Provider accounts", dispatch,
+  }, verifier, onDiagnostic);
 }
