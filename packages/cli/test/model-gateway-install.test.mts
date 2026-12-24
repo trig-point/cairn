@@ -180,7 +180,6 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public readonly containerLabels = new Map<string, string>();
   /** A container's Docker health; absent means the shared health status. */
   public healthOf: ((containerId: string) => string | undefined) | undefined;
-  /** What TeamClaude's own control endpoint reports from inside a container. */
   public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean }>[] = () => MOVE_ACCOUNTS;
   public readonly draining = new Set<string>();
 
@@ -306,7 +305,6 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     return { exitCode: 0, stdout: "" };
   }
 
-  /** Docker refuses a name that is taken. */
   private labelMoved(argumentsList: readonly string[], name: string): boolean {
     const moved = argumentsList.find((argument) => argument.startsWith("cairn.move="));
     if (moved === undefined) return true;
@@ -338,6 +336,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       const found = [...this.containers.values()].filter((entry) => filter.startsWith("id=") ? `id=${entry.containerId}` === filter
         : `label=${this.containerLabels.get(entry.containerId)}` === filter);
       const format = argumentsList[argumentsList.indexOf("--format") + 1];
+      if (format !== "{{.Names}}" && format !== "{{.ID}}") return { exitCode: 1, stdout: "" };
       return { exitCode: 0, stdout: found.map((entry) => `${format === "{{.Names}}" ? entry.name : entry.containerId}\n`).join("") };
     }
     const expectedName = filter.replace(/^name=\^\/?/u, "").replace(/\$$/u, "");
