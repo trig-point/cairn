@@ -16,6 +16,7 @@ import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibra
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
+import { reviewSlotWaitMs } from "../review-time-limits.ts";
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -24,8 +25,6 @@ const unknownOwnership = "Review ownership unknown";
 const pollMs = 250;
 const paidRetryMs = 10;
 const paidReceiptBusyMs = 50;
-/** How long a round may wait for a slot, on top of the time its seats get once it has one. */
-export const reviewSlotWaitMs = 60 * 60_000;
 const selectedCapacityKey = "@review-capacity";
 const approvalKey = (profile: string) => `@approval:${profile}`;
 
@@ -695,6 +694,7 @@ export class ReviewAdmission {
         signal.throwIfAborted();
         const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile(unknown => {
           if (unknown) throw new UnknownOwner();
+          if (this.host.now() - began >= waitMs) throw new Error(`No review slot came free in ${reviewSlotWaitMs / 60_000} minutes; no seat was started`);
           const panel = this.panel(id);
           if (!this.eligible(panel)) return false;
           this.setPhase(id, "reserved");
@@ -706,7 +706,6 @@ export class ReviewAdmission {
           return true;
         }));
         if (granted) return;
-        if (this.host.now() - began >= waitMs) throw new Error(`No review slot came free in ${waitMs / 60_000} minutes; no seat was started`);
         if (sampleHost) recovery = await this.reclaimStoppedCalibration(id, sampleHost, signal, recovery);
         if (this.host.now() - update >= 2_000) {
           const holder = platform.windows ? this.waitingHolder(id) : undefined;

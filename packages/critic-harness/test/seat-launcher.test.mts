@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
-import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createConnection, createServer as createSocketServer, type Socket } from "node:net";
 import os, { tmpdir } from "node:os";
@@ -32,7 +32,8 @@ import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
 import { assembleStreamedResponse } from "../src/core/stream-response.ts";
-import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/seat-credential.ts";
+import { HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, SeatRouteUnavailable } from "../src/seat-credential.ts";
+import { apiStageBudgetMs, reviewSlotWaitMs } from "../src/review-time-limits.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
@@ -2198,6 +2199,32 @@ void test("fleet handoff permits sibling creation under a held ancestor", { skip
   }
 });
 
+void test("a panel's credential lasts through the longest wait and run, and a judge's keeps 22 minutes", { skip: unsupportedCredentialPlatform }, context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-handoff-lifetime-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const endpoint = new URL("http://127.0.0.1:8001/v1/chat/completions");
+  const issued = Date.now();
+  let now = issued;
+  context.mock.method(Date, "now", () => now);
+  const directory = createCredentialDirectory(root);
+  const write = (target: string, reference?: string) => writeOwnerCredential(target, "gateway", endpoint, "fixture-only", issued, reference);
+  const judgeDirectory = createCredentialDirectory(root);
+  const panel = write(directory);
+  const judge = write(judgeDirectory, basename(judgeDirectory));
+  const accepts = (header: string) => {
+    const opened = openCredentialHeader(header, "gateway", endpoint.href);
+    if (opened.kind === "descriptor") closeSync(opened.descriptor);
+  };
+  now = issued + JUDGE_HANDOFF_LIFETIME_MS - 1;
+  accepts(judge);
+  now = issued + 22 * 60_000;
+  assert.throws(() => accepts(judge), { message: "Seat credential expired" });
+  now = issued + reviewSlotWaitMs + apiStageBudgetMs;
+  accepts(panel);
+  now = issued + PANEL_HANDOFF_LIFETIME_MS;
+  assert.throws(() => accepts(panel), { message: "Seat credential expired" });
+});
+
 void test("prepared credential cannot publish into a replacement directory", { skip: unsupportedCredentialPlatform }, context => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-fleet-replacement-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2421,7 +2448,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
   });
   await context.test("refuses expired and cross-route handoffs before opening a connection", async () => {
     const expired = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only",
-      Date.now() - HANDOFF_LIFETIME_MS);
+      Date.now() - PANEL_HANDOFF_LIFETIME_MS);
     const incompleteDirectory = createCredentialDirectory(scratch);
     const direct = writeOwnerCredential(createCredentialDirectory(scratch), "direct", endpoint, "fixture-only");
     const elsewhere = new URL(endpoint);

@@ -315,7 +315,8 @@ async function acceptRequest(admission: ReviewAdmission, id: string, profile: st
   for (;;) {
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
-      try { await admission.grant(id, signal, sampleCalibrationHost); return undefined; }
+      // A caller that takes over keeps the limit it started with, as do its credentials.
+      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (performance.now() - began)); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {

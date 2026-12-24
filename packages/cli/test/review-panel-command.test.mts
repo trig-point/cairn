@@ -1375,36 +1375,78 @@ void test("a round that waited longer than its seats' limit still gives them the
   assert.deepEqual(round.requests.filter(request => request !== "list").sort(), ["glm-5.3", "qwen3.8-2.4t-a95b"]);
 });
 
-void test("a wait that reaches its own limit starts no seat and leaves the request ID free", posix, async context => {
+void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
   const { args } = requestSandbox(context);
   const directory = await admissionFixture(context);
   let now = 100;
-  let release = async () => {};
   const stderr: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
-  // A wait that outlives its limit gets the slot after some polls, so it fails here instead of hanging.
-  let polls: number | undefined;
-  const blocked = await ReviewAdmission.open(directory, fixtureHost(() => {
-    if (polls !== undefined && ++polls === 20) void release();
-    return now;
-  }));
-  await holdSlot(context, blocked, directory, held => {
-    release = held;
+  const blocked = await ReviewAdmission.open(directory, fixtureHost(() => now));
+  await holdSlot(context, blocked, directory, async release => {
     now += 60 * 60_000;
-    polls = 0;
-    return Promise.resolve();
+    await release();
   }, () => now);
   assert.equal(await runReviewPanelCommand(args("starved-round"), () => assert.fail("A seat ran"),
     { openAdmission: () => Promise.resolve(blocked) }), 2);
   assert.match(stderr.join(""), /^cairn review-panel: No review slot came free in 60 minutes; no seat was started$/mu);
   assert.doesNotMatch(stderr.join(""), /Review budget expired/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "starved-round")), false);
-  polls = undefined;
-  await release();
   const output: string[] = [];
   await runReviewPanelCommand(args("starved-round"), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
   assert.equal(output.length, 1, stderr.join(""));
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "starved-round")), true);
+});
+
+void test("a second caller that takes over gives up 60 minutes after its own start", posix, async context => {
+  const { args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const holder = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => holder.close());
+  await holder.reserve("holder", "unknown", new AbortController().signal);
+  let firstNow = 100;
+  let secondNow = 100;
+  const first = await ReviewAdmission.open(directory, fixtureHost(() => firstNow));
+  // A takeover that outlives its limit gets the slot after some polls, so it fails here instead of hanging.
+  let polls: number | undefined;
+  const second = await ReviewAdmission.open(directory, fixtureHost(() => {
+    if (polls !== undefined && ++polls === 20) void holder.finish("holder", true);
+    return secondNow;
+  }));
+  const firstQueued = Promise.withResolvers<void>();
+  const firstGrant = first.grant.bind(first);
+  context.mock.method(first, "grant", (...parameters: Parameters<typeof firstGrant>) => {
+    const waiting = firstGrant(...parameters);
+    firstQueued.resolve();
+    return waiting;
+  });
+  const secondSaw = Promise.withResolvers<void>();
+  const admit = second.admit.bind(second);
+  context.mock.method(second, "admit", (...parameters: Parameters<typeof admit>) => {
+    const state = admit(...parameters);
+    secondSaw.resolve();
+    return state;
+  });
+  const secondGrant = second.grant.bind(second);
+  context.mock.method(second, "grant", (...parameters: Parameters<typeof secondGrant>) => {
+    const waiting = secondGrant(...parameters);
+    // Two more minutes pass, for a caller that had already waited 59.
+    secondNow += 2 * 60_000;
+    polls = 0;
+    return waiting;
+  });
+  const run = (admission: ReviewAdmission) => runReviewPanelCommand(args("taken-over"), () => assert.fail("A seat ran"),
+    { openAdmission: () => Promise.resolve(admission) });
+  const firstExit = run(first);
+  await firstQueued.promise;
+  const secondExit = run(second);
+  await secondSaw.promise;
+  const realNow = performance.now.bind(performance);
+  context.mock.method(performance, "now", () => realNow() + 59 * 60_000);
+  firstNow += 60 * 60_000;
+  assert.deepEqual(await Promise.all([firstExit, secondExit]), [2, 2]);
+  assert.equal(stderr.filter(line => line === "cairn review-panel: No review slot came free in 60 minutes; no seat was started\n").length, 2, stderr.join(""));
 });
 
 void test("a refused seat launch is named on its seat and as the stop of the others", posix, async context => {
