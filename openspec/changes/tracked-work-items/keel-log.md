@@ -9,3 +9,5 @@
 - 2026-12-24 | 4.2 | dependency | split | It adds the ready tickets to the messages that 4.4 and 4.5 build.
 - 2026-12-24 | 6.53 | added | bug | Most of the board's Linear reads were refused for a night, because each refusal made the next read a full one.
 - 2026-12-24 | 4.1 | stalled | operator | The owner set the report aside on Dec 11; the plan showed it as ready.
+- 2026-12-24 | 6.54, 6.55 | added | split | The approach review of 6.48 found three changes in it.
+- 2026-12-24 | 6.48 | dependency | split | It uses the plan walk of 6.51 and no longer waits for the lane check.

@@ -1,3 +1,4 @@
+import type { ProviderAccountsPort } from "./uplink/codex-lb-accounts.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
@@ -91,6 +92,7 @@ import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
+import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -378,6 +380,7 @@ export type FleetConnectorOptions = Readonly<{
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
+  providerAccounts?: ProviderAccountsPort;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
@@ -477,8 +480,11 @@ function processTableOptions(
   };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys"> {
-  return options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys };
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts"> {
+  return {
+    ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
+    ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
+  };
 }
 
 function transcriptOptions(
@@ -583,6 +589,7 @@ export class FleetConnector {
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
+  private readonly herdrRun = new HerdrRun();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
   private readonly unroutedGemini: UnroutedGemini | undefined;
@@ -1033,6 +1040,7 @@ export class FleetConnector {
       processInfo: async (paneId) =>
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
+      claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
@@ -1046,6 +1054,7 @@ export class FleetConnector {
       allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,
+      run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
   }
@@ -2130,15 +2139,23 @@ export class FleetConnector {
     const store = identities.cache.current();
     const processes = identities.processes;
     processes?.reader.observe(event, store, identities.port.herdrSession);
+    const generation = this.daemonGeneration;
+    const run = this.restartSweep === undefined ? undefined : this.herdrRun;
+    if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
+      run?.observe(generation, panes, store.kind !== "ok" ? undefined
+        : store.records.filter((record) => record.herdrSession === identities.port.herdrSession));
+    }
     const stamped = stampFeedEvent(
       event,
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
-    const queue = identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0;
+    // A write before the run is decided would move the records its missing agents are read from.
+    const early = this.restartSweep !== undefined && generation !== undefined && !this.herdrRun.decided(generation);
+    const queue = !early && (identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0);
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.
