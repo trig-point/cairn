@@ -1322,7 +1322,7 @@ export async function startTrackedWork(options: Readonly<{
     logged = next.diagnostics.join("\n");
     webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
-    return Promise.all(gone.flatMap((name) => [mayStarts.forget(name), refresher?.passConnection(name)]));
+    return Promise.all(gone.map(async (name) => { await Promise.all([mayStarts.forget(name), refresher?.passConnection(name)]); }));
   };
   const discover = () => {
     if (settled || discovering !== undefined || !open || vault === undefined) return;

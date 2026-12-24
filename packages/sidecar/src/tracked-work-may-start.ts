@@ -1,6 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { mayStartNotRead, type LinearTicketRefusal, type MayStartAnswer } from "@cairn/contract";
-import { planKeelTasks, walkDependenciesFirst, type KeelMember } from "@cairn/contract/keel";
+import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
 import { scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, TicketProject } from "./linear-ticket-lookup.ts";
@@ -88,35 +88,39 @@ async function answer({ store, github }: MayStartOptions, key: string, { scope, 
   const board = meter(() => boardOf(store(), scope.holder, read.project));
   if (board === undefined) return mayStartNotRead("Tracked work is not available");
   const { own, others } = board;
-  const judge = (plan: Plan): Promise<MayStartAnswer> | undefined => {
+  if (own === "unknown") return mayStartNotRead("The project's Keel link names no plan");
+  const judge: Judge = (plan) => {
     const held = plan.tasks.find(({ ticket }) => ticket === key || ticket === read.ticket.key);
     return held === undefined ? undefined : judgeTask(plan, held, { identifier: held.ticket!, category }, reader, meter, signal);
   };
-  if (own === "unknown") return mayStartNotRead("The project's Keel link names no plan");
-  if (typeof own === "object") {
-    const [readPlan] = await github.readPlansNow([own], signal);
-    const plan = meter(readPlan!);
-    if (plan.outcome !== "read") return mayStartNotRead(planFailure(read.ticket.project ?? "", own, plan));
-    const judged = judge(plan.snapshot);
-    if (judged !== undefined) return judged;
-  }
-  const placed = others.flatMap(({ project, plan }) => (plan === "unknown" ? [] : [{ project, plan }]));
+  const readPlans = (plans: readonly PlacedPlan[]) => judgePlans(plans, github, judge, meter, signal);
+  const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own }] : [];
   const unplaced = others.find(({ plan }) => plan === "unknown");
+  const judged = await readPlans(ownPlans) ?? await readPlans(others.filter(isPlaced));
+  if (judged !== undefined) return judged;
   // The reason names the plan to repair: while it is unread, no ticket on this connection can be told it is in no plan.
-  let unread = unplaced === undefined ? undefined : `Plan of ${unplaced.project}: its Keel link is not read or names no plan`;
-  const plans = placed.length === 0 ? [] : await github.readPlansNow(placed.map(({ plan }) => plan), signal);
-  for (const [index, readPlan] of plans.entries()) {
-    // Parsing a plan holds the event loop, so each one gets a turn of its own.
-    await yieldToEventLoop();
-    const plan = meter(readPlan);
-    if (plan.outcome !== "read") unread ??= planFailure(placed[index]!.project, placed[index]!.plan, plan);
-    const judged = plan.outcome === "read" ? judge(plan.snapshot) : undefined;
-    if (judged !== undefined) return judged;
-  }
-  if (unread !== undefined) return mayStartNotRead(unread);
+  if (unplaced !== undefined) return mayStartNotRead(`Plan of ${unplaced.project}: its Keel link is not read or names no plan`);
   if (typeof own === "object") return { kind: "not-in-plan", repository: own.repository, ref: own.ref ?? null, file: keelFilePath(own) };
   if (own === "none") return { kind: "project-has-no-plan" };
   return { kind: read.project === null ? "no-project" : "project-not-on-board" };
+}
+
+type Judge = (plan: Plan) => Promise<MayStartAnswer> | undefined;
+
+/** The answer of the first plan that holds the ticket, else `not-read` for the first unread plan, else undefined. */
+async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMergeReader, "readPlansNow">, judge: Judge, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer | undefined> {
+  if (plans.length === 0) return undefined;
+  const reads = await github.readPlansNow(plans.map(({ plan }) => plan), signal);
+  let unread: string | undefined;
+  for (const [index, { project, plan: source }] of plans.entries()) {
+    // Parsing a plan holds the event loop, so each one gets a turn of its own.
+    await yieldToEventLoop();
+    const plan = meter(reads[index]!);
+    if (plan.outcome !== "read") unread ??= planFailure(project, source, plan);
+    const judged = plan.outcome === "read" ? judge(plan.snapshot) : undefined;
+    if (judged !== undefined) return judged;
+  }
+  return unread === undefined ? undefined : mayStartNotRead(unread);
 }
 
 const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"keel">): string =>
@@ -125,6 +129,8 @@ const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"k
 /** `none` is a project without a plan; `unknown` is one whose Keel link was not read or names no plan. */
 type Address = KeelSource | "none" | "unknown";
 type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> }>;
+type PlacedPlan = Readonly<{ project: string; plan: KeelSource }>;
+const isPlaced = (other: OtherPlan): other is PlacedPlan => other.plan !== "unknown";
 
 function addressOf(item: TrackedItem, link: KeelLink | null): Address {
   if (item.keelSource != null) return item.keelSource;
@@ -159,7 +165,7 @@ const idOf = (source: KeelSource): string => scopeKey({ role: "keel", ...source 
 
 /** Asks Linear for every earlier ticket, finished ones too, since one may have been reopened. */
 async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, reader: OutsideTicketReader, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {
-  const earlier = meter(() => earlierTasks(tasks, held));
+  const earlier = meter(() => earlierTasks(tasks, held.task));
   const keys = earlier.flatMap(({ ticket }) => ticket ?? []);
   const reads = keys.length === 0 ? undefined : (await reader.readTickets(keys, signal)).reads;
   return meter(() => {
@@ -176,16 +182,4 @@ async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, reader
     const unread = earlier.find(({ task }) => states.get(task) === "unknown");
     return mayStartNotRead(`Earlier ticket ${unread?.ticket ?? held.task} could not be read`);
   });
-}
-
-/** Every task `held` depends on, directly or not, in plan order with each one after its own dependencies. */
-function earlierTasks(tasks: readonly Task[], held: Task): Task[] {
-  const edges = new Map(tasks.map(({ task, dependsOn }) => [task, dependsOn]));
-  const chain = new Set<string>();
-  walkDependenciesFirst([held.task], edges, (task) => chain.add(task));
-  chain.delete(held.task);
-  const byId = new Map(tasks.map((task) => [task.task, task]));
-  const ordered: Task[] = [];
-  walkDependenciesFirst([...edges.keys()], edges, (task) => { if (chain.has(task)) ordered.push(byId.get(task)!); });
-  return ordered;
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import type { MayStartAnswer } from "@cairn/contract";
+import { GITHUB_HOST } from "@cairn/contract/config";
 import type { KeelSource } from "@cairn/contract/tracked-work";
 import { chooseTicketConnection } from "../src/linear-ticket-lookup.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
@@ -34,7 +35,7 @@ const UUIDS: Readonly<Record<Project, string>> = {
   planless: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e72", elsewhere: "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e73",
 };
 const source = (changeId: string): KeelSource => ({ repository: "acme/app", ref: "main", changeId });
-const LINK = "https://github.com/acme/app/tree/main/openspec/changes";
+const LINK = `https://${GITHUB_HOST}/acme/app/tree/main/openspec/changes`;
 /** The stored copy of the board's plan and tickets, an hour old and wrong in every row that differs from it. */
 const STORED: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }, { task: "1.3", ticket: "CAI-3" }];
 

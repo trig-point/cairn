@@ -27,7 +27,7 @@ const REGISTER_LINE = "Register projects with the Track form on the Tracked work
 
 type ItemsContext = Pick<ProgressContext, "progress"> & Readonly<{ environment: NodeJS.ProcessEnv; print: (line: string) => void; warn: (line: string) => void }>;
 type MayStartClock = Readonly<{ deadline: (milliseconds: number) => AbortSignal; wait: (milliseconds: number, signal: AbortSignal) => Promise<void> }>;
-const mayStartClock: MayStartClock = { deadline: (milliseconds) => AbortSignal.timeout(milliseconds), wait: admissionClock.wait };
+const mayStartClock: MayStartClock = { deadline: (milliseconds) => AbortSignal.timeout(milliseconds), wait: (milliseconds, signal) => admissionClock.wait(milliseconds, signal) };
 
 /** On a terminal the progress line owns its line, so stdout stays clean for the result. */
 function waiting<Result>({ progress: terminal }: ItemsContext, label: string, run: () => Promise<Result>): Promise<Result> {
