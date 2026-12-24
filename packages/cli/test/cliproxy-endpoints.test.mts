@@ -263,6 +263,8 @@ void test("the refusal table holds exactly these texts", () => {
     readRefused: "CLIProxyAPI refused the endpoint read.",
     writeRefused: "CLIProxyAPI refused the endpoint update.",
     prefixes: "Forced model prefixes not confirmed.",
+    prefixesNotSaved: "Forced model prefixes not confirmed.",
+    prefixesUnknown: "Forced model prefixes not confirmed.",
   });
 });
 

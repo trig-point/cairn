@@ -35,6 +35,8 @@ export const ENDPOINT_INVALID = {
   readRefused: "CLIProxyAPI refused the endpoint read.",
   writeRefused: "CLIProxyAPI refused the endpoint update.",
   prefixes: "Forced model prefixes not confirmed.",
+  prefixesNotSaved: "Forced model prefixes not confirmed.",
+  prefixesUnknown: "Forced model prefixes not confirmed.",
 } as const;
 
 export type CliproxyEndpointProblem = keyof typeof ENDPOINT_INVALID;
@@ -209,8 +211,8 @@ async function forcePrefixes(manage: CliproxyManagement, before: Snapshot, signa
     if (!lostReply(error)) throw error;
     failure = error;
   }
-  const unconfirmed = (cause: unknown): never => { throw refuse("prefixes", cause); };
-  if (!await prefixesForced(manage, signal).catch(unconfirmed)) throw refuse("prefixes", failure);
+  const unconfirmed = (cause: unknown): never => { throw refuse("prefixesUnknown", cause); };
+  if (!await prefixesForced(manage, signal).catch(unconfirmed)) throw refuse("prefixesNotSaved", failure);
   const after = await read(manage, signal).catch(unconfirmed);
   // The fresh ETag would otherwise write over another change.
   if (JSON.stringify(after.entries) !== JSON.stringify(before.entries)) throw refuse("changed");

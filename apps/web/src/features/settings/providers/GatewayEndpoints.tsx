@@ -30,7 +30,7 @@ const doneText: Record<ProviderEndpointsWrite["op"], string> = { rename: "Rename
 
 function notice(request: ProviderEndpointsWrite, result: ProviderEndpointsResult | undefined): string {
   if (result?.status === "done") return doneText[request.op];
-  if (result?.status === "changed") return "Changed elsewhere, not saved";
+  if (result?.status === "changed") return "Not saved. Check the list, then try again";
   return result?.status === "unavailable" ? reasonText[result.reason] : "Not confirmed";
 }
 

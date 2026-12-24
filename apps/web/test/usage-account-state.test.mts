@@ -216,7 +216,7 @@ void test("Settings lists endpoints, shows the key command and says when an endp
   assert.deepEqual(sent, [], "an unchanged name sends nothing");
   // Two clicks before the page can redraw.
   await page.getByRole("button", { name: "Turn off" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
-  await page.getByText("Changed elsewhere, not saved").waitFor();
+  await page.getByText("Not saved. Check the list, then try again").waitFor();
   await page.getByText("model-b").waitFor();
   assert.deepEqual(sent, [{ balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }]);
 });

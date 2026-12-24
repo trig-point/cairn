@@ -20,6 +20,8 @@ const REFUSALS: Readonly<Partial<Record<CliproxyEndpointProblem, ProviderEndpoin
   unknown: { status: "unconfirmed" },
   conflict: unavailable("conflict"),
   notSaved: unavailable("not-saved"),
+  prefixesNotSaved: unavailable("not-saved"),
+  prefixesUnknown: { status: "unconfirmed" },
   name: unavailable("name-invalid"),
   reserved: unavailable("name-reserved"),
   exists: unavailable("name-taken"),
@@ -39,6 +41,13 @@ async function failed(error: unknown): Promise<ProviderEndpointsResult> {
   const { CliproxyEndpointRefusal, cliproxyReadFailure } = await balancerCode();
   if (error instanceof CliproxyEndpointRefusal) return REFUSALS[error.problem] ?? unavailable("read-failed");
   return unavailable(cliproxyReadFailure(error) === "container-stopped" ? "container-stopped" : "read-failed");
+}
+
+async function readFailure(error: unknown, result: ProviderEndpointsResult): Promise<string> {
+  if (result.status !== "unavailable" || result.reason !== "read-failed") return "";
+  const { CliproxyEndpointRefusal, cliproxyReadFailure } = await balancerCode();
+  const cause = error instanceof CliproxyEndpointRefusal ? error.cause ?? error : error;
+  return ` (${cliproxyReadFailure(cause)})`;
 }
 
 /**
@@ -75,15 +84,18 @@ export function createGatewayEndpoints({ open, onDiagnostic }: Readonly<{ open: 
     });
   }
 
+  /** A read failure is logged by its fixed word alone: an error from the balancer can quote what it was sent. */
   async function logged(label: string, work: () => Promise<ProviderEndpointsResult>): Promise<ProviderEndpointsResult> {
     onDiagnostic(`provider endpoints: ${label} started`);
     let result = unavailable("read-failed");
+    let failure = "";
     try {
       result = await work();
     } catch (error) {
       result = await failed(error);
+      failure = await readFailure(error, result);
     } finally {
-      onDiagnostic(`provider endpoints: ${label} ended: ${result.status === "unavailable" ? result.reason : result.status}`);
+      onDiagnostic(`provider endpoints: ${label} ended: ${result.status === "unavailable" ? result.reason : result.status}${failure}`);
     }
     return result;
   }
@@ -93,7 +105,8 @@ export function createGatewayEndpoints({ open, onDiagnostic }: Readonly<{ open: 
       const checked = providerEndpointsResultSchema.safeParse({ status: "available", endpoints: await endpoints.listRevised(digest, signal) });
       return checked.success ? checked.data : unavailable("too-large");
     })),
-    write: (request, signal) => logged(request.op, async () => {
+    // Quoted as JSON, so an odd name cannot break the line.
+    write: (request, signal) => logged(`${request.op} ${JSON.stringify(request.name)}`, async () => {
       // One change at a time, so a second click sends nothing.
       if (writing) return unavailable("busy");
       writing = true;
