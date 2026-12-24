@@ -76,13 +76,14 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     const ticket = world.tickets[String(key)];
     return ticket === undefined ? undefined : typeof ticket === "string" ? { type: ticket, project: "board" as const } : ticket;
   };
+  const { boardLink = `${LINK}/board-plan` } = world;
   const linear = fakeLinear({ issues: [], workspace: { urlKey: "acme", teams: ["CAI"] }, respond: (call: Call) => {
     const { name, variables } = call;
     if (name === "TicketByKey") {
       const ticket = ticketOf(variables.id);
       if (ticket === undefined) return { errors: [notFound("issue")], data: null };
       const project = ticket.project === null ? null : { id: UUIDS[ticket.project], slugId: `slug-${ticket.project}`, name: ticket.project,
-        externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? world.boardLink ?? `${LINK}/board-plan` : `${LINK}/${ticket.project}-plan` }] } };
+        externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? boardLink : `${LINK}/${ticket.project}-plan` }] } };
       return { data: { issue: { identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, project } } };
     }
     if (name === "ProjectLinks") {
@@ -91,7 +92,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
       if (holdsOther !== undefined && otherLinks === "refused") return { errors: [{ message: "refused", path: [holdsOther] }], data: null };
       if (holdsOther !== undefined && otherLinks === "deleted") return { errors: [notFound(holdsOther, "Project")], data: null };
       return { data: Object.fromEntries(Object.entries(variables).map(([alias, id]) => [alias.replace("id", "project"),
-        { externalLinks: { nodes: id === UUIDS.other ? (otherLinks as readonly string[]).map((url) => ({ label: "Keel", url })) : [] } }])) };
+        { externalLinks: { nodes: (id === UUIDS.other ? otherLinks as readonly string[] : id === UUIDS.board ? [boardLink] : []).map((url) => ({ label: "Keel", url })) } }])) };
     }
     if (name !== "IssueTickets") return undefined;
     const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);

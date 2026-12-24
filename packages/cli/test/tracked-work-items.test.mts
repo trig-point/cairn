@@ -118,8 +118,6 @@ void test("tracked-work prints one line for a too-soon reply and for a host with
   assert.equal(plane.received.filter(message => message.type.startsWith("tracked-work.")).length, 1, "no read on an unsupported host");
 });
 
-type MayStartClock = NonNullable<Parameters<typeof runTrackedWorkItems>[2]>;
-
 /** Runs may-start against a fake host that gives these replies in turn, on a clock the test owns. */
 async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], closeAfterReplies = false) {
   const secret = randomBytes(32).toString("base64url");
