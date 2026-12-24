@@ -310,7 +310,7 @@ function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolea
 	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
 	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
 	if (!undone) return listed;
-	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason));
+	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
 	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
 }
 
