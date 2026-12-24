@@ -19,6 +19,7 @@ const readTools = [
   "review_scorecard",
   "review_scorecard_markdown",
   "review_scorecard_verify",
+  "review_report",
 ] as const;
 const writeTools = ["review_record", "review_disposition_record"] as const;
 const judgeReads = ["judge.runs", "judge.routing-counts"] as const;
