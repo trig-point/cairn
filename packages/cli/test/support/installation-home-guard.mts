@@ -41,13 +41,16 @@ export function spawnCairnBin(executable: string, argumentsList: readonly string
   return spawnSync(executable, argumentsList, { ...options, windowsHide: true });
 }
 
-/** Node arguments that fail the start when it loads the module every other command shares. */
-export const REFUSE_CLI_MAIN = ["--import", `data:text/javascript,${encodeURIComponent(`
+/** Node arguments that fail the start when it loads a module whose URL matches. */
+const refuseModules = (pattern: RegExp) => ["--import", `data:text/javascript,${encodeURIComponent(`
   import { registerHooks } from "node:module";
   registerHooks({ load(url, context, next) {
-    if (/\\/cli-main\\.[jt]s$/u.test(url)) throw new Error("this command must start without cli-main");
+    if (${String(pattern)}.test(url)) throw new Error("this command must start without " + url);
     return next(url, context);
   } });`)}`];
+export const REFUSE_CLI_MAIN = refuseModules(/\/cli-main\.[jt]s$/u);
+/** A hook waits for lane parent, so loading these again would make it too slow. */
+export const REFUSE_SHARED_MODULES = refuseModules(/\/(?:cli-main|lane-start)\.[jt]s$|\/connector\/(?:src|dist)\/index\.[jt]s$/u);
 
 /** Starts the CLI with piped stdio the caller controls; `exited` settles once the child exits and its output has drained. */
 export function launchCairnBin(executable: string, argumentsList: readonly string[], environment: NodeJS.ProcessEnv) {
