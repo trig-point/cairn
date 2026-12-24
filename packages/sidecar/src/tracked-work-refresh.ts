@@ -1458,6 +1458,7 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
+      readyWaits: waits,
     },
     stop: async () => {
       open = false;

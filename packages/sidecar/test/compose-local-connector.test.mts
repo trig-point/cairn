@@ -2102,7 +2102,10 @@ void test("managed resume recovery waits for a matching provider session across 
         return;
       }
       if (loss !== "uplink-reply") {
-        assert.deepEqual(pending, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        assert.ok(pending?.type === "agent.spawn.placement");
+        const { reason, ...facts } = pending;
+        assert.deepEqual(facts, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        assert.match(String(reason), /agent\.start unknown/u);
         assert.match(world.diagnostics.map(String).join("\n"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn outcome .*"requestId":"web-spawn-2".*"outcome":"unknown"/mu);
         assert.deepEqual(reading()?.launchCredits, []);
         assert.partialDeepStrictEqual(await reply("capacity", "bc02ac66-b401-4d08-93ad-b9da708b3d54"),

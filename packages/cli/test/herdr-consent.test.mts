@@ -275,6 +275,14 @@ void test("--restart-herdr parses for host and member, and no printed rerun comm
     hostGatewayRerunCommand("node", `relay.${DOMAIN}`), hostTunnelRerunCommand()]) assert.equal(command.includes("restart-herdr"), false, command);
 });
 
+void test("CAI-4909: --take-over-herdr parses for a member only, and --check needs it there", () => {
+  const member = parseInstallArguments(["install", "--role", "member", "--take-over-herdr", "--check"], "node");
+  assert.deepEqual(member.role === "member" && [member.takeOverHerdr, member.check], [true, true]);
+  assert.equal(parseInstallArguments(["install", "--role", "member"], "node").role === "member" && "takeOverHerdr" in parseInstallArguments(["install", "--role", "member"], "node"), false);
+  assert.throws(() => parseInstallArguments(["install", "--role", "member", "--check"], "node"), /--check requires --role host or --take-over-herdr/u);
+  assert.throws(() => parseInstallArguments(["install", "--role", "host", "--take-over-herdr"], "node"), /--take-over-herdr requires --role member/u);
+});
+
 void test("the coded refusal leads the CLI line and survives the setup wrapper, which names setup's own consent", () => {
   const refusal = herdrConsentRefusal([{ spec, definitions: rendered, operation: "replace", digest: configDigest, adopted: false,
     herdrCause: "definition-changed", herdrChangedFields: ["EnvironmentVariables.PATH"] }], [], false)!;

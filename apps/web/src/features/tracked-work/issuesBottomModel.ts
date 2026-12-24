@@ -1,4 +1,4 @@
-import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
+import type { PageMember, ProjectDetail, ReadyTicket } from "@cairn/contract/tracked-work-page";
 
 type Keel = NonNullable<ProjectDetail["keel"]>;
 export type KeelTask = Keel["tasks"][number];
@@ -52,11 +52,24 @@ export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly P
   };
 }
 
-/** Whether Other open issues lists anything: a ready or waiting keel task, one in flight in another project, or an open ticket outside the keel with no lane. */
+/** The one lookup of a ready ticket's time or reason, by its task or by the ticket itself. */
+export const readyTicketOf = ({ readyTickets }: ProjectDetail, task: string | null, issueRef: ExternalRef | null): ReadyTicket | undefined =>
+  readyTickets?.find((ticket) => (task !== null && ticket.task === task) || (issueRef !== null && refKey(ticket.issueRef) === refKey(issueRef)));
+
+/** The ready tickets that no row of Other open issues shows, so every ticket the project counts is on the page. */
+export function readyWithoutRow(detail: ProjectDetail): ReadyTicket[] {
+  const { keel } = detail;
+  const groups = keel === null ? [] : [...inFlightElsewhere(keel), ...sectionGroups(keel, "ready"), ...sectionGroups(keel, "waiting")];
+  const shown = new Set([...groups.flatMap(({ tasks }) => tasks.map(({ task }) => readyTicketOf(detail, task, null))),
+    ...outsideKeel(detail).openUnassigned.map(({ issueRef }) => readyTicketOf(detail, null, issueRef))]);
+  return (detail.readyTickets ?? []).filter((ticket) => !shown.has(ticket));
+}
+
+/** Whether Other open issues lists anything: a ready or waiting keel task, one in flight in another project, an open ticket outside the keel with no lane, or a ready ticket without a row. */
 export function hasOtherOpen(detail: ProjectDetail): boolean {
   const keel = detail.keel;
   return (keel !== null && (sectionGroups(keel, "ready").length > 0 || sectionGroups(keel, "waiting").length > 0 || inFlightElsewhere(keel).length > 0))
-    || outsideKeel(detail).openUnassigned.length > 0;
+    || outsideKeel(detail).openUnassigned.length > 0 || readyWithoutRow(detail).length > 0;
 }
 
 /** Each mapped ticket's delivery stage by keel task; a task whose ticket is not loaded has none. */
