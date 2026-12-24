@@ -230,7 +230,7 @@ async function resumedSession(run: (lane: Readonly<{
     isAlive: () => true,
   } });
   const { livePermissionMode } = createPaneReaders({
-    transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node",
+    transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: new ClaudeTranscriptReader({ claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
     claudeProcesses: status, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
   });

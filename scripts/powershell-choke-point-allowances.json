@@ -454,6 +454,14 @@
       "arguments": "launch",
       "reason": "installModelGateway: a parameter reaches installModelGatewayResources"
     },
+    "packages/cli/src/model-gateway-update.ts#runModelGatewayUpdateCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runModelGatewayUpdateCommand: a parameter reaches updateUnderLock"
+    },
     "packages/cli/src/profile-command.ts#runProfileCommand": {
       "value": [
         ""
@@ -572,7 +580,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "createSetupCliResolver: a parameter reaches windowsAgentPowerShell"
+      "reason": "createSetupCliResolver: a parameter reaches captureLoggedToolProcess"
     },
     "packages/cli/src/setup-command-runner.ts#createSetupCommandRunner": {
       "value": [
@@ -878,7 +886,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "preflightToolInstall: a parameter reaches checkToolUser"
+      "reason": "preflightToolInstall: a parameter reaches existingToolDirectory"
     },
     "packages/cli/src/setup-tool-platform.ts#exposeToolDirectory": {
       "value": [
@@ -1221,7 +1229,7 @@
         "actionExecutor.endProcesses"
       ],
       "arguments": "launch",
-      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches FleetConnector; stores a PowerShell value callers can reach"
+      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches claudeSessionStatusReaderFor; stores a PowerShell value callers can reach"
     },
     "packages/connector/src/bin.ts#closeOperationStore": {
       "value": [
@@ -1230,6 +1238,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "closeOperationStore: a parameter reaches FleetConnector"
+    },
+    "packages/connector/src/bin.ts#providerAccountOptions": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "providerAccountOptions: a parameter reaches createCodexLbAccounts"
     },
     "packages/connector/src/claude-session-status.ts#claudeSessionFileSource": {
       "value": [
@@ -1554,13 +1570,29 @@
       "arguments": "launch",
       "reason": "codexAppServerFromConfig: a parameter reaches CodexAppServer"
     },
+    "packages/connector/src/uplink/codex-lb-accounts.ts#createCodexLbAccounts": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createCodexLbAccounts: a parameter reaches createCodexLbInventoryReader; stores a PowerShell value callers can reach"
+    },
+    "packages/connector/src/uplink/codex-lb-usage.ts#createCodexLbInventoryReader": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createCodexLbInventoryReader: a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/uplink/codex-lb-usage.ts#createCodexLbUsageReader": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "createCodexLbUsageReader: a parameter reaches a PowerShell launch"
+      "reason": "createCodexLbUsageReader: a parameter reaches createCodexLbInventoryReader"
     },
     "packages/connector/src/uplink/teamclaude-usage.ts#openTeamClaudeUsage": {
       "value": [
@@ -2602,6 +2634,7 @@
     "packages/connector/src/index.ts#ActionExecutor": "packages/connector/src/actions/executor.ts#ActionExecutor",
     "packages/connector/src/index.ts#claudeSessionStatusReaderFor": "packages/connector/src/claude-session-status.ts#claudeSessionStatusReaderFor",
     "packages/connector/src/index.ts#createCodexAppServer": "packages/connector/src/agent-session-clients.ts#createCodexAppServer",
+    "packages/connector/src/index.ts#createCodexLbAccounts": "packages/connector/src/uplink/codex-lb-accounts.ts#createCodexLbAccounts",
     "packages/connector/src/index.ts#FleetConnector": "packages/connector/src/connector.ts#FleetConnector",
     "packages/connector/src/index.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
     "packages/connector/src/index.ts#manageCodexProfile": "packages/connector/src/codex-profile.ts#manageCodexProfile",
@@ -2727,8 +2760,8 @@
       "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 38,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 39,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2830,6 +2863,10 @@
       "count": 18,
       "reason": "attemptTeamClaudeLogin in prepareForAccountLogin; configureTeamClaudeAccounts in provisionTeamClaude; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in configureTeamClaudeAccounts; configureTeamClaudeCompanyWithRetry in provisionTeamClaude; createCaDirectory in keepTeamClaudeCa; createCaDirectory in provisionTeamClaude; installModelGatewayResources in installModelGateway; keepTeamClaudeCa in provisionTeamClaude; pastedTeamClaudeCode in runTeamClaudeLogin; prepareForAccountLogin in configureTeamClaudeAccounts; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogin; securePrivateDirectory in createCaDirectory"
     },
+    "packages/cli/src/model-gateway-update.ts": {
+      "count": 35,
+      "reason": "accept in continueMove; accept in forward; closeWithNoServer in goBack; closeWithNoServer in keptNewServer; continueMove in updateUnderLock; createWindowsConfigWriteOperations in save; forward in prepare; goBack in accept; goBack in continueMove (3); goBack in forward; keptNewServer in goBack; prepare in startMove (2); removeHelper in prepare; removeOld in accept; removeOld in continueMove; save in accept; save in closeWithNoServer; save in forward; save in goBack; save in keptNewServer (2); save in removeHelper; save in removeOld; save in saveReturning; save in step; saveReturning in goBack; startMove in updateUnderLock; step in forward (4); updateUnderLock in runModelGatewayUpdateCommand"
+    },
     "packages/cli/src/outside-command.ts": {
       "count": 1,
       "reason": "createWindowsConfigWriteOperations in write"
@@ -2888,7 +2925,7 @@
     },
     "packages/cli/src/setup-command-runner.ts": {
       "count": 15,
-      "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runTool; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver; runTool in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runTool (2)"
+      "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
       "count": 55,
@@ -2959,8 +2996,8 @@
       "reason": "createSetupHandoffs in runStep; runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
     },
     "packages/cli/src/setup-tool-install.ts": {
-      "count": 14,
-      "reason": "checkToolUser in installFiles; checkToolUser in preflightToolInstall; existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in checkToolUser (2); runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
+      "count": 10,
+      "reason": "existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
     },
     "packages/cli/src/setup-tool-platform.ts": {
       "count": 7,
@@ -3079,8 +3116,8 @@
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
     "packages/connector/src/bin.ts": {
-      "count": 49,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; withSharedPowerShell in module scope"
+      "count": 52,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; withSharedPowerShell in module scope"
     },
     "packages/connector/src/claude-session-status.ts": {
       "count": 3,
@@ -3174,9 +3211,13 @@
       "count": 4,
       "reason": "CodexAppServer in codexAppServerFromConfig; createAgentCliResolver in #lookupCodex (2); runResolvedAgentCli in #spawnResolvedAppServer"
     },
+    "packages/connector/src/uplink/codex-lb-accounts.ts": {
+      "count": 4,
+      "reason": "createCodexLbInventoryReader in createCodexLbAccounts; readPrivateClientKey in checkedOnChange; readPrivateClientKey in createCodexLbAccounts (2)"
+    },
     "packages/connector/src/uplink/codex-lb-usage.ts": {
-      "count": 2,
-      "reason": "readPrivateClientKey in createCodexLbUsageReader (2)"
+      "count": 3,
+      "reason": "createCodexLbInventoryReader in createCodexLbUsageReader; readPrivateClientKey in createCodexLbInventoryReader (2)"
     },
     "packages/connector/src/uplink/teamclaude-usage.ts": {
       "count": 2,
@@ -3344,7 +3385,7 @@
     },
     "scripts/bootstrap-tools.mts": {
       "count": 18,
-      "reason": "a PowerShell string in provisionTools; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in provisionTools; systemPowerShell in refreshWindowsPath (2); validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
+      "reason": "a PowerShell string in windows; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in refreshWindowsPath (2); systemPowerShell in windows; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
     },
     "scripts/check-powershell-choke-point.mts": {
       "count": 110,

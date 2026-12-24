@@ -8,7 +8,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -41,6 +41,9 @@ const START_WINDOW_MS = 90_000;
 const POLL_DEADLINE_MS = 16 * 60_000;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
+const COMMAND_TIMEOUT_MS = 2 * 60_000;
+/** For the download and the copy to the host: 222 MB at 0.4 MB/s takes over 9 minutes, and the build grows. */
+const BUILD_TRANSFER_TIMEOUT_MS = 15 * 60_000;
 const PUBLICATION_READ_ATTEMPTS = 3;
 const PUBLICATION_READ_TIMEOUT_MS = 8_000;
 const PUBLICATION_READ_INTERVAL_MS = 1_000;
@@ -277,8 +280,11 @@ const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).dig
 const literal = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/proxy|^GH_TOKEN$|^GITHUB_TOKEN$|^CAIRN_LOOP_ACTIVE$|^HERDR_/iu.test(name)));
 
-function run(file: string, args: string[], input?: string): string {
-  const result = spawnSync(file, args, { input, encoding: "utf8", env: cleanEnv, maxBuffer: 64 * 1024 ** 2, timeout: 120_000, windowsHide: true });
+const limitInWords = (ms: number): string => ms % 60_000 === 0 ? `${String(ms / 60_000)} min` : `${String(ms / 1000)} s`;
+
+export function run(file: string, args: string[], input?: string, timeout = COMMAND_TIMEOUT_MS): string {
+  const result = spawnSync(file, args, { input, encoding: "utf8", env: cleanEnv, maxBuffer: 64 * 1024 ** 2, timeout, windowsHide: true });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw new Error(`${file} was stopped after ${limitInWords(timeout)}`);
   if (result.status !== 0) throw new Error(`${file} ${args[0] ?? ""} exited ${String(result.status)}: ${(result.stderr || "").trim().slice(0, 300)}`);
   return result.stdout;
 }
@@ -422,12 +428,12 @@ function goUpload(local: string, digest: string): Upload {
   return { local, remote: ".local/cairn-deploy-runner/go.json", final: "(Join-Path $root 'go.json')", sha256: digest };
 }
 
-function sendGo(alias: string, bytes: Buffer, digest: string): void {
+export function sendGo(alias: string, bytes: Buffer, digest: string, command = run): void {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-host-deploy-"));
   try {
     const local = join(scratch, "go.json");
     writeFileSync(local, bytes, { flag: "wx", mode: 0o600 });
-    run("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch([goUpload(local, digest)]));
+    command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch([goUpload(local, digest)]));
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
@@ -582,6 +588,12 @@ export function stagePlan(files: StageFile[], mode: Go["mode"]): { problems: str
   return { problems, send };
 }
 
+export function copyToStage(alias: string, uploads: Upload[], folders: string[], command = run): void {
+  const megabytes = uploads.reduce((total, upload) => total + statSync(upload.local).size, 0) / 1e6;
+  console.error(`Copying ${megabytes.toFixed(1)} MB to the host (up to ${limitInWords(BUILD_TRANSFER_TIMEOUT_MS)})`);
+  command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, folders), BUILD_TRANSFER_TIMEOUT_MS);
+}
+
 /** Sends the stage files the plan names, under temp names, then places them; the archive is downloaded and checked first. */
 function stage(alias: string, asset: Asset, target: string, targetStage: string, kitDir: string, kit: { leaf: string; sha256: string }[], send: string[]): void {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-host-deploy-"));
@@ -591,7 +603,7 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string,
       const local = join(scratch, archiveName(target));
       const handle = openSync(local, "wx", 0o600);
       try {
-        const download = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPOSITORY}/releases/assets/${String(asset.id)}`], { stdio: ["ignore", handle, "pipe"], env: cleanEnv, timeout: 600_000, windowsHide: true });
+        const download = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPOSITORY}/releases/assets/${String(asset.id)}`], { stdio: ["ignore", handle, "pipe"], env: cleanEnv, timeout: BUILD_TRANSFER_TIMEOUT_MS, windowsHide: true });
         if (download.status !== 0) throw new Error("asset download failed");
       } finally { closeSync(handle); }
       if (sha256(readFileSync(local)) !== asset.digest) throw new Error("downloaded asset does not match the release digest");
@@ -600,7 +612,7 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string,
     for (const { leaf, sha256: digest } of kit.filter((file) => send.includes(file.leaf))) {
       uploads.push({ local: join(kitDir, leaf), remote: `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts/${leaf}`, final: literal(`${STAGE_ROOT_WIN}\\${targetStage}\\desktop-receipts\\${leaf}`), sha256: digest });
     }
-    run("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]));
+    copyToStage(alias, uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]);
     hostJson(alias, "host-deploy-stage", `${placeScript(uploads)}\nEmit ([pscustomobject]@{staged=$true})`);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
