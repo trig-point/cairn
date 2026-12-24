@@ -24,6 +24,11 @@ export type ClaudeSettingsFilesOptions = Readonly<{
 
 type SettingsFile = { paneId: string; settledAtMs: number | undefined; seen: boolean; missed: number; onRemove?: () => void };
 
+/** Where the connector writes the settings files it passes to Claude outside the gateway route. */
+export function claudeSettingsDirectory(stateRoot: string): string {
+  return join(stateRoot, "claude-settings");
+}
+
 export class ClaudeSettingsFiles {
   private readonly options: ClaudeSettingsFilesOptions;
   private readonly platform: NodeJS.Platform;
