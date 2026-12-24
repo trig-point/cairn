@@ -95,7 +95,7 @@ function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent
   throw new LaneRefusal(`${command.name} refused: ${caller.name} is not ${lane.name}'s parent (${parent?.name ?? lane.parentLabel ?? "none"}), the director, or the operator`);
 }
 
-function parentOf(agents: readonly FleetAgent[], lane: FleetAgent): FleetAgent | undefined {
+export function parentOf(agents: readonly FleetAgent[], lane: FleetAgent): FleetAgent | undefined {
   if (lane.parentRef !== undefined) return resolveFleetParentRef(agents, fleetParentRefFromWire(lane.parentRef));
   // A legacy parentAgentId names an agent on the lane's own machine.
   return lane.parentAgentId === null ? undefined : agents.find(agent => agent.nodeId === lane.nodeId && agent.agentId === lane.parentAgentId);

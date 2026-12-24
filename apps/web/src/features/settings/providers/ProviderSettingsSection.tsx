@@ -4,6 +4,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import type { UsageReader } from "../../transport/index.ts";
 import { ProviderAccounts, usageStatusText, useUsageReading } from "../../usage/index.tsx";
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
+import { CodexAccounts } from "./CodexAccounts.tsx";
 
 const queryKey = ["settings", "providers"] as const;
 const providerNames: Record<ProviderModeChange["provider"], string> = {
@@ -14,8 +15,9 @@ const providerNames: Record<ProviderModeChange["provider"], string> = {
 };
 const saveOutcomes = { refused: "Provider settings not saved", unconfirmed: "Provider settings save unconfirmed" };
 
-export function ProviderSettingsSection({ accessToken, usage, fleetLive }: {
+export function ProviderSettingsSection({ accessToken, accessSession = false, usage, fleetLive }: {
   readonly accessToken: string | undefined;
+  readonly accessSession?: boolean;
   readonly usage: UsageReader | undefined;
   readonly fleetLive: boolean;
 }): React.JSX.Element {
@@ -75,7 +77,8 @@ export function ProviderSettingsSection({ accessToken, usage, fleetLive }: {
                   </select>
                 </div>
                 {mode === "api" ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
-                {accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
+                {provider === "codex" ? <CodexAccounts operator={accessSession} snapshot={accounts} listLabel="Codex accounts" />
+                  : accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
               </li>
             );
           })}

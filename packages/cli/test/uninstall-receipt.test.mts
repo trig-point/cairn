@@ -453,6 +453,20 @@ void test("CAI-3269: a container the receipt names but that no longer carries Ca
   assert.ok(printed.includes("Left Docker container teamclaude: it no longer carries Cairn's label, so it is not the one install created."), printed.join("\n"));
 }));
 
+void test("CAI-6752: a volume only the receipt names is left without Cairn's label, with the command that removes it", async () => bareHome(async (_root, home) => {
+  await writeReceipt(home, [{ kind: "docker", object: "volume", name: "teamclaude-data", ownership: "created" }]);
+  const theirs = new Set(["volume:teamclaude-data"]);
+  const printed: string[] = [];
+  const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
+  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
+  const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(theirs, theirs),
+    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+  const plan = await planReplay(loaded, base, context);
+  assert.deepEqual(plan.named, ["Left Docker volume teamclaude-data: it does not carry Cairn's label. Remove it with: docker volume rm teamclaude-data"]);
+  assert.equal(await applyReplay(plan, base, context), true, printed.join("\n"));
+  assert.ok(theirs.has("volume:teamclaude-data"));
+}));
+
 void test("a receipt replay names the endpoints in its preview and before it removes the Gemini volume", async () => bareHome(async (_root, home) => {
   await writeReceipt(home, [{ kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
   const printed: string[] = [];

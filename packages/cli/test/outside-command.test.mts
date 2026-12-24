@@ -19,6 +19,7 @@ import { runSetupSteps } from "../src/setup-runner.ts";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { fatalShellHoldingStdout } from "../../../test-support/agent-cli.mts";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
@@ -327,4 +328,16 @@ void test("a direct setup command named powershell.exe runs the System32 Windows
   const tool = { ...local, platform: "win32" as const, architecture: process.arch, environment: { ...local.environment, PATH: process.env.Path } };
   const result = await withOutsideCommands(local, () => createSetupCommandRunner(tool)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('ran')"]), { recordReceipt: false });
   assert.deepEqual([result.exitCode, result.stdout], [0, "ran"]);
+});
+
+void test("setup's lookup returns a fatal login-shell exit while a profile worker holds stdout", { skip: process.platform === "win32", timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const local = await sandbox(context);
+  const shell = join(local.environment.HOME, "login-shell");
+  const { environment, worker } = await fatalShellHoldingStdout(context, local.environment.HOME, shell);
+  const lines: string[] = [];
+  const lookup = await createSetupCliResolver({ ...local, architecture: process.arch, commandLog: line => lines.push(line),
+    environment: { ...local.environment, ...environment } })("herdr");
+  assert.deepEqual(lookup, { found: false, command: "herdr", detail: `${shell} lookup failed (exit 2)` });
+  assert.ok(process.kill(await worker(), 0), "the profile worker is left running");
+  assert.deepEqual(lines.map(line => JSON.parse(line) as { tool: string; exitCode: number }).map(row => [row.tool, row.exitCode]), [["login-shell", 2]]);
 });
