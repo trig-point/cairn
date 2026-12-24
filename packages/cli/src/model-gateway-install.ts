@@ -870,16 +870,15 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
 /** A server on an earlier pin that this run, or one before it, stopped for a sign-in is started again. */
 async function startOwedServer(inputs: ModelGatewayResourceInputs, { plan, existingContainers, owedBefore = [] }: ModelGatewayInstallPreflight): Promise<void> {
   const server = existingContainers.get(plan.teamClaude.name);
-  const owed = owedBefore.includes("claude");
-  // A server its owner stopped carries no mark from before, and stays stopped.
-  if (!server?.exists || earlierGatewayPinLine("claude", plan.teamClaude.image) === undefined || !(server.running || server.restarting || owed)) return;
+  // The saved mark, not how the run found the server: one its owner stopped carries none, and stays stopped.
+  if (!server?.exists || earlierGatewayPinLine("claude", plan.teamClaude.image) === undefined || !inputs.record.modelGateway?.unfinished?.includes("claude")) return;
   const now = await inspectContainerById(inputs.adapter, plan.teamClaude, server.id);
   const up = !("reason" in now) && now.exists && (now.running || now.settings.restarting);
   if (!up && await runDiscardingOutput(inputs.adapter, ["container", "start", server.id]) !== undefined) {
     inputs.print(`Docker could not start container ${plan.teamClaude.name}.`);
     return;
   }
-  if (!owed) await recordFinished(inputs, "claude");
+  if (!owedBefore.includes("claude")) await recordFinished(inputs, "claude");
 }
 
 const ACCOUNT_USABLE = Symbol("usable account");

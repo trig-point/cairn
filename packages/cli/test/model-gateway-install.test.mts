@@ -3860,3 +3860,14 @@ void test("a container a person starts after a failed recreation is theirs", asy
   const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container" && entry.name === "teamclaude");
   assert.deepEqual(saved?.kind === "container" && [saved.image, saved.created], [pin.reference, false]);
 }));
+
+void test("a TeamClaude its owner stops while the sign-in question waits stays stopped", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierTeamClaude(t, directory);
+  record.member = { nodeId: "test-member" } as NonNullable<InstallRecord["member"]>;
+  adapter.caFileExists = true;
+  adapter.accountFileExists = false;
+  assert.equal(await installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
+    persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(), confirmTeamClaudeCompany: () => Promise.resolve(false),
+    confirmTeamClaudeLogin: () => { server.running = false; return Promise.resolve(false); } }, adapter), "TeamClaude login incomplete.");
+  assert.equal(server.running, false);
+}));
