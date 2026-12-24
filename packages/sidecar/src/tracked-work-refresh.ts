@@ -17,7 +17,8 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
@@ -68,7 +69,8 @@ type MergeGroup = Readonly<{ prRef: ExternalRef; scopes: ScopeFor<"merge">[]; co
 type FollowUp = Readonly<{ request: RefreshRequest; key: string; dueAt: number }>;
 type InFlight = Readonly<{ targeted: boolean; done: Promise<void> }>;
 
-const LINK_BATCH = 10;
+/** Merge tickets written between two yields to the event loop. */
+const MERGE_WRITE_BATCH = 10;
 type StatusAnswer = Awaited<ReturnType<MergePhase["readPrStatuses"]>>["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never;
 /** One shared status read to run: every pull request due at `tickAt`, or only those in `found` for the tick's follow-up. */
 type StatusRead = Readonly<{ tickAt: number; found?: ReadonlySet<string> }>;
@@ -425,6 +427,10 @@ export class TrackedWorkRefresher {
       this.readTeamKeys(connectionId);
       this.readWebhook(connectionId);
     }
+    const rounds = connectionIds.flatMap((connectionId) => {
+      const driver = this.#driverOf(connectionId);
+      return driver !== undefined && sharesRounds(driver) ? [driver.openRound()] : [];
+    });
     try {
       // Without a tracked initiative the pass starts its first read in the same tick.
       const ours = (initiative: StoredInitiative) => connectionIds.includes(initiative.ref.connectionId);
@@ -438,10 +444,19 @@ export class TrackedWorkRefresher {
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
       for (const connectionId of connectionIds) await this.#readOutsideTickets(connectionId);
+      this.#logHourlyUse(connectionIds);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
+      for (const close of rounds) close();
     }
     await this.#dispatchDue(notices);
+  }
+
+  /** Every Linear send of the last hour, this round's and those between rounds. */
+  #logHourlyUse(connectionIds: readonly string[]): void {
+    const used = this.#quota?.used();
+    if (connectionIds.length === 0 || used === undefined || used.requests === 0) return;
+    this.#diagnostics(`Tracked work: Linear used ${used.requests} requests and ${used.points} points in the last hour.`);
   }
 
   /** Applies each wanted initiative's current project list; a read that fails or finds no initiative leaves its projects as they were. Returns the new item IDs. */
@@ -620,8 +635,8 @@ export class TrackedWorkRefresher {
         if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
         if (read?.stored && driver !== undefined && this.#merges !== undefined) await this.#readOpenLinks(item, driver, signal);
       });
-      // One batch is one budgeted read; only its keys are charged, so members past ten wait for the next follow-up.
-      const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LINK_BATCH);
+      // One batch is one budgeted read; only its keys are charged, so members past one batch wait for the next follow-up.
+      const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LIGHT_BATCH);
       const ids = new Set(batch.map((entry) => entry.request.subject.externalId));
       await step(batch, async (linear) => void await this.#readLinks(item.projectRef, linear, itemId, signal, { ids, refusal: this.#quota?.headroom() ?? undefined }));
       const prs = new Set(named("merge").map((entry) => refKey(entry.request.subject)));
@@ -828,10 +843,10 @@ export class TrackedWorkRefresher {
       .filter((member) => only === undefined ? this.#linkDue(member.issueRef, member.completion, driver.refreshIntervalMs)
         : only.ids.has(member.issueRef.externalId) && !this.#holds(member.issueRef, { role: "links", completion: member.completion }, only.refusal))
       .map((member) => member.issueRef.externalId);
-    for (let start = 0; start < memberIds.length; start += LINK_BATCH) {
+    for (let start = 0; start < memberIds.length; start += LIGHT_BATCH) {
       const tickets: RefreshTicket<"links">[] = [];
       const completed = this.#completedMembers(projectRef);
-      for (const memberId of memberIds.slice(start, start + LINK_BATCH)) {
+      for (const memberId of memberIds.slice(start, start + LIGHT_BATCH)) {
         const member = completed.get(memberId);
         if (member === undefined) continue;
         const begun = this.#begin(member.issueRef, { role: "links", completion: member.completion }, this.#now().toISOString(), itemId);
@@ -883,7 +898,7 @@ export class TrackedWorkRefresher {
     const startedAt = this.#now().toISOString();
     for (const [index, { group }] of ordered.entries()) {
       // Each ticket is a synchronous store write, so a large project hands the event loop back every batch.
-      if (index > 0 && index % LINK_BATCH === 0) await yieldToEventLoop();
+      if (index > 0 && index % MERGE_WRITE_BATCH === 0) await yieldToEventLoop();
       const begun = group.scopes.map((scope) => this.#begin(group.prRef, scope, startedAt, itemId));
       const tickets = begun.flatMap((entry) => (entry.kind === "begun" ? [entry.ticket] : []));
       if (tickets.length === begun.length) bound.push({ group, tickets });
@@ -900,7 +915,7 @@ export class TrackedWorkRefresher {
    */
   async #recordMerges(bound: readonly Readonly<{ group: MergeGroup; tickets: readonly RefreshTicket<"merge">[] }>[], reads: MergeReads["reads"], signal: AbortSignal, itemId: string): Promise<void> {
     for (const [index, { group, tickets }] of bound.entries()) {
-      if (index > 0 && index % LINK_BATCH === 0) await yieldToEventLoop();
+      if (index > 0 && index % MERGE_WRITE_BATCH === 0) await yieldToEventLoop();
       if (signal.aborted) return;
       const key = refKey(group.prRef);
       const read = reads.get(key);
@@ -1189,9 +1204,9 @@ export class TrackedWorkRefresher {
     const intervalOf = (issue: ExternalRef) => started.has(refKey(issue)) ? OPEN_LINKS_INTERVAL_MS : READY_LINKS_INTERVAL_MS;
     const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
       && (sweep || this.#linksNeverRead(issue))));
-    for (let index = 0; index < due.length; index += LINK_BATCH) {
+    for (let index = 0; index < due.length; index += LIGHT_BATCH) {
       if (signal.aborted) return spent;
-      const batch = due.slice(index, index + LINK_BATCH);
+      const batch = due.slice(index, index + LIGHT_BATCH);
       const startedAt = this.#now().toISOString();
       const asked = batch.map(({ externalId }) => externalId);
       refusal ??= this.#quota.headroom();

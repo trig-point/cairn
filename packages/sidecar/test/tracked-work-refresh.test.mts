@@ -93,7 +93,7 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule,
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, calls, diagnostics };
 }
@@ -417,19 +417,19 @@ void test("a member whose links fail keeps its last good links while its sibling
 void test("each member's link scope comes from a membership read taken just before its ticket begins", async () => {
   const store = openStore();
   const itemId = register(store);
-  const ids = Array.from({ length: 11 }, (_, index) => `m${String(index + 1).padStart(2, "0")}`);
+  const ids = Array.from({ length: 26 }, (_, index) => `m${String(index + 1).padStart(2, "0")}`);
   let recompleted = false;
   const respond = (call: Call) => {
     if (call.name !== "IssueLinks" || recompleted) return undefined;
     recompleted = true;
-    // Another reader commits a membership read in which m11 was completed again, while the first batch is in flight.
+    // Another reader commits a membership read in which m26 was completed again, while the first batch is in flight.
     const confirmed = stored(membershipOf(store)).confirmed;
     const members = (confirmed?.outcome === "read" ? confirmed.snapshot.members : []).map((member) => {
       if (member.presence !== "present") return member;
       const { completion, retainedHistory, ...rest } = member;
       void completion;
       void retainedHistory;
-      return rest.issueRef.externalId === "m11" ? { ...rest, completedAt: Y } : rest;
+      return rest.issueRef.externalId === "m26" ? { ...rest, completedAt: Y } : rest;
     });
     const begun = store.beginRefresh(projectRef(), { role: "membership" }, NOW.toISOString());
     assert.ok(begun.kind === "begun");
@@ -438,7 +438,7 @@ void test("each member's link scope comes from a membership read taken just befo
   };
   const { refresher } = linearRefresher(store, completedSource(ids.map((id) => done(id, X)), { respond }));
   await refresher.refreshItem(itemId);
-  assert.deepEqual(linkRows(store, "m11").map((row) => row.scope.completion.sourceChangedAt), [Y]);
+  assert.deepEqual(linkRows(store, "m26").map((row) => row.scope.completion.sourceChangedAt), [Y]);
   assert.deepEqual(linkRows(store, "m01").map((row) => row.scope.completion.sourceChangedAt), [X]);
 });
 
@@ -988,7 +988,7 @@ void test("thirteen projects of one owner keep their check status for an hour on
   planOf(run, ready.flat().map((id, index) => ({ task: `1.${index + 1}`, ticket: `CAI-${id}` })));
   await run.poll(0);
   const requests = run.linksAsked.length;
-  assert.equal(requests, 21, "one request per ten tickets of a project, the started one included");
+  assert.equal(requests, 15, "one request per twenty-five tickets of a project, the started one included");
   // Three ready tickets stay for the hour, since every read is a disk write; each sweep still pays for all of them.
   const kept = ready.slice(0, 3).map((ids) => ids[0]!);
   for (const member of run.members) if (member.category === "unstarted" && !kept.includes(member.id)) member.category = "canceled";
@@ -2453,25 +2453,25 @@ void test("a failed links read is read again before the poll, and the PR it name
 
 void test("a links follow-up reads at most one batch of members, so it stays one budgeted read", async () => {
   const { link, poll, wake, linkFailure, store, refresher } = mergeSetup();
-  const ids = Array.from({ length: 12 }, (_, index) => `member-${index}`);
+  const ids = Array.from({ length: 27 }, (_, index) => `member-${index}`);
   for (const id of ids) link(id, []);
   linkFailure.reason = "unreachable";
   await poll(0);
   linkFailure.reason = undefined;
   await wake(2);
   const outcomes = ids.map((id) => linkRows(store, id)[0]?.latest.outcome);
-  assert.deepEqual([outcomes.filter((outcome) => outcome === "read").length, outcomes.filter((outcome) => outcome === "failed").length], [10, 2]);
+  assert.deepEqual([outcomes.filter((outcome) => outcome === "read").length, outcomes.filter((outcome) => outcome === "failed").length], [25, 2]);
   await refresher.stop();
 });
 
-void test("a refused links follow-up charges and writes ten members at a time, so twelve members are refused across two steps", async () => {
-  const { refresher, store, steer, quota, fire, delays } = followSetup({ quota: true, members: 12 });
+void test("a refused links follow-up charges and writes twenty-five members at a time, so twenty-seven members are refused across two steps", async () => {
+  const { refresher, store, steer, quota, fire, delays } = followSetup({ quota: true, members: 27 });
   exhaustHour(quota);
   await refresher.start();
   await fire(1, 60_000);
   await fire(1, 0);
-  const failures = Array.from({ length: 12 }, (_, index) => stored(linkRows(store, `member-${index}`)[0]!).latest.failure);
-  assert.deepEqual([steer.asked, failures, delays()], [1, Array.from({ length: 12 }, () => "hourly-request-budget"), [SWEEP, POLL]]);
+  const failures = Array.from({ length: 27 }, (_, index) => stored(linkRows(store, `member-${index}`)[0]!).latest.failure);
+  assert.deepEqual([steer.asked, failures, delays()], [1, Array.from({ length: 27 }, () => "hourly-request-budget"), [SWEEP, POLL]]);
   await refresher.stop();
 });
 
@@ -3317,4 +3317,27 @@ void test("each pass asks Linear once whether the connection's webhook is on, th
     answer.resolve(Response.json({}));
     await run.started.stop();
   }
+});
+
+void test("a round over three projects with nothing changed reads the labels and states once, and logs the hour's use", async () => {
+  const store = openStore();
+  for (const project of ["project-1", "project-2", "project-3"]) register(store, projectRef("linear-work", project));
+  const source: Source = { issues: [issue("a")], teamStates: { team: ["state-backlog"] } };
+  await linearRefresher(store, source).refresher.start();
+  const quota = new LinearQuota(() => NOW);
+  const { refresher, calls, diagnostics } = linearRefresher(store, source, undefined, undefined, quota);
+  await refresher.start();
+  const asked = (name: string) => calls.filter((call) => call.name === name).length;
+  assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
+  assert.ok(diagnostics.includes(`Tracked work: Linear used ${calls.length} requests and ${quota.used().points} points in the last hour.`), inspect(diagnostics));
+});
+
+void test("sixty finished tickets due for their links make three link requests", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const done = Array.from({ length: 60 }, (_, index) => issue(`done-${index}`, "completed", { completedAt: "2026-12-01T09:00:00.000Z" }));
+  const { refresher, calls } = linearRefresher(store, { issues: done });
+  await refresher.refreshItem(itemId);
+  assert.equal(calls.filter((call) => call.name === "IssueLinks").length, 3);
+  assert.equal(askedIds(calls, "IssueLinks").length, 60);
 });
