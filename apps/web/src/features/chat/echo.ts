@@ -49,8 +49,8 @@ export function echoAnchor(items: readonly TranscriptItem[]): EchoAnchor {
  */
 const ECHO_CLOCK_ALLOWANCE_MS = 5 * 60_000;
 
-// Claude Code turns each attached path into an "[Image #N]" token at the start and keeps a bare
-// "Attached image:" line; the reader renders each image block as "[image]". Codex keeps the path.
+// A machine records each attached path as text. Older Claude Code histories hold an "[Image #N]" token at
+// the start, a bare "Attached image:" line and an image block, which the reader renders as "[image]".
 const IMAGE_TOKEN_PATTERN = /\[Image #\d+\] ?/gu;
 const TRAILING_IMAGE_LINES_PATTERN = /(?:\n(?:Attached image:[^\n]*|\[image\])?)+$/u;
 

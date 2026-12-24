@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Browser, Page } from "playwright";
+import type { ComponentType, createElement as CreateElement } from "react";
 
+import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
+import { NOTICE_VISIBLE_MS } from "../src/features/agent/stopControl.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
-import { ceiling, resizeAndReadRange, withBrowser } from "./layout-range-browser-helpers.mts";
+import { ceiling, resizeAndReadRange, withBrowser, type PageStoryHarnessModule } from "./layout-range-browser-helpers.mts";
 import { mountPageStory, openTouchPage, TOUCH_TARGET_MINIMUM_PX } from "./support/touch-targets.mts";
 
 void test("a touch drag across the 44 px resize handle changes the rail width without scrolling the page or selecting text", ceiling, async () => {
@@ -89,5 +93,107 @@ void test("the shell menu omits Architecture below 640 pixels", ceiling, async (
     await page.getByRole("button", { name: "Menu" }).click();
     await page.getByRole("menuitem", { name: "Settings" }).waitFor();
     assert.equal(await page.getByRole("menuitem", { name: "Architecture" }).count(), 0);
+  });
+});
+
+type NoticeState = "none" | "seen" | "failed" | "crowded" | "refused";
+interface HeaderReading { readonly boxes: string; readonly notice: string }
+
+/** The agent page alone at the inner screen's size, in a column as wide as asked, on a clock that the test steps. */
+async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
+  page: Page;
+  read: () => Promise<HeaderReading>;
+  show: (state: NoticeState, columnWidth?: number) => Promise<HeaderReading>;
+}> {
+  const page = await browser.newPage({ viewport: { width: 984, height: 1092 } });
+  await page.clock.install();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.addInitScript((value) => localStorage.setItem("cairn.agent.headerCollapsed", value), String(collapsed));
+  await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
+  const read = (): Promise<HeaderReading> => page.evaluate(() => {
+    const boxes = ["[data-agent-top-bar]", "[data-agent-frame-slot] [data-chat-view]"].map((selector) => {
+      const { top, height } = document.querySelector(selector)!.getBoundingClientRect();
+      return `${top} ${height}`;
+    });
+    return { boxes: boxes.join(", "), notice: document.querySelector("[data-agent-controls] [data-agent-notices]")!.textContent ?? "" };
+  });
+  const show = async (state: NoticeState, columnWidth = 984): Promise<HeaderReading> => {
+    await page.evaluate(async ({ origin, nextState, width }) => {
+      const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
+      const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
+      const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"ChatEchoPendingSeenInPane" | "StaleDroppedFeed", { args: AgentSurfaceProps }>;
+      await import(`${origin}/src/styles.css`);
+      const { args } = stories.ChatEchoPendingSeenInPane;
+      const sends = nextState === "none" || nextState === "refused" ? [] : [{ ...args.sends![0]!, status: nextState === "seen" ? "seen" as const : "failed" as const, ...(nextState === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
+      const crowd = nextState !== "crowded" && nextState !== "refused" ? {} : {
+        onSendPrompt: () => false,
+        machineFeed: stories.StaleDroppedFeed.args.machineFeed,
+        terminal: { ...args.terminal, notConnected: true, onRetry: () => undefined, resetReason: "overflow", scrollbackLabel: "Older lines are not loaded" },
+      };
+      const host = document.createElement("div");
+      host.style.cssText = `height: 100vh; width: ${width}px`;
+      document.body.replaceChildren(host);
+      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends })));
+    }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth });
+    return read();
+  };
+  return { page, read, show };
+}
+
+void test("a failed send stays whole among other notices, Retry too where it fits, and a narrow header keeps its height", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const collapsed of [false, true]) {
+      const { page, show } = await openAgentPage(browser, collapsed);
+      for (const columnWidth of [664, 500, 400, 330]) {
+        const quiet = await show("none", columnWidth);
+        const crowded = await show("crowded", columnWidth);
+        assert.equal(crowded.boxes, quiet.boxes, `${String(columnWidth)} px wide`);
+        const cut = await page.evaluate(() => {
+          const row = document.querySelector("[data-agent-notices]")!.getBoundingClientRect();
+          const failed = document.querySelector("[data-send-outcome-line]")!;
+          const retry = document.querySelector("[data-terminal-not-connected] button")!;
+          return {
+            failed: failed.scrollWidth > failed.clientWidth + 1 || failed.getBoundingClientRect().right > row.right,
+            retry: retry.getBoundingClientRect().right > Math.min(row.right, retry.parentElement!.getBoundingClientRect().right),
+          };
+        });
+        assert.equal(cut.failed, false, `Send failed is cut, ${String(columnWidth)} px wide`);
+        assert.ok(columnWidth < 500 || !cut.retry, `Retry is cut, ${String(columnWidth)} px wide`);
+        await show("refused", columnWidth);
+        const box = page.getByRole("combobox", { name: "Message to the agent" });
+        await box.fill("review the diff");
+        await box.press("Enter");
+        const refusal = page.locator("[data-agent-notices] [data-composer-status]");
+        await refusal.waitFor({ state: "attached" });
+        assert.equal(await refusal.evaluate((element) => element.scrollWidth > element.clientWidth + 1 || element.clientWidth === 0), false, `Not sent is cut, ${String(columnWidth)} px wide`);
+      }
+      await page.close();
+    }
+  });
+});
+
+void test("on the inner screen notices show beside Kill without resizing the page, and Sent goes away while a failure stays", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const collapsed of [false, true]) {
+      const { page, read, show } = await openAgentPage(browser, collapsed);
+      const quiet = await show("none");
+      assert.equal(quiet.notice, "");
+      assert.deepEqual(await show("seen"), { ...quiet, notice: "Sent" });
+      const arrow = page.getByRole("button", { name: `${collapsed ? "Expand" : "Collapse"} agent header` });
+      const [bar, handle] = await Promise.all([page.locator("[data-agent-top-bar]").boundingBox(), arrow.boundingBox()]);
+      assert.ok(bar && handle);
+      assert.equal(handle.x, bar.x, "the arrow stays at the start of the header");
+      const neighbour = collapsed ? arrow : page.locator("[data-agent-top-bar] button").filter({ hasText: "Kill" }).first();
+      const [beside, sent] = await Promise.all([neighbour.boundingBox(), page.getByText("Sent", { exact: true }).boundingBox()]);
+      assert.ok(beside && sent);
+      assert.ok(sent.x >= beside.x + beside.width && sent.x < beside.x + beside.width + 24, JSON.stringify({ beside, sent }));
+      assert.ok(sent.y >= beside.y && sent.y + sent.height <= beside.y + beside.height, JSON.stringify({ beside, sent }));
+      await page.clock.runFor(NOTICE_VISIBLE_MS);
+      assert.deepEqual(await read(), quiet);
+      assert.deepEqual(await show("failed"), { ...quiet, notice: "Send failed" });
+      await page.clock.runFor(NOTICE_VISIBLE_MS);
+      assert.deepEqual(await read(), { ...quiet, notice: "Send failed" });
+      await page.close();
+    }
   });
 });

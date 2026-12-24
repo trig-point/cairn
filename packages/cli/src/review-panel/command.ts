@@ -17,7 +17,7 @@ import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEn
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readSeatLogin, usesClaude, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { openSeatLogins, readSeatLogin, usesClaude, usesCodex, usesLogin, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -153,6 +153,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,
       ...(login.claudeRoute && { claudeRoute: login.claudeRoute }),
+      ...(login.codexRoute && { codexRoute: login.codexRoute }),
       ...(operatorRules !== undefined && { operatorRules }),
       ...(seat.kind === "muse" && { museContributorMode: profile.museContributorMode }),
       ...(seat.kind === "muse" || evidenceDirectory === undefined || expectedLauncher === null ? {} : {
@@ -233,6 +234,7 @@ function panelProfile(options: PanelOptions, billing: Billing["requested"] | und
   return reviewPanelProfile({
     seatIds: options.seats.map(seat => seat.id), billing,
     ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
+    ...(login.kind === "pool" && options.seats.some(usesCodex) && { codexLogin: "pool" as const }),
     gatewayUrl: routes.gateway?.baseUrl, directUrl: routes.direct?.baseUrl,
     codex: repo !== undefined && options.seats.some(seat => seat.kind === "codex")
       ? resolveReviewExecutable(repo, paths, "codex", options.codexCommand) : undefined,
@@ -292,7 +294,7 @@ async function confirmPinnedCheckout(options: PanelOptions, context: { head: str
   throw new Error(`${problem}; finished reviews are in ${reviews}`);
 }
 
-function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
+export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
     options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
@@ -300,7 +302,9 @@ function requestFingerprint(options: PanelOptions, prompt: string, billing: Bill
     routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
     createHash("sha256").update(prompt).digest("hex"),
     ...(options.expectedHead === undefined ? [] : [options.expectedHead]),
-    ...(login.kind === "own" ? [] : [login.kind])])).digest("hex");
+    ...(login.kind === "own" ? [] : [login.kind]),
+    // "pool" alone also names earlier runs whose Codex seat used the machine's own login.
+    ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : [])])).digest("hex");
 }
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
@@ -438,7 +442,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
 }
 
 function recordedSeatRoute(seat: Seat, routes: ApiRoutes, login: SeatLogin): NonNullable<PanelSeatResult["route"]> {
-  if (login.kind === "pool" && usesClaude(seat)) return { kind: "pool" };
+  if (login.kind === "pool" && usesLogin(seat)) return { kind: "pool" };
   return seat.kind === "gateway" || seat.kind === "direct"
     ? { kind: seat.kind, baseUrl: routes[seat.kind]?.baseUrl }
     : { kind: "host" };

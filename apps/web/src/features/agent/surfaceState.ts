@@ -31,6 +31,8 @@ export interface RecentSend {
   text: string;
   sentAt: string;
   status: "sent" | "delivered" | "started" | "pending" | "seen" | "not-seen" | "unconfirmed" | "failed" | "unknown";
+  /** When the send became `seen`. */
+  seenAt?: string;
   errorCode?: string;
   errorMessage?: string;
   attachmentCount?: number;
@@ -496,6 +498,8 @@ export interface SendOutcomeLine {
   readonly text: string;
   /** The machine's own words on what happened, when it gave any. */
   readonly detail: string | null;
+  /** When "Sent" became true; it goes away shortly after. */
+  readonly seenAt?: string;
 }
 
 /** The latest send's outcome when it went wrong or is unknown, or null; a later send replaces it. */
@@ -511,5 +515,8 @@ export function latestSendOutcomeLine(sends: readonly RecentSend[]): SendOutcome
   if (latest === undefined || text === null || (latest.kind === "input" && latest.status === "seen")) {
     return null;
   }
-  return { text, detail: latest.status === "seen" ? null : latest.errorMessage ?? latest.unknownReason ?? latest.deliveryNote ?? null };
+  if (latest.status === "seen") {
+    return { text, detail: null, ...(latest.seenAt === undefined ? {} : { seenAt: latest.seenAt }) };
+  }
+  return { text, detail: latest.errorMessage ?? latest.unknownReason ?? latest.deliveryNote ?? null };
 }

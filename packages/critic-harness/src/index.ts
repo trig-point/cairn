@@ -23,7 +23,7 @@ export { REVIEW_SEAT_SLOT, VIEW_GROUP_DIRECTORY, REVIEW_SEAT_WORKSPACE_PREFIX, i
 export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
 export { launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, signedInReviewSeatPins } from "./seat-signed-in.ts";
-export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
+export type { RemoteReviewSeatInput, SignedInReviewSeatInput } from "./seat-signed-in.ts";
 export type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 export type { PaidReviewPermit, PaidReviewWindow } from "./review-admission/paid-admission.ts";
 export type { SeatProcessGate, SignedInReviewResult } from "./seat-cli-process.ts";
