@@ -28,7 +28,9 @@ type TestUninstallContext = Omit<Parameters<typeof productionUninstall>[1], "git
 
 export function runUninstallCommand(argumentsList: Parameters<typeof productionUninstall>[0], context: TestUninstallContext) {
   requireIsolatedInstallHome(context.environment);
-  return productionUninstall(argumentsList, { git: EMPTY_GIT_CONFIG, userPath: EMPTY_USER_PATH, ...context });
+  // A member fixture names the real default uplink port, so no test dials it unless it passes its own probe.
+  return productionUninstall(argumentsList, { git: EMPTY_GIT_CONFIG, userPath: EMPTY_USER_PATH,
+    admission: () => Promise.resolve({ kind: "unconfirmed", reason: "timeout" }), ...context });
 }
 
 export function runHostInstall(...argumentsList: Parameters<typeof productionHostInstall>) {

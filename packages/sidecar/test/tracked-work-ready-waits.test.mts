@@ -1,0 +1,364 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import type { ExternalRef, RefreshScope, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { NotReportingReason } from "@cairn/contract/tracked-work-page";
+import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
+import { TrackerDriverRegistry, type TrackerDriver } from "../src/tracked-work-drivers.ts";
+import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
+import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
+import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
+
+const NOW = Date.parse("2026-12-24T12:00:00.000Z");
+const MINUTE = 60_000;
+const STALE_MS = 60 * MINUTE;
+const LINEAR = new URL(LINEAR_GRAPHQL_ENDPOINT).origin;
+const at = (epoch: number) => new Date(epoch).toISOString();
+const issue = (key: string): ExternalRef => ({ connectionId: "linear", externalId: `id-${key}` });
+const PR: ExternalRef = { connectionId: "github", externalId: "trig-point/cairn#7" };
+const failed = { outcome: "failed", failure: "source-error" } as const;
+
+type Task = Readonly<{ task?: string; ticket: string; dependsOn?: readonly string[]; waitsFor?: string }>;
+type Members = Readonly<Record<string, WorkflowCategory>>;
+
+/** One host with its own clock. Every read is stored at the clock's time, as a poll stores it. */
+function host(context: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "tracked-work-ready-waits-"));
+  const path = join(directory, "tracked-work.sqlite");
+  const state = { now: NOW, fleet: fleetOf() as FleetReading | Error };
+  const diagnostics: string[] = [];
+  const open = () => {
+    const opened = TrackedWorkStore.open(path, { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
+    assert.ok(opened.kind === "opened");
+    return opened.store;
+  };
+  const start = () => new ReadyWaits({ store: run.store, now: () => state.now, diagnostics: (message) => diagnostics.push(String(message)),
+    fleet: () => { if (state.fleet instanceof Error) throw state.fleet; return state.fleet; } });
+  const run = { state, diagnostics, store: open(), waits: undefined as unknown as ReadyWaits };
+  run.waits = start();
+  const connections: DatabaseSync[] = [];
+  const connect = () => { const connection = new DatabaseSync(path); connections.push(connection); return connection; };
+  // Hooks run in the order they were added, and Windows won't delete open files, so this hook closes every connection first.
+  context.after(() => { for (const connection of connections) connection.close(); run.store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
+    const begun = run.store.beginRefresh(subject, scope, at(state.now));
+    assert.ok(begun.kind === "begun");
+    assert.equal(run.store.commitRefresh(begun.ticket, { readAt: at(state.now), sourceChangedAt: null, ...result } as never).kind, "accepted");
+  };
+  const project = (name: string): ExternalRef => ({ connectionId: "linear", externalId: name });
+  const membership = (name: string, members: Members, renamed: Readonly<Record<string, string>> = {}) => {
+    commit(project(name), { role: "project" }, { outcome: "read", snapshot: { name, url: `${LINEAR}/cai/project/${name}` } });
+    commit(project(name), { role: "membership" }, { outcome: "read", snapshot: { members: Object.entries(members).map(([key, category]) => ({
+      issueRef: issue(key), presence: "present", identifier: renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category,
+      category, priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at(NOW), completedAt: category === "completed" ? at(NOW) : null })) } });
+  };
+  const keel = (name: string, tasks: readonly Task[]) => commit(project(name), { role: "keel", ...KEEL_SOURCE }, { outcome: "read", snapshot: { sections: [{ section: 1, title: "Build" }],
+    tasks: tasks.map(({ task, ticket, dependsOn = [], ...rest }, index) => ({ task: task ?? `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn, complexity: "standard", ...rest })) } });
+  const links = (key: string, linked: readonly ExternalRef[] = []) => commit(issue(key), { role: "open-links" }, { outcome: "read", snapshot: { links: linked.map((prRef) => ({ prRef })) } });
+  const pullRequest = (prState: "open" | "merged") => commit(PR, { role: "pr-status" }, { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state: prState, draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  const register = (name: string, keeled = true) => {
+    const registered = run.store.register({ projectRef: project(name), words: name, tier: "now", doneCheck: { kind: "merged-prs" }, ...keeled ? { keelSource: KEEL_SOURCE } : {} });
+    assert.ok(registered.kind === "registered");
+    return registered.itemId;
+  };
+  const pass = () => { for (const item of run.store.listItems()) run.waits.evaluate(item, STALE_MS); };
+  const later = (minutes: number) => { state.now += minutes * MINUTE; };
+  const answer = (itemId: string) => {
+    const { waits, cannotTell, switchedOff } = run.waits.answer(run.store.item(itemId)!, STALE_MS);
+    return { waits: waits.map(({ issueRef, since }) => [issueRef.externalId, since]), cannotTell: cannotTell.map(({ issueRef, reason }) => [issueRef.externalId, reason]), switchedOff };
+  };
+  const restart = () => { run.store.close(); run.store = open(); run.waits = start(); };
+  return Object.assign(run, { commit, project, membership, keel, links, pullRequest, register, pass, later, answer, restart, connect });
+}
+
+function fleetOf(roster: readonly AttributedAgentStateMessage[] = [], silent: Readonly<Record<string, NotReportingReason>> = {}): FleetReading {
+  return { roster, stamping: new Set([DEFAULT_NODE].filter((node) => !(node in silent))), notReporting: new Map(Object.entries(silent).map(([node, reason]) => [node, { machine: `${node} machine`, reason }])) };
+}
+
+/** A project whose plan has one ready ticket, CAI-1, first seen with nobody on it at NOW. */
+function waiting(context: TestContext, fleet = fleetOf()) {
+  const run = host(context);
+  run.state.fleet = fleet;
+  const itemId = run.register("board");
+  run.membership("board", { "CAI-1": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }]);
+  run.links("CAI-1");
+  run.pass();
+  assert.deepEqual(run.answer(itemId), { waits: [["id-CAI-1", at(NOW)]], cannotTell: [], switchedOff: [] });
+  return Object.assign(run, { itemId });
+}
+
+const WAITS_SINCE_NOW = { waits: [["id-CAI-1", at(NOW)]], cannotTell: [], switchedOff: [] };
+const LANE = agent({ id: "lane-a", ticket: "CAI-1" });
+const NO_TICKET = agent({ id: "lane-b", role: "lane" });
+/** A review or design lane: bound to its Cairn agent ID, started without a ticket. */
+const UNTICKETED = { ...NO_TICKET, message: { ...NO_TICKET.message, cairnAgentIdStatus: "bound" } } as AttributedAgentStateMessage;
+
+void test("a restart and new task numbers keep the time a ready ticket was first seen with nobody on it", (context) => {
+  const run = waiting(context);
+  run.later(10);
+  run.restart();
+  run.keel("board", [{ task: "4.7", ticket: "CAI-1" }]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW);
+});
+
+void test("each confirmed reason ends a wait, and the ticket gets a new time when it is ready again", async (context) => {
+  const rows: Readonly<Record<string, (run: ReturnType<typeof waiting>) => void>> = {
+    started: (run) => run.membership("board", { "CAI-1": "started" }),
+    finished: (run) => run.membership("board", { "CAI-1": "completed" }),
+    "waits for an event": (run) => run.keel("board", [{ ticket: "CAI-1", waitsFor: "A release." }]),
+    "waits for an open task": (run) => { run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }); run.keel("board", [{ ticket: "CAI-1", dependsOn: ["1.2"] }, { ticket: "CAI-2", waitsFor: "A release." }]); },
+    "no longer in the plan": (run) => { run.membership("board", { "CAI-1": "unstarted", "CAI-2": "started" }); run.keel("board", [{ ticket: "CAI-2" }]); },
+  };
+  for (const [name, change] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = waiting(inner);
+    run.later(5);
+    change(run);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(run.itemId), []);
+    run.later(5);
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.keel("board", [{ ticket: "CAI-1" }]);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 10 * MINUTE)]]);
+  });
+});
+
+void test("a ticket that moves to another team keeps its time until the plan names neither its old key nor its new one", async (context) => {
+  const moved = (run: ReturnType<typeof waiting>) => run.membership("board", { "CAI-1": "unstarted" }, { "CAI-1": "WEB-4" });
+  await context.test("the plan is renamed after the move", (inner) => {
+    const run = waiting(inner);
+    run.later(5);
+    moved(run);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId).cannotTell, [["id-CAI-1", "readiness-not-confirmed"]]);
+    run.keel("board", [{ ticket: "WEB-4" }]);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW);
+    run.membership("board", { "CAI-1": "unstarted" }, { "CAI-1": "OPS-9" });
+    run.pass();
+    run.keel("board", [{ ticket: "OPS-9" }]);
+    run.pass();
+    assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW);
+  });
+  await context.test("the plan names the new key while two tickets have it", (inner) => {
+    const run = waiting(inner);
+    for (const [name, key] of [["other", "CAI-1"], ["twin", "CAI-9"]] as const) {
+      run.register(name, false);
+      run.membership(name, { [key]: "unstarted" }, { [key]: "WEB-4" });
+    }
+    run.membership("board", {});
+    run.keel("board", [{ ticket: "WEB-4" }]);
+    run.pass();
+    assert.equal(run.store.readyWaits(run.itemId)[0]?.since, at(NOW));
+  });
+  await context.test("the plan drops the ticket while another of its tickets is unknown", (inner) => {
+    const run = waiting(inner);
+    moved(run);
+    run.keel("board", [{ ticket: "CAI-404" }]);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(run.itemId), []);
+  });
+  await context.test("the ticket leaves the project and the plan while another of its tickets is unknown", (inner) => {
+    const run = waiting(inner);
+    run.membership("board", {});
+    run.keel("board", [{ ticket: "CAI-404" }]);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(run.itemId), []);
+  });
+});
+
+void test("a finished ticket's pull requests are not read", (context) => {
+  const run = waiting(context);
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "completed" });
+  run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]);
+  const asked: string[] = [];
+  const read = run.store.readObservation.bind(run.store);
+  run.store.readObservation = (subject: ExternalRef, scope: RefreshScope) => {
+    if (scope.role === "open-links") asked.push(subject.externalId);
+    return read(subject, scope as never);
+  };
+  run.pass();
+  assert.deepEqual(asked, ["id-CAI-1"]);
+});
+
+void test("a read that is missing, failed or old keeps the time, also when it is the other project that holds an earlier task", async (context) => {
+  const rows: Readonly<Record<string, (run: ReturnType<typeof waiting>) => void>> = {
+    "failed membership": (run) => run.commit(run.project("board"), { role: "membership" }, failed),
+    "failed keel": (run) => run.commit(run.project("board"), { role: "keel", ...KEEL_SOURCE }, failed),
+    "old reads": (run) => { run.later(120); run.links("CAI-1"); },
+    "unknown earlier task": (run) => run.keel("board", [{ ticket: "CAI-1", dependsOn: ["1.2"] }, { ticket: "CAI-404" }]),
+    "other project failed": (run) => {
+      run.register("other");
+      run.membership("other", { "CAI-2": "unstarted" });
+      run.commit(run.project("other"), { role: "membership" }, failed);
+      run.keel("board", [{ ticket: "CAI-1", dependsOn: ["1.2"] }, { ticket: "CAI-2" }]);
+    },
+    "other project old": (run) => {
+      run.register("other");
+      run.membership("other", { "CAI-2": "unstarted" });
+      run.later(120);
+      run.membership("board", { "CAI-1": "unstarted" });
+      run.keel("board", [{ ticket: "CAI-1", dependsOn: ["1.2"] }, { ticket: "CAI-2" }]);
+      run.links("CAI-1");
+    },
+  };
+  for (const [name, change] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = waiting(inner);
+    run.later(5);
+    change(run);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef: issue("CAI-1"), since: at(NOW), cover: null, planKey: "CAI-1" }]);
+    assert.deepEqual(run.answer(run.itemId).cannotTell, [["id-CAI-1", "readiness-not-confirmed"]]);
+  });
+});
+
+void test("a lane ends the wait, and a new time starts only when its machine and the pull request read both say nobody is left", (context) => {
+  const run = waiting(context);
+  run.state.fleet = fleetOf([LANE]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), { waits: [], cannotTell: [], switchedOff: [] });
+  run.later(6);
+  run.state.fleet = { ...fleetOf([], { [DEFAULT_NODE]: "offline" }), stamping: new Set(["other"]) };
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), { waits: [], cannotTell: [["id-CAI-1", "last-lane-machine-not-reporting"]], switchedOff: [`${DEFAULT_NODE} machine`] });
+  run.state.fleet = fleetOf();
+  run.commit(issue("CAI-1"), { role: "open-links" }, failed);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId).cannotTell, [["id-CAI-1", "pull-requests-failed"]]);
+  run.links("CAI-1");
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 6 * MINUTE)]]);
+  run.state.fleet = { ...fleetOf([], { [DEFAULT_NODE]: "offline" }), stamping: new Set(["other"]) };
+  assert.deepEqual(run.answer(run.itemId), { waits: [["id-CAI-1", at(NOW + 6 * MINUTE)]], cannotTell: [], switchedOff: [`${DEFAULT_NODE} machine`] });
+});
+
+void test("a running lane that names no ticket gives no doubt: the wait of a ready ticket beside it starts and is reported", (context) => {
+  waiting(context, fleetOf([UNTICKETED]));
+});
+
+void test("no wait starts while the lane that last covered the ticket is still listed without its ticket", (context) => {
+  const run = waiting(context);
+  run.state.fleet = fleetOf([LANE]);
+  run.pass();
+  run.later(6);
+  run.state.fleet = fleetOf([agent({ id: "lane-a", role: "lane" }), UNTICKETED]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), { waits: [], cannotTell: [["id-CAI-1", "lane-ticket-not-read"]], switchedOff: [] });
+  run.state.fleet = fleetOf([UNTICKETED]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), { waits: [["id-CAI-1", at(NOW + 6 * MINUTE)]], cannotTell: [], switchedOff: [] });
+});
+
+void test("an open pull request ends the wait, and a new time starts once it is merged", (context) => {
+  const run = waiting(context);
+  run.links("CAI-1", [PR]);
+  run.pullRequest("open");
+  run.pass();
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef: issue("CAI-1"), since: null, cover: { kind: "pull-request", id: PR.externalId }, planKey: "CAI-1" }]);
+  run.later(5);
+  run.pullRequest("merged");
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 5 * MINUTE)]]);
+});
+
+void test("each reason the lanes or the pull requests cannot be judged is named, and none of them moves the time", async (context) => {
+  const lane = (reading: FleetReading | Error) => (run: ReturnType<typeof waiting>) => { run.state.fleet = reading; };
+  const rows: readonly (readonly [string, string, (run: ReturnType<typeof waiting>) => void])[] = [
+    ["the lanes were not read", "lanes-not-read", lane(new Error("no feed"))],
+    ["no machine names its lanes' tickets", "lanes-not-read", lane(fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" }))],
+    ["a machine sent no list", "machine-list-not-current", lane(fleetOf([], { other: "roster-not-sent" }))],
+    ["a machine sent an old list", "machine-list-not-current", lane(fleetOf([], { other: "roster-stale" }))],
+    ["a lane's ticket key names two issues", "lane-ticket-not-read", (run) => { run.register("twin", false); run.membership("twin", { "cai-1": "unstarted" }); run.state.fleet = fleetOf([LANE]); }],
+    ["the links were refused", "pull-requests-refused", (run) => run.commit(issue("CAI-1"), { role: "open-links" }, { outcome: "failed", failure: "request-budget" })],
+    ["the links failed", "pull-requests-failed", (run) => run.commit(issue("CAI-1"), { role: "open-links" }, failed)],
+    ["the pull request was not read", "pull-requests-not-read", (run) => run.links("CAI-1", [PR])],
+    ["the links are too old", "pull-requests-too-old", (run) => run.later(41)],
+    ["a machine is not connected just after the start", "host-just-started", (run) => { run.restart(); run.state.fleet = fleetOf([], { other: "offline" }); }],
+  ];
+  for (const [name, reason, change] of rows) await context.test(name, (inner) => {
+    const run = waiting(inner);
+    run.later(5);
+    change(run);
+    run.pass();
+    const { waits, cannotTell } = run.answer(run.itemId);
+    assert.deepEqual([waits, cannotTell], [[], [["id-CAI-1", reason]]]);
+    assert.equal(run.store.readyWaits(run.itemId)[0]?.since, at(NOW));
+  });
+});
+
+void test("a machine that is switched off is named beside the waits, and links up to 45 minutes old still count", (context) => {
+  const run = waiting(context);
+  run.later(35);
+  run.state.fleet = fleetOf([], { other: "offline" });
+  assert.deepEqual(run.answer(run.itemId), { ...WAITS_SINCE_NOW, switchedOff: ["other machine"] });
+});
+
+void test("a lane counts on a ticket that another project holds, and the longest wait comes first", (context) => {
+  const run = host(context);
+  run.register("other", false);
+  const itemId = run.register("board");
+  const poll = (tickets: readonly string[]) => {
+    run.membership("other", { "CAI-9": "unstarted" });
+    run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" });
+    run.keel("board", tickets.map((ticket) => ({ ticket })));
+    for (const key of ["CAI-1", "CAI-2", "CAI-9"]) run.links(key);
+    run.pass();
+  };
+  run.state.fleet = fleetOf([agent({ id: "lane-a", ticket: "CAI-9" })]);
+  poll(["CAI-2", "CAI-9"]);
+  run.later(1);
+  poll(["CAI-1", "CAI-2", "CAI-9"]);
+  assert.deepEqual(run.answer(itemId).waits, [["id-CAI-2", at(NOW)], ["id-CAI-1", at(NOW + MINUTE)]]);
+  assert.equal(run.store.readyWaits(itemId).find(({ issueRef }) => issueRef.externalId === "id-CAI-9")?.cover?.kind, "lane");
+});
+
+void test("a removed project leaves no wait, and a busy store is tried again on the next pass", (context) => {
+  const run = waiting(context);
+  const other = run.connect();
+  run.later(5);
+  run.state.fleet = fleetOf([LANE]);
+  other.exec("BEGIN IMMEDIATE");
+  run.pass();
+  assert.equal(run.store.readyWaits(run.itemId)[0]?.since, at(NOW));
+  assert.match(run.diagnostics.join(), /the store was busy/u);
+  other.exec("ROLLBACK");
+  run.pass();
+  assert.equal(run.store.readyWaits(run.itemId)[0]?.since, null);
+  assert.equal(run.store.remove(run.itemId).kind, "removed");
+  assert.equal(other.prepare("SELECT count(*) AS total FROM ready_waits").get()?.total, 0);
+});
+
+void test("lists of lanes that arrive together or repeat are one pass, a short lane is not missed, and none runs after a stop", async (context) => {
+  const run = waiting(context);
+  let judged = 0;
+  const evaluate = run.waits.evaluate.bind(run.waits);
+  run.waits.evaluate = (...args) => { judged += 1; evaluate(...args); };
+  const driver: TrackerDriver = { refreshIntervalMs: 15 * MINUTE, readMembership: () => Promise.reject(new Error("no read here")), readInitiative: () => Promise.reject(new Error("no read here")),
+    readLinks: () => Promise.reject(new Error("no read here")) };
+  const refresher = new TrackedWorkRefresher({ store: run.store, registry: new TrackerDriverRegistry(new Map([["linear", driver]])), waits: run.waits, now: () => new Date(run.state.now), schedule: () => () => {},
+    policies: new Map([["linear", { derive: { refreshIntervalMs: { project: STALE_MS, membership: STALE_MS }, reviewStates: new Map() }, staleAfterMs: STALE_MS }]]) });
+  const listed = async (reading: FleetReading, times = 1) => {
+    run.state.fleet = reading;
+    for (let call = 0; call < times; call += 1) refresher.lanesListed();
+    await refresher.idle();
+  };
+  await listed(fleetOf([LANE]), 3);
+  assert.deepEqual([judged, run.store.readyWaits(run.itemId)[0]?.since], [1, null]);
+  await listed(fleetOf([LANE]));
+  assert.equal(judged, 1);
+  run.later(2);
+  await listed(fleetOf());
+  assert.deepEqual([judged, run.answer(run.itemId).waits], [2, [["id-CAI-1", at(NOW + 2 * MINUTE)]]]);
+  await refresher.stop();
+  await listed(fleetOf([LANE]));
+  assert.equal(judged, 2);
+});

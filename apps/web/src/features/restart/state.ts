@@ -56,6 +56,7 @@ const RESTART_OUTCOME_WORDS = {
   "no-name": "Give it a name first",
   "not-read-yet": "Not read yet, try again",
   "profile-pinned": "Profile pinned or unreadable",
+  "home-folder": "Claude can't restart in the home folder",
   "exit-not-entered": "/exit may be in the input box",
   "in-progress": "Already restarting",
   "wrap-up-timeout": "Agent kept working",
