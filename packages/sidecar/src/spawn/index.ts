@@ -1,6 +1,6 @@
 import { Deadline } from "@cairn/herdr-client";
 import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
-import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -190,10 +190,10 @@ export class SpawnCapabilityAbsent extends Error {
 
 const GATEWAY_UNREACHABLE_LINE = "Model gateway unreachable";
 
-function replayFacts({ nodeId, reply, refusal, dispatch }: {
-  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string;
+function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
+  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; reason?: string;
 }) {
-  if (reply === undefined) return { nodeId, ...(refusal === undefined ? {} : {
+  if (reply === undefined) return { nodeId, ...(reason === undefined ? {} : { reason }), ...(refusal === undefined ? {} : {
     message: dispatch === undefined ? refusal : relaySpawnFailureText(refusal, dispatch),
   }) };
   const { type, requestId, ...result } = reply;
@@ -732,11 +732,13 @@ export class SpawnHandler {
       result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, claim?.reserve);
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      result = this.preSendError(message, "spawn-failed", error.message);
+      result = error instanceof StartDispatched ? spawnError(message.requestId, "spawn-failed", error.message, DISPATCH_UNCONFIRMED)
+        : this.preSendError(message, "spawn-failed", error.message);
     } finally {
       if (claim !== undefined && "finish" in claim) {
         try {
-          if (claim.finish(result?.type === "agent.spawned" ? result : undefined) === "released") {
+          if (claim.finish(result?.type === "agent.spawned" ? result : undefined,
+            result?.type === "error" ? result.message : undefined) === "released") {
             result = spawnError(message.requestId, "spawn-failed", START_RELEASED_REASON, DISPATCH_UNCONFIRMED);
           }
         }
@@ -837,10 +839,12 @@ export class SpawnHandler {
       if (browserOutcome) {
         if (facts.failure !== undefined) return spawnError(requestId, "spawn-failed", facts.failure.reason, facts.failure.dispatch ?? DISPATCH_UNCONFIRMED);
         if (facts.released === true) return response("reusable", { nodeId: facts.nodeId, message: "Previous start released" });
-        if (facts.reply === undefined && facts.refusal === START_RELEASED_REASON) {
+        // An ended start takes the released shape: the web form then offers a new start ID.
+        if (facts.reply === undefined && facts.refusal !== undefined && (facts.ended === true || facts.refusal === START_RELEASED_REASON)) {
           return spawnError(requestId, "spawn-failed", facts.refusal, DISPATCH_UNCONFIRMED);
         }
-        return response("replay", replayFacts({ nodeId: facts.nodeId, ...(facts.reply === undefined ? {} : { reply: facts.reply }) }));
+        return response("replay", replayFacts({ nodeId: facts.nodeId, ...(facts.reply === undefined ? {} : { reply: facts.reply }),
+          ...(facts.reason === undefined ? {} : { reason: facts.reason }) }));
       }
       return response("replay", replayFacts(facts));
     };

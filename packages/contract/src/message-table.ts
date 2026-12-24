@@ -597,6 +597,7 @@ const actionCapabilitiesField = {
       "agent.parent.set",
       "agent.ticket.set",
       "agent.sessions.list",
+      "agent.restarts",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
@@ -1750,6 +1751,17 @@ export const wireMessageTable = {
       paneId: requiredIdentifier,
     },
   },
+  "agent.restarts.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+      // Needs nodeId; the host refuses one without it.
+      dismiss: { ...nonEmptyStringField, optional: true },
+    },
+  },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the
   // session rather than the pane. Like the recent read it holds no lease. Without a cursor it
   // reads the newest items; the cursor is the connector's own opaque text.
@@ -1976,6 +1988,7 @@ export const wireMessageTable = {
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "directory.list": {
@@ -2840,6 +2853,43 @@ export const wireMessageTable = {
       coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
     },
   },
+  "agent.restarts.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.result" },
+      requestId: requestIdField,
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["off", "waiting", "listed", "no-answer"] },
+            since: { ...utcMillisecondTimestampField, optional: true },
+            reason: { ...nonEmptyStringField, optional: true },
+            /** Why a dismissal took nothing away. */
+            refused: { ...nonEmptyStringField, optional: true },
+            entries: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  cairnAgentId: nonEmptyStringField,
+                  name: { ...nonEmptyStringField, optional: true },
+                  kind: nonEmptyStringField,
+                  paneId: { ...requiredIdentifier, optional: true },
+                  reason: nonEmptyStringField,
+                  working: { kind: "boolean" },
+                  command: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
   // Newest first, at most 20. olderCount counts conversations found beyond entries; complete is
   // false when a bound stopped the scan, so olderCount is then a lower bound.
   "agent.sessions.listed": {
@@ -3135,6 +3185,8 @@ export const wireMessageTable = {
             createdAt: { ...utcMillisecondTimestampField, optional: true },
             liveAt: { ...utcMillisecondTimestampField, optional: true },
             held: { kind: "boolean", optional: true },
+            reason: { ...nonEmptyStringField, optional: true },
+            settled: { kind: "boolean", optional: true },
           },
         },
       },
