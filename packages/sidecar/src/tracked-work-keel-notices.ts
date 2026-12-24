@@ -210,7 +210,9 @@ export class KeelNotices {
     const rows = this.#reconcile(item.itemId, members, evaluatedAt);
     if (outside.kind !== "confirmed" || rows === undefined) return;
     const mayStart = this.#mayStart(item.itemId, evaluatedAt);
-    const tickets = [...outsideTickets(members, rows), ...mayStart ? this.#readyTickets(input, pass, rows) : []];
+    // During a move between teams a ticket can count as both; it has one row, so it is told as outside the plan only.
+    const isOutside = new Set(outside.members.map(({ issueRef }) => issueRef.externalId));
+    const tickets = [...outsideTickets(members, rows), ...mayStart ? this.#readyTickets(input, pass, rows).filter(({ row }) => !isOutside.has(row.issueId)) : []];
     const dueFor = (audience: Audience) => dueTickets(tickets, rows, audience, evaluatedAt, this.#copyFloors.get(item.itemId));
     // The fleet is read only when a ticket is due for someone it could name.
     const crews = this.#directedCrews();
@@ -244,11 +246,13 @@ export class KeelNotices {
     const members = presentMembers(evidence.membership);
     return answer.waits.flatMap(({ issueRef, planKey, since }) => {
       const member = members.get(refKey(issueRef));
-      const settled = asks.filter(({ ticket }) => ticket === planKey).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
+      // While a ticket moves to another team, the plan can still name its old key.
+      const key = member?.identifier ?? planKey;
+      const settled = asks.filter(({ ticket }) => ticket === key.toUpperCase() || ticket === planKey).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
       const owedFrom = Math.max(Date.parse(since), ...settled) + KEEL_NOTICE_FIRST_AFTER_MS;
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };
-      return [{ row: rows.find((row) => sameSubject(row, fresh)) ?? fresh, key: planKey, title: member?.title ?? null }];
+      return [{ row: rows.find((row) => sameSubject(row, fresh)) ?? fresh, key, title: member?.title ?? null }];
     });
   }
 
@@ -497,7 +501,7 @@ const paneOf = (row: FleetReading["roster"][number] | undefined): NoticeTarget |
 const ENDS_NOTICE = " A ticket leaves this notice once it is in the keel, closed or in another project.";
 /** Beside ready tickets, the sentence says which tickets it means. */
 const OUTSIDE_ENDS_NOTICE = " A ticket outside the keel leaves this notice once it is in the keel, closed or in another project.";
-const READY_ENDS_NOTICE = " A ready ticket leaves this notice once it has a lane or an open pull request, or is blocked or closed.";
+const READY_ENDS_NOTICE = " A ready ticket leaves this notice once it has a lane or an open pull request, or is blocked in the plan or closed.";
 
 const unreadableAsks = (): never => { throw new Error("the questions could not be read"); };
 

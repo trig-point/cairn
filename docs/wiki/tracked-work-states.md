@@ -77,6 +77,8 @@ A ready ticket waits when no lane and no open pull request is on it. The host st
 | pull request read failed | Check the source indicators for Linear and GitHub. |
 | pull requests not up to date | Wait for the next read. If it stays, check the source indicators. |
 
+A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`).
+
 ### The notice about ready tickets
 
 The message about tickets outside the plan also names the ready tickets that wait, under the same rules: the crew hears twice, a day apart, and the director once. These points differ:
@@ -84,11 +86,10 @@ The message about tickets outside the plan also names the ready tickets that wai
 - **Off at first.** `sidecar.readyTicketNotices` in the host's config is `log` until you change it. With `log`, the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent. Set it to `send` and restart the host; the waiting tickets are then told as new. After a change back to `log` and to `send` again, what was told stays told.
 - **When.** After 6 hours of the time that the page shows. The director waits these 6 hours too when no orchestrator can be reached.
 - **An open question.** A ticket named by an open ask (`--ticket`) is left out. After the answer, a notice that is still due waits 6 hours more. Retrying the delivery of the answer starts these 6 hours again. When the asks cannot be read, the ready tickets wait for the next round and the host's log says so.
+- **The names.** Both kinds share the 40 names of a message, and tickets outside the plan come first.
 - **A merged pull request.** A ticket with one is left out of the notice, and stays on the page.
 - **Two plans.** A ticket that waits in the plans of two projects is told once, by the project that holds it, or else by the one tracked first.
-- **How to end it.** Start a lane, open a pull request, or block or close the ticket. If it waits again later, that is a new wait, told as new.
-
-A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`).
+- **How to end it.** Start a lane, open a pull request, block the ticket in the plan, or close it. A blocker set only in Linear does not end the wait. If it waits again later, that is a new wait, told as new.
 
 ## Whether a lane may start
 

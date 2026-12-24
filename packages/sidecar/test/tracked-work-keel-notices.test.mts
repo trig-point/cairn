@@ -1185,7 +1185,7 @@ void test("CAI-6841: a waiting copy is checked again right before it is typed", 
 });
 
 const PR: ExternalRef = { connectionId: "github", externalId: "trig-point/cairn#7" };
-const READY_ENDS = " A ready ticket leaves this notice once it has a lane or an open pull request, or is blocked or closed.";
+const READY_ENDS = " A ready ticket leaves this notice once it has a lane or an open pull request, or is blocked in the plan or closed.";
 const readyLane = (key: string) => agent({ id: "lane", ticket: key, node: "mini" });
 type ReadyBoard = Readonly<{ notices?: "log" | "send" | "unset"; reads?: Reads; typed?: boolean }>;
 
@@ -1218,6 +1218,10 @@ function readyBoard(context: TestContext, { notices = "send", reads = { members:
   return Object.assign(board, { store, itemId, hour, heard, restart: (mode: "log" | "send" | "unset") => { board.run = start(mode); }, rows: () => store.keelNotices(itemId) });
 }
 const PLAN: Reads = { members: [member("CAI-2")], keel: ["CAI-2"] };
+/** The ticket has its new key, and the plan still names the old one. */
+const MOVED: Reads = { members: [{ ...member("CAI-2"), identifier: "WEB-4" }], keel: ["CAI-2"] };
+/** The project the ticket left was last read before the move, so the old key still leads to the ticket. */
+const leftProject = (store: TrackedWorkStore) => { register(store, "project-2", false); observe(store, "project-2", { members: [member("CAI-2")], readAt: READY }); };
 const IN_BOTH: Reads = { members: [member("CAI-2"), member("CAI-3")], keel: ["CAI-2"] };
 
 void test("CAI-5281: a ready ticket is told to the crew after six hours and once more a day later, and then to the director, once", (context) => {
@@ -1255,6 +1259,13 @@ void test("CAI-5281: ready tickets and those outside the plan share one message,
     board.hour(30);
     const copy = board.run.sent.find(({ target }) => target === DIRECTOR)!.text;
     assert.ok(copy.endsWith(` Its orchestrator providers-orch was told at least a day ago.${ENDS.replace("A ticket", "A ticket outside the keel")}${READY_ENDS}`), copy);
+  });
+  await context.test("a ticket that counts as both during a move", (inner) => {
+    const board = readyBoard(inner, { reads: MOVED });
+    leftProject(board.store);
+    for (const hours of [0, 6, 7, 8, 30, 31, 60]) board.hour(hours);
+    assert.deepEqual(board.run.waits.answer(board.store.item(board.itemId)!, null).waits.length, 1);
+    assert.deepEqual(board.run.sent.map(({ target, text }) => [target === DIRECTOR, text.includes("is outside its keel: WEB-4"), text.includes("ready ticket")]), [[false, true, false], [false, true, false], [true, true, false]]);
   });
   await context.test("the hour after a ready ticket, across a restart", (inner) => {
     const board = readyBoard(inner);
@@ -1354,6 +1365,19 @@ void test("CAI-5281: a question about a ready ticket holds its notice, and one s
     assert.equal(board.run.sent.length, before);
     board.hour(owed);
     assert.deepEqual(board.heard(before), heard);
+  });
+  await context.test("a ticket that moves to another team, asked about under its new key", (inner) => {
+    const board = readyBoard(inner, { reads: MOVED });
+    leftProject(board.store);
+    // Another plan names the new key, so the ticket is not outside this one's.
+    directedSibling(board.store, "project-3");
+    observe(board.store, "project-3", { members: [], keel: ["WEB-4"], readAt: READY });
+    board.run.reads.asks = [{ ticket: "WEB-4", settledAt: null }];
+    for (const hours of [0, 6, 7]) board.hour(hours);
+    assert.equal(board.run.sent.length, 0);
+    board.run.reads.asks = [];
+    board.hour(8);
+    assert.deepEqual(ticketsIn(board.run.sent[0]!.text), ["WEB-4"]);
   });
   await context.test("another ticket that waits since the same time was told", (inner) => {
     const board = readyBoard(inner, { reads: { members: IN_BOTH.members, keel: ["CAI-2", "CAI-3"] } });
