@@ -178,9 +178,9 @@ const isHeldOutcome = (outcome: unknown): outcome is HeldOutcome => outcome === 
 
 /** Task Scheduler also reports Queued and Unknown; only these two states show the runner is not running. */
 const STOPPED_STATES: unknown[] = ["Ready", "Disabled"];
-const isStopped = (taskState: unknown): boolean => STOPPED_STATES.includes(taskState);
+export const isStopped = (taskState: unknown): boolean => STOPPED_STATES.includes(taskState);
 
-function receiptOutcome(receipt: { outcome?: unknown }): string {
+export function receiptOutcome(receipt: { outcome?: unknown }): string {
   return typeof receipt.outcome === "string" && RECEIPT_OUTCOMES.includes(receipt.outcome) ? receipt.outcome : "FAILED";
 }
 
@@ -223,7 +223,7 @@ export function unwindFrom(progress: Progress, retired: Retired): { step: Step; 
   return { step: settled.reached, reading: classifyReading(settled.reached, retired), outcome: settled.outcome };
 }
 
-function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
+export function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
   if (isHeldOutcome(outcome)) return { watchdog: "alert-only", exitCode: 3 };
   if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
   if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
@@ -365,7 +365,7 @@ export function readTargetArchive(target: string, api = gh): { asset: Asset } | 
 }
 
 /** Runs one script on the host and returns the one object it emits. cmd.exe on the host caps the line at 8,191 characters. */
-function hostJson(alias: string, operation: string, script: string, timeout = 120_000): Record<string, unknown> {
+export function hostJson(alias: string, operation: string, script: string, timeout = 120_000): Record<string, unknown> {
   const invocation = encodedInvocation(operation, `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${ASCII_EMIT}${script}`);
   if ("failure" in invocation) throw new Error(invocation.failure.message);
   const command = `${invocation.executable} -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(invocation.script, "utf16le").toString("base64")}`;
@@ -378,7 +378,7 @@ function hostJson(alias: string, operation: string, script: string, timeout = 12
 
 const RUNNER_ROOT = "$root=Join-Path $env:USERPROFILE '.local\\cairn-deploy-runner'";
 const RUNNER_ROOT_LABEL = "%USERPROFILE%\\.local\\cairn-deploy-runner";
-const SERVED_BUILD = String.raw`$config=Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.config\cairn\config.json') -Raw | ConvertFrom-Json
+export const SERVED_BUILD = String.raw`$config=Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.config\cairn\config.json') -Raw | ConvertFrom-Json
 $port=$config.sidecar.port
 $stampAt='http://127.0.0.1:'+$port+'/source-sha.txt'
 try { $served="$(Invoke-RestMethod -TimeoutSec 5 -Uri $stampAt)".Trim() } catch { $served='unreadable: '+$_ }`;
@@ -523,7 +523,7 @@ function replaceFile(path: string, body: string | Buffer): void {
 
 type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string; restartRequired?: true };
 type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string; receipt?: unknown };
-const heldPath = (statePath: string): string => `${statePath}.held.json`;
+export const heldPath = (statePath: string): string => `${statePath}.held.json`;
 
 export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveRecord: () => string): string | undefined {
   const { statePath, originalState, outcome, target, digest, folder, receiptDir } = files;

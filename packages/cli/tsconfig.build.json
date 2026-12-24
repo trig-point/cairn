@@ -14,6 +14,7 @@
       "@cairn/contract/install-config": ["../contract/dist/install-config.d.ts"],
       "@cairn/corpus-core/backup-inputs": ["../corpus-core/dist/backup-inputs.d.ts"],
       "@cairn/host-service": ["../host-service/dist/index.d.ts"],
+      "@cairn/host-service/cliproxy-endpoints": ["../host-service/dist/cliproxy-endpoints.d.ts"],
       "@cairn/host-service/cliproxy-install": ["../host-service/dist/cliproxy-install.d.ts"],
       "@cairn/host-service/cliproxy-management": ["../host-service/dist/cliproxy-management.d.ts"],
       "@cairn/host-service/plane-client": ["../host-service/dist/plane-client.d.ts"],
