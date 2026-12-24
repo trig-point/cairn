@@ -25,6 +25,7 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
       return {
         task: task.task,
         ticket: elsewhere?.identifier ?? tickets.get(task.task) ?? null,
+        name: task.title,
         ...(task.ticket === null ? { title: task.title } : {}),
         ...(elsewhere === null ? {} : { elsewhere: { owner: ownerName(elsewhere), state: elsewhere.where === "tracked" ? elsewhere.workflowStateName : null } }),
         dependsOn: task.dependsOn,

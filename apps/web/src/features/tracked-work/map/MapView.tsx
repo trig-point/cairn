@@ -5,6 +5,7 @@ import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 
 import { chooseView, mapKeel, mapViews, ticketState, unreadNotes, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
+import { useLayoutRange } from "../../../shared/layoutRange.ts";
 import { useUiZoom } from "../../settings/index.ts";
 import { keelLine } from "../issues/issuesModel.ts";
 import "./MapView.css";
@@ -16,6 +17,8 @@ export interface MapViewProps {
   /** Absent reads as unknown. */
   readonly freeLanes?: FreeLanes | undefined;
   readonly onOpenTask: (task: string) => void;
+  /** The view shown first; everything folded when absent. */
+  readonly initialView?: KeelMapView;
 }
 
 export const MAP_PRESET = {
@@ -30,13 +33,19 @@ export const MAP_PRESET = {
 /** A folded box that counts both unread and missing tickets needs a second line of chips. */
 const TWO_CHIP_LINES_HEIGHT = 80;
 
+/** A box that names its open tasks is wider, and taller by one line of small type for each line it shows. */
+const NAMING_BOX = { width: 300, lineHeight: 15, padding: 2 };
+
 /** The type scales with the app's zoom setting, so the boxes do too. */
-export function mapPreset(twoChipLines: boolean, zoomPercent: number) {
+export function mapPreset(twoChipLines: boolean, zoomPercent: number, taskLines = 0, stacked = false) {
   const scale = zoomPercent / 100;
+  const height = twoChipLines ? TWO_CHIP_LINES_HEIGHT : MAP_PRESET.nodeHeight;
   return {
     ...MAP_PRESET,
-    nodeWidth: Math.round(MAP_PRESET.nodeWidth * scale),
-    nodeHeight: Math.round((twoChipLines ? TWO_CHIP_LINES_HEIGHT : MAP_PRESET.nodeHeight) * scale),
+    // A phone has room for one box across, so the waves run downwards there.
+    ...(stacked ? { elkOptions: { ...MAP_PRESET.elkOptions, "elk.direction": "DOWN" } } : {}),
+    nodeWidth: Math.round((taskLines === 0 ? MAP_PRESET.nodeWidth : NAMING_BOX.width) * scale),
+    nodeHeight: Math.round((taskLines === 0 ? height : height + taskLines * NAMING_BOX.lineHeight + NAMING_BOX.padding) * scale),
   };
 }
 
@@ -76,23 +85,29 @@ function TrayTask({ task, onOpenTask }: { readonly task: MapTask; readonly onOpe
 }
 
 /** The keel drawn folded by section and wave, or one section or wave on request, centered on the next critical-path step. */
-export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProps): React.JSX.Element {
-  const [requested, setRequested] = useState<KeelMapView>({ kind: "folded" });
+export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView = { kind: "folded" } }: MapViewProps): React.JSX.Element {
+  const [requested, setRequested] = useState<KeelMapView>(initialView);
+  const [finishedOpen, setFinishedOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const trayId = useId();
   const choices = useMemo(() => mapViews(input), [input]);
   const chosen = chooseView(choices, requested);
-  const map = useMemo(() => mapKeel(input, choices[chosen]!.view), [input, choices, chosen]);
+  const map = useMemo(() => mapKeel(input, choices[chosen]!.view, finishedOpen), [input, choices, chosen, finishedOpen]);
   const { nodes, edges } = useStable({ nodes: map.nodes, edges: map.edges });
   const { targets } = map;
   const { percent } = useUiZoom();
   const twoChipLines = nodes.some(({ kind, chips }) => kind === "group" && (chips?.length ?? 0) > 2);
-  const preset = useMemo(() => mapPreset(twoChipLines, percent), [twoChipLines, percent]);
+  const taskLines = Math.max(0, ...nodes.map(({ description }) => description?.split("\n").length ?? 0));
+  // Only the view that names the open tasks turns; a section or wave view reads the same on every screen.
+  const stacked = useLayoutRange() === "phone" && choices[chosen]!.view.kind === "folded";
+  const preset = useMemo(() => mapPreset(twoChipLines, percent, taskLines, stacked), [twoChipLines, percent, taskLines, stacked]);
+  const allDone = choices[chosen]!.view.kind === "folded" && input.tasks.length > 0 && input.tasks.every((task) => task.state === "done");
   if (trayOpen && map.tray.length === 0) setTrayOpen(false);
   const open = useCallback((id: string) => {
     const target = targets.get(id);
     if (target === undefined) return;
-    if (target.kind === "section") setRequested({ kind: "section", section: target.section });
+    if (target.kind === "finished") setFinishedOpen(true);
+    else if (target.kind === "section") setRequested({ kind: "section", section: target.section });
     else onOpenTask(target.task);
   }, [targets, onOpenTask]);
   const line = keelLine(notInKeel);
@@ -111,6 +126,9 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
             })}
           </select>
         </label>
+        {finishedOpen && map.finished > 0 && (
+          <button type="button" className="tracked-map__tray-toggle" onClick={() => { setFinishedOpen(false); }}>{MAP_STYLE.foldFinished(map.finished)}</button>
+        )}
         {map.tray.length > 0 && (
           <>
             <button type="button" className="tracked-map__tray-toggle" aria-expanded={trayOpen} aria-controls={trayId} onClick={() => { setTrayOpen(!trayOpen); }}>
@@ -123,11 +141,12 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
           </>
         )}
       </div>
+      {allDone && <p className="tracked-map__lanes">{MAP_STYLE.allDone(input.tasks.length)}</p>}
       {nodes.length === 0
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div className="tracked-map__canvas">
-            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
+            <Diagram key={`${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked}`} nodes={nodes} edges={edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
           </div>
         )}
     </div>

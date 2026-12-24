@@ -518,7 +518,7 @@ void test("every line starts and ends on its own cards' borders and stays inside
 const skippingMap: MapInput = {
   criticalPath: [],
   tasks: [0, 1, 2, 3].flatMap((row) => [1, 2, 3, 4, 5].map((wave) => ({
-    task: `r${String(row)}c${String(wave)}`, ticket: null, wave, state: "waiting", section: { id: `s${String(row)}`, label: `S${String(row)}` },
+    task: `r${String(row)}c${String(wave)}`, name: "Step", ticket: null, wave, state: "waiting", section: { id: `s${String(row)}`, label: `S${String(row)}` },
     dependsOn: [
       ...(wave > 1 ? [`r${String(row)}c${String(wave - 1)}`] : []),
       ...(wave > 2 ? [`r${String(row)}c1`] : []),
@@ -545,8 +545,8 @@ void test("a folded Tracked Work box shows both its not read and its not found c
     type Task = MapInput["tasks"][number];
     const states: Task["state"][] = Array.from({ length: 275 }, (_, index) => (index < 99 ? "done" : index < 187 ? "not-read" : "not-found"));
     const section = { id: "1", label: "1. Board" };
-    const first = states.map((state, index): Task => ({ task: `1.${index + 1}`, ticket: null, dependsOn: [], wave: 1, state, section }));
-    const map: MapInput = { criticalPath: [], tasks: [...first, { task: "2.1", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] };
+    const first = states.map((state, index): Task => ({ task: `1.${index + 1}`, name: "Step", ticket: null, dependsOn: [], wave: 1, state, section }));
+    const map: MapInput = { criticalPath: [], tasks: [...first, { task: "2.1", name: "Step", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] };
     await openMap(page, map, 150);
     const box = page.locator('.react-flow__node[data-id="fold:1:1"] .diagram-card');
     await box.waitFor();

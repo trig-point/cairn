@@ -2,7 +2,7 @@ import type { MapInput, MapTask } from "../../src/shared/keel-map/keelMap.ts";
 import { alpha, beta } from "./keel-map-fixture.mts";
 
 const task = (id: string, section: MapTask["section"], wave: number, state: MapTask["state"], dependsOn: readonly string[], ticket: string | null = null): MapTask =>
-  ({ task: id, ticket, dependsOn, wave, state, section });
+  ({ task: id, name: `Step ${id}`, ticket, dependsOn, wave, state, section });
 
 /**
  * Alpha spans waves 1 and 2; 1.1 and 1.2 both feed 2.1; 1.1 to 2.2 skips the critical path; 2.3 names a

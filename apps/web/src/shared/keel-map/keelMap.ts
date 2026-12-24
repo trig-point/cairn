@@ -13,6 +13,8 @@ export type MapTask = Readonly<{
   task: string;
   /** The key of the ticket proven to map to this task or known to be elsewhere; null when none is. */
   ticket: string | null;
+  /** The keel's title for the task, which an open task's box names it by. */
+  name: string;
   /** Present only on a task the page says has no ticket, never on one whose ticket has not been read yet. */
   title?: string;
   /** Present when the ticket is outside this project: who holds it, and its live state when known. */
@@ -46,7 +48,7 @@ export type KeelMapView =
   | Readonly<{ kind: "wave"; wave: number; part?: string }>;
 
 /** What a click on a node does. A task with no ticket has no target, so it does nothing. */
-type MapTarget = Readonly<{ kind: "section"; section: string }> | Readonly<{ kind: "task"; task: string }>;
+type MapTarget = Readonly<{ kind: "finished" }> | Readonly<{ kind: "section"; section: string }> | Readonly<{ kind: "task"; task: string }>;
 
 export type KeelMap = Readonly<{
   nodes: readonly DiagramNode[];
@@ -55,10 +57,12 @@ export type KeelMap = Readonly<{
   targets: ReadonlyMap<string, MapTarget>;
   /** Task ID to the visible node that draws it. Tray and hidden tasks have no entry. */
   nodeOfTask: ReadonlyMap<string, string>;
-  /** Tasks with no link anywhere in the keel that fall inside the view, in keel order. */
+  /** In a section or wave view, the tasks inside it with no link anywhere in the keel, in keel order. */
   tray: readonly MapTask[];
   /** The node holding the first critical-path task not done, when the view draws it. */
   focus: string | null;
+  /** How many tasks sit in finished groups of the folded view, whether or not they are opened. */
+  finished: number;
 }>;
 
 /** The ticket's own state, or null when unknown or already said by the task's state. */
@@ -96,32 +100,72 @@ export function chooseView(choices: readonly Readonly<{ view: KeelMapView }>[], 
 }
 
 /**
- * Turns the page's keel tasks into one view of the map. Every node's column is its wave; folded boxes
- * group linked tasks by section and wave; tray tasks are found on the whole keel before the view filters.
+ * Turns the page's keel tasks into one view of the map. Every node's column is its wave. The folded view groups
+ * every task by section and wave, with the finished groups in one box unless opened; other views tray unlinked tasks.
  */
-export function mapKeel(input: MapInput, view: KeelMapView): KeelMap {
+export function mapKeel(input: MapInput, view: KeelMapView, finishedOpen = false): KeelMap {
   const tasks = new Map(input.tasks.map((task): [string, MapTask] => [task.task, task]));
   const path = input.criticalPath;
   const onPath = new Set(path.slice(1).map((task, index) => `${path[index]!}->${task}`));
   // A dependency the keel does not hold draws nothing, so one bad row cannot take the page down.
   const links = input.tasks.flatMap((task) => task.dependsOn.filter((dependency) => tasks.has(dependency)).map((dependency): Link =>
-    ({ source: dependency, target: task.task, critical: onPath.has(`${dependency}->${task.task}`) })));
+    ({ source: dependency, target: task.task, critical: task.state !== "done" && tasks.get(dependency)!.state !== "done" && onPath.has(`${dependency}->${task.task}`) })));
   const linked = new Set(links.flatMap((link) => [link.source, link.target]));
   const inView = (task: MapTask): boolean =>
     view.kind === "folded" || (view.kind === "section" ? task.section.id === view.section : task.wave === view.wave && (view.part === undefined || task.part === view.part));
-  const drawn = [...input.tasks].sort((left, right) => left.wave - right.wave).filter((task) => linked.has(task.task) && inView(task));
-  const shape = view.kind === "folded" ? foldedShape(drawn, links, tasks) : taskShape(drawn, links, tasks, view.kind === "wave");
+  const folded = view.kind === "folded";
+  const drawn = [...input.tasks].sort((left, right) => left.wave - right.wave).filter((task) => (folded || linked.has(task.task)) && inView(task));
+  const shape = folded ? foldedShape(drawn, links, tasks, finishedOpen) : { ...taskShape(drawn, links, tasks, view.kind === "wave"), finished: 0 };
   const next = path.find((task) => tasks.get(task)?.state !== "done");
-  return { ...shape, tray: input.tasks.filter((task) => !linked.has(task.task) && inView(task)), focus: next === undefined ? null : shape.nodeOfTask.get(next) ?? null };
+  // With the whole critical path done the folded view still opens on open work, at a size that can be read.
+  const first = folded && path.length > 0 ? drawn.find((task) => task.state !== "done")?.task : undefined;
+  const focus = (next === undefined ? undefined : shape.nodeOfTask.get(next)) ?? (first === undefined ? undefined : shape.nodeOfTask.get(first)) ?? null;
+  return { ...shape, tray: folded ? [] : input.tasks.filter((task) => !linked.has(task.task) && inView(task)), focus };
 }
 
-function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: ReadonlyMap<string, MapTask>) {
-  const foldId = (task: MapTask): string => `fold:${task.section.id}:${task.wave}`;
+/** What an open task waits for, from what the page says of it; empty when the page gives no reason. */
+function waitReasons(task: MapTask, tasks: ReadonlyMap<string, MapTask>): readonly string[] {
+  const unread = new Set(task.afterUnread?.map(({ ticket }) => ticket));
+  const open = task.dependsOn.flatMap((id) => {
+    const dependency = tasks.get(id);
+    const key = dependency?.ticket ?? id;
+    return dependency === undefined || dependency.state === "done" || unread.has(key) ? [] : [key];
+  });
+  return [
+    ...(open.length === 0 ? [] : [MAP_STYLE.stalledReason({ reason: "open-prerequisite", tasks: open })]),
+    ...(task.waitsFor === undefined ? [] : [MAP_STYLE.waitsFor(task.waitsFor)]),
+    ...unreadNotes(task),
+  ];
+}
+
+/** Breaks a long reason between words, so the box can grow by whole lines instead of cutting it. */
+function wrap(text: string): readonly string[] {
+  const lines: string[] = [];
+  for (const word of text.split(" ")) {
+    const last = lines.at(-1);
+    if (last !== undefined && last.length + word.length < MAP_STYLE.reasonLineLength) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+  }
+  return lines.map((line) => `  ${line}`);
+}
+
+function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: ReadonlyMap<string, MapTask>, finishedOpen: boolean) {
+  const groupId = (task: MapTask): string => `fold:${task.section.id}:${task.wave}`;
+  const unfinished = new Set(drawn.filter((task) => task.state !== "done").map(groupId));
+  const finished = drawn.filter((task) => !unfinished.has(groupId(task)));
+  const finishedId = "fold:finished";
+  const foldId = (task: MapTask): string => (finishedOpen || unfinished.has(groupId(task)) ? groupId(task) : finishedId);
   const folds = new Map<string, MapTask[]>();
   for (const task of drawn) folds.set(foldId(task), [...(folds.get(foldId(task)) ?? []), task]);
   const targets = new Map<string, MapTarget>();
   const nodes = [...folds.entries()].map(([id, members]): DiagramNode => {
+    // Members are in wave order, so the finished box takes the earliest column and its arrows all point forward.
     const [first] = members as [MapTask];
+    if (id === finishedId) {
+      targets.set(id, { kind: "finished" });
+      const label = MAP_STYLE.finishedBox(members.length);
+      return { id, label, ariaLabel: MAP_STYLE.finishedBoxHint(members.length), column: first.wave, kind: "group" };
+    }
     const done = members.filter((member) => member.state === "done").length;
     const count = MAP_STYLE.foldCount(done, members.length);
     const unread = (["not-read", "not-found"] as const).flatMap((state) => {
@@ -129,20 +173,32 @@ function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: R
       const tasksIn = members.filter((member) => member.state === state).length;
       return tasksIn === 0 ? [] : [{ text: `${tasksIn} ${label.toLowerCase()}`, tone }];
     });
+    const open = members.filter((member) => member.state !== "done").map((member) => ({ name: `${member.ticket ?? member.task} ${member.name}`, reasons: waitReasons(member, tasks) }));
+    const hidden = open.length - MAP_STYLE.tasksPerBox;
+    const lines = [
+      ...open.slice(0, MAP_STYLE.tasksPerBox).flatMap(({ name, reasons }) => [name, ...reasons.flatMap(wrap)]),
+      ...(hidden > 0 ? [MAP_STYLE.moreTasks(hidden)] : []),
+    ];
+    // The hover and spoken text name every open task, also those that do not fit.
+    const all = open.map(({ name, reasons }) => [name, ...reasons].join(", "));
     targets.set(id, { kind: "section", section: first.section.id });
+    const label = `${MAP_STYLE.waveLabel(first.wave)} · ${first.section.label}`;
     return {
-      id, label: first.section.label, ariaLabel: `${first.section.label}, ${MAP_STYLE.waveLabel(first.wave).toLowerCase()}, ${[count, ...unread.map(({ text }) => text)].join(", ")}`, column: first.wave, kind: "group",
+      id, label, title: [label, ...all].join("\n"), ariaLabel: [label, count, ...unread.map(({ text }) => text), ...(all.length === 0 ? [] : [`open: ${all.join(", ")}`])].join(", "), column: first.wave, kind: "group",
+      ...(lines.length === 0 ? {} : { description: lines.join("\n") }),
       chips: [{ text: count, tone: done === members.length ? MAP_STYLE.states.done.tone : "neutral" }, ...unread],
     };
   });
   const edges = new Map<string, DiagramEdge>();
   for (const link of links) {
+    // A link that ends at a finished task holds nothing back now, so it draws no arrow between boxes.
+    if (tasks.get(link.target)!.state === "done") continue;
     const source = foldId(tasks.get(link.source)!);
     const target = foldId(tasks.get(link.target)!);
     const id = `${source}->${target}`;
     edges.set(id, { id, source, target, critical: (edges.get(id)?.critical ?? false) || link.critical });
   }
-  return { nodes, edges: [...edges.values()], targets, nodeOfTask: new Map(drawn.map((task) => [task.task, foldId(task)])) };
+  return { nodes, edges: [...edges.values()], targets, nodeOfTask: new Map(drawn.map((task) => [task.task, foldId(task)])), finished: finished.length };
 }
 
 /** Draws each task; in the wave view, its direct dependencies and dependents join it muted. */
