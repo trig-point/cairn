@@ -43,7 +43,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Waits for a host that stayed broken because nobody could go back.
 - [ ] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
   - Seen on Dec 24 on the Windows test machine: Cairn stayed down until the lock file was deleted.
-- [ ] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
+- [x] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
 - [ ] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
   - First show which of the two really restarts it.
