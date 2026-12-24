@@ -66,7 +66,6 @@ const expectedIdentityBearingConfigPaths = [
   "corpus.authoringRoot",
   "corpus.databasePath",
   "reviewHistory.dataHostNodeId",
-  "reviewHistory.seatWorkerNodeId",
   "reviewHistory.databasePath",
   "tunnel.name",
   "fleet.reviewResearchHostNodeId",
@@ -354,6 +353,11 @@ void test("identity-bearing schema fields have no fallback defaults", () => {
     }
     assert.equal(result.success, false, `${configPath} must remain required`);
   }
+});
+
+void test("a config file that still names a remote seat worker loads", () => {
+  const reviewHistory = { dataHostNodeId: "review-data-host", seatWorkerNodeId: "m1" };
+  assert.equal(configSchema.safeParse({ ...validConfigInput(), reviewHistory }).success, true);
 });
 
 void test("review settings resolve only the identity configured on each machine", async () => {

@@ -231,16 +231,20 @@ function projectRound(database: DatabaseSync, history: HistoryRead, round: Round
   }));
 }
 
-export function queryReviewRounds(database: DatabaseSync, history: HistoryRead, filters: RoundFilters, now: string, clock = hostJudgeClock) {
+export function queryReviewRounds(database: DatabaseSync, history: HistoryRead, filters: RoundFilters, now: string, clock = hostJudgeClock,
+  onCutOff?: () => void) {
   const seats = filters.seat === undefined ? [] : [filters.seat, canonicalReviewSeatId(filters.seat)];
   const rounds = [];
   for (const round of roundCandidates(database, filters, seats)) {
     const matchedForm = filters.pr === undefined ? null : prMatch(round, filters.pr);
     if (filters.pr !== undefined && matchedForm === null) continue;
+    if (rounds.length >= (filters.limit ?? 100)) {
+      onCutOff?.();
+      break;
+    }
     const selected = history.readRows("review_seat", [round.round_key]).filter((seat) =>
       (seats.length === 0 || seats.includes(seat.seat_id)) && (filters.verdict === undefined || seat.verdict === filters.verdict));
     rounds.push(projectRound(database, history, round, selected, filters, matchedForm, now, clock));
-    if (rounds.length >= (filters.limit ?? 100)) break;
   }
   const rows = rounds.flat().sort((left, right) =>
     Buffer.compare(Buffer.from(right.recordedAt), Buffer.from(left.recordedAt)) ||

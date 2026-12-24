@@ -134,6 +134,11 @@ export const scorecardInput = z.strictObject({
 });
 
 export const reportInput = z.strictObject({ date: z.iso.date().describe("Eastern calendar day, YYYY-MM-DD.") });
+export const reportReadInput = reportInput.extend({ data: z.boolean().optional().describe("Also return the figures as JSON.") });
+/** What review_report answers, as the MCP tool reads it. */
+export const reportReplyText = z.object({ content: z.tuple([z.object({ text: z.string() })]), isError: z.boolean().optional() });
+export const reportStoreError = z.object({ code: z.string(), message: z.string() });
+export const storedReport = z.looseObject({ markdown: z.string().min(1) });
 
 export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
   const { from, to } = filters;
