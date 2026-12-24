@@ -16,6 +16,7 @@ import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibra
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
+import { reviewSlotWaitMs } from "../review-time-limits.ts";
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -679,10 +680,11 @@ export class ReviewAdmission {
 
   async reserve(id: string, profile: string, signal: AbortSignal, step?: string): Promise<void> {
     this.enqueue(id, profile, step);
-    await this.grant(id, signal);
+    // A calibration step is bounded by its own expiry.
+    await this.grant(id, signal, undefined, step === undefined ? reviewSlotWaitMs : Infinity);
   }
 
-  async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe): Promise<void> {
+  async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe, waitMs = reviewSlotWaitMs): Promise<void> {
     const began = this.host.now();
     let update = began;
     let recovery: RecoveryWindow | undefined;
@@ -692,6 +694,7 @@ export class ReviewAdmission {
         signal.throwIfAborted();
         const granted = this.recoveringUnknownOwner(signal, reported, () => this.reconcile(unknown => {
           if (unknown) throw new UnknownOwner();
+          if (this.host.now() - began >= waitMs) throw new Error(`No review slot came free in ${reviewSlotWaitMs / 60_000} minutes; no seat was started`);
           const panel = this.panel(id);
           if (!this.eligible(panel)) return false;
           this.setPhase(id, "reserved");

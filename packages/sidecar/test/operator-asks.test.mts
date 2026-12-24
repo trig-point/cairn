@@ -1058,7 +1058,7 @@ void test("review asks pin a checkpoint and only option approval queues one dura
 
   const rebound = accepted(await send({ action: "get", id: approve.id }, target.nodeId, "replacement"));
   assert.deepEqual(rebound, approve);
-  const approved = accepted(await answer(rebound, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND));
+  const approved = accepted(await answer(rebound, `${APPROVE_REVIEW_ROUND}: Why again?`, APPROVE_REVIEW_ROUND));
   assert.equal(approved.reviewReceipt, "pending");
   assert.equal(checkpointOwners.at(-1), "owner");
   const receipt = await pending.promise;

@@ -1,6 +1,8 @@
 /** Limits every tracked-work source reader shares, so no reader keeps its own copy. */
 export const REQUEST_TIMEOUT_MS = 30_000;
 export const OPEN_LINKS_INTERVAL_MS = 300_000;
+/** Ready tickets far outnumber started ones, and at the started tickets' interval they would use up the hour's link reads. */
+export const READY_LINKS_INTERVAL_MS = 6 * OPEN_LINKS_INTERVAL_MS;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;

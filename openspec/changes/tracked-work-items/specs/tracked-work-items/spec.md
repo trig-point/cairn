@@ -445,7 +445,7 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** thirteen projects with one repository owner have pull request status due at the same poll
 - **THEN** one GitHub call carries up to fifty of their pull requests, each asked once however many projects link it
 - **AND** every project's checks stay current, even while a Linear read fails or hangs, or another owner's read fails
-- **AND** an answer is stored only while a tracked, connected project with a started ticket still links the pull request
+- **AND** an answer is stored only while a tracked, connected project with a started or ready ticket still links the pull request
 
 #### Scenario: An update supplies a state override
 

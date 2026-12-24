@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { APPROVE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
+import { REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
@@ -319,7 +319,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
 type AskOptionSelection = { choice: string; updatedAt: string };
 
 type AskReplyProps = {
-  ask: Pick<OperatorAsk, "options" | "updatedAt" | "reviewRound">;
+  ask: Pick<OperatorAsk, "options" | "updatedAt">;
   /** An answer the page offers beside the ask's own options; only the operator sends it. */
   prepared?: string | undefined;
   reply: string;
@@ -327,27 +327,23 @@ type AskReplyProps = {
   selectedOption: AskOptionSelection | undefined;
   setSelectedOption: (value: AskOptionSelection | undefined) => void;
   disabled: boolean;
-  submit: (reply: string, clickedOption?: string) => void;
+  submit: (reply: string, option?: string) => void;
 };
 
 export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSelectedOption, disabled, submit }: AskReplyProps): React.JSX.Element {
-  const review = ask.reviewRound !== undefined;
   const choices = [...new Set([...ask.options, ...(prepared === undefined ? [] : [prepared])])];
-  const option = !review && selectedOption?.updatedAt === ask.updatedAt && choices.includes(selectedOption.choice)
+  const option = selectedOption?.updatedAt === ask.updatedAt && choices.includes(selectedOption.choice)
     ? selectedOption.choice
     : undefined;
   const answer = [option, reply.trim()].filter(Boolean).join(": ");
   const tooLong = [...answer].length > 20_000;
   const canSend = !disabled && answer.length > 0 && !tooLong;
-  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer); }}>
+  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}>
     <div className="flex flex-wrap gap-2">
       {choices.map(choice => <Button key={choice} type="button"
-        variant={choice === (review ? APPROVE_REVIEW_ROUND : option) ? "default" : "outline"}
-        className="h-auto max-w-full whitespace-normal wrap-anywhere" disabled={disabled} aria-pressed={review ? undefined : choice === option}
-        onClick={() => {
-          if (review) submit(choice, choice);
-          else setSelectedOption(choice === option ? undefined : { choice, updatedAt: ask.updatedAt });
-        }}>{choice}</Button>)}
+        variant={choice === option ? "default" : "outline"}
+        className="h-auto max-w-full whitespace-normal wrap-anywhere" disabled={disabled} aria-pressed={choice === option}
+        onClick={() => setSelectedOption(choice === option ? undefined : { choice, updatedAt: ask.updatedAt })}>{choice}</Button>)}
     </div>
     <label className="grid gap-1">Reply
       <textarea className="rounded border border-border bg-transparent p-2" rows={4} maxLength={20_000} value={reply} onChange={event => setReply(event.target.value)} />
