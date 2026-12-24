@@ -60,27 +60,39 @@ function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined,
 }
 
 function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
-  ((...args: string[]) => Promise<string>) & { command?: string } {
+  ((...args: string[]) => Promise<string>) & { command?: string; configured: (...args: string[]) => Promise<string> } {
+  const run = (env: NodeJS.ProcessEnv, command: string, deadline: number) => (...args: string[]) =>
+    checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
   if (process.platform === "win32") {
     const command = resolveWindowsReviewGit(repo);
     if (!command) throw new Error("Trusted Windows Git is unavailable");
-    const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: dirname(command) });
+    const normal = { ...checkoutGitEnvironment(), PATH: dirname(command) };
     const deadline = Date.now() + 10_000;
-    return Object.assign((...args: string[]) => checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised),
-      { command });
+    return Object.assign(run(snapshotGitEnvironment(normal), command, deadline), { command, configured: run(normal, command, deadline) });
   }
   const paths = trustedSeatPath(repo, process.env.PATH);
   const command = "git";
   if (!paths.length) throw new Error("Git is unavailable");
-  const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
+  const normal = { ...checkoutGitEnvironment(), PATH: paths.join(delimiter) };
   const deadline = Date.now() + 10_000;
-  return (...args: string[]) => checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
+  return Object.assign(run(snapshotGitEnvironment(normal), command, deadline), { configured: run(normal, command, deadline) });
+}
+
+// The stripped environment hides the settings that chose the line endings at checkout, so only these two are carried over.
+async function lineEndingOptions(git: ReturnType<typeof reviewGit>): Promise<string[]> {
+  const options: string[] = [];
+  for (const key of ["core.autocrlf", "core.eol"]) {
+    const value = await git.configured("config", "--default", "", "--get", key);
+    if (value) options.push("-c", `${key}=${value}`);
+  }
+  return options;
 }
 
 async function checkoutSnapshot(repo: string, git: ReturnType<typeof reviewGit>): Promise<Checkout> {
   if (realpathSync.native(await git("rev-parse", "--show-toplevel")) !== repo) throw new Error("Expected the review checkout root");
   const headSha = await git("rev-parse", "--verify", "HEAD^{commit}");
-  return { repo, headSha, treeClean: await git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none") === "" };
+  const status = await git(...await lineEndingOptions(git), "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none");
+  return { repo, headSha, treeClean: status === "" };
 }
 
 async function resolveBase(git: ReturnType<typeof reviewGit>, baseRef: string): Promise<string> {

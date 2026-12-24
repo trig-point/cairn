@@ -43,7 +43,12 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
     maxPendingActions: 8,
   });
   dispatcher.controlAdmitted(actionLeg, ["pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list"]);
+  const startsAsked: unknown[] = [];
   const authority = new MachineAuthorityRegistry({
+    managedStartRefusal: (_nodeId, start) => {
+      startsAsked.push([start.paneId, start.resumeSessionId]);
+      return undefined;
+    },
     dispatcher: dispatcher as unknown as AuthorityDispatcherPort,
     sendOnControlLeg: () => true,
   });
@@ -77,7 +82,7 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
       ...outcome,
     } as unknown as ConnectorActionReplyFrame);
   };
-  return { port, sentFrames, reply, acknowledgeFence, dispatcher, firstFrame: firstFrame.promise };
+  return { port, startsAsked, sentFrames, reply, acknowledgeFence, dispatcher, firstFrame: firstFrame.promise };
 }
 
 async function nextFrame(target: ReturnType<typeof world>, count: number): Promise<ConnectorActionRequestFrame> {
@@ -103,8 +108,12 @@ void test("the exit, Enter, the wrap-up and the relaunch go out as the lease hol
   target.reply(keysFrame, { outcome: "refused", reason: { code: "not-found" } });
   assert.deepEqual(await entered, { kind: "refused", code: "not-found" });
 
-  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [], resumeSessionId: SESSION_ID });
+  let sent = 0;
+  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [], resumeSessionId: SESSION_ID },
+    undefined, undefined, () => { sent += 1; });
   const startFrame = await nextFrame(target, 3);
+  assert.equal(sent, 1, "the port says when the start is sent");
+  assert.deepEqual(target.startsAsked, [[PANE, SESSION_ID]], "the host is asked about the pane and the conversation");
   assert.equal(startFrame.action, "agent.start");
   assert.ok(startFrame.budgetMs <= 300_000, `budget ${String(startFrame.budgetMs)} is within the connector's ceiling`);
   target.reply(startFrame, { outcome: "refused", reason: { code: "session-live" } });
@@ -146,16 +155,14 @@ void test("restart writes the launch before sending the action frame", async (co
   assert.equal((await untracked).kind, "done");
 });
 
-void test("expiry while preparing a connector frame leaves its journal effect unsent", async (context) => {
+void test("expiry while preparing a connector frame leaves its effect unsent", async (context) => {
   let operatorCurrent = true;
   const target = world();
   const database = new DatabaseSync(":memory:");
   context.after(() => database.close());
   const moves = new BulkMoveStore(database);
-  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, terminalId: "terminal", sessionId: SESSION_ID }, () => true);
-  const prior = { pid: 140, startedAtMs: 1_000 };
-  admission?.prior(prior);
-  admission?.stopped(prior);
+  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, sessionId: SESSION_ID }, () => true);
+  admission?.stopped();
   const effect = admission?.effect("relaunch");
   assert.ok(admission !== undefined && effect !== undefined);
   const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
@@ -170,17 +177,17 @@ void test("expiry while preparing a connector frame leaves its journal effect un
   if ("action" in result) target.reply(result, { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
   assert.deepEqual(await request, { kind: "refused", code: "operator-session-required" });
   assert.deepEqual(target.sentFrames, []);
-  admission.finish(true);
-  assert.equal(moves.restartPending(NODE_ID), false);
+  admission.finish();
+  assert.equal(moves.restarts.running(NODE_ID), false);
 });
 
-void test("a restart action whose budget expires during journal admission sends nothing", async (context) => {
+void test("a restart action whose budget expires during admission sends nothing", async (context) => {
   let now = 0;
   const target = world({ clock: () => now });
   const database = new DatabaseSync(":memory:");
   context.after(() => database.close());
   const moves = new BulkMoveStore(database);
-  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, terminalId: "terminal", sessionId: SESSION_ID }, () => {
+  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, sessionId: SESSION_ID }, () => {
     now = 5_000;
     return true;
   });
@@ -194,8 +201,8 @@ void test("a restart action whose budget expires during journal admission sends 
   assert.deepEqual(await request, { kind: "refused", code: "deadline" });
   assert.deepEqual(target.sentFrames, []);
   assert.deepEqual(target.dispatcher.unresolvedMutations(NODE_ID), []);
-  admission.finish(true);
-  assert.equal(moves.restartPending(NODE_ID), false);
+  admission.finish();
+  assert.equal(moves.restarts.running(NODE_ID), false);
 });
 
 void test("only a complete list that lacks the conversation proves it is not held", async () => {

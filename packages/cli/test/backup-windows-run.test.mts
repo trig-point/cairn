@@ -192,14 +192,15 @@ void test("W8: a leftover run directory held open by another process fails the r
     assert.deepEqual(reading.kind === "read" ? reading.status.lastAttempt.misses : [], ["leftover-run-busy run-00000000000000dd"]);
     assert.equal(remoteTip(sandbox, "canonical"), null);
   } finally {
-    holder.kill();
+    await holder.end();
   }
 });
 
 /** Node opens every file shared for delete, so a PowerShell process holds this one with FileShare.None. */
-function holdWithoutDeleteSharing(path: string): { held: Promise<void>; kill: () => void } {
+function holdWithoutDeleteSharing(path: string): { held: Promise<void>; end: () => Promise<void> } {
   const script = `$stream = [IO.File]::Open('${path.replaceAll("'", "''")}', 'OpenOrCreate', 'ReadWrite', 'None'); [Console]::Out.WriteLine('held'); [Console]::In.ReadLine() | Out-Null; $stream.Dispose()`;
   const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  const closed = new Promise<void>((settle) => { child.once("close", () => settle()); });
   const held = new Promise<void>((settle, reject) => {
     let output = "";
     child.stdout.on("data", (chunk: Buffer) => {
@@ -208,5 +209,6 @@ function holdWithoutDeleteSharing(path: string): { held: Promise<void>; kill: ()
     });
     child.on("close", (code) => reject(new Error(`the holder exited ${String(code)} before holding the file: ${output}`)));
   });
-  return { held, kill: () => child.kill() };
+  // Windows frees the file only when the process has ended, and the cleanup deletes it next.
+  return { held, end: async () => { child.kill(); await closed; } };
 }

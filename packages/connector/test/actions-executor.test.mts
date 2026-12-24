@@ -16,6 +16,7 @@ import {
   READINESS_STABLE_WINDOW_MS,
 } from "@cairn/contract/config";
 import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
@@ -61,6 +62,7 @@ import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { MuseSessionError } from "../src/muse-session.ts";
+import { shellArguments } from "../src/managed-pane-launch.ts";
 import { codexCorpusMcpFlags, codexMcpRegistrationReader, resolveCorpusMcpFlags } from "../src/actions/launch-flags.ts";
 import { readWritableDispatchRoster, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { deleteAgentIdentity, readAgentIdentities, recordAgentIdentity, relaunchAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
@@ -538,11 +540,11 @@ async function gitHubFixture(root: string, signal: AbortSignal) {
 }
 
 function preparePinnedStart(client: FakeDaemonClient, store: StartAttempts, root: string,
-  pane: { pane_id: string; terminal_id: string; workspace_id: string }) {
+  pane: { pane_id: string; terminal_id: string; workspace_id: string }, resumed?: { sessionId: string; digest: string }) {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
   const marker = "cairn-spawn test";
   const receipt = store.bindProfile({ paneId: pane.pane_id, terminalId: pane.terminal_id, workspaceId: pane.workspace_id },
-    marker, root, identity, Number.MAX_SAFE_INTEGER);
+    marker, root, resumed ?? identity, Number.MAX_SAFE_INTEGER);
   client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: pane.workspace_id, label: marker }] } });
   client.enqueue("agent.list", { result: { agents: [] } });
   client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
@@ -1529,6 +1531,11 @@ for (const kind of ["claude", "codex"] as const) void test(`agent.start launches
 
 const CORPUS_MCP_HOST = { nodePath: "/opt/node/bin/node", serverPath: "/opt/cairn/packages/mcp/dist/server.mjs" };
 
+function installedCorpusFlags(): readonly string[] {
+  const outcome = codexCorpusMcpFlags({ kind: "codex", host: CORPUS_MCP_HOST, registrations: [] });
+  return outcome.accepted ? outcome.flags : assert.fail(outcome.reason);
+}
+
 for (const scenario of ["timeout", "malformed", "invalid-override"] as const) {
   void test(`agent.start classifies a Codex MCP ${scenario} before launch`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
     const timer = new ManualTimer();
@@ -1622,7 +1629,7 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
     kind: "codex",
     pane_id: "pane-a",
     args: [
-      "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+      "--no-daemon", "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
       "-c",
       "mcp_servers.cairn-corpus.command='/opt/node/bin/node'",
       "-c",
@@ -1632,6 +1639,8 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
         + "'aidb_find_duplicates','aidb_get','aidb_graph','aidb_propose_topic','aidb_recurrence','aidb_search',"
         + "'aidb_suggest_bridges','aidb_suggest_labels','aidb_topics','aidb_update','aidb_write','cockpit_handoff',"
         + "'create_handoff','index_status','knowledge_read','knowledge_record','knowledge_name_topic']",
+      "-c",
+      "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'",
     ],
   });
 });
@@ -3938,6 +3947,7 @@ void test("a launch route comes first on the agent.start line, ahead of the payl
   await flushActionWork();
 
   assert.deepEqual(client.calls[0]?.params.args, [
+    "--no-daemon",
     "-c",
     "model_provider='codex-lb'",
     "--sandbox",
@@ -3951,7 +3961,25 @@ void test("a launch route comes first on the agent.start line, ahead of the payl
     `mcp_servers.cairn-corpus.command='${CORPUS_MCP_HOST.nodePath}'`,
     "-c",
     `mcp_servers.cairn-corpus.args=['${CORPUS_MCP_HOST.serverPath}']`,
+    "-c",
+    "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'",
   ]);
+});
+
+void test("a quote in the pane ID leaves the pane setting out, and a Codex start without Cairn's server is unchanged", async () => {
+  const usual = ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"];
+  const corpusFlags = installedCorpusFlags();
+  for (const [paneId, flags, expected] of [
+    ["pane'a", corpusFlags, ["--no-daemon", ...usual, ...corpusFlags]],
+    ["pane-a", [], usual],
+  ] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: paneId } } });
+    const world = actionWorld(client, { corpusMcpFlags: () => ({ accepted: true, flags }) });
+    world.executor.receive(actionRequest("agent.start", { paneId, name: "agent-a", kind: "codex", args: [] }, "own-pane"), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.deepEqual(client.calls[0]?.params.args, expected, paneId);
+  }
 });
 
 void test("a claude launch route passes its settings file and nothing else is added", async () => {
@@ -5291,4 +5319,190 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   // The unmarked fake launch is refused further on; the point is which check refuses it.
   const reply = replies(world.link)[1];
   assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
+});
+
+// The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
+const quotedPath = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+const installedShim = (kind: "claude" | "codex") =>
+  `#!/bin/sh\nexec ${quotedPath(process.execPath)} ${quotedPath(`/opt/o'neil/shim/bin/${kind}-launch-shim.mts`)} "$@"\n`;
+const installedUnmarkedClaudeShim = '#!/bin/sh\nexec node "$(dirname "$0")/claude-launch-shim.mts" "$@"\n';
+
+/** A marked start whose pane probes run in a real shell with `folders` first on PATH. */
+async function startThroughShell(context: TestContext, kind: "claude" | "codex",
+  folders: readonly (string | Readonly<{ name: string; script: string }>)[], gateway = true,
+  paneVariables?: Readonly<Record<string, string>>) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-shim-start-")));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const paths = folders.map(folder => {
+    if (typeof folder === "string" && folder !== "real") return folder;
+    const directory = join(root, folder === "real" ? "real" : folder.name);
+    mkdirSync(directory, { recursive: true });
+    const program = join(directory, kind);
+    if (!existsSync(program)) {
+      if (folder === "real") symlinkSync(process.execPath, program);
+      else writeFileSync(program, folder.script, { mode: 0o755 });
+    }
+    return directory;
+  });
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a", cwd: root };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  let started: string | undefined;
+  let childVariables: readonly string[] = [];
+  const seen = join(root, "child-variables.json");
+  const preload = join(root, "report-environment.cjs");
+  // The real program is Node, so a preload stands for Claude and records the names it was started with.
+  writeFileSync(preload, `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env))); process.exit(0);\n`);
+  const shell = systemGitRunner({ HOME: root, PATH: [...paths, "/usr/bin", "/bin"].join(":"),
+    ...(paneVariables === undefined ? {} : { ...paneVariables, HERDR_PANE_ID: "pane-a", NODE_OPTIONS: `--require=${preload}` }) }, "/bin/sh");
+  const type = async () => {
+    const text = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
+    const launcher = /'([^']+\/launch)'$/u.exec(text)?.[1];
+    if (launcher !== undefined) {
+      const link = /^\[ -x '([^']+)' \]/mu.exec(readFileSync(launcher, "utf8"))?.[1] ?? assert.fail("Missing launcher link");
+      const program = realpathSync(link);
+      if (paneVariables !== undefined) {
+        const launch = await shell(root, ["-c", text], context.signal);
+        assert.ok(launch.ok, launch.ok ? undefined : launch.detail);
+        childVariables = JSON.parse(readFileSync(seen, "utf8")) as string[];
+      }
+      started = program;
+      return;
+    }
+    const run = await shell(root, ["-c", text], context.signal);
+    assert.ok(run.ok, run.ok ? undefined : run.detail);
+    // The real program here is Node, so only its reported version is stubbed.
+    // A probe of any other program keeps its own failing answer.
+    if (!text.includes(`$(${quotedPath(realpathSync(process.execPath))} --version </dev/null`)) return;
+    const output = /> '([^']+)'\) 2>\/dev\/null$/u.exec(text)?.[1] ?? assert.fail("Missing version probe");
+    const fields = readFileSync(output, "utf8").split("\0");
+    fields[7] = "0";
+    fields[8] = `codex-cli ${MANAGED_CODEX_VERSION}`;
+    writeFileSync(output, fields.join("\0"));
+  };
+  for (let read = 0; read < 100; read++) {
+    client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  }
+  for (let write = 0; write < 4; write++) client.enqueue("pane.send_input", { afterAdmission: () => {
+    const call = client.calls.findLast(made => made.method === "pane.send_input")!;
+    void type().finally(() => { call.complete({}); });
+  } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, maxBudgetMilliseconds: CONNECTOR_TEST_HANG_CEILING_MS,
+    launchRoute: () => ({ accepted: true, flags: [], ...(gateway ? { gateway: true as const } : {}) }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    isAdmittedLink: () => true,
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind, args: [], workingDirectory: root, attempt },
+    "shim-start", CONNECTOR_TEST_HANG_CEILING_MS), world.link);
+  await until(() => {
+    if (started !== undefined || replies(world.link).length > 0) return true;
+    // Time moves only while the product sleeps on a poll, so its file work cannot use up a probe deadline.
+    if (world.clock.hasTimerWithin(500)) { world.clock.advance(50); world.clock.runDueTimers(); }
+    return false;
+  }, context.signal);
+  return { started, childVariables, diagnostics, reply: JSON.stringify(replies(world.link)[0] ?? null), program: (name: string) => join(root, name, kind) };
+}
+
+const shimFolder = (kind: "claude" | "codex", script = installedShim(kind), name = "shim") => ({ name, script });
+const otherScript = { name: "other", script: "#!/bin/sh\nexit 0\n" };
+
+// Spelled out from agent-config's shim, not read from the product's list.
+const shimRemoves = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+  "TC_ACCT", "TEAMCLAUDE_LAUNCHED_ACCOUNT_PIN", "NODE_TLS_REJECT_UNAUTHORIZED"];
+
+for (const row of [
+  { label: "a start past the shim gives Claude nothing the shim removes", folders: [shimFolder("claude"), "real"], kept: [] },
+  { label: "a start without a shim keeps the pane's variables", folders: ["real"], kept: shimRemoves },
+] as const) {
+  void test(`launch shim environment: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const variables = Object.fromEntries(shimRemoves.map(name => [name, "dummy"]));
+    const { childVariables, reply } = await startThroughShell(context, "claude", row.folders, true, variables);
+    assert.ok(childVariables.includes("HERDR_PANE_ID"), reply);
+    assert.deepEqual(shimRemoves.filter(name => childVariables.includes(name)), row.kept);
+  });
+}
+
+for (const row of [
+  { label: "claude starts the program after the shim", kind: "claude", folders: [shimFolder("claude"), "real"] },
+  { label: "codex starts the program after the shim", kind: "codex", folders: [shimFolder("codex"), "real"] },
+  { label: "claude starts past the shim written without a gateway marker", kind: "claude",
+    folders: [shimFolder("claude", installedUnmarkedClaudeShim), "real"] },
+  { label: "a repeated shim folder and empty or relative entries are skipped", kind: "claude",
+    folders: [shimFolder("claude"), "", "relative", shimFolder("claude"), "real"] },
+] as const) {
+  void test(`launch shim: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const { started, reply } = await startThroughShell(context, row.kind, row.folders);
+    assert.equal(started, realpathSync(process.execPath), reply);
+  });
+}
+
+for (const row of [
+  { label: "only the shim on PATH", folders: [shimFolder("claude")], named: "shim" },
+  { label: "another script first", folders: [otherScript, "real"], named: "other" },
+  { label: "another script after the shim", folders: [shimFolder("claude"), otherScript, "real"], named: "other" },
+  { label: "a second shim after the shim", folders: [shimFolder("claude"), shimFolder("claude", undefined, "second"), "real"], named: "second" },
+  { label: "a shim without a gateway route", folders: [shimFolder("claude"), "real"], named: "shim", gateway: false },
+  { label: "a script one word from the shim", folders: [shimFolder("claude", installedShim("claude").replace("exec ", "command ")), "real"], named: "shim" },
+  { label: "the unmarked text under codex", kind: "codex", folders: [shimFolder("codex", installedUnmarkedClaudeShim), "real"], named: "shim" },
+] as const) {
+  void test(`launch shim refused: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const kind = "kind" in row ? row.kind : "claude";
+    const { started, reply, diagnostics, program } = await startThroughShell(context, kind, row.folders, !("gateway" in row));
+    assert.equal(started, undefined);
+    assert.ok(reply.includes("agent-cli-resolved-to-script"), reply);
+    assert.ok(diagnostics.includes(`Agent CLI resolved to a script: ${program(row.named)}`), diagnostics.join("\n"));
+  });
+}
+
+void test("a Codex profile saved before the pane setting resumes with one --no-daemon and the pane it resumes into", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-saved-profile-")));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const digest = "a".repeat(64);
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: pane.terminal_id, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  const pinned = preparePinnedStart(client, store, root, pane, { sessionId, digest });
+  for (let read = 0; read < 6; read++) client.enqueue("pane.get", { result: { pane } });
+  for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: pane.workspace_id, label: pinned.payload.profileHandoff.marker }] } });
+  let launched = "";
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const sent = client.calls.findLast(call => call.method === "pane.send_input");
+    const path = /'([^']+\/launch)'$/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("missing launcher script");
+    launched = readFileSync(path, "utf8").split("\n").find(line => line.startsWith("exec ")) ?? "";
+  } });
+  const corpusFlags = installedCorpusFlags();
+  const saved = ["--no-daemon", "resume", sessionId, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", ...corpusFlags];
+  const profile = await pinned.options.verifySpawnProfile();
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { ...pinned.options, diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
+    refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
+    sessionLister: { find: () => Promise.resolve(true), list: () => assert.fail("a resume lists no sessions") },
+    verifySpawnProfile: () => Promise.resolve({ ...profile, resumeFlags: saved }),
+    identities: { ...pinned.options.identities, relaunch: () => Promise.resolve({ kind: "relaunched", previous: { herdrSession: "default" } }),
+      read: () => Promise.resolve({ kind: "ok", records: [{ cairnAgentId: sessionId, herdrSession: "default", agentKind: "codex",
+        tuple: { agent: "codex", kind: "id", source: "herdr:codex", value: sessionId }, codexProfileDigest: digest }] }) },
+    corpusMcpFlags: () => ({ accepted: true, flags: corpusFlags }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "codex", args: [], workingDirectory: root,
+    attempt, resumeSessionId: sessionId, ...pinned.payload }, "saved-profile"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
+    diagnostics.join("\n"));
 });

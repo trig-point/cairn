@@ -84,6 +84,16 @@ void test("a history page names a prompt's sent images, and only with a known st
   for (const wrong of [{ ...image, state: "lost" }, { ...image, type: "gif" }, { ...image, sizeBytes: 0 }]) assert.equal(parse([wrong]).success, false, JSON.stringify(wrong));
 });
 
+void test("a history page names a prompt's sends", () => {
+  const parse = (sends: unknown) => serverMessageSchema.safeParse({
+    type: "transcript.page", requestId: "read-1", nodeId: "node-agents", sessionId: read.sessionId,
+    items: [{ ...uplinkItems[0], sends }], cursor: "next", reachedEnd: false,
+  });
+  const page = parse(["0123456789abcdef"]).data;
+  assert.deepEqual(page?.type === "transcript.page" && page.items[0]?.kind === "you" && page.items[0].sends, ["0123456789abcdef"]);
+  assert.equal(parse([""]).success, false);
+});
+
 void test("transcriptRefusal names the reader's refusal on transcript-refused and on no other code", () => {
   assert.deepEqual(enumValues(wireMessageTable.error.fields.transcriptRefusal), [
     "vendor-unsupported",

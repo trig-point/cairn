@@ -27,7 +27,8 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
-  type LaunchMarker, type PreparedManagedLauncher } from "../managed-pane-launch.ts";
+  type LaunchMarker, type PreparedManagedLauncher,
+  CLAUDE_SHIM_REMOVES, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../pane-cli-probe.ts";
@@ -152,7 +153,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -4106,7 +4107,7 @@ export class ActionExecutor {
     pinned: CheckedCodexLaunch | undefined, effectiveFlags: readonly string[]): Promise<readonly string[]> {
     if (pinned === undefined) return [];
     if (request.payload.attempt === undefined || !this.supportsMarkedStart(entry)
-      || await this.managedLaunchTarget(entry, request.payload.paneId, "codex", pinned) === undefined) {
+      || await this.managedLaunchTarget(entry, request.payload.paneId, "codex", { pinned }) === undefined) {
       throw new ActionRefusalError("profile-unverified", "A pinned Codex launch needs the marked launcher.");
     }
     try { return pinned.launch.pinFlags(effectiveFlags); }
@@ -4179,6 +4180,8 @@ export class ActionExecutor {
     const routeFlags = route.flags;
     const repo = githubRepoForLaunch(github);
     const shellFlags = request.payload.kind === "codex" && repo !== undefined ? ["-c", "allow_login_shell=false"] : [];
+    // A profile start always gets --no-daemon (saved with the profile). The pane changes on each resume, so it is never saved.
+    const ownPane = codexOwnPaneFlags(corpusFlags, request.payload.paneId, profile !== undefined);
     const profileFlags = [...routeFlags, ...request.payload.args, ...harnessFlags, ...corpusFlags];
     verifyCodexInvocation(profile, routeFlags, profileFlags, resume);
     if (pinned !== undefined && resume === undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
@@ -4201,9 +4204,9 @@ export class ActionExecutor {
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       start = await this.writeAgentStart(entry, request, launch, [
-        ...(profile === undefined ? [] : ["--no-daemon"]), ...identity.prefixArgs,
+        ...ownPane.process, ...identity.prefixArgs,
         ...routeFlags, ...request.payload.args, ...harnessFlags, ...museTrustFlags(request.payload.kind, trustSeeded),
-        ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags,
+        ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags, ...ownPane.pane,
       ], resume?.sessionId, identity, trustSeeded, repo, route, pinned);
       keepGit = true;
     } catch (error: unknown) {
@@ -4274,7 +4277,8 @@ export class ActionExecutor {
     const daemonIdentity = this.daemonSocketIdentity();
     let probeTyped = false;
     const target = useManagedProbe
-      ? await this.managedLaunchTarget(entry, paneId, kind, pinned, () => { probeTyped = true; })
+      ? await this.managedLaunchTarget(entry, paneId, kind,
+        { pinned, gateway: route.gateway, onProbeWritten: () => { probeTyped = true; } })
       : undefined;
     if (target !== undefined && attempt !== undefined && receipt !== undefined && (kind === "codex" || kind === "claude")) {
       const result = await this.writeResolvedMarkedStart(entry, request, launch, args, target, {
@@ -4323,6 +4327,7 @@ export class ActionExecutor {
         `cd ${shellArguments([bypassContext.cwd])} || exit 1`,
         `export CODEX_HOME=${shellArguments([bypassContext.environment.CODEX_HOME])}`,
       ]),
+      ...(kind === "claude" && target.probe?.pastShim ? [unsetStep(CLAUDE_SHIM_REMOVES)] : []),
       `exec ${shellArguments([marker.link, ...launchArgs])}`,
     ].join("\n"), this.launcherRoot(entry));
     return this.writeMarkedLaunch(entry, request, launch, receipt, launcher, pinned, verify);
@@ -4616,13 +4621,17 @@ export class ActionExecutor {
   }
 
   private async managedLaunchTarget(entry: PendingAction, paneId: string,
-    kind: "codex" | "claude", pinned?: CheckedCodexLaunch, onProbeWritten?: () => void) {
-    const pane = pinned === undefined ? await this.resolvePaneExecutable(entry, paneId, kind, onProbeWritten) : undefined;
+    kind: "codex" | "claude", options: Readonly<{ pinned: CheckedCodexLaunch | undefined; gateway?: true | undefined; onProbeWritten?: () => void }>) {
+    const { pinned, gateway, onProbeWritten } = options;
+    const pane = pinned === undefined ? await this.resolvePaneExecutable(entry, paneId, kind, { gateway, onWritten: onProbeWritten }) : undefined;
     const executable = pinned?.launch.executable ?? pane?.executable;
     const target = executable === undefined ? undefined : await nativeLaunchTarget(executable, kind === "codex" && pinned === undefined);
     if (target?.kind === "script") {
       const admitted = this.isAdmittedLink?.(entry.link) === true;
-      throw new ActionRefusalError(scriptCliRefusalCode(admitted), "Agent CLI resolved to a script.");
+      const message = `Agent CLI resolved to a script: ${executable}`;
+      // The reply carries only the code, so this line is where the path can be read.
+      this.onDiagnostic(message);
+      throw new ActionRefusalError(scriptCliRefusalCode(admitted), message);
     }
     if (pinned !== undefined && target !== undefined && target.executable !== pinned.launch.executable) {
       throw new ActionRefusalError("profile-unverified", "Codex executable changed");
@@ -4632,7 +4641,8 @@ export class ActionExecutor {
     return { executable: target.executable, context: context === undefined ? undefined : { executable: target.executable, ...context }, probe: pane?.probe };
   }
 
-  private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude", onWritten?: () => void) {
+  private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude",
+    { gateway, onWritten }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined }> = {}) {
     const params = { pane_id: paneId };
     const deadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
@@ -4652,12 +4662,14 @@ export class ActionExecutor {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
           if (reading.kind !== "file") return undefined;
-          const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = reading;
+          // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
+          const program = await readingPastLaunchShim(kind, reading, gateway);
+          const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
           const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
           if (copy === undefined) return undefined;
           const environment = { ...process.env, HOME: home, PATH: shellPath, CODEX_HOME: cliHome, CODEX_SQLITE_HOME: sqliteHome || undefined };
           const context = kind === "codex" && home && cliHome && shellPath ? { cwd, environment } : undefined;
-          return { executable, context, probe: { reading, copy } };
+          return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
         }
         await this.waitForLaunchPoll(deadline);
       }
@@ -4670,7 +4682,7 @@ export class ActionExecutor {
   }
 
   private async checkCodexVersion(entry: PendingAction, start: Readonly<{ kind: string; pinned: CheckedCodexLaunch | undefined; paneId: string;
-    terminalId: string | undefined; executable?: string; prior?: { reading: Extract<PaneCliReading, { kind: "file" }>; copy: string } | undefined;
+    terminalId: string | undefined; executable?: string; prior?: { reading: Extract<PaneCliReading, { kind: "file" }>; copy: string; pastShim: boolean } | undefined;
     daemonIdentity: string | undefined }>) {
     const { paneId, terminalId, executable, prior, daemonIdentity } = start;
     if (start.kind !== "codex" || start.pinned !== undefined
@@ -4712,6 +4724,7 @@ export class ActionExecutor {
       await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 })
         .catch((error: unknown) => this.onDiagnostic("Codex version probe cleanup failed", error));
     }
+    reading = await readingPastLaunchShim("codex", reading, prior?.pastShim);
     if (prior !== undefined && reading?.kind === "file" && (reading.path !== prior.reading.path
       || reading.cwd !== prior.reading.cwd || reading.cliHome !== prior.reading.cliHome
       || await paneCliCopyIdentity(family, reading.path).catch(() => undefined) !== prior.copy)) {

@@ -174,7 +174,7 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
     assert.deepEqual(config.server, { host: "", port: 8317 });
     assert.deepEqual(config["api-keys"], { gemini: [] });
     assert.deepEqual(config.oauth, { "auth-dir": "/data/auth" });
-    assert.deepEqual(config.observability, { logs: { "request-log": false }, usage: { "usage-statistics-enabled": true } });
+    assert.deepEqual(config.observability, { logs: { "request-log": false, "error-logs-max-files": 1 }, usage: { "usage-statistics-enabled": true } });
     assert.deepEqual(config["quota-exceeded"], { "switch-project": false, "switch-preview-model": false });
   }
   await assert.rejects(writeInitialCliproxyConfig(managementSecret, contents => Promise.reject(new Error(contents))),
