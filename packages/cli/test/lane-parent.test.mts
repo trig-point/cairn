@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { AgentParentLinks, DispatchRosterReader, stampAgentReadings } from "@cairn/connector";
-import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
+import type { AgentFeedStatusMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
 import { mapRawAgentSnapshot } from "../../sidecar/src/feed/mapping.ts";
@@ -14,6 +14,8 @@ import { runLaneParentCommand, type LaneParentRuntime } from "../src/lane-parent
 const NODE = "machine-a";
 const OTHER = "machine-b";
 const ids = { lane: "11111111-1111-4111-8111-111111111111", first: "22222222-2222-4222-8222-222222222222", second: "33333333-3333-4333-8333-333333333333" };
+
+const feed = (nodeId: string, status: AgentFeedStatusMessage["status"]): AgentFeedStatusMessage => ({ type: "agent.feed.status", nodeId, status });
 
 function snapshot(name: string, cairnAgentId: string, sessionId = `${name}-session`): RawAgentSnapshot {
   return { terminal_id: `${name}-terminal`, pane_id: `${name}-pane`, name, agent: "claude", agent_status: "idle",
@@ -52,7 +54,7 @@ function plane(messages: readonly ServerMessage[]): PlaneConnection {
 }
 
 async function ask(rows: readonly AgentStateMessage[], rosterPath: string, overrides: Partial<LaneParentRuntime> = {},
-  feeds: readonly ServerMessage[] = [{ type: "agent.feed.status", nodeId: NODE, status: "feed-available" }]) {
+  feeds: readonly ServerMessage[] = [feed(NODE, "feed-available")]) {
   const printed: string[] = [];
   const code = await runLaneParentCommand([], { print: line => printed.push(line), warn: () => undefined,
     environment: { HERDR_PANE_ID: lane.pane_id }, readRosterPath: () => Promise.resolve(rosterPath),
@@ -104,7 +106,7 @@ void test("lane parent answers none for a lane that is not in the roster", async
 
 void test("lane parent answers unreadable and never none when the connector is stopped", async context => {
   const { rows, rosterPath } = await machine(context);
-  for (const feeds of [[{ type: "agent.feed.status", nodeId: NODE, status: "feed-unavailable" }], []] as const) {
+  for (const feeds of [[feed(NODE, "feed-unavailable")], []] as const) {
     assert.deepEqual(await ask(rows([lane]), rosterPath, {}, [...feeds]), unreadable("feed-unavailable"));
   }
 });
@@ -129,8 +131,8 @@ void test("lane parent answers unreadable for a parent it cannot route to by nam
   const remote = listed.map(row => row.name === "build-1" ? { ...row, parentRef: { kind: "cairn" as const, node: OTHER, value: ids.first } } : row);
   assert.deepEqual(await ask(remote, rosterPath), unreadable("feed-unavailable"));
   const far = listed.map(row => row.name === "first-orch" ? { ...row, nodeId: OTHER } : row.name === "build-1" ? remote[0] as AgentStateMessage : row);
-  assert.deepEqual(await ask(far, rosterPath, {}, [{ type: "agent.feed.status", nodeId: NODE, status: "feed-available" },
-    { type: "agent.feed.status", nodeId: OTHER, status: "feed-available" }]), under("first-orch", OTHER));
+  assert.deepEqual(await ask(far, rosterPath, {}, [feed(NODE, "feed-available"),
+    feed(OTHER, "feed-available")]), under("first-orch", OTHER));
 });
 
 void test("lane parent answers unreadable for each missing source", async context => {
