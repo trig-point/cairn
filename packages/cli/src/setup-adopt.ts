@@ -86,7 +86,7 @@ export async function adoptExistingConnector(jobs: AdoptJobs, answers: SetupAnsw
     const { member } = await readInstallRecord(recordPath, problems);
     requireSetup(problems.length === 0, "Cannot validate installed member record.");
     requireSetup(member !== undefined, HOST_REFUSAL);
-    requireSetup(member.retainedAdmission?.legacyConnector.label === jobs.connector && member.externalHerdr?.label === jobs.herdr
+    requireSetup(member.retainedAdmission?.legacyConnector.label === jobs.connector && (member.externalHerdr?.label ?? jobs.herdr) === jobs.herdr
       && member.nodeId === answers.nodeId && member.uplinkUrl === answers.destination.uplinkUrl
       && member.reviewResearchHostNodeId === answers.destination.reviewResearchHost, "This member is already installed.");
     return "already adopted";

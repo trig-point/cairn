@@ -311,6 +311,7 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
     platform?: NodeJS.Platform;
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
@@ -368,6 +369,7 @@ function actionWorld(
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+    ...options.accounts,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.terminals,
   });
@@ -5166,6 +5168,31 @@ void test("a pane that ends while its terminal is read is read again", async () 
   assert.equal(client.calls.filter(call => call.method === "pane.get").length, 2);
 });
 
+void test("only a key that names a terminal is written with the connect, with its terminal check", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  const world = actionWorld(client);
+  for (const request of [
+    actionRequest("pane.input", { paneId: "pane-a", text: "a" }, "agent"),
+    actionRequest("pane.input", { paneId: "pane-t", text: "a", expectedTerminalId: "term-a" }, "plain"),
+    actionRequest("pane.keys", { paneId: "pane-k", keys: ["ctrl+c"], expectedTerminalId: "term-a" }, "keys"),
+  ]) {
+    world.executor.receive(request, world.link);
+    await flushActionWork();
+  }
+  assert.deepEqual(client.calls.map(call => [call.method, call.options.writeWithConnect === true]), [
+    ["pane.send_text", false],
+    ["pane.send_text", true],
+    ["pane.get", true],
+    ["pane.send_keys", false],
+    ["pane.get", false],
+  ]);
+});
+
 const runPayload = { paneId: "pane-t", expectedTerminalId: "term-a", folder: "/work", command: "echo SECRET", nonce: "abc123def456" };
 const canonicalRefusal = new HerdrDaemonResponseError("pane_send_failed",
   "input contains a 4053-byte line but the terminal is in canonical mode with a 1024-byte limit; wait for the shell prompt and retry");
@@ -5519,4 +5546,18 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   await until(() => replies(world.link).length > 0, context.signal);
   assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
     diagnostics.join("\n"));
+});
+
+void test("cancelling a balancer account list aborts the read", async () => {
+  let signal: AbortSignal | undefined;
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { write: () => Promise.reject(new Error("unused")), list: (given) => {
+    signal = given;
+    return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
+  } } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "list" }, "list"), world.link);
+  await flushActionWork();
+  assert.equal(signal?.aborted, false);
+  world.executor.receive(actionRequest("cancel", { targetRequestId: "list" }, "cancel-list"), world.link);
+  await flushActionWork();
+  assert.equal(signal?.aborted, true);
 });

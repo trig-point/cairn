@@ -1460,6 +1460,7 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
+      readyWaits: waits,
       ...refresher === undefined ? {} : { mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
         shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
     },

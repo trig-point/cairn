@@ -10,6 +10,7 @@ import { createSetupToolRuntime } from "../src/setup-tool-runtime.ts";
 import { checkSetupTool, installSetupTool } from "../src/setup-tools.ts";
 import { snapshotUserPath, restoreUserPath } from "./setup-tool-path.ts";
 import { HERDR_DIRECTORY, type SetupTool, type SetupToolContext } from "../src/setup-tool-spec.ts";
+import { checkWindowsInstallerToken } from "../src/windows-host-principal.ts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 
@@ -32,6 +33,8 @@ const originalPath = process.platform === "win32" ? await snapshotUserPath(conte
 console.log(JSON.stringify({ phase: "before", platform: process.platform, architecture: process.arch, watched, fingerprints: before }));
 try {
   if (process.platform === "win32") {
+    const refusal = await checkWindowsInstallerToken();
+    assert.equal(refusal, undefined, refusal);
     const userPowerShell = await runToolPowerShell({ ...context, environment: process.env }, "[Console]::Write($env:PATHEXT)");
     console.log(JSON.stringify({ phase: "windows-environment", limitedTaskPathext: process.env.PATHEXT, userPowerShellPathext: userPowerShell }));
     assert.ok(process.env.PATHEXT?.includes(".EXE"));

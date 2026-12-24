@@ -80,7 +80,7 @@ const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
   "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
   // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
-  "terminal.run", "terminal.run.read",
+  "terminal.run", "terminal.run.read", "agent.restarts",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -92,6 +92,7 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 // (CAI-3396).
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 const NOT_OFFERED_HERE: readonly string[] = [
+  "balancer.accounts",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,

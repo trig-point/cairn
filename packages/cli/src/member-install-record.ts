@@ -6,7 +6,8 @@ export function validMemberMetadata(value: unknown): value is MemberInstallMetad
   return id(value.nodeId) && id(value.reviewResearchHostNodeId) && typeof value.uplinkUrl === "string"
     && typeof value.credentialPath === "string" && typeof value.adopted === "boolean"
     && (value.retainedAdmission === undefined && value.externalHerdr === undefined
-      || validRetainedAdmission(value.retainedAdmission, value.credentialPath) && validExternalHerdr(value.externalHerdr));
+      || validRetainedAdmission(value.retainedAdmission, value.credentialPath)
+        && (value.externalHerdr === undefined || validExternalHerdr(value.externalHerdr)));
 }
 
 function validRetainedAdmission(value: unknown, managedPath: string): boolean {

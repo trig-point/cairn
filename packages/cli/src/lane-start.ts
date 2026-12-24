@@ -25,6 +25,7 @@ import { runLaneRecentCommand } from "./lane-recent.ts";
 import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
+import { LANE_PARENT_USAGE } from "./lane-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
@@ -45,7 +46,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
-  + `${LANE_SET_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
+  + `${LANE_SET_PARENT_USAGE}\n${LANE_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
   + LANE_STOP_USAGE;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
@@ -510,7 +511,7 @@ function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; paren
 }
 
 function printPlacementReply(reply: Extract<SpawnRelayReply, { outcome: "placement" }>, warn: (line: string) => void): number {
-  warn(reasonLine("placement", reply.message ?? (reply.status === "confirm" ? "Launch route changed" : "Start unconfirmed")));
+  warn(reasonLine("placement", reply.message ?? reply.reason ?? (reply.status === "confirm" ? "Launch route changed" : "Start unconfirmed")));
   if ((reply.status === "replay" && reply.message !== undefined) || reply.message === "Start ID already used") {
     warn("Confirm no lane started before choosing a new lane name.");
   } else if (reply.status !== "reusable") warn("Repeat the same command and brief.");

@@ -24,7 +24,9 @@ import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
-import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
+import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
+import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
+import { HOST_START_MS } from "./tracked-work-status.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -44,6 +46,8 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  /** Absent on a host that never watches lanes. */
+  readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
 }>;
 
@@ -257,6 +261,7 @@ export function createTrackedWorkDispositions(
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  const hostStartedAt = monotonicNow();
   const laneSpends: { finishedAt: number; cost: number }[] = [];
   const diagnostics = options.diagnostics ?? (() => {});
   let refusalLog = { startedAt: Number.NEGATIVE_INFINITY, lines: 0 };
@@ -381,6 +386,8 @@ export function createTrackedWorkDispositions(
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
     return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
       const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+      const loaded = new Map(items.map(({ item, evidence }) => [item.itemId, evidence]));
+      const evidenceOf = (item: TrackedItem): ItemEvidence => loaded.get(item.itemId) ?? loadItemEvidence(store, item);
       const reading = readFleet();
       const fleet = reading ?? NO_FLEET;
       const issueOf = ticketIndex(items);
@@ -391,6 +398,10 @@ export function createTrackedWorkDispositions(
         linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+        readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
+          : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
+        pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+        hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },
       };

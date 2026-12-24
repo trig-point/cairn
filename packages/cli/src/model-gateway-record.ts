@@ -85,6 +85,8 @@ export type ModelGatewayInstallRecord = Readonly<{
   unfinished?: readonly ModelBalancerId[];
   publicCaPath: string;
   codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
+  /** The image each missing server container ran, so a new one is made on the same version. It says nothing about ownership. */
+  missingImages?: Readonly<Partial<Record<ModelBalancerId, string>>>;
 }>;
 
 export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy-install").resolveInstalledGemini =
@@ -108,8 +110,18 @@ export function validModelGatewayRecord(value: unknown): value is ModelGatewayIn
       || !resource.ports.every(validPort)
       || resource.containerId !== undefined && (typeof resource.containerId !== "string" || !validContainerId(resource.containerId))) return false;
   }
-  if (value.move !== undefined && !validGatewayMove(value.move)) return false;
+  if (!validOptionalFields(value)) return false;
   return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
+}
+
+function validOptionalFields({ move, missingImages }: Record<string, unknown>): boolean {
+  return (move === undefined || validGatewayMove(move)) && (missingImages === undefined || validMissingImages(missingImages));
+}
+
+// No known-pin check: one unlisted version must not make the whole record unreadable.
+function validMissingImages(value: unknown): boolean {
+  return isRecord(value) && Object.entries(value).every(([kind, image]) =>
+    MODEL_BALANCER_IDS.some((allowed) => allowed === kind) && typeof image === "string" && validImage(image));
 }
 
 function validGatewayMove(move: unknown): boolean {

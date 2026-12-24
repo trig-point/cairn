@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { writeSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +26,7 @@ import {
   type FleetConnectorOptions,
   webSocketUplink,
   type UplinkSocketFactory,
+  createCodexLbAccounts,
 } from "@cairn/connector";
 import {
   Deadline,
@@ -79,7 +82,7 @@ import {
   type FakeObservation,
   type ResourceRegistrar,
 } from "./connector-uplink-harness.mts";
-import { TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
@@ -541,8 +544,10 @@ function localConnector(
   closeEvents?: ObservedClose[],
   receivedFrames?: string[],
   nodeId = LOCAL_NODE_ID,
+  providerAccounts?: ReturnType<typeof createCodexLbAccounts>,
 ): FleetConnector {
   return new FleetConnector({
+    ...(providerAccounts === undefined ? {} : { providerAccounts }),
     uplinkUrl: uplinkUrlFor(uplinkPort),
     credential: { nodeId, secret },
     daemon: {
@@ -2097,7 +2102,10 @@ void test("managed resume recovery waits for a matching provider session across 
         return;
       }
       if (loss !== "uplink-reply") {
-        assert.deepEqual(pending, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        assert.ok(pending?.type === "agent.spawn.placement");
+        const { reason, ...facts } = pending;
+        assert.deepEqual(facts, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        assert.match(String(reason), /agent\.start unknown/u);
         assert.match(world.diagnostics.map(String).join("\n"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn outcome .*"requestId":"web-spawn-2".*"outcome":"unknown"/mu);
         assert.deepEqual(reading()?.launchCredits, []);
         assert.partialDeepStrictEqual(await reply("capacity", "bc02ac66-b401-4d08-93ad-b9da708b3d54"),
@@ -2569,6 +2577,75 @@ void test("a switch to bypass for the host's own Claude agent is not refused as 
         }
       }
       if (failed.length > 0) assert.fail(new AggregateError(failed, "cleanup failed"));
+    }
+  });
+});
+
+void test("an Access operator's list request reaches codex-lb on the gateway machine and returns its accounts", async (context) => {
+  const seen: string[] = [];
+  const balancer = createHttpServer((request, response) => {
+    seen.push(`${request.method} ${request.url}`);
+    if (request.url === "/api/dashboard-auth/session") return void response.end(JSON.stringify({
+      authenticated: false, passwordRequired: true, totpRequiredOnLogin: false, guestAccessEnabled: false }));
+    if (request.method === "POST") {
+      response.writeHead(200, { "set-cookie": ["codex_lb_dashboard_session=sentinel; Path=/"] });
+      return void response.end(JSON.stringify({ authenticated: true, role: "operator" }));
+    }
+    response.end(JSON.stringify({ accounts: [{ accountId: "acct_first", alias: "Work", status: "active" }] }));
+  });
+  context.after(() => new Promise<void>((resolve) => { balancer.close(() => resolve()); balancer.closeAllConnections(); }));
+  balancer.listen(0, "127.0.0.1");
+  await once(balancer, "listening");
+  const port = (server: { address(): unknown }) => (server.address() as { port: number }).port;
+  const spare = createHttpServer();
+  spare.listen(0, "127.0.0.1");
+  await once(spare, "listening");
+  const relayPort = port(spare);
+  await new Promise<void>((resolve) => { spare.close(() => resolve()); });
+
+  const pair = await generateKeyPair("RS256", { extractable: true });
+  const assertion = await new SignJWT({ type: "app", email: `operator@${ACCESS_TEAM_DOMAIN}` })
+    .setProtectedHeader({ alg: "RS256", kid: "accounts-key", typ: "JWT" }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG)
+    .setIssuedAt().setExpirationTime("1h").sign(pair.privateKey);
+  const accessKeySet = createLocalJWKSet({ keys: [{ ...await exportJWK(pair.publicKey), kid: "accounts-key", alg: "RS256", use: "sig" }] });
+
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    await daemon.ready();
+    const base = world.configWith([world.remoteRow]);
+    const config = configSchema.parse({ ...base,
+      sidecar: { ...base.sidecar, authToken: null, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: `operator@${ACCESS_TEAM_DOMAIN}` } },
+      modelRelay: { bindHost: "127.0.0.1", port: relayPort, gatewayNodeId: REMOTE_NODE_ID, balancers: ["codex"] } });
+    const sidecar = await composeSidecar(world, config, { accessKeySet, stateEnvironment: { HOME: world.root, XDG_STATE_HOME: join(world.root, "xdg") },
+      onDiagnostic: (message) => world.diagnostics.push(message) });
+    const connector = localConnector(world.lastUplinkPort, REMOTE_SECRET, world.daemonSocketPath, world.daemonSocketUrl,
+      fakeObservations(), undefined, undefined, REMOTE_NODE_ID, createCodexLbAccounts({
+        installedPort: port(balancer), usagePort: undefined, adminLoginPath: "admin-login", onDiagnostic: () => undefined,
+        readKey: () => Promise.resolve({ kind: "read", key: JSON.stringify({ username: "operator", password: "sentinel-password" }), identity: "first" }) }));
+    try {
+      connector.start();
+      connector.daemonGenerationChanged(1);
+      await waitForCondition(() => sidecar.connectorUplink?.actionCapabilitiesFor(REMOTE_NODE_ID).includes("balancer.accounts") === true,
+        "the member to advertise the account list");
+      const ask = () => new Promise<string>((resolve, reject) => {
+        const outgoing = httpRequest({ host: sidecar.address.host, port: sidecar.address.port, path: "/settings/provider-accounts", method: "POST",
+          agent: false, headers: { "content-type": "application/json", origin: ALLOWED_ORIGIN, "cf-access-jwt-assertion": assertion } }, (response) => {
+          let text = "";
+          response.on("data", (chunk: Buffer) => { text += chunk.toString(); });
+          response.on("end", () => resolve(`${response.statusCode} ${text}`));
+        });
+        outgoing.on("error", reject);
+        outgoing.end(JSON.stringify({ balancer: "codex", op: "list" }));
+      });
+      // The member advertises the action before its link is acknowledged, and until then nothing is sent.
+      let reply = await ask();
+      while (reply.includes('"reason":"unreachable"')) reply = await ask();
+      assert.match(reply, /^200 \{"status":"available".*"displayLabel":"Work"/u);
+      assert.deepEqual(seen, ["GET /api/dashboard-auth/session", "POST /api/dashboard-auth/password/login", "GET /api/accounts"]);
+    } finally {
+      await connector.stop();
+      await sidecar.close();
+      await daemon.close();
     }
   });
 });
