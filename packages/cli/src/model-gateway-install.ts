@@ -115,8 +115,6 @@ type ModelGatewayInstallPreflight = Readonly<{
   accountState: "configured" | "missing" | undefined;
   certificate?: string;
   initializeCaInContainerId?: string;
-  /** The kinds already marked unfinished when the run began. */
-  owedBefore?: readonly ModelBalancerId[];
 }>;
 type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
 type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal" | "dashboardSessionTransport">;
@@ -442,9 +440,8 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     await persist();
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
-  const owedBefore = inputs.record.modelGateway?.unfinished ?? [];
   await recordUnfinished(inputs, plan, preflight);
-  const problem = await provisionModelGatewayInstall(inputs, { ...preflight, owedBefore });
+  const problem = await provisionModelGatewayInstall(inputs, preflight);
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
@@ -452,7 +449,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan);
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
   if (removalProblem === undefined) {
-    printStartFirst(inputs, plan, preflight.existingContainers);
+    if (!preflight.plan.balancers.includes("codex")) printStartFirst(inputs, plan, preflight.existingContainers);
     printSignInOutcome(inputs, balancers, preflight.plan.balancers);
   }
   return removalProblem;
@@ -484,7 +481,8 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   const { codexOnboarding, ...rest } = gateway;
   const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
   // The volume an owner's container leaves behind holds the owner's data.
-  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
+  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created
+    && (entry.containerId !== undefined || rememberedPin(entry).length === 0) ? [entry.volume] : []);
   inputs.record.modelGateway = { ...rest, ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
     resources: gateway.resources.flatMap((entry) => dropped.includes(entry) ? rememberedPin(entry) : [entry])
       .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry),
@@ -868,7 +866,7 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
 }
 
 /** A server on an earlier pin that this run, or one before it, stopped for a sign-in is started again. */
-async function startOwedServer(inputs: ModelGatewayResourceInputs, { plan, existingContainers, owedBefore = [] }: ModelGatewayInstallPreflight): Promise<void> {
+async function startOwedServer(inputs: ModelGatewayResourceInputs, { plan, existingContainers }: ModelGatewayInstallPreflight): Promise<void> {
   const server = existingContainers.get(plan.teamClaude.name);
   // The saved mark, not how the run found the server: one its owner stopped carries none, and stays stopped.
   if (!server?.exists || earlierGatewayPinLine("claude", plan.teamClaude.image) === undefined || !inputs.record.modelGateway?.unfinished?.includes("claude")) return;
@@ -876,9 +874,7 @@ async function startOwedServer(inputs: ModelGatewayResourceInputs, { plan, exist
   const up = !("reason" in now) && now.exists && (now.running || now.settings.restarting);
   if (!up && await runDiscardingOutput(inputs.adapter, ["container", "start", server.id]) !== undefined) {
     inputs.print(`Docker could not start container ${plan.teamClaude.name}.`);
-    return;
   }
-  if (!owedBefore.includes("claude")) await recordFinished(inputs, "claude");
 }
 
 const ACCOUNT_USABLE = Symbol("usable account");

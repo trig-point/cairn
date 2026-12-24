@@ -3774,6 +3774,7 @@ for (const { label, change, signIn, atConsent, outcome, server: expected } of ea
       persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(), confirmTeamClaudeCompany: () => Promise.resolve(false),
       confirmTeamClaudeLogin: () => { atConsent?.(adapter); return Promise.resolve(signIn); } });
     assert.equal(problem, outcome);
+    if (!signIn) assert.equal(record.modelGateway?.unfinished, undefined);
     const onServer = adapter.calls.map((call) => call.argumentsList).filter(([command, verb, ...rest]) => command === "container"
       && ["start", "stop", "update", "rm"].includes(verb!) && rest.includes(server.containerId));
     assert.deepEqual(onServer.map(([, verb]) => verb), expected);
@@ -3804,6 +3805,27 @@ void test("a TeamClaude that would not start again after a sign-in is started by
   assert.equal(server.running, true);
 }));
 
+void test("a login helper that could not be removed after a sign-in is removed by the next run", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierTeamClaude(t, directory);
+  record.member = { nodeId: "test-member" } as NonNullable<InstallRecord["member"]>;
+  adapter.caFileExists = true;
+  adapter.accountFileExists = false;
+  server.restarting = true;
+  signingInSaves(adapter);
+  const run = adapter.run.bind(adapter);
+  let removalFails = true;
+  adapter.run = (argumentsList, outputMode) => removalFails && argumentsList[1] === "rm" && argumentsList.at(-1) === adapter.containers.get("teamclaude-login")?.containerId
+    ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, outputMode);
+  const attempt = () => installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
+    persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(), confirmTeamClaudeCompany: () => Promise.resolve(false),
+    confirmTeamClaudeLogin: () => Promise.resolve(true) }, adapter);
+  assert.notEqual(await attempt(), undefined);
+  assert.deepEqual([server.running, record.modelGateway?.unfinished], [true, ["claude"]]);
+  removalFails = false;
+  assert.equal(await attempt(), undefined);
+  assert.deepEqual([adapter.containers.has("teamclaude-login"), record.modelGateway?.unfinished], [false, undefined]);
+}));
+
 void test("a failed recreation keeps the earlier pin for the next run", async (t) => withTemporaryDirectory(async (directory) => {
   const { pin, adapter, record } = earlierTeamClaude(t, directory);
   adapter.containers.clear();
@@ -3812,10 +3834,14 @@ void test("a failed recreation keeps the earlier pin for the next run", async (t
   let createFails = true;
   adapter.run = (argumentsList, outputMode) => createFails && argumentsList[0] === "run" && !argumentsList.includes("--rm")
     ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, outputMode);
-  assert.match(await install(adapter, directory, record, []) ?? "", /could not create container/u);
+  for (const attempt of ["first", "second"]) {
+    assert.match(await install(adapter, directory, record, []) ?? "", /could not create container/u, attempt);
+  }
   createFails = false;
   adapter.calls.length = 0;
   assert.equal(await install(adapter, directory, record, []), undefined);
+  const volume = record.modelGateway!.resources.find((entry) => entry.kind === "volume");
+  assert.equal(volume?.kind === "volume" && volume.created, true);
   const created = adapter.calls.filter((call) => call.argumentsList[0] === "run" && !call.argumentsList.includes("--rm"));
   assert.deepEqual(created.map((call) => call.argumentsList.includes(pin.reference)), [true, true]);
 }));
