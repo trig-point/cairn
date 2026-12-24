@@ -50,7 +50,7 @@ type ContainerPlan = Readonly<{
   restartPolicy: "no" | "always";
   entrypoint?: string;
   readOnlyVolume?: boolean;
-  /** Only an earlier run can have left it, so its removal never has to be finished first. */
+  /** One that Docker is removing or could not remove is still read, so that the run can remove it. */
   leftover?: true;
   tmpfs?: Readonly<{ path: string; options: string }>;
 }>;
@@ -68,7 +68,7 @@ type ModelGatewayResourceInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
   codexGatewayImage: string | undefined;
-  /** Whether this run may ask a person to sign in. Without it, an account that is missing or unreadable never ends the run. */
+  /** Whether this run may ask a person to sign in. */
   askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
@@ -920,7 +920,9 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
   const helper = existingContainers.get(plan.teamClaudeLogin.name);
   const directoryProblem = await installWait(inputs, "preparing gateway directories", inputs.clock ?? admissionClock, () => createCaDirectory(inputs, plan.publicCaPath));
   if (directoryProblem !== undefined) return { problem: directoryProblem };
-  const helperProblem = helper?.exists ? await installWait(inputs, "removing TeamClaude login container", inputs.clock ?? admissionClock, () => removeLoginHelper(inputs, plan, helper.id)) : undefined;
+  const helperId = helper?.exists ? helper.id : undefined;
+  const helperLeft = helperId !== undefined || findResource(inputs.record, "container", plan.teamClaudeLogin.name) !== undefined;
+  const helperProblem = helperLeft ? await installWait(inputs, "removing TeamClaude login container", inputs.clock ?? admissionClock, () => removeLoginHelper(inputs, plan, helperId)) : undefined;
   if (helperProblem !== undefined) return { problem: helperProblem };
   const leaves = leavesTeamClaude(inputs, plan, server, preflight.accountState);
   const account = await prepareTeamClaudeVolume(inputs, plan, server, preflight.accountState);
@@ -1251,7 +1253,7 @@ async function prepareTeamClaudeAccount(inputs: GatewayPreflightInputs, plan: Mo
   return { accountState: undefined };
 }
 
-/** The state only says what to print and whether the server is really up; its certificate is read once it is healthy. */
+/** The certificate is read later, once the server is healthy. */
 async function readRunningTeamClaude(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, serverId: string,
   existingContainers: Map<string, ExistingContainer>, teamClaudeVolumeExists: boolean): Promise<TeamClaudeAccountPreflight> {
   const accountState = await inspectTeamClaudeAccountState(inputs.adapter, serverId, inputs.clock);
@@ -2046,7 +2048,7 @@ async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, 
   return undefined;
 }
 
-async function removeLoginHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, expectedId: string): Promise<string | undefined> {
+async function removeLoginHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, expectedId: string | undefined): Promise<string | undefined> {
   const current = await inspectContainer(inputs.adapter, plan.teamClaudeLogin);
   if ("reason" in current) return current.reason;
   if (!current.exists) {
@@ -2061,8 +2063,10 @@ async function removeLoginHelper(inputs: ModelGatewayResourceInputs, plan: Model
     return `Unowned login helper ${plan.teamClaudeLogin.name}: remove it yourself if safe, then rerun install.`;
   }
   const removalProblem = await runDiscardingOutput(inputs.adapter, ["container", "rm", "--force", current.settings.id]);
-  // Docker refuses a second removal while the first is under way.
-  if (removalProblem !== undefined && current.settings.leaving !== "removing") return `Docker could not remove TeamClaude login container ${plan.teamClaudeLogin.name}.`;
+  if (removalProblem !== undefined) {
+    // Docker refuses a second removal while the first is under way. The row stays until the container is gone.
+    return current.settings.leaving === "removing" ? undefined : leavingReason(inputs.adapter, plan.teamClaudeLogin.name, "dead");
+  }
   removeResource(inputs.record, "container", plan.teamClaudeLogin.name);
   await inputs.persist();
   return undefined;

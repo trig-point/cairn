@@ -5159,13 +5159,28 @@ void test(`CAI-6731 a login container that Docker reports as ${status} does not 
   assert.equal(await install(adapter, directory, record, []), undefined);
   leaveLoginContainer({ adapter, record, directory }, { running: false, status });
   const run = adapter.run.bind(adapter);
-  // Docker refuses to remove a container whose removal is under way, and then finishes that removal.
-  if (status === "removing") adapter.run = async (argumentsList, mode) => {
-    const result = await run(argumentsList, mode);
-    return argumentsList[1] === "rm" ? { exitCode: 1, stdout: "" } : result;
-  };
-  assert.equal(await (asks ? install(adapter, directory, record, []) : unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] }).run()), undefined);
-  assert.deepEqual([adapter.containers.has("teamclaude-login"), record.modelGateway?.resources.some(({ name }) => name === "teamclaude-login")], [false, false]);
+  // Docker refuses to remove a container whose removal is under way.
+  if (status === "removing") adapter.run = (argumentsList, mode) => argumentsList[1] === "rm" ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, mode);
+  const again = () => asks ? install(adapter, directory, record, []) : unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] }).run();
+  const left = () => [adapter.containers.has("teamclaude-login"), record.modelGateway?.resources.some(({ name }) => name === "teamclaude-login")];
+  assert.equal(await again(), undefined);
+  assert.deepEqual(left(), status === "removing" ? [true, true] : [false, false]);
+  assert.equal(await again(), undefined, "The container in the record is still Cairn's.");
+  adapter.containers.delete("teamclaude-login");
+  assert.equal(await again(), undefined);
+  assert.deepEqual(left(), [false, false]);
+}));
+
+void test("CAI-6886 a dead login container that Docker cannot remove ends the run with the command", async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  leaveLoginContainer({ adapter, record, directory }, { running: false, status: "dead" });
+  const run = adapter.run.bind(adapter);
+  adapter.run = (argumentsList, mode) => argumentsList[1] === "rm" ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, mode);
+  assert.equal(await unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] }).run(),
+    "Docker could not remove container teamclaude-login. The volume with the accounts stays. Remove the container, then try again: docker container rm --force teamclaude-login");
+  assert.ok(record.modelGateway?.resources.some(({ name }) => name === "teamclaude-login"));
 }));
 
 for (const running of [true, false]) void test(`CAI-6886 an owner's ${running ? "running" : "stopped"} TeamClaude with no account is left as it is`, async () => withTemporaryDirectory(async (directory) => {
