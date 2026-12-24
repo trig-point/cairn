@@ -839,7 +839,8 @@ export class SpawnHandler {
       if (browserOutcome) {
         if (facts.failure !== undefined) return spawnError(requestId, "spawn-failed", facts.failure.reason, facts.failure.dispatch ?? DISPATCH_UNCONFIRMED);
         if (facts.released === true) return response("reusable", { nodeId: facts.nodeId, message: "Previous start released" });
-        if (facts.reply === undefined && facts.refusal === START_RELEASED_REASON) {
+        // An ended start takes the released shape: the web form then offers a new start ID.
+        if (facts.reply === undefined && facts.refusal !== undefined && (facts.ended === true || facts.refusal === START_RELEASED_REASON)) {
           return spawnError(requestId, "spawn-failed", facts.refusal, DISPATCH_UNCONFIRMED);
         }
         return response("replay", replayFacts({ nodeId: facts.nodeId, ...(facts.reply === undefined ? {} : { reply: facts.reply }),

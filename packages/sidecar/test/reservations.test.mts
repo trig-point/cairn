@@ -16,6 +16,7 @@ import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GON
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
 import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
+import { SpawnHandler } from "../src/spawn/index.ts";
 
 const nodeId = "node-reservations";
 const caller = { ownerId: "connection", admissionOwner: "browser:operator" };
@@ -1471,6 +1472,7 @@ const bound = (start: "consumed" | "revoked", settlement?: (id: string) => Manag
   (id: string): RecoveredAttempt => ({ isCurrent: current, ...(empty ? { startRevokedAndPaneEmpty: empty } : {}),
     outcome: { kind: "bound", pane: binding, start, ...(settlement === undefined ? {} : { settlement: settlement(id) }) } });
 const noWrite = (attemptId: string) => ({ kind: "no-write", attemptId }) as ManagedStartSettlement;
+const fenced = (attemptId: string) => ({ kind: "fenced", attemptId }) as ManagedStartSettlement;
 const exited = (attemptId: string) => ({ kind: "ready", attemptId, process: "exited" }) as ManagedStartSettlement;
 
 const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] = [
@@ -1483,6 +1485,8 @@ const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] =
   ["start", "a connector no-write", { proof: bound("revoked", noWrite) }, "freed"],
   ["start", "a revoked start with an empty pane", { proof: bound("revoked", undefined, true) }, "freed"],
   ["start", "a revoked start with an unread pane", { proof: bound("revoked") }, "held"],
+  ["start", "a matching fence", { proof: bound("consumed", fenced) }, "freed"],
+  ["start", "a fence for another attempt", { proof: bound("consumed", () => fenced("another")) }, "held"],
   ["start", "an exited agent", { proof: bound("consumed", exited) }, "freed"],
   ["live", "an absent pane, shell open or closed", { pane: "absent" }, "freed"],
   ["live", "a listed pane with no agent", { pane: "listed" }, "held"],
@@ -1638,7 +1642,7 @@ void test("a start whose pane is gone frees its slot and stays listed for a day"
     sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
   controller.openConnection(operator);
   await route.handle({ type: "agent.spawn.release", requestId: "release", nodeId, startAttemptId: hold.id, confirmed: false }, operator);
-  assert.partialDeepStrictEqual(replies.pop(), { type: "error", message: "Start already ended; nothing is held" });
+  assert.partialDeepStrictEqual(replies.pop(), { type: "error", message: "Start already ended" });
   const repeated = await repeatedStart(pool);
   assert.deepEqual([repeated.reason, repeated.refusal, repeated.failure], [undefined, PANE_GONE_REASON, undefined]);
   context.mock.timers.tick(24 * 60 * 60 * 1000);
@@ -1691,4 +1695,40 @@ void test("a running lane without a session keeps one slot across a replaced con
   assert.equal(rig.pool.credits(nodeId).size, 1);
   rig.emit({ event: "agent.list", agents: [] });
   assert.equal(held(), "done");
+});
+
+void test("the web form's repeat of an ended start fails with its reason, and the terminal keeps a replay", async (context) => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  context.after(() => { pool.close(); });
+  const placement = { version: "1", mode: "explicit", nodeId, startId: "5d1c7a2e-9b34-4f68-a1c0-2e3f4a5b6c7d" } as const;
+  const claimed = pool.claim({ requestId: placement.startId, name: "lane", kind: "codex" },
+    { ...caller, admissionPayload: [placement, "launch"] }, true);
+  assert.ok("reserve" in claimed);
+  const hold = claimed.reserve(nodeId, managedRoute);
+  hold.beforeCreate();
+  hold.bind(binding);
+  hold.beforeStart({});
+  hold.finish();
+  await pool.recover(() => Promise.resolve(paneGoneProof()));
+  const handler = new SpawnHandler({ reservations: pool, machines: { isConnected: () => true }, port: {} as never,
+    placement: { nodes: () => [nodeId], read: () => "unused" }, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000 });
+  const repeat = (browser: boolean) => handler.handleManagedMessage({ type: "agent.spawn.managed", requestId: "repeat", placement,
+    name: "lane", kind: "codex", workingDirectory: ".", parentAgentId: null },
+  { ...caller, admissionPayload: "launch" }, undefined, undefined, browser);
+  assert.partialDeepStrictEqual(await repeat(true), { type: "error", code: "spawn-failed", message: PANE_GONE_REASON });
+  assert.partialDeepStrictEqual(await repeat(false), { type: "agent.spawn.placement", status: "replay", message: PANE_GONE_REASON });
+});
+
+void test("an ended start that a resumed agent reopens is no longer listed as ended", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const hold = beginStart(pool, undefined, { resumeSessionId: "session" });
+    hold.finish();
+    await pool.recover(() => Promise.resolve(paneGoneProof()));
+    assert.partialDeepStrictEqual(pool.recordClose(nodeId, { agentId: binding.terminalId, paneId: binding.paneId,
+      occurrenceId: agent.occurrenceId, sessionId: "session" }, "2026-12-24T12:00:00.000Z"), { updated: true });
+    observe(pool, 1, true);
+    assert.equal(pool.charge(nodeId), 1);
+    assert.equal(listedOf(pool).filter(start => start.settled === true).length, 0);
+  } finally { pool.close(); }
 });

@@ -1901,7 +1901,7 @@ export class FeedLeaseRouterController {
   }
 
   private unreleasableStart(nodeId: string, startAttemptId: string): string {
-    return this.startRelease?.startEnded?.(nodeId, startAttemptId) === true ? "Start already ended; nothing is held" : "Reservation unavailable";
+    return this.startRelease?.startEnded?.(nodeId, startAttemptId) === true ? "Start already ended" : "Reservation unavailable";
   }
 
   private async releaseStartReservation(message: AgentSpawnReleaseMessage, context: RouterHandlerContext): Promise<void> {

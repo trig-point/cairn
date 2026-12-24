@@ -98,7 +98,7 @@ function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request
         {starts.map(({ startAttemptId, name, paneId, createdAt, held, reason, settled }) => <li key={startAttemptId} className="py-1">
           {name} · {paneId ?? "Pane unknown"}{createdAt === undefined ? "" : ` · started ${ageLabel(Date.now() - Date.parse(createdAt))}`}
           {reason === undefined ? "" : ` · ${reason}`}
-          {settled === true ? null : held === true ? <span className="ml-2" role="status">Launch slot is still held</span>
+          {settled === true ? " · ended" : held === true ? <span className="ml-2" role="status">Launch slot is still held</span>
           : preview?.startAttemptId === startAttemptId ? <>
             <span className="ml-2" role="status">{preview.message}</span>
             <button className={buttonClass} type="button" disabled={offline} onClick={() => void run({

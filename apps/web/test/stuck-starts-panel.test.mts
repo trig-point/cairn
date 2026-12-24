@@ -136,6 +136,7 @@ void test("Home loads the list, reloads it, and keeps an open Release question t
   await panel.getByText("director 1").waitFor();
   const settled = panel.getByRole("listitem").filter({ hasText: "Terminal closed before the start was confirmed" });
   assert.equal(await settled.getByRole("button").count(), 0);
+  assert.match(await settled.textContent() ?? "", / · ended/u);
   await panel.getByRole("button", { name: "Check pane" }).click();
   await panel.getByRole("button", { name: "Release", exact: true }).waitFor();
   await page.clock.runFor(30_000);
