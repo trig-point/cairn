@@ -1234,10 +1234,13 @@ void test("CAI-5281: a ready ticket is told to the crew after six hours and once
 void test("CAI-5281: with its crew not running, a ready ticket goes to the director after the same six hours", (context) => {
   const board = readyBoard(context);
   board.run.state.fleet = { ...board.run.state.fleet, roster: [] };
+  board.hour(3, { members: [member("CAI-2"), member("CAI-3")], keel: ["CAI-2", "CAI-3"] });
   board.hour(5.9);
   assert.deepEqual(board.heard(), []);
-  board.hour(6);
-  assert.deepEqual(board.heard(), [["director", "CAI-2"]]);
+  for (const hours of [6, 7, 8.9]) board.hour(hours);
+  assert.deepEqual(board.heard(), [["director", "CAI-2"]], "CAI-3 waits for its own six hours");
+  board.hour(9);
+  assert.deepEqual(board.heard(1), [["director", "CAI-3"]]);
 });
 
 void test("CAI-5281: ready tickets and those outside the plan share one message, its forty names and ten titles, and the hour after it", async (context) => {
@@ -1343,7 +1346,7 @@ void test("CAI-5281: a question about a ready ticket holds its notice, and one s
     assert.deepEqual(board.run.diagnostics, ["Tracked work: keel notice ready ticket questions read failed: the questions are not open"]);
     board.run.reads.asks = [];
     board.hour(7);
-    assert.deepEqual(board.heard(1)[0], ["crew", "CAI-2"]);
+    assert.deepEqual(board.heard(1).sort(), [["crew", "CAI-2"], ["director", "CAI-9"]]);
   });
 });
 
@@ -1403,7 +1406,9 @@ void test("CAI-5281: with \"log\" each ready notice is one line in the log and c
 
 void test("CAI-5281: a ticket that waits in two plans is told by the project that holds it, else by the one tracked first", (context) => {
   for (const [holder, teller] of [["project-1", 0], ["project-2", 1], ["project-3", 0]] as const) {
-    const store = storeFor(context);
+    // The IDs, which order the list of projects, run against the order of registration.
+    let registered = 0;
+    const store = openStore(scratch(context), { now: () => new Date(NOW + registered), newItemId: () => `item-${9 - registered++}` });
     const items = ["project-1", "project-2", "project-3"].map((projectId) => directedSibling(store, projectId));
     for (const projectId of ["project-1", "project-2", "project-3"]) observe(store, projectId, { members: projectId === holder ? [member("CAI-2")] : [], ...projectId === "project-3" ? {} : { keel: ["CAI-2"] } });
     const run = harness(store, { roster: [ORCH], stamping: new Set(["mini"]) }, true, ["providers-orch"], "send");

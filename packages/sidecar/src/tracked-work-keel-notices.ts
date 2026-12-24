@@ -256,11 +256,10 @@ export class KeelNotices {
   /** For a ticket of another project: whether that project has it waiting too, or one tracked before `item`. Only one of them tells of it. */
   #toldElsewhere(item: TrackedItem, issueRef: ExternalRef): boolean {
     const { store } = this.#options;
-    const items = store.listItems();
-    const position = items.findIndex(({ itemId }) => itemId === item.itemId);
-    return items.some((other, index) => index !== position && other.abandonment === null
+    const order = ({ registeredAt, itemId }: TrackedItem) => `${registeredAt} ${itemId}`;
+    return store.listItems().some((other) => other.itemId !== item.itemId && other.abandonment === null
       && store.readyWaits(other.itemId).some((wait) => wait.since !== null && refKey(wait.issueRef) === refKey(issueRef))
-      && (index < position || presentMembers(store.listObservations("membership", other.projectRef)).has(refKey(issueRef))));
+      && (order(other) < order(item) || presentMembers(store.listObservations("membership", other.projectRef)).has(refKey(issueRef))));
   }
 
   /** A fresh membership can change which tickets another keel names for the owner. */
