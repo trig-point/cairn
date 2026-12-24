@@ -339,8 +339,9 @@ void test("Codex: thread, guard list, record and reap all happen before the laun
       host: { nodePath: "/usr/local/bin/node", serverPath: "/opt/cairn/mcp/server.mjs" },
       registrations: [],
     })),
+    "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='w1:p1'",
   ];
-  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", THREAD_ID, ...expectedTail]);
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["--no-daemon", "resume", THREAD_ID, ...expectedTail]);
   assert.equal(harness.reply().result?.identity, "recorded");
   assert.deepEqual((await harness.records())[0]?.tuple, { agent: "codex", source: "herdr:codex", kind: "id", value: THREAD_ID });
 });

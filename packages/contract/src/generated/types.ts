@@ -2213,6 +2213,7 @@ export type TranscriptPageMessage = {
       sizeBytes: number;
       state: "kept" | "gone" | "not-kept";
     }> | undefined;
+    sends?: Array<string> | undefined;
   } | {
     kind: "agent";
     itemId: string;

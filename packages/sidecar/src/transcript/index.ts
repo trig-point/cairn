@@ -1,6 +1,7 @@
 import {
   errorSchema,
   type ErrorMessage,
+  type SentId,
   type TranscriptItemChunkMessage,
   type TranscriptItemReadMessage,
   type TranscriptPageMessage,
@@ -19,6 +20,9 @@ import type {
 /** The server's own floor between two reads of one session from one browser connection. */
 const TRANSCRIPT_READ_FLOOR_MILLISECONDS = 500;
 
+/** A page item as its connector sent it: `sentIds` are claims nobody has checked, so no page may carry them. */
+export type UncheckedTranscriptItem = TranscriptPageMessage["items"][number] & Readonly<{ sentIds?: readonly SentId[] }>;
+
 export type SessionTranscriptReaderOptions = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "dispatch">;
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[];
@@ -32,9 +36,9 @@ export type SessionTranscriptReaderOptions = Readonly<{
   annotateItems?: (
     nodeId: string,
     sessionId: string,
-    items: readonly TranscriptPageMessage["items"][number][],
+    items: readonly UncheckedTranscriptItem[],
     direction: TranscriptReadMessage["direction"],
-    /** Whether the reader is a live operator, the only one whose page names sent images. */
+    /** Whether the reader is a live operator, the only one whose page names sent images and sends. */
     operator: boolean,
   ) => TranscriptPageMessage["items"];
 }>;
@@ -160,6 +164,12 @@ function jsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
+function withoutSentIds(item: UncheckedTranscriptItem): TranscriptPageMessage["items"][number] {
+  const checked = { ...item };
+  delete checked.sentIds;
+  return checked;
+}
+
 function responseForSettlement(
   request: TranscriptReadMessage,
   settlement: DispatchedSettlement<"transcript.read">,
@@ -176,14 +186,14 @@ function responseForSettlement(
   if (jsonBytes(settlement.result) > MAX_TRANSCRIPT_REPLY_FRAME_BYTES) {
     return responseForRefusal(request, "reply-over-cap");
   }
-  let items: TranscriptPageMessage["items"];
+  let items: readonly UncheckedTranscriptItem[];
   if (annotateItems === undefined) {
-    items = [...settlement.result.items];
+    items = settlement.result.items;
   } else {
     try {
       items = annotateItems(request.nodeId, request.sessionId, settlement.result.items, request.direction, isLiveOperator(connection));
     } catch {
-      items = [...settlement.result.items];
+      items = settlement.result.items;
     }
   }
   return {
@@ -191,7 +201,7 @@ function responseForSettlement(
     requestId: request.requestId,
     nodeId: request.nodeId,
     sessionId: request.sessionId,
-    items,
+    items: items.map(withoutSentIds),
     cursor: settlement.result.cursor,
     reachedEnd: settlement.result.reachedEnd,
   };

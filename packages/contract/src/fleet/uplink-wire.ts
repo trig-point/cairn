@@ -99,6 +99,7 @@ import {
 } from "./gateway-keys.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
+import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
 import type {
   CorpusInboxListingMessage,
   CorpusPromotedMessage,
@@ -1204,6 +1205,8 @@ type TranscriptMessageItem = TranscriptItemBase & Readonly<{
   clip: TranscriptClip;
   /** On a rewound branch, which the chat shows muted rather than hiding. */
   abandoned: boolean;
+  /** Only on "you": every sender ID in the whole record, unchecked, so the sidecar never passes it on. */
+  sentIds?: readonly SentId[];
 }>;
 
 type TranscriptToolItem = TranscriptItemBase & Readonly<{
@@ -3295,6 +3298,14 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
   };
 }
 
+function parseSentId(value: unknown): SentId {
+  const context = "Uplink transcript sent ID";
+  const sent = asRecord(value, context);
+  const id = requiredString(sent, "id");
+  if (!PROMPT_SENDER_ID_PATTERN.test(id)) throw new UplinkWireError(`${context} field id must be a delivery ID`);
+  return { id, offset: requiredNonNegativeInteger(sent, "offset") };
+}
+
 function parseTranscriptItem(value: unknown): TranscriptItem {
   const context = "Uplink transcript item";
   const item = asRecord(value, context);
@@ -3313,6 +3324,9 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         text: requiredText(item, "text"),
         clip: parseTranscriptClip(item.clip, context),
         abandoned: requiredBoolean(item, "abandoned"),
+        ...(kind === "agent" || item.sentIds === undefined
+          ? {}
+          : { sentIds: arrayOf(item, "sentIds", context, MAX_SENT_IDS).map(parseSentId) }),
       };
     case "tool": {
       const text = item.text === null ? null : requiredText(item, "text");

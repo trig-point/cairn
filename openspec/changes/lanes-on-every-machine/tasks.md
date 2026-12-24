@@ -391,8 +391,9 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [x] 9.6 CAI-6757 On Windows, "Switch to bypass permissions" works for an orchestrator that Cairn did not start itself, instead of "Can't restart this agent"
 - [ ] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn (depends on: 9.9)
   - Starts after 9.9, which changes the same restart.
-- [ ] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file
-- [ ] 9.9 CAI-6785 A permission switch that does not finish no longer blocks the starts and switches of its machine: it holds only its own agent, and only while it runs
+- [ ] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file (depends on: 9.9)
+  - It waited for the next change to the relaunch, and 9.9 was that change.
+- [x] 9.9 CAI-6785 A permission switch that does not finish no longer blocks the starts and switches of its machine: it holds only its own agent, and only while it runs
   - 9.6 made the switch work for the host's own agents, so an update of the host waits for this row.
 
 ## 10. Orchestrator skill checks
@@ -461,7 +462,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Waits for its trigger: a parent really missed a second prompt after a connection loss, seen once.
 - [x] 12.24 CAI-6680 The card of an agent that is slow to start keeps its live terminal, instead of "No terminal for this agent"
 - [x] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
-- [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
+- [x] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
 - [x] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
   - Also waits for CAI-6529. Covered by the approach gate of 4.13.
 - [x] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
@@ -489,6 +490,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.39 for size.
 - [x] 12.44 CAI-6809 agent-config: a lane never waits at a Claude permission prompt; it is refused at once and told what to do instead (merged: agent-config#724)
 - [ ] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
+- [ ] 12.46 CAI-6825 agent-config: the lane hooks ask Cairn who an agent's parent is now, instead of reading the roster only (depends on: 12.45)
+  - Split from 12.45, because it changes another repository.
 
 ## Keel
 
@@ -650,7 +653,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "9.5", "ticket": "CAI-6243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.6", "ticket": "CAI-6757", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.7", "ticket": "CAI-6761", "noPr": null, "dependsOn": ["9.9"], "complexity": "standard", "gate": "none" },
-    { "task": "9.8", "ticket": "CAI-6773", "noPr": null, "dependsOn": [], "waitsFor": "Someone switches the permissions of an agent that runs in the home folder or was started with its own settings file, or the relaunch in packages/sidecar/src/restart/index.ts changes.", "complexity": "standard", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-6773", "noPr": null, "dependsOn": ["9.9"], "complexity": "standard", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-6785", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -679,7 +682,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "complexity": "standard", "gate": "none" },
+    { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13", "12.27"], "complexity": "standard", "gate": "none" },
     { "task": "12.26", "ticket": "CAI-6683", "noPr": null, "dependsOn": ["4.13"], "complexity": "standard", "gate": "none" },
@@ -690,8 +693,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30", "12.37", "12.38"], "complexity": "judgment", "gate": "none" },
     { "task": "12.32", "ticket": "CAI-6692", "noPr": null, "dependsOn": ["12.6"], "complexity": "judgment", "gate": "none" },
     { "task": "12.33", "ticket": "CAI-6693", "noPr": null, "dependsOn": ["12.6", "12.39"], "complexity": "standard", "gate": "none" },
-    { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "waitsFor": "A stop is refused after a rename, or the rename changes.", "complexity": "standard", "gate": "none" },
+    { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator misses such a finish, or the finished notice changes.", "complexity": "standard", "gate": "none" },
     { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" },
     { "task": "12.38", "ticket": "CAI-6737", "noPr": null, "dependsOn": ["12.37"], "complexity": "judgment", "gate": "none" },
@@ -701,7 +704,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.43", "ticket": "CAI-6804", "noPr": null, "dependsOn": ["12.39"], "complexity": "standard", "gate": "none" },
     { "task": "12.44", "ticket": "CAI-6809", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.45", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.45", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.46", "ticket": "CAI-6825", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
