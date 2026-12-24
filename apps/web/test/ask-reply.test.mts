@@ -174,10 +174,11 @@ void test("a directed name that no orchestrator has reads Not found and only a s
   const markup = renderToStaticMarkup(renderDirector({
     director, live: ["new-name"], changingFrom: undefined, change: () => undefined, submit: () => undefined, pending: false,
   }));
-  const rows = Object.fromEntries(markup.split("<li").slice(1).map(row => [/<span[^>]*>([^<]*)</.exec(row)?.[1], row]));
-  assert.deepEqual(Object.keys(rows), ["new-name", "old-name", "planned-orch"]);
-  assert.match(rows["old-name"]!, /Not found.*checked=""/);
-  assert.doesNotMatch(rows["new-name"]! + rows["planned-orch"]!, /Not found|checked=""/);
+  const items: string[] = markup.split("<li").slice(1);
+  const rows = new Map(items.map(row => [/<span[^>]*>([^<]*)</.exec(row)?.[1] ?? "", row]));
+  assert.deepEqual([...rows.keys()], ["new-name", "old-name", "planned-orch"]);
+  assert.match(rows.get("old-name") ?? "", /Not found.*checked=""/);
+  assert.doesNotMatch(`${rows.get("new-name")}${rows.get("planned-orch")}`, /Not found|checked=""/);
   assert.equal(markup.match(/disabled=""/g)?.length, 3);
 });
 

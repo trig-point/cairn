@@ -96,7 +96,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const createAnswerDelivery = () =>
     askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), () => asks.readDirectedCrews());
   let configuredCrews = listedCrews;
-  let answerDelivery = createAnswerDelivery();
+  const answerDelivery = createAnswerDelivery();
   let beforeSend = () => {};
   // The test awaits the promise the disposition awaits, so its settle has run by then.
   const delivery: AskDelivery = { ...answerDelivery, plan: (...args) => answerDelivery.plan(...args),
