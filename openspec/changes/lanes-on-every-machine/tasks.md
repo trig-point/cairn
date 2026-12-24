@@ -512,6 +512,10 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - It has to answer whether a running connector can do the same.
 - [ ] 12.55 CAI-6905 A resume after a Herdr restart waits for a slow shell as long as its own time allows
   - Seen on Dec 24 on the host Mac: 35 shells started at once, and neither attached agent came back. Until it is in, no update restarts Herdr.
+- [ ] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name
+  - Asked for by the operator on Dec 24. Approach check first. Its check for an idle session at an empty prompt is the one that CAI-4681 needs too.
+- [ ] 12.57 CAI-6911 A message to one agent never refuses the start or restart of another agent on the same machine
+  - The fifth case of the "stale-fence" refusal, so it is fixed at its cause. Approach check first.
 
 ## Keel
 
@@ -734,7 +738,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.52", "ticket": "CAI-6878", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.53", "ticket": "CAI-6894", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.54", "ticket": "CAI-6903", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.55", "ticket": "CAI-6905", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.55", "ticket": "CAI-6905", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.56", "ticket": "CAI-6908", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.57", "ticket": "CAI-6911", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
