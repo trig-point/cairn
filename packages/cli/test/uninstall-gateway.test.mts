@@ -6,7 +6,7 @@ import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
-import { BALANCER_SIGN_OUT, discoverGateway, previewGateway } from "../src/uninstall-gateway.ts";
+import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
@@ -233,6 +233,19 @@ void test("uninstall keeps a volume the record gives to its owner, whatever the 
   assert.equal(removals.includes("volume codex-lb-data"), false, fixture.output.join("\n"));
   assert.ok(fixture.output.includes("Left Docker volume codex-lb-data: Cairn did not create it."), fixture.output.join("\n"));
 }));
+
+void test("uninstall warns about endpoints only when the Gemini volume goes", async () => {
+  const adapter = { run: () => Promise.resolve({ exitCode: 1, stdout: "" }) } as unknown as ModelGatewayDockerAdapter;
+  const preview = (name: string, created: boolean) => previewGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name, created }] }, adapter);
+  const line = "Removing the Gemini volume also deletes its endpoints and their keys.";
+  assert.ok((await preview("cliproxyapi-data", true)).includes(line));
+  assert.equal((await preview("cliproxyapi-data", false)).includes(line), false);
+  assert.equal((await preview("codex-lb-data", true)).includes(line), false);
+  const printed: string[] = [];
+  const docker = { run: (args: readonly string[]) => Promise.resolve({ exitCode: 0, stdout: args[0] === "info" ? "29.0.0" : "" }) } as unknown as ModelGatewayDockerAdapter;
+  await removeGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name: "cliproxyapi-data", created: true }] }, docker, (entry) => printed.push(entry), []);
+  assert.equal(printed[0], line, printed.join("\n"));
+});
 
 void test("the preview's removal command for an owner's volume uses the gateway's Docker command", async () => {
   const adapter = { commandPrefix: "docker -H ssh://owner@gateway", run: () => Promise.resolve({ exitCode: 1, stdout: "" }) } as unknown as ModelGatewayDockerAdapter;

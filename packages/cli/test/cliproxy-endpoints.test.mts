@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import test from "node:test";
+import { CliproxyEndpointRefusal, ENDPOINT_INVALID, createCliproxyEndpoints, readCliproxyEndpointNames,
+  type CliproxyEndpointChange } from "@cairn/host-service/cliproxy-endpoints";
+import { CLIPROXY_HELPER_FAILURE, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+
+const secret = () => randomBytes(24).toString("base64url");
+type Entry = Record<string, unknown>;
+
+/** Behaves like the balancer: the ETag is a hash of the whole config, and reads add auth-index. */
+function balancer() {
+  const config = { gemini: [{ name: "cairn-pool", keys: [{ "api-key": secret() }] }], openai: undefined as Entry[] | undefined, forced: false };
+  const writes: Array<{ path: string; ifMatch: string }> = [];
+  const faults = { beforeWrite: undefined as (() => void) | undefined, lose: undefined as "applied" | "dropped" | undefined };
+  const etag = () => `"${createHash("sha256").update(JSON.stringify(config)).digest("hex")}"`;
+  const manage: CliproxyManagement = async request => {
+    if (request.method === "GET") {
+      if (request.path === "/config/routing/force-model-prefix") return { status: 200, etag: etag(), body: JSON.stringify(config.forced) };
+      const openai = config.openai?.map(entry => ({ ...entry, "auth-index": "7",
+        keys: (entry.keys as Entry[]).map(key => ({ ...key, auth_index: "8" })) }));
+      return { status: 200, etag: etag(), body: JSON.stringify({ gemini: config.gemini, ...(openai ? { "openai-compatibility": openai } : {}) }) };
+    }
+    faults.beforeWrite?.();
+    writes.push({ path: request.path, ifMatch: request.ifMatch });
+    if (request.ifMatch !== etag()) return { status: 412, body: "" };
+    const list = request.path === "/config/api-keys/openai-compatibility";
+    const lost = list ? faults.lose : undefined;
+    if (lost !== "dropped") {
+      if (list) config.openai = structuredClone(request.body) as Entry[];
+      else config.forced = request.body as boolean;
+    }
+    if (lost !== undefined) throw new Error(CLIPROXY_HELPER_FAILURE);
+    return { status: 200, etag: etag(), body: '{"status":"ok"}' };
+  };
+  return { config, writes, faults, manage, endpoints: createCliproxyEndpoints(manage) };
+}
+
+const add = (name: string, key = secret()): CliproxyEndpointChange =>
+  ({ action: "add", name, baseUrl: "http://10.0.0.5:1234/v1", models: ["vendor/model-a"], key });
+
+const refusal = (problem: keyof typeof ENDPOINT_INVALID) => (error: unknown) =>
+  error instanceof CliproxyEndpointRefusal && error.message === ENDPOINT_INVALID[problem];
+
+void test("an endpoint is added, changed, turned off, turned on and removed", async () => {
+  const { config, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  await endpoints.change({ action: "change", name: "local", models: ["model-b"] });
+  await endpoints.change({ action: "off", name: "local" });
+  assert.deepEqual(await endpoints.list(), [{ name: "local", baseUrl: "http://10.0.0.5:1234/v1", models: ["model-b"], enabled: false }]);
+  await endpoints.change({ action: "on", name: "local" });
+  assert.equal((await endpoints.list())[0]?.enabled, true);
+  await endpoints.change({ action: "remove", name: "local" });
+  assert.deepEqual(config.openai, []);
+});
+
+void test("an edit that changes nothing writes nothing", async () => {
+  const { writes, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  const count = writes.length;
+  await endpoints.change({ action: "on", name: "local" });
+  await endpoints.change({ action: "change", name: "local", models: ["vendor/model-a"] });
+  assert.equal(writes.length, count);
+});
+
+void test("an incomplete, reserved, duplicate or unsafe endpoint is refused without a write", async () => {
+  const { writes, endpoints } = balancer();
+  await endpoints.change(add("taken"));
+  const count = writes.length;
+  const good = { action: "add", name: "other", baseUrl: "https://example.test/v1", models: ["m"], key: secret() } as const;
+  const rows: ReadonlyArray<readonly [Partial<typeof good> | Record<string, unknown>, keyof typeof ENDPOINT_INVALID]> = [
+    [{ name: "Upper" }, "name"], [{ name: "a/b" }, "name"],
+    [{ name: "gemini" }, "reserved"], [{ name: "claude" }, "reserved"], [{ name: "codex" }, "reserved"],
+    [{ name: "models" }, "reserved"], [{ name: "gemini-helium" }, "reserved"],
+    [{ name: "taken" }, "exists"], [{ baseUrl: "" }, "url"], [{ baseUrl: "ftp://example.test" }, "url"],
+    [{ baseUrl: "https://user:pass@example.test" }, "url"], [{ baseUrl: "https://example.test/v1?key=x" }, "url"],
+    [{ baseUrl: "https://example.test/#x" }, "url"], [{ models: [] }, "models"], [{ models: ["m", "m"] }, "models"],
+    [{ models: ["other"] }, "models"], [{ key: "" }, "key"],
+  ];
+  for (const [fields, problem] of rows) {
+    await assert.rejects(endpoints.change({ ...good, ...fields } as CliproxyEndpointChange), refusal(problem), JSON.stringify(fields));
+  }
+  await assert.rejects(endpoints.change({ action: "off", name: "absent" }), refusal("missing"));
+  assert.equal(writes.length, count);
+});
+
+void test("an endpoint is written under its own prefix, without cooldown, after forced prefixes are on", async () => {
+  const { config, writes, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  await endpoints.change(add("second"));
+  assert.deepEqual(writes.map(write => write.path), ["/config/routing/force-model-prefix",
+    "/config/api-keys/openai-compatibility", "/config/api-keys/openai-compatibility"]);
+  assert.equal(config.forced, true);
+  for (const entry of config.openai!) {
+    assert.equal(entry.prefix, entry.name);
+    assert.equal(entry["disable-cooling"], true);
+    assert.equal(entry["request-retry"], 0);
+    assert.equal("auth-index" in entry, false);
+  }
+});
+
+void test("a conflicting endpoint write keeps the other writer's list", async () => {
+  const { config, faults, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  faults.beforeWrite = () => { config.openai = [{ name: "theirs", keys: [], models: [] }]; };
+  await assert.rejects(endpoints.change({ action: "off", name: "local" }), refusal("changed"));
+  assert.deepEqual(config.openai?.map(entry => entry.name), ["theirs"]);
+});
+
+void test("an endpoint change keeps the other endpoints, their keys and the Gemini pool", async () => {
+  const { config, endpoints } = balancer();
+  const pool = structuredClone(config.gemini);
+  const keptKey = secret();
+  await endpoints.change(add("kept", keptKey));
+  await endpoints.change(add("local"));
+  await endpoints.change({ action: "remove", name: "local" });
+  assert.deepEqual(config.gemini, pool);
+  assert.equal((config.openai?.[0]?.keys as Entry[])[0]?.["api-key"], keptKey);
+});
+
+void test("a new base URL needs the key again, and other changes keep the stored key", async () => {
+  const { config, endpoints } = balancer();
+  const key = secret();
+  const next = secret();
+  const stored = () => (config.openai?.[0]?.keys as Entry[])[0]?.["api-key"];
+  await endpoints.change(add("local", key));
+  await assert.rejects(endpoints.change({ action: "change", name: "local", baseUrl: "https://other.test/v1" }), refusal("keyRequired"));
+  await endpoints.change({ action: "change", name: "local", models: ["model-b"] });
+  assert.equal(stored(), key);
+  await endpoints.change({ action: "change", name: "local", baseUrl: "https://other.test/v1", key: next });
+  assert.equal(stored(), next);
+});
+
+void test("the endpoint list carries no key, header or URL secret", async () => {
+  const { config, endpoints } = balancer();
+  const hidden = secret();
+  config.openai = [{ name: "hand", "base-url": `https://u:${hidden}@example.test/v1?k=${hidden}`,
+    headers: { authorization: hidden }, keys: [{ "api-key": hidden }], models: [{ name: "m" }] }];
+  assert.equal(JSON.stringify(await endpoints.list()).includes(hidden), false);
+});
+
+void test("a lost endpoint write reply is read back or reported unknown", async () => {
+  const { faults, endpoints } = balancer();
+  faults.lose = "applied";
+  await endpoints.change(add("local"));
+  faults.lose = "dropped";
+  await assert.rejects(endpoints.change({ action: "off", name: "local" }), refusal("unknown"));
+  await assert.rejects(endpoints.change({ action: "remove", name: "local" }), refusal("unknown"));
+});
+
+void test("endpoint names come from the volume, and an unreadable config gives none", async () => {
+  const reading = (config: string, exitCode = 0) => readCliproxyEndpointNames({
+    run: () => Promise.resolve({ exitCode: 0, stdout: "" }),
+    runWithInput: (_args, _input, _signal, output) => {
+      output?.(`\0${config}`, "stdout");
+      return Promise.resolve({ exitCode });
+    },
+  }, { name: "cliproxyapi", volume: "cliproxyapi-data", image: "image" });
+  assert.deepEqual(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } })), ["local"]);
+  assert.deepEqual(await reading(JSON.stringify({ "api-keys": { gemini: [] } })), []);
+  assert.equal(await reading("x", 1), undefined);
+  assert.equal(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "a\nb" }] } })), undefined);
+});

@@ -93,6 +93,7 @@ const USAGE = [
   "  cairn model-gateway usage gemini",
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
+  "  cairn model-gateway endpoint add|change|key|on|off|remove|list",
   "  cairn review-request < request.json",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
@@ -319,6 +320,11 @@ async function runCli(): Promise<number> {
     case "review-panel": return reviewPanel(argumentList.slice(1));
     case "model-gateway": {
       const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
+      if (argumentList[1] === "endpoint") {
+        const { runEndpointCommand } = await import("./cliproxy-endpoint-command.ts");
+        return runEndpointCommand(argumentList.slice(2), { environment: process.env, adapter, signal: commandContext.signal,
+          print: (line) => { process.stdout.write(`${line}\n`); } });
+      }
       if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, commandContext.signal);
       return runModelGatewayLoginCommand(argumentList.slice(1), {
         environment: process.env, platform: process.platform, adapter,

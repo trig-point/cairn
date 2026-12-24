@@ -373,10 +373,10 @@ void test("ModelGateway publishes Claude and Codex health while the Gemini catal
       return;
     }
     if (!holdCatalog) {
-      response.end('{"models":[{"name":"models/example"}]}');
+      response.end('{"models":[{"name":"models/gemini-4-neon"}]}');
       return;
     }
-    finishCatalog = () => { response.end('{"models":[{"name":"models/example"}]}'); };
+    finishCatalog = () => { response.end('{"models":[{"name":"models/gemini-4-neon"}]}'); };
     events.emit("catalog request");
   }).listen(0, "127.0.0.1");
   await once(gemini, "listening");
@@ -471,7 +471,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     const port = new URL(baseUrl).port;
     assert.notEqual(port, String(portOf(server)));
     assert.equal(readFileSync(join(paths.root, "state", "gemini-ingress-port"), "utf8").trim(), port);
-    body = '{"models":[{"name":"models/example"}]}';
+    body = '{"models":[{"name":"models/gemini-4-neon"}]}';
     const catalog = await fetch(baseUrl + "/v1beta/models");
     assert.equal(catalog.status, 200);
     assert.equal(await catalog.text(), body);
@@ -479,11 +479,12 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     // Test contract corrected because: a start gets the gateway only when it asks, so neither report offers the gateway.
     assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Own login");
     for (const attempt of [
-      { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/example"}]}', detail: /HTTP 200|balancer-unreachable/u },
+      { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/gemini-4-neon"}]}', detail: /HTTP 200|balancer-unreachable/u },
       { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
       { keylessStatus: 401, status: 200, body: '{"models":[]}', detail: /Gemini has no upstream credential/u },
+      { keylessStatus: 401, status: 200, body: '{"models":[{"name":"models/local/gemini-4-neon"}]}', detail: /Gemini has no upstream credential/u },
       { keylessStatus: 401, status: 200, body: canary, detail: /invalid Gemini model catalog/u },
-      { keylessStatus: 401, status: 200, body: '{"models":[{"name":"models/example"}]}', detail: undefined },
+      { keylessStatus: 401, status: 200, body: '{"models":[{"name":"models/gemini-4-neon"}]}', detail: undefined },
     ]) {
       ({ keylessStatus, status, body } = attempt);
       for (const instance of [gateway, member]) {

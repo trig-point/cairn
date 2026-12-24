@@ -4,6 +4,7 @@ import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatew
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerAvailable, teamClaudeCaPath } from "./model-gateway-install.ts";
 import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, leftoverDockerLine, removeContainer, removeVolume } from "./uninstall-docker.ts";
+import { ENDPOINTS_GO_WITH_GEMINI, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
 
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
@@ -127,6 +128,7 @@ export async function previewGateway(gateway: ModelGatewayInstallRecord | undefi
     : `Left Docker ${resource.kind} ${resource.name}: it existed before the install. Remove it with: ${adapter.commandPrefix ?? "docker"} ${resource.kind} rm ${resource.kind === "container" ? "--force " : ""}${resource.name}`);
   for (const image of createdImages(gateway)) lines.push(`Would remove Docker image ${image}.`);
   if (ours.length > 0) lines.push(BALANCER_SIGN_OUT);
+  if (ours.includes(GEMINI_VOLUME)) lines.push(ENDPOINTS_GO_WITH_GEMINI);
   return lines;
 }
 
@@ -159,6 +161,7 @@ export async function removeGateway(gateway: ModelGatewayInstallRecord | undefin
     return;
   }
   const before = problems.length;
+  if (volumesByOwner(gateway).ours.includes(GEMINI_VOLUME)) print(ENDPOINTS_GO_WITH_GEMINI);
   const foreign = new Set<string>();
   for (const resource of gateway.resources) {
     if (resource.kind === "container" && resource.created && !await removeContainer(adapter, resource, print, problems)) foreign.add(resource.name);

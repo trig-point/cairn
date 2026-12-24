@@ -453,6 +453,18 @@ void test("CAI-3269: a container the receipt names but that no longer carries Ca
   assert.ok(printed.includes("Left Docker container teamclaude: it no longer carries Cairn's label, so it is not the one install created."), printed.join("\n"));
 }));
 
+void test("a receipt replay warns about endpoints before it removes the Gemini volume", async () => bareHome(async (_root, home) => {
+  await writeReceipt(home, [{ kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
+  const printed: string[] = [];
+  const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
+  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
+  const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(new Set(["volume:cliproxyapi-data"])),
+    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+  await applyReplay(await planReplay(loaded, base, context), base, context);
+  const warned = printed.indexOf("Removing the Gemini volume also deletes its endpoints and their keys.");
+  assert.ok(warned >= 0 && warned < printed.indexOf("Removed Docker volume cliproxyapi-data."), printed.join("\n"));
+}));
+
 void test("CAI-6555: a receipt that names a container and a volume that are gone plans nothing and fails nothing", async () => bareHome(async (_root, home) => {
   await writeReceipt(home, [{ kind: "docker", object: "container", name: "cliproxyapi", ownership: "created" }, { kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
   const printed: string[] = [];

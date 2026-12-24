@@ -1,3 +1,4 @@
+import { ENDPOINTS_GO_WITH_GEMINI, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import type { ProgressContext } from "./install-progress.ts";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
@@ -332,6 +333,7 @@ export function previewReplay(plan: ReplayPlan, removeAgentClis: boolean): strin
   return [...plan.loaded.notices, ...plan.named, ...plan.failures,
     ...plan.services.map((entry) => `Would remove service ${serviceLabel(entry)} if it is still there.`),
     ...plan.docker.map(({ object, name }) => `Would remove Docker ${object} ${name}.`),
+    ...(removesGeminiVolume(plan.docker) ? [ENDPOINTS_GO_WITH_GEMINI] : []),
     ...plan.lines.map(({ path, text }) => `Would remove the line Cairn added to ${path}: ${text}`),
     ...plan.segments.map(({ segment }) => `Would remove ${segment} from your user Path.`),
     ...plan.environment.map(({ name }) => `Would remove ${name} from your user environment variables.`),
@@ -407,7 +409,11 @@ async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<Rep
   return true;
 }
 
+const removesGeminiVolume = (docker: ReplayPlan["docker"]): boolean =>
+  docker.some(({ object, name }) => object === "volume" && name === GEMINI_VOLUME);
+
 async function removeDocker(docker: ReplayPlan["docker"], adapter: ReplayContext["docker"], print: (line: string) => void, left: (line: string) => void): Promise<void> {
+  if (removesGeminiVolume(docker)) print(ENDPOINTS_GO_WITH_GEMINI);
   for (const object of ["container", "volume", "image"] as const) for (const entry of docker.filter((item) => item.object === object)) {
     if (object === "volume" && !await volumeStillCairn(entry, adapter, print, left)) continue;
     const removed = await adapter.run(object === "container" ? ["container", "rm", "--force", entry.target] : [object, "rm", entry.target]).catch(() => undefined);
