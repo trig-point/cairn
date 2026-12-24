@@ -134,7 +134,7 @@ export class CodexPermissionModeReader {
 
 type PermissionReaderOptions = Readonly<{
   readClaude: (sessionId: string) => Promise<LivePermissionMode | undefined>;
-  codex: CodexPermissionModeReader;
+  codex: CodexPermissionModeReader | undefined;
   /** The daemon's `pane.process_info` for a Gemini pane; without it Gemini lanes carry no live mode. */
   readGeminiProcessInfo?: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string, error?: unknown) => void;
@@ -162,6 +162,7 @@ export class LivePermissionModeReader {
     if (event.event !== "agent.list") return event;
     const keys = new Set<string>();
     const codexSessions = new Set<string>();
+    const { codex } = this.#options;
     const agents = event.agents.map((agent): RawAgentSnapshot => {
       const { live_permission_mode: previousMode, ...withoutMode } = agent;
       void previousMode;
@@ -172,10 +173,10 @@ export class LivePermissionModeReader {
       if (supportedAgentKindFor(agent.agent) === "gemini" && readGemini !== undefined) {
         key = `gemini:${agent.pane_id}:${agent.terminal_id}:${session?.kind === "id" ? session.value : ""}`;
         read = () => readGeminiMode(readGemini, agent.pane_id);
-      } else if ((agent.agent === "claude" || agent.agent === "codex") && session?.kind === "id" && session.agent === agent.agent) {
+      } else if ((agent.agent === "claude" || (agent.agent === "codex" && codex !== undefined)) && session?.kind === "id" && session.agent === agent.agent) {
         key = `${agent.agent}:${session.value}`;
         if (agent.agent === "codex") codexSessions.add(session.value);
-        read = agent.agent === "claude" ? () => this.#options.readClaude(session.value) : () => this.#options.codex.read(session.value);
+        read = agent.agent === "claude" || codex === undefined ? () => this.#options.readClaude(session.value) : () => codex.read(session.value);
       } else {
         return withoutMode;
       }
@@ -201,7 +202,7 @@ export class LivePermissionModeReader {
     });
     for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
     for (const key of this.#pending.keys()) if (!keys.has(key)) this.#pending.delete(key);
-    this.#options.codex.retain(codexSessions);
+    this.#options.codex?.retain(codexSessions);
     return { ...event, agents };
   }
 

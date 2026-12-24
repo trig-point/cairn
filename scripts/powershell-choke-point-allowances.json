@@ -486,6 +486,14 @@
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches runPanel"
     },
+    "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openSeatLogins: a parameter reaches openReviewClaudeRoute"
+    },
     "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
       "value": [
         ""
@@ -1419,6 +1427,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "GatewayKeyRecords: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewClaudeRoute: a parameter reaches a PowerShell launch"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
       "value": [
@@ -2573,6 +2589,7 @@
     "packages/connector/src/index.ts#FleetConnector": "packages/connector/src/connector.ts#FleetConnector",
     "packages/connector/src/index.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
     "packages/connector/src/index.ts#manageCodexProfile": "packages/connector/src/codex-profile.ts#manageCodexProfile",
+    "packages/connector/src/index.ts#openReviewClaudeRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
@@ -2813,8 +2830,12 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 5,
-      "reason": "prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2)"
+      "count": 7,
+      "reason": "openSeatLogins in runReservedPanel; prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
+    },
+    "packages/cli/src/review-panel/seat-login.ts": {
+      "count": 1,
+      "reason": "openReviewClaudeRoute in openSeatLogins"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3053,8 +3074,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 19,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in handleControlMessage (3); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in readBirth"
+      "count": 20,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in handleControlMessage (3); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in readBirth; readWindowsProcessTable in readPaneShellTable"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3107,6 +3128,10 @@
     "packages/connector/src/model-gateway/key-records.ts": {
       "count": 5,
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts": {
+      "count": 1,
+      "reason": "powershellPrivacy in openReviewClaudeRoute"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 3,
