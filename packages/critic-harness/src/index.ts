@@ -34,7 +34,7 @@ export { reviewDigest, snapshotGitEnvironment } from "./seat-snapshot.ts";
 export { discoverSeatTools, externalToolPath, trustedSeatPath, unofferedSeatTools } from "./seat-tools.ts";
 export { installedAdmissionDirectory, privateReviewFile, reviewBootIdentity, reviewProcessIdentity } from "./review-admission/admission-host.ts";
 export { apiStageBudgetMs, reviewSlotWaitMs } from "./review-time-limits.ts";
-export { installedReviewAdmissionService, namesHoldingRun, provisionReviewAdmission, ReviewAdmission, ReviewRequestTaken } from "./review-admission/admission.ts";
+export { installedReviewAdmissionService, namesHoldingRun, provisionReviewAdmission, ReviewAdmission, reviewAdmissionNotSetUp, ReviewRequestTaken } from "./review-admission/admission.ts";
 export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, ReviewRequestResult, ReviewRequestState, ReviewStep } from "./review-admission/admission.ts";
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";
