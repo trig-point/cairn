@@ -31,7 +31,7 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
-import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
+import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
@@ -1737,7 +1737,12 @@ async function composeStartedSidecar(
   const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) } } });
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
+      ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
+        const database = asks.openDatabase();
+        // A host without an uplink keeps no asks store, so nothing can be asked there.
+        return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
+      } } } });
   seedRepositories(repositories, trackedWork.access?.store());
   readTrackedOrchestrators = () => trackedOrchestrators(trackedWork.access?.store());
   const lookupsStopping = new AbortController();

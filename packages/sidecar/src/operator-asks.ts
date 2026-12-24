@@ -177,6 +177,15 @@ export function openTicketAsks(db: DatabaseSync): TicketAsk[] {
       return ticket === undefined ? [] : [{ id, title, ticket, createdAt }];
     });
 }
+
+/** What the ready ticket notices need of an ask that names a ticket: null while it is open. */
+export type TicketAskState = Readonly<{ ticket: string; settledAt: string | null }>;
+
+/** The open asks that name a ticket, and those answered or withdrawn after `after`. A delivery retry counts as a new answer. */
+export function ticketAskStates(db: DatabaseSync, after: string): TicketAskState[] {
+  return db.prepare("SELECT record FROM asks WHERE json_extract(record, '$.ticket') IS NOT NULL AND (position < 0 OR json_extract(record, '$.updatedAt') > ?)").all(after)
+    .map(row => readAsk(row.record)).map(({ ticket, status, updatedAt }) => ({ ticket: ticket!, settledAt: status === "open" ? null : updatedAt }));
+}
 const openCount = (db: DatabaseSync) => Number(db.prepare("SELECT count(*) AS total FROM asks WHERE position < 0").get()?.total);
 const lastSettled = (db: DatabaseSync) => Number(db.prepare("SELECT coalesce(max(position), 0) AS last FROM asks WHERE position > 0").get()?.last);
 
