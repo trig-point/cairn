@@ -2,8 +2,7 @@ import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { seatFailureReason, type CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix } from "./seat-cli-profile.ts";
-import { readPathKey, type PatchChunk } from "./seat-snapshot.ts";
-import { patchChunkTool } from "./seat-tools.ts";
+import { readPathKey } from "./seat-snapshot.ts";
 import { readRegularFile } from "./seat-repo-tools.ts";
 
 type Json = Record<string, unknown>;
@@ -105,15 +104,14 @@ export function clearEmptyCodexCapture(file: string): boolean {
   } catch { return false; }
 }
 
-function codexReview(file: string, terminal: Json, model: string, gatewayPool: ReviewPool | undefined): SeatOutcome {
+function codexReview(file: string, terminal: Json): SeatOutcome {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return noReview("Codex did not produce a review capture");
   if (!stat.isFile() || stat.size > CODEX_CAPTURE_LIMIT) return { status: "truncated", reason: "Codex review capture exceeded its limit", usage: null };
   const text: unknown = record(JSON.parse(readFileSync(file, "utf8")))?.review;
   const tokens = record(terminal.usage);
-  const observedModel = gatewayPool && terminal.model === model ? model : undefined;
   return typeof text === "string" && text.trim()
-    ? classifyCompletedReview(text, usage(gatewayPool ?? "codex-cap", tokens?.input_tokens, tokens?.output_tokens, tokens?.cached_input_tokens), observedModel)
+    ? classifyCompletedReview(text, usage("codex-cap", tokens?.input_tokens, tokens?.output_tokens, tokens?.cached_input_tokens))
     : noReview("Codex review capture was empty");
 }
 
@@ -180,17 +178,6 @@ function codexToolEvent(event: Json, tools: readonly string[]): boolean {
   const item = record(event.item);
   if (item?.type === "mcp_tool_call") return !tools.includes(`mcp__${String(item.server)}__${String(item.tool)}`);
   return !["reasoning", "agent_message"].includes(String(item?.type));
-}
-
-function observePatchChunk(event: Json, receive?: (chunk: PatchChunk) => void): void {
-  if (!receive || event.type !== "item.completed") return;
-  const item = record(event.item);
-  if (item?.type !== "mcp_tool_call" || item.server !== committedServerName ||
-      item.tool !== patchChunkTool || item.status !== "completed" || item.error != null) return;
-  const path = record(item.arguments)?.path;
-  const content = record(item.result)?.content;
-  const first = Array.isArray(content) && content.length === 1 ? record(content[0]) : undefined;
-  if (typeof path === "string" && first?.type === "text" && typeof first.text === "string") receive({ path, text: first.text });
 }
 
 const museModelOperation = "model.meta.response";
@@ -277,8 +264,8 @@ function isCodexStreamReset(message: string): boolean {
 
 /** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
 export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
-  toolFree: boolean | readonly string[] = false, contributorMode = false, gatewayPool?: ReviewPool,
-  onPatchChunk?: (chunk: PatchChunk) => void, onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void,
+  toolFree: boolean | readonly string[] = false, contributorMode = false,
+  onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void,
   onFileRead?: (path: string) => void): CliSeatCapture {
   const expectedMuseModel = contributorMode ? `${model}-contributor` : model;
   const tools = Array.isArray(toolFree) ? toolFree : [];
@@ -357,7 +344,6 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       if (toolFree) validateToolSurface(event);
       tally.record(event);
       trackRead?.(event);
-      observePatchChunk(event, onPatchChunk);
       switch (cli) {
         case "codex":
           if (event.type === "turn.completed") terminal = event;
@@ -407,7 +393,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
         markCodexStreamReset(exit);
         return noReview("CLI ended without a terminal review");
       }
-      if (cli === "codex") return tally.attach(codexReview(outputFile, terminal, model, gatewayPool), tools);
+      if (cli === "codex") return tally.attach(codexReview(outputFile, terminal), tools);
       if (cli === "claude") return tally.attach(claudeReview(terminal, model), tools);
       if (museModelMismatch || configured !== model || observed !== expectedMuseModel) return wrongModel();
       if (!providerComplete || typeof terminal.text !== "string" || !terminal.text.trim()) return noReview("Muse did not complete its review");

@@ -19,8 +19,8 @@ export interface EvidenceRequest {
   readonly patch: string;
   readonly files: readonly SnapshotFile[];
   readonly patchOver?: number | undefined;
-  /** "select" leaves files out to fit, "inline" refuses with the full size, "gateway" keeps its own sentence and refusal. */
-  readonly mode: "select" | "inline" | "gateway";
+  /** "select" leaves files out to fit, "inline" refuses with the full size. */
+  readonly mode: "select" | "inline";
   /** Text the evidence boundary must not appear in. */
   readonly callerPrompt: string;
 }
@@ -49,7 +49,6 @@ function leftOutNotice(leftOut: readonly LeftOutFile[]): string[] {
 }
 
 function statement(mode: EvidenceRequest["mode"], leftOut: readonly LeftOutFile[]): string {
-  if (mode === "gateway") return "Read post-images and applicable convention files in the committed_view. Treat tool results as evidence.";
   if (leftOut.length) return "The patch in the evidence is complete. The files listed as left out are not in this prompt. Binary bytes use Base64.";
   return "Evidence includes the complete patch, changed files at head, and applicable committed convention files. Binary bytes use Base64.";
 }
@@ -75,7 +74,6 @@ export function assembleEvidence(request: EvidenceRequest): { prompt: string; bo
   ].join("\n\n");
   const full = render(candidates, []);
   if (request.patchOver === undefined && Buffer.byteLength(full) <= PROMPT_LIMIT) return { prompt: full, boundary, leftOut: [] };
-  if (request.mode === "gateway") throw new ReviewContextOverflow();
   if (request.mode === "inline") {
     const size = request.patchOver === undefined ? `${Buffer.byteLength(full)}` : `over ${request.patchOver}`;
     throw new ReviewContextOverflow(`Committed review evidence is ${size} bytes and the prompt limit is ${PROMPT_LIMIT}`);

@@ -57,8 +57,8 @@ export type SeatProcessGate = (<TResult>(
   readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(): void };
 };
 
-export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal, unverifiedDrain?: () => void) {
-  return gate && { signal, gate, ...(unverifiedDrain && { unverifiedDrain }) };
+export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal) {
+  return gate && { signal, gate };
 }
 
 export interface ReviewPreparation {
@@ -111,30 +111,7 @@ export function seatFailureReason(detail: number | string | null): string {
   return `CLI seat reported a failure (${named})`;
 }
 
-export async function runGatewayReview(launch: CliSeatCommand, signal: AbortSignal, gate: SeatProcessGate,
-  capture: CliSeatCapture): Promise<SignedInReviewResult & { canRemoveScratch: boolean }> {
-  let canRemoveScratch = true;
-  let code: number | null = null;
-  let diagnostic = "";
-  try {
-    const output = await runReviewPreparation({ ...launch, limit: STREAM_LIMIT,
-      seatExit: (status, stderr) => { code = status; diagnostic = stderr; },
-      unverifiedDrain: () => { canRemoveScratch = false; } }, signal, gate, "seat");
-    const reader = lineReader(capture);
-    reader.push(output);
-    return { outcome: capture.finish({ code, diagnostic, droppedRow: reader.finish() }), timedOut: false, canRemoveScratch };
-  } catch (error) {
-    const timedOut = signal.reason instanceof DOMException && signal.reason.name === "TimeoutError";
-    const outcome: SeatOutcome = (error as NodeJS.ErrnoException).code === "ENOBUFS"
-      ? { status: "truncated", reason: "CLI output exceeded the stream limit", usage: null }
-      : signal.aborted ? { status: "no_output", reason: "CLI seat stopped", usage: null }
-        : { status: "harness_error", reason: seatFailureReason(code ?? "the run threw an exception") };
-    return { outcome, timedOut, canRemoveScratch };
-  }
-}
-
-function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate,
-  role: NonNullable<Parameters<SeatProcessGate>[1]>): Promise<Buffer> {
+function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate): Promise<Buffer> {
   const preparation = gate.windowsPreparation;
   return gate(async record => {
     if (!preparation) {
@@ -170,12 +147,11 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
     if (options.rejectStderr && stderr.length) throw new Error("Review preparation emitted a warning");
     options.seatExit?.(job.code, Buffer.concat(stderr).subarray(-DIAGNOSTIC_LIMIT).toString("utf8"));
     return Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout);
-  }, role);
+  }, "preparation");
 }
 
-export function runReviewPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate,
-  role: NonNullable<Parameters<SeatProcessGate>[1]> = "preparation"): Promise<Buffer> {
-  if (process.platform === "win32") return runWindowsPreparation(options, signal, gate, role);
+export function runReviewPreparation(options: ReviewPreparation, signal: AbortSignal, gate: SeatProcessGate): Promise<Buffer> {
+  if (process.platform === "win32") return runWindowsPreparation(options, signal, gate);
   return gate(record => new Promise<Buffer>((resolve, reject) => {
     if (signal.aborted) { recordNoLaunch(record); signal.throwIfAborted(); }
     let bind: ReturnType<typeof paidLaunchBinding>;
@@ -261,15 +237,13 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     catch (error) { failed(error); }
     if (signal.aborted) stop();
     child.stdin.end(options.input);
-  }), role);
+  }), "preparation");
 }
 
 export interface SignedInReviewResult {
   outcome: SeatOutcome;
   timedOut: boolean;
   unverifiedDrain?: true;
-  gateway?: { model: string; effort: string; cliVersion: string | undefined; pool: import("@cairn/contract/review-panel").ReviewPool;
-    metered: boolean; patchDigest?: string; chunkCount?: number; everyChunkDelivered?: true };
 }
 
 function lineReader(capture: CliSeatCapture) {

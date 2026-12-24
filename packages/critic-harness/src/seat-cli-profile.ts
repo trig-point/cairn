@@ -2,7 +2,7 @@ import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@c
 import type { ReviewPool } from "@cairn/contract/review-panel";
 import { spawnSync } from "node:child_process";
 import { runReviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate } from "./seat-cli-process.ts";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -554,23 +554,4 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
     if (check === "version" && !drainUnverified && !signal.aborted) throw new SeatVersionUnavailable(message);
     throw new SeatUnavailable(message);
   }
-}
-
-export async function qualifyCodexGateway(profile: CliProfile, model: string, effort: string, signal: AbortSignal,
-  gate: SeatProcessGate, unverifiedDrain: () => void): Promise<void> {
-  const marker = "Cairn gateway ready";
-  const launch = profile.review(model, effort, `Write exactly "${marker}" in the review field.`, false);
-  const capturePath = join(profile.scratch, "review.json");
-  let safeToRemove = true;
-  try {
-    const result = await runReviewPreparation({ ...launch, limit: 1_048_576, unverifiedDrain: () => {
-      safeToRemove = false;
-      unverifiedDrain();
-    } }, signal, gate);
-    if ((JSON.parse(readRegularFile(capturePath).body) as Json).review !== marker ||
-        !result.toString("utf8").split("\n").some(line => line && (JSON.parse(line) as Json).type === "turn.completed")) {
-      throw new Error("Gateway did not complete qualification");
-    }
-  } catch { throw new SeatUnavailable("Codex gateway qualification failed"); }
-  finally { if (safeToRemove) rmSync(capturePath, { force: true }); }
 }

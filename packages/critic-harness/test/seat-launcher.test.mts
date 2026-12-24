@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { scoreBucket } from "@cairn/contract/review-panel";
 import { type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
@@ -23,7 +22,7 @@ import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, reviewSeatScra
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
-import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
@@ -33,13 +32,13 @@ import { assembleStreamedResponse } from "../src/core/stream-response.ts";
 import { HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, SeatRouteUnavailable } from "../src/seat-credential.ts";
 import { apiStageBudgetMs, reviewSlotWaitMs } from "../src/review-time-limits.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
-import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
+import { prepareCli, qualifyCli, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
-import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
+import { createReviewSnapshot, ReviewContextOverflow, snapshotGitEnvironment } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
-import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
+import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
@@ -753,16 +752,6 @@ void test("a Claude seat that fails without a result names how it exited", () =>
   assert.deepEqual(claudeFailed(undefined, null), { status: "harness_error", reason: "CLI seat reported a failure (no exit code)" });
 });
 
-void test("a gateway seat that throws says so, or names the exit code it already has", async () => {
-  const launch = { command: process.execPath, args: ["-e", "console.log('row'); process.exit(3)"], cwd: tmpdir(), env: process.env };
-  const unread = { record(): void { throw new Error("unreadable row"); }, finish: (): never => assert.fail("finish must not run") };
-  const refused = await runGatewayReview(launch, new AbortController().signal, () => Promise.reject(new Error("admission refused")), unread);
-  assert.deepEqual(refused.outcome, { status: "harness_error", reason: "CLI seat reported a failure (the run threw an exception)" });
-  if (process.platform === "win32") return;
-  const exited = await runGatewayReview(launch, new AbortController().signal, start => Promise.resolve(start(() => undefined)), unread);
-  assert.deepEqual(exited.outcome, { status: "harness_error", reason: "CLI seat reported a failure (exit code 3)" });
-});
-
 void test("approach maps a Muse quota refusal to seat exit three", () => {
   const capture = captureSeatOutput("muse", "muse-wonder-full-1.0", "unused", true);
   const outcome = capture.finish({ code: 3, diagnostic: "UNAVAILABLE: quota exhausted (rate_limit_error)", droppedRow: false });
@@ -1025,97 +1014,32 @@ void test("uses pinned blobs and refuses unsupported or oversized review evidenc
   assert.deepEqual(readdirSync(workspace), ["objects.git"]);
 });
 
-void test("gateway patch chunks preserve renames, modes, binary changes and empty patches", async context => {
-  const scratch = mkdtempSync(join(tmpdir(), "cairn-gateway-patch-"));
-  context.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const repo = join(scratch, "repo");
-  const content = "row contents\n".repeat(900);
-  const base = checkout(repo, [["old.txt", content, "100644"], ["mode.sh", "fixture", "100644"]]);
-  const head = checkout(repo, [["renamed.txt", content, "100644"], ["mode.sh", "fixture", "100755"],
-    ["data.bin", Buffer.from([0, 8, 0]), "100644"], ["rows", content, "100644"]], base);
-  const signal = new AbortController().signal;
-  const snapshot = (pin: string) => createReviewSnapshot(repo, scratch, pin, base, snapshotGitEnvironment(process.env),
-    Date.now() + 30_000, signal, "git", 32, undefined, { unverifiedDrain: () => assert.fail("Unexpected drain") });
-  assert.equal((await snapshot(base)).patch, "");
-  const { patch } = await snapshot(head);
-  const chunks = splitReviewPatch(patch);
-  assert.ok(chunks.length > 1);
-  assert.equal(chunks.map(({ text }) => text).join(""), patch);
-  assert.ok(chunks.slice(0, -1).every(({ text }) => text.endsWith("\n")));
-  assert.match(patch, /rename from old\.txt/u);
-  assert.match(patch, /new mode 100755/u);
-  assert.match(patch, /GIT binary patch/u);
-  assert.throws(() => splitReviewPatch(content.repeat(16)), { message: "Patch exceeds the review limit" });
-});
-
-void test("committed view receipts reject a wrong digest at the same byte length", { skip: process.platform === "win32" }, async context => {
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-gateway-receipts-")));
+void test("a committed view serves committed and operator files and refuses a swapped-in link", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-view-links-")));
   context.after(() => { setViewDirectories(join(scratch, "committed-view"), 0o700); rmSync(scratch, { recursive: true, force: true }); });
   const repo = join(scratch, "repo");
   const head = checkout(repo, [["AGENTS.md", "committed convention", "100644"], ["outside-link", "../../canary", "120000"]]);
   const signal = new AbortController().signal;
   const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
-  const patch = "patch record\n".repeat(800) + "END-CANARY";
-  const chunks = splitReviewPatch(patch);
   const view = await createApproachView({ path: repo, commit: head }, scratch, signal, gate, () => assert.fail("Git drain unverified"),
-    repo, "installed convention", chunks);
-  const delivery = { digest: reviewDigest(patch), chunks: chunks.map(({ path }) => path), path: join(scratch, "receipts") };
-  const received = new Set(chunks.map(chunk => patchReceipt(delivery, chunk)));
-  const runtime = seatToolDependencies({ ...discoverSeatTools(repo, undefined), patchDelivery: delivery }, scratch, signal)
-    .buildToolRuntime(view.root, false);
+    repo, "installed convention", { everyFile: true });
+  const runtime = seatToolDependencies(discoverSeatTools(repo, undefined), scratch, signal).buildToolRuntime(view.root, false);
   context.after(() => runtime.close());
-  const readChunk = (path: string) => runtime.run("read_patch_chunk", { path });
-  assert.equal(verifyPatchDelivery(delivery, chunks, received), false);
-  assert.equal(await readChunk(chunks[0]!.path), chunks[0]!.text);
-  assert.equal(verifyPatchDelivery(delivery, chunks, received), false);
-  const tail = chunks.at(-1)!;
-  const firstReceipt = readFileSync(delivery.path, "utf8");
-  const expectedTail = patchReceipt(delivery, tail);
-  writeFileSync(delivery.path, firstReceipt + expectedTail.replace(/"sha256":"[a-f0-9]{64}"/u, `"sha256":"${"0".repeat(64)}"`) + "\n");
-  assert.equal(verifyPatchDelivery(delivery, chunks, received), false);
-  writeFileSync(delivery.path, firstReceipt);
-  assert.equal((await readChunk(tail.path)).endsWith("END-CANARY"), true);
-  assert.equal(verifyPatchDelivery(delivery, chunks, received), true);
   assert.equal(await runtime.run("read_file", { path: "AGENTS.md" }), "committed convention");
   assert.equal(await runtime.run("read_file", { path: OPERATOR_RULES_PATH }), "installed convention");
   writeFileSync(join(scratch, "canary"), "secret canary");
   setViewDirectories(view.root, 0o700);
-  for (const path of [tail.path, "AGENTS.md"]) {
-    rmSync(join(view.root, path));
-    symlinkSync(join(scratch, "canary"), join(view.root, path));
-  }
-  assert.match(await readChunk(tail.path), /^ERROR:/u);
+  rmSync(join(view.root, "AGENTS.md"));
+  symlinkSync(join(scratch, "canary"), join(view.root, "AGENTS.md"));
   assert.match(await runtime.run("read_file", { path: "AGENTS.md" }), /^ERROR:/u);
 });
 
-void test("a 11713-byte patch line is split and verified without breaking UTF-8", context => {
-  const scratch = mkdtempSync(join(tmpdir(), "cairn-long-patch-"));
-  context.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const patch = "+" + "界".repeat(3904) + "\n";
-  assert.equal(Buffer.byteLength(patch.slice(0, -1)), 11_713);
-  const chunks = splitReviewPatch(patch);
-  const delivery = { digest: reviewDigest(patch), chunks: chunks.map(chunk => chunk.path), path: join(scratch, "receipts") };
-  const receipts = chunks.map(chunk => patchReceipt(delivery, chunk));
-  writeFileSync(delivery.path, receipts.join("\n") + "\n");
-  assert.equal(chunks.map(chunk => chunk.text).join(""), patch);
-  assert.ok(chunks.every(chunk => Buffer.byteLength(chunk.text) <= 8000 && Buffer.from(chunk.text).toString() === chunk.text));
-  assert.equal(verifyPatchDelivery(delivery, chunks, new Set(receipts)), true);
-});
-
-void test("gateway seat classifies a nonzero 429 exit without exposing stderr", { skip: process.platform === "win32" }, async () => {
-  const seat = await runGatewayReview({ command: process.execPath, args: ["-e",
+void test("a local seat classifies a nonzero 429 exit without exposing stderr", { skip: process.platform === "win32" }, async () => {
+  const seat = await runSeatCli({ command: process.execPath, args: ["-e",
     'console.error("HTTP 429 Authorization: fixture-secret"); process.exitCode = 1;'],
-  cwd: process.cwd(), env: {} }, new AbortController().signal, start => Promise.resolve(start(() => undefined)),
-  captureSeatOutput("codex", "fixture", "", [], false, "codex-cap"));
+  cwd: process.cwd(), env: {} }, new AbortController().signal,
+  captureSeatOutput("codex", "fixture", "", []), start => Promise.resolve(start(() => undefined)));
   assert.deepEqual(seat.outcome, { status: "unavailable", reason: "Account limit is used up" });
-});
-
-void test("gateway review enters admission as a seat", { skip: process.platform === "win32" }, async () => {
-  let admitted: string | undefined;
-  await runGatewayReview({ command: process.execPath, args: ["-e", ""], cwd: process.cwd(), env: {} },
-    new AbortController().signal, (start, role) => { admitted = role; return Promise.resolve(start(() => undefined)); },
-    captureSeatOutput("codex", "fixture", ""));
-  assert.equal(admitted, "seat");
 });
 
 void test("gateway profile excludes credentials and still rejects command execution", context => {
@@ -1135,7 +1059,7 @@ void test("gateway profile excludes credentials and still rejects command execut
   assert.equal(existsSync(join(env.CODEX_HOME!, "auth.json")), false);
   assert.equal(args.some(arg => arg.includes("cli_auth_credentials_store")), false);
   assert.ok(args.includes("shell_tool"));
-  const capture = captureSeatOutput("codex", "fixture", "", [], false, "codex-cap");
+  const capture = captureSeatOutput("codex", "fixture", "", []);
   capture.record(JSON.stringify({ type: "item.completed", item: { type: "command_execution" } }));
   assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }),
     { status: "unavailable", reason: "CLI tool configuration is unqualified" });
@@ -1146,34 +1070,11 @@ void test("signed-in Codex output retains its subscription pool", context => {
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   const output = join(scratch, "review.json");
   writeFileSync(output, JSON.stringify({ review: "This substantive review contains enough detail to satisfy the output contract." }));
-  for (const pool of [undefined, "gateway-budget"] as const) {
-    const capture = captureSeatOutput("codex", "fixture", output, [], false, pool);
-    capture.record(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1 } }));
-    const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
-    assert.equal(outcome.status, "reviewed");
-    assert.equal(outcome.usage?.pool, pool ?? "codex-cap");
-  }
-});
-
-void test("gateway qualification requires a completed inference response", { skip: process.platform === "win32" }, async context => {
-  const scratch = mkdtempSync(join(tmpdir(), "cairn-gateway-qualification-"));
-  context.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const command = join(scratch, "fixture-codex");
-  const output = join(scratch, "review.json");
-  const fixture = (event: string) => writeFileSync(command, `#!/bin/sh
-    printf '%s' '{"review":"Cairn gateway ready"}' > '${output}'
-    printf '%s\\n' '${event}'
-  `, { mode: 0o700 });
-  const profile = prepareCli("codex", command, "/usr/bin", join(scratch, "repo"), scratch, scratch,
-    scratch, false, undefined, [], false, undefined, undefined, { flags: [], pool: "codex-cap", metered: false });
-  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
-  const qualify = () => qualifyCodexGateway(profile, "fixture", "xhigh", new AbortController().signal, gate,
-    () => assert.fail("Qualification drain unverified"));
-  fixture('{"type":"turn.completed"}');
-  await qualify();
-  assert.equal(existsSync(output), false);
-  fixture('{"type":"turn.started"}');
-  await assert.rejects(qualify, { message: "Codex gateway qualification failed" });
+  const capture = captureSeatOutput("codex", "fixture", output, []);
+  capture.record(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1 } }));
+  const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  assert.equal(outcome.status, "reviewed");
+  assert.equal(outcome.usage?.pool, "codex-cap");
 });
 
 async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "checkout" | "snapshot") {
@@ -1202,13 +1103,13 @@ async function verifyPreparationCancellation(context: TestContext, target: "prep
     writeFileSync(command, `#!${process.execPath}\nif (process.argv[2] !== "rev-parse") process.exit(1);\n${script}`, { mode: 0o700 });
     const head = "a".repeat(40);
     return createReviewSnapshot(scratch, scratch, head, head, snapshotGitEnvironment(process.env),
-      deadline, stop.signal, command, 1024, gate, { unverifiedDrain });
+      deadline, stop.signal, command, 1024, gate);
   };
   const child = launch();
   const stopped = assert.rejects(child);
   try { await Promise.race([ready.promise, stopped.then(() => assert.fail("Child exited before readiness"))]); }
   finally { watcher.close(); stop.abort(); await stopped; }
-  assert.equal(readFileSync(path, "utf8"), "terminated");
+  assert.equal(readFileSync(path, "utf8"), target === "snapshot" ? "ready" : "terminated");
   assert.ok(pid && preparationGroupGone(pid));
 }
 
@@ -1220,94 +1121,9 @@ void test("cancelled gateway checkout delivers TERM and verifies the git group i
   await verifyPreparationCancellation(context, "checkout");
 });
 
-void test("cancelled gateway snapshot delivers TERM during rev-parse and verifies the git group is gone", { skip: process.platform === "win32" }, async context => {
+void test("a cancelled local snapshot kills its git group and leaves none behind", { skip: process.platform === "win32" }, async context => {
   await verifyPreparationCancellation(context, "snapshot");
 });
-
-void test("gateway seat proves inline and received chunks and counts incomplete reviews", { skip: process.platform === "win32" }, async context => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-patch-gateway-seat-")));
-  const path = process.env.PATH;
-  context.after(() => {
-    if (path === undefined) delete process.env.PATH; else process.env.PATH = path;
-    for (const name of readdirSync(root).filter(name => name.startsWith("cairn-cli-seat-"))) {
-      setViewDirectories(join(root, name, "committed-view"), 0o700);
-    }
-    rmSync(root, { recursive: true, force: true });
-  });
-  const repo = join(root, "repo");
-  const baseRef = checkout(repo);
-  const inline = checkout(repo, [["fixture.txt", "Inline fixture\n", "100644"]], baseRef);
-  const chunked = checkout(repo, [["fixture.txt", "Chunk fixture\n".repeat(1_000), "100644"]], baseRef);
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  symlinkSync(process.execPath, join(bin, "node"));
-  symlinkSync("/usr/bin/git", join(bin, "git"));
-  const command = join(bin, "codex");
-  writeFileSync(command, `#!/usr/bin/env node
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-if (args[0] === "--version") console.log("codex-cli 0.172.0");
-else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
-else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin).then(prompt => {
-  const write = review => {
-    fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review }));
-    console.log(JSON.stringify({ type: "turn.completed" }));
-  };
-  if (args.includes("mcp_servers={}")) return write("Cairn gateway ready");
-  const paths = Array.from(prompt.matchAll(/review-chunks\\/\\d+\\.patch/g), match => match[0]);
-  if (!paths.length) return write(prompt.includes("+Inline fixture") ? "This review confirms the complete inline fixture text was present." : "Missing");
-  const spec = args.find(arg => arg.startsWith("mcp_servers={committed_view="));
-  const [program, ...argv] = JSON.parse(spec.match(/args=(\\[.*\\]),required=true/)[1]);
-  const server = new (require("node:worker_threads").Worker)(program, { argv, stdin: true, stdout: true });
-  const requested = prompt.includes("Omit a chunk") ? paths.slice(1) : paths;
-  let received = 0;
-  require("node:readline").createInterface({ input: server.stdout }).on("line", line => {
-    const { id, result } = JSON.parse(line);
-    if (!(id > 1) || !result.content[0].text.includes("+Chunk fixture")) return;
-    if (id === 2 && prompt.includes("Wrong completion")) result.content[0].text = "X" + result.content[0].text.slice(1);
-    if (!(id === 2 && prompt.includes("Missing completion"))) console.log(JSON.stringify({ type: "item.completed",
-      item: { id: "item_" + id, type: "mcp_tool_call", server: "committed_view", tool: "read_patch_chunk", status: "completed",
-        error: null, arguments: { path: requested[id - 2] }, result } }));
-    if (++received === requested.length) {
-      write("This review confirms that the requested fixture chunks were read.");
-      void server.terminate();
-    }
-  });
-  const send = (id, method, params) => server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
-  send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
-  server.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
-  requested.forEach((path, index) => send(index + 2, "tools/call", { name: "read_patch_chunk", arguments: { path } }));
-});
-else process.exitCode = 1;
-`, { mode: 0o700 });
-  process.env.PATH = bin;
-  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
-  const launch = (head: string, prompt: string) => {
-    writeFileSync(join(repo, ".git", "HEAD"), head + "\n");
-    return launchSignedInReviewSeat({ kind: "codex", repo, head, baseRef, prompt, operatorRules: "Fixture rules",
-      gateway: { route: { flags: ["-c", "model_provider='fixture'"], pool: "codex-cap", metered: false }, roundDirectory: root },
-      preparationGate: gate, processGate: gate, codexCommand: command });
-  };
-  const small = await launch(inline, "Review inline");
-  assert.equal(small.outcome.status, "reviewed");
-  assert.equal(small.gateway?.chunkCount, 0);
-  assert.equal(small.gateway?.model, "unconfirmed");
-  assert.equal(small.gateway?.cliVersion, "0.172.0");
-  const large = await launch(chunked, "Read every chunk");
-  assert.equal(large.outcome.status, "reviewed");
-  assert.ok((large.gateway?.chunkCount ?? 0) > 1);
-  assert.equal(large.gateway?.everyChunkDelivered, true);
-  const missingCompletion = await launch(chunked, "Missing completion");
-  const wrongCompletion = await launch(chunked, "Wrong completion");
-  const omitted = await launch(chunked, "Omit a chunk");
-  for (const [scenario, incomplete] of Object.entries({ missingCompletion, wrongCompletion, omitted })) {
-    assert.equal(incomplete.gateway?.everyChunkDelivered, undefined, scenario);
-    assert.equal(incomplete.outcome.status, "no_output", scenario);
-    assert.equal(incomplete.outcome.reason, "Patch chunk delivery unverified", scenario);
-    assert.equal(scoreBucket(incomplete.outcome).excludedFromIntegrity, false, scenario);
-  }
-});
-
 
 void test("refuses checkout Git when calibration preparation admission is closed", async () => {
   const stopped = new Error("Review calibration stopped");
@@ -1966,9 +1782,8 @@ else if (args.includes("login")) console.log("Logged in using ChatGPT");
 else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
 else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin).then(prompt => {
   const fs = require("node:fs");
-  const qualification = prompt.includes("Cairn gateway ready");
-  fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ qualification, args }) + "\\n");
-  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: qualification ? "Cairn gateway ready" : ${JSON.stringify(answer)} }));
+  fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ args }) + "\\n");
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: ${JSON.stringify(answer)} }));
   console.log(JSON.stringify({type:"turn.completed"}));
 });
 else process.exitCode = 3;
@@ -1984,9 +1799,6 @@ else process.exitCode = 3;
   const routes = {
     direct: () => launchSignedInReviewSeat({ ...review,
       expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }),
-    gateway: () => launchSignedInReviewSeat({ ...review, operatorRules: "Fixture rules", codexCommand: executable,
-      gateway: { route: { flags: ["-c", "model_provider='fixture'"], pool: "codex-cap", metered: false }, roundDirectory: root },
-      preparationGate: gate, processGate: gate }),
     approach: async () => launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
       unverifiedDrain: () => assert.fail("fixture did not drain") }),
@@ -1998,11 +1810,9 @@ else process.exitCode = 3;
     const status = "outcome" in result ? result.outcome.status : result.exitCode === 0 ? "reviewed" : result.reason;
     if (status !== "reviewed") failures.push(`${route}: ${status}`);
     const launches = existsSync(receipt) ? readFileSync(receipt, "utf8").trim().split("\n")
-      .map(line => JSON.parse(line) as { qualification: boolean; args: string[] }) : [];
-    const kinds = launches.map(entry => entry.qualification ? "qualification" : "review");
-    const expected = route === "gateway" ? ["qualification", "review"] : ["review"];
-    if (kinds.join() !== expected.join()) failures.push(`${route}: launched ${kinds.join() || "nothing"}`);
-    failures.push(...launches.flatMap(({ args }, index) => missingSettings(`${route} ${kinds[index]}`, args)));
+      .map(line => JSON.parse(line) as { args: string[] }) : [];
+    if (launches.length !== 1) failures.push(`${route}: launched ${launches.length}`);
+    failures.push(...launches.flatMap(({ args }) => missingSettings(route, args)));
   }
   assert.ok(failures.length === 0, failures.join("; "));
 });
@@ -2055,13 +1865,13 @@ else require("node:stream/consumers").text(process.stdin).then(prompt => {
     assert.equal(dirname(scratch), reviewSeatScratchRoot());
     const plain = (value: string) => value.replaceAll(scratch, "SCRATCH").replace(/REVIEW-EVIDENCE-[\w-]+/gu, "BOUNDARY");
     return { readings, logins: launches.filter(entry => entry.login).length, launched: launches.length, linked: review.linked,
-      args: review.args.map(plain), prompt: plain(review.prompt), gateway: result.gateway };
+      args: review.args.map(plain), prompt: plain(review.prompt) };
   };
   const own = await launch(false);
   assert.deepEqual([own.readings > 0, own.logins, own.linked], [true, 1, true]);
   rmSync(join(authority, "auth.json"));
   const pooled = await launch(true);
-  assert.deepEqual([pooled.readings, pooled.logins, pooled.launched, pooled.linked, pooled.gateway], [0, 0, 1, false, undefined]);
+  assert.deepEqual([pooled.readings, pooled.logins, pooled.launched, pooled.linked], [0, 0, 1, false]);
   assert.equal(pooled.prompt, own.prompt);
   const login = own.args.indexOf('cli_auth_credentials_store="file"') - 1;
   assert.deepEqual(pooled.args, own.args.toSpliced(login, 2, ...flags));
@@ -3689,7 +3499,6 @@ void test("a patch over the limit is refused with its size and the room left", (
   assert.match(refusal({ patch }), new RegExp(`^Committed patch is ${Buffer.byteLength(patch)} bytes and the prompt has room for 1\\d{5}$`, "u"));
   assert.match(refusal({ patchOver: 4096 }), /^Committed patch is over 4096 bytes and the prompt has room for 1\d{5}$/u);
   assert.match(refusal({ patch, mode: "inline" }), /^Committed review evidence is 13\d{4} bytes and the prompt limit is 131072$/u);
-  assert.equal(refusal({ patch, mode: "gateway" }), "");
 });
 
 void test("left-out AGENTS.md, .claude files and a change past byte 200,000 are read from the committed view", async context => {
@@ -3715,7 +3524,7 @@ void test("left-out AGENTS.md, .claude files and a change past byte 200,000 are 
     { windowsPreparation: { deadline: Date.now() + 30_000, unverifiedDrain: () => assert.fail("Git drain unverified") } });
   const read = async (seat: string, everyFile: boolean, args: Record<string, unknown>) => {
     const view = await createApproachView({ path: repo, commit: head }, join(scratch, seat), signal, gate,
-      () => assert.fail("Git drain unverified"), repo, undefined, undefined, { everyFile });
+      () => assert.fail("Git drain unverified"), repo, undefined, { everyFile });
     const runtime = seatToolDependencies({ ...discoverSeatTools(repo, undefined), pagedReads: true }, scratch, signal)
       .buildToolRuntime(view.root, false);
     return Promise.allSettled(["AGENTS.md", ".claude/notes.md", "long.ts"].map(path => runtime.run("read_file", { path, ...args })));
@@ -3804,7 +3613,7 @@ void test("the committed-view server pages reads and marks a failed one isError"
 
 void test("only successful Claude and Codex file reads are recorded", () => {
   const paths: string[] = [];
-  const capture = (cli: "claude" | "codex") => captureSeatOutput(cli, "fixture-model", "", [], false, undefined, undefined, undefined,
+  const capture = (cli: "claude" | "codex") => captureSeatOutput(cli, "fixture-model", "", [], false, undefined,
     path => paths.push(path));
   const codex = capture("codex");
   const item = (over: Record<string, unknown>) => codex.record(JSON.stringify({ type: "item.completed",
@@ -3912,7 +3721,7 @@ void test("a local review seat's committed view is bounded by the seat's deadlin
   context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 30_000 ? AbortSignal.abort(new Error("30 seconds passed")) : timeout(ms));
   const copy = (seat: string, everyFile: boolean, signal = new AbortController().signal) =>
     createApproachView({ path: repo, commit: head }, join(scratch, seat), signal, gate,
-      () => assert.fail("Git drain unverified"), repo, undefined, undefined, { everyFile });
+      () => assert.fail("Git drain unverified"), repo, undefined, { everyFile });
   assert.equal((await copy("local", true)).commit, head);
   await assert.rejects(() => copy("approach", false));
   await assert.rejects(() => copy("stopped", true, AbortSignal.abort(new Error("seat deadline"))));
