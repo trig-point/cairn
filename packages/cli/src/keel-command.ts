@@ -48,7 +48,7 @@ async function keelCheck(args: readonly string[], context: KeelCommandContext): 
     return EXIT_UNREADABLE;
   }
   const result = readKeel(document, null);
-  // Without a base a removed block answers as before; with one, its removed tasks need log lines.
+  // Without a base, a removed block answers as before; with one, its removed tasks need log lines.
   if (source !== "-" && (result.status === "read" || (result.status === "unavailable" && base !== undefined))) {
     const refused = await logCheck(source, document, base, context);
     if (refused !== EXIT_VALID) return refused;
@@ -83,7 +83,7 @@ async function logCheck(source: string, document: string, base: string | undefin
 }
 
 function gitRunner(environment: NodeJS.ProcessEnv): Git {
-  // An inherited GIT_DIR, as a Git hook sets, would read another repository than the file's.
+  // An inherited GIT_DIR, as a Git hook sets, would read a repository other than the file's.
   const env = { ...process.env, ...environment };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;

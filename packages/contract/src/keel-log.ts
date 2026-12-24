@@ -44,7 +44,7 @@ export function keelLogRefusal(result: Exclude<KeelLogResult, { status: "passed"
   ];
 }
 
-/** Every entry of the log, or the message for its first list line that is not one. */
+/** All log entries, or the error message for the first invalid list line. */
 function parseLog(log: string): readonly Entry[] | string {
   const entries: Entry[] = [];
   for (const [index, raw] of log.split(/\r\n|\r|\n/u).entries()) {
@@ -59,10 +59,10 @@ function parseLog(log: string): readonly Entry[] | string {
 function parseEntry(line: string): Entry | null {
   const match = ENTRY.exec(line);
   if (match === null) return null;
-  const [, date = "", tasks = "", what = "", reason = "", words = ""] = match;
+  const [, date = "", tasks = "", what = "", reason = ""] = match;
   const day = new Date(`${date}T00:00:00Z`);
   const realDate = !Number.isNaN(day.getTime()) && day.toISOString().startsWith(date);
-  if (!realDate || !TASK_LIST.test(tasks) || !CHANGES.includes(what) || !REASONS.includes(reason) || words.trim() === "") return null;
+  if (!realDate || !TASK_LIST.test(tasks) || !CHANGES.includes(what) || !REASONS.includes(reason)) return null;
   return { line, tasks: tasks.split(", "), what };
 }
 
