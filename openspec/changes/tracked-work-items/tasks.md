@@ -186,12 +186,14 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.46 Every keel keeps a log beside it, and `cairn keel check` refuses a change without its reason (CAI-6798)
   What happened is computed, only the reason is written. The fixed list of reasons comes from the audit. Tests: an added task or a changed dependency without a line is refused; a tick passes; an old keel without a log passes until it changes.
 - [ ] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800)
-  It answers five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
+  First the written order: the plan says which ready task comes first, the board shows it as next, and a start that passes over it needs a reason. Then five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
 - [ ] 6.48 A keel is the one owner of its dependencies: a command writes the missing Linear links and lists every contradiction for the crew that owns the project (CAI-6802)
   It deletes no link and never settles a contradiction. An approach review comes before the build and asks whether 6.6 makes it unnecessary.
 - [ ] 6.49 The board says when a plan's ticket could not be read or does not exist, instead of showing it as waiting (CAI-6803)
   Part 2 of 6.44: the two states with their reasons, on the map, in the lists and on the command line.
-  6.11 to 6.21, 6.24, 6.27 and 6.41 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
+- [ ] 6.50 agent-config: `/keel` asks for a line estimate for each program when a judgment task names two or more (CAI-6806)
+  A question to the author, never a refusal. Text only, in both copies of the skill.
+  6.11 to 6.21, 6.24, 6.27, 6.41 and 6.50 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -325,6 +327,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.47", "ticket": "CAI-6800", "noPr": "SPIKE", "dependsOn": ["6.45"], "complexity": "judgment", "gate": "none" },
     { "task": "6.48", "ticket": "CAI-6802", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "6.49", "ticket": "CAI-6803", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.50", "ticket": "CAI-6806", "noPr": null, "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
