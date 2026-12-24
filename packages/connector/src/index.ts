@@ -70,6 +70,7 @@ export {
   type ConnectorAgentIdentities,
 } from "./agent-identity-runtime.ts";
 export { AgentProcessReader } from "./agent-process-reader.ts";
+export { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 export { CAIRN_CODEX_SESSION_LINE, CodexThreadError, openCodexThread, type OpenCodexThread } from "./codex-thread.ts";
 export type { AgentIdentityPort } from "./actions/executor.ts";
 export type {
@@ -277,7 +278,7 @@ export { LaunchRouteTable } from "./launch-routes.ts";
 export { launchArgsWith } from "./model-gateway/index.ts";
 export { buildLaunchFlags, geminiSettingsFlags, type LaunchRouteOutcome } from "./actions/launch-flags.ts";
 export { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
-export { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+export { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 export { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 export { nativeLaunchTarget } from "./managed-pane-launch.ts";
 export { prepareWindowsLaneEnvironment } from "./windows-lane-environment.ts";

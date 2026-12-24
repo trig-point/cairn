@@ -1185,7 +1185,7 @@
   },
   "packages/connector/src/uplink/codex-lb-usage.ts": {
     "count": 1,
-    "reason": "parsePassword: catch without a binding."
+    "reason": "parseLoginFile: catch without a binding."
   },
   "packages/connector/src/uplink/credential.ts": {
     "count": 1,
