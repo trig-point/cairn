@@ -1420,7 +1420,8 @@ export class ActionExecutor {
     accounts: ProviderAccountsPort, request: ProviderAccountsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
-    return request.op === "list" ? await accounts.list(signal) : await accounts.write(request, signal);
+    if (request.op === "list") return await accounts.list(signal);
+    return request.op === "rename" || request.op === "remove" ? await accounts.write(request, signal) : await accounts.signIn(request, signal);
   }
 
   /** A refusal carries only its code: nothing about a key reaches the reply or a diagnostic. */

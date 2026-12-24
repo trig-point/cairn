@@ -1,8 +1,9 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
-import type { ProviderAccountsResult, ProviderAccountsUnavailable, ProviderAccountsWrite } from "@cairn/contract";
+import type { ProviderAccountsResult, ProviderAccountsSignIn, ProviderAccountsUnavailable, ProviderAccountsWrite } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { fileIdentity, readPrivateClientKey } from "../model-gateway/client-key.ts";
+import { createCodexLbSignIn } from "./codex-lb-sign-in.ts";
 import {
   CODEX_LB_ROUTES, codexLbAccountRow, createCodexLbInventoryReader, parseLoginFile, type CodexLbInventory, type CodexLbLogin,
 } from "./codex-lb-usage.ts";
@@ -11,6 +12,7 @@ import { sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 export type ProviderAccountsPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderAccountsResult>;
   write(change: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult>;
+  signIn(request: ProviderAccountsSignIn, signal: AbortSignal): Promise<ProviderAccountsResult>;
 }>;
 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
@@ -118,17 +120,27 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
     }
   }
 
+  /** One change or start at a time, so a second click sends nothing. */
+  async function alone(work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> {
+    if (writing) return unavailable("busy");
+    writing = true;
+    try {
+      return await work();
+    } finally {
+      writing = false;
+    }
+  }
+
+  const signIns = createCodexLbSignIn({
+    read: inventoryNow, handle, now: dependencies.now ?? (() => performance.now()),
+    needsSignIn: (account) => codexLbAccountRow(account, "", [], []).accountState === "sign-in-required",
+  });
+
   return {
     list: (signal) => logged("list", () => read(signal)),
-    write: (request, signal) => logged(`${request.op} ${request.handle}`, async () => {
-      // One change at a time, so a second click sends nothing.
-      if (writing) return unavailable("busy");
-      writing = true;
-      try {
-        return await change(request, signal);
-      } finally {
-        writing = false;
-      }
-    }),
+    write: (request, signal) => logged(`${request.op} ${request.handle}`, () => alone(() => change(request, signal))),
+    // A poll logs nothing: its sign-in's start is logged, and the end once below.
+    signIn: (request, signal) => request.op === "sign-in-status" ? signIns.status(request.attemptId, signal)
+      : logged(request.op === "add" ? "add" : `sign-in ${request.handle}`, () => alone(() => signIns.start(request, signal))),
   };
 }

@@ -43,7 +43,8 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") return settlement.result;
     // A change that left this host may have been made, whatever became of its reply.
-    return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
+    // A lost poll changed nothing either, so the page asks again.
+    return request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
   };
 }
 
@@ -65,7 +66,9 @@ export function createProviderAccountsHandler(
     const parsed = providerAccountsRequestSchema.safeParse(await readSettingsJson(request));
     if (!parsed.success) return replySettings(response, 400, refused);
     const { balancer, op } = parsed.data;
-    onDiagnostic(`provider accounts: ${balancer} ${op} requested`);
+    // A sign-in is polled every few seconds, so only the answer that ends it is logged.
+    const poll = op === "sign-in-status";
+    if (!poll) onDiagnostic(`provider accounts: ${balancer} ${op} requested`);
     let outcome = "failed";
     try {
       const result = await dispatch(parsed.data, live);
@@ -76,7 +79,7 @@ export function createProviderAccountsHandler(
       outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
       replySettings(response, 200, result);
     } finally {
-      onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);
+      if (!poll || outcome !== "pending") onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);
     }
   }
 

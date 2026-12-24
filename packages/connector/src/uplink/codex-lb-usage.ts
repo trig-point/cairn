@@ -25,6 +25,8 @@ export const CODEX_LB_ROUTES = {
   passwordLogin: "/api/dashboard-auth/password/login",
   accounts: "/api/accounts",
   session: "/api/dashboard-auth/session",
+  signInStart: "/api/oauth/start",
+  signInStatus: "/api/oauth/status",
 } as const;
 /** The refusals codex-lb answers a change with, as probed on the pinned version. */
 const WRITE_REFUSALS = [
@@ -54,7 +56,7 @@ export type CodexLbInventory = Readonly<{
 
 type NotCodexLb = Readonly<{ status: "unavailable"; reason: "not-codex-lb" }>;
 
-export type CodexLbChange = Readonly<{ method: "PUT" | "DELETE"; path: string; body?: string }>;
+export type CodexLbChange = Readonly<{ method: "GET" | "POST" | "PUT" | "DELETE"; path: string; body?: string }>;
 
 type ReaderDependencies = Readonly<{
   now?: () => number; wallClock?: () => number; readKey?: typeof readPrivateClientKey;
@@ -241,8 +243,8 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
     const current = session;
     return {
       isCurrent: file.isCurrent,
-      /** Sends one change with the cookie of the last read, never twice. Undefined: nothing was sent. */
-      async send({ method, path, body }: CodexLbChange, requestSignal: AbortSignal): Promise<Readonly<{ refusal: string | undefined }> | undefined> {
+      /** Sends one request with the cookie of the last read, never twice. Undefined: nothing was sent. */
+      async send({ method, path, body }: CodexLbChange, requestSignal: AbortSignal): Promise<Readonly<{ refusal: string | undefined; body?: unknown }> | undefined> {
         const { cookie } = current;
         if (cookie === undefined || !await file.requireCurrent(requestSignal)) return undefined;
         return await withUsageDeadline(requestSignal, async (limit) => {
@@ -251,7 +253,7 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
             headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) }) },
             ...(body === undefined ? {} : { body }),
           });
-          return { refusal: reply.ok ? undefined : reply.code };
+          return reply.ok ? { refusal: undefined, body: reply.body } : { refusal: reply.code };
         });
       },
       async read(requestSignal: AbortSignal): Promise<CodexLbInventory | Failure | NotCodexLb> {

@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 import {
   requestProviderAccounts, type ProviderAccount, type ProviderAccountsResult, type ProviderAccountsUnavailable,
-  type ProviderAccountsWrite, type UsageProviderState,
+  type ProviderAccountsSignIn, type ProviderAccountsWrite, type UsageProviderState,
 } from "@cairn/contract";
+import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
+import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
 
 const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   // A gateway without an admin login is the normal view-only setup.
@@ -25,6 +27,12 @@ const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "unknown-account": "Account not found",
   busy: "Busy",
   "write-refused": "Refused",
+  "sign-in-not-needed": "Already signed in",
+  "sign-in-expired": "Code expired",
+  "sign-in-denied": "Sign-in denied",
+  "wrong-account": "Wrong account",
+  "duplicate-account": "Duplicate account",
+  "sign-in-failed": "Sign-in failed",
 };
 
 const queryKey = ["settings", "provider-accounts", "codex"];
@@ -35,11 +43,19 @@ function notice(request: ProviderAccountsWrite, result: ProviderAccountsResult |
   return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
 }
 
+type Start = Exclude<ProviderAccountsSignIn, { op: "sign-in-status" }>;
+
+/** What a sign-in came to. An added account is named when its row is on the page. */
+function signInNotice(op: Start["op"], result: ProviderAccountsResult | undefined, added: string | undefined): string {
+  if (result?.status === "done") return op === "sign-in" ? "Signed in" : added === undefined ? "Added" : `Added ${added}`;
+  return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
+}
+
 type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
 
-function AccountActions({ account, name, open, pending, onOpen, onWrite }: Readonly<{
+function AccountActions({ account, name, open, pending, onOpen, onWrite, onSignIn }: Readonly<{
   account: ProviderAccount; name: string; open: Open | undefined; pending: boolean;
-  onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void;
+  onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: (request: Start) => void;
 }>): React.JSX.Element {
   const { handle } = account;
   if (open?.handle === handle && open.op === "rename") {
@@ -61,6 +77,9 @@ function AccountActions({ account, name, open, pending, onOpen, onWrite }: Reado
   return (
     <>
       {confirming ? <p className="m-0 break-words">Remove {name}?</p> : null}
+      {account.accountState === "sign-in-required" && !confirming ? (
+        <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => onSignIn({ balancer: "codex", op: "sign-in", handle })}>Sign in again</Button>
+      ) : null}
       <RowActions confirming={confirming} pending={pending} replaceLabel="Rename"
         onReplace={() => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
         onConfirm={() => onWrite({ balancer: "codex", op: "remove", handle })} onCancel={() => onOpen(undefined)} />
@@ -133,6 +152,44 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     sending.current = true;
     write.mutate(request);
   };
+  const [adding, setAdding] = useState(false);
+  const [flow, setFlow] = useState<Flow>();
+  const [signedIn, setSignedIn] = useState<Readonly<{ op: Start["op"]; result?: ProviderAccountsResult }> | "closed">();
+  const start = useMutation({
+    mutationFn: ({ request }: Readonly<{ request: Start; name: string }>) => requestProviderAccounts(request),
+    retry: false,
+    networkMode: "always",
+    onMutate: () => {
+      // A new start replaces the older code.
+      setFlow(undefined);
+      setSignedIn(undefined);
+    },
+    onSettled: (result, _error, { request, name }) => {
+      if (result?.status === "code") setFlow({ ...result, op: request.op, name });
+      else setSignedIn(result === undefined ? { op: request.op } : { op: request.op, result });
+      setAdding(false);
+      sending.current = false;
+    },
+  });
+  const signIn = (request: Start, name: string) => {
+    if (sending.current) return;
+    sending.current = true;
+    start.mutate({ request, name });
+  };
+  const op = flow?.op;
+  const end = useCallback((result: ProviderAccountsResult) => {
+    if (op === undefined) return;
+    setFlow(undefined);
+    setSignedIn({ op, result });
+    void client.invalidateQueries({ queryKey });
+  }, [op, client]);
+  const panel = (addedName: string | undefined) => flow === undefined
+    ? signedIn === undefined ? null : (
+      <p role="status" className="m-0 text-step--1 text-ink-2">
+        {signedIn === "closed" ? "The code works until it expires" : signInNotice(signedIn.op, signedIn.result, addedName)}
+      </p>
+    )
+    : <CodexSignIn key={flow.attemptId} flow={flow} onEnd={end} onClose={() => { setFlow(undefined); setSignedIn("closed"); }} />;
   const told = write.variables === undefined || write.isPending ? null
     : <p role="status" className="m-0 text-step--1 text-ink-2">{notice(write.variables, write.data)}</p>;
   const live = useQuery({
@@ -145,11 +202,14 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
   });
   const read = live.isError ? undefined : live.data;
   const now = Date.now();
+  const names = read?.status === "available" ? labels(read.accounts, shownLabels) : [];
+  const added = typeof signedIn === "object" && signedIn.result?.status === "done" ? signedIn.result.handle : undefined;
+  const addedName = added === undefined || read?.status !== "available" ? undefined : names[read.accounts.findIndex((account) => account.handle === added)];
   if (read?.status === "available") {
-    const names = labels(read.accounts, shownLabels);
     return (
       <>
         {told}
+        {panel(addedName)}
         {read.accounts.length === 0 ? <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
             {read.accounts.map((account, index) => (
@@ -158,11 +218,20 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
               }}>
                 <AccountActions account={account} name={names[index] ?? ""} open={open} pending={write.isPending}
-                  onOpen={setOpen} onWrite={send} />
+                  onOpen={setOpen} onWrite={send} onSignIn={(request) => signIn(request, names[index] ?? "")} />
               </AccountRow>
             ))}
           </ul>
         )}
+        {adding ? (
+          <div className="grid justify-items-start gap-2">
+            <p className="m-0">A listed account is refreshed</p>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" disabled={start.isPending} onClick={() => signIn({ balancer: "codex", op: "add" }, "")}>Show code</Button>
+              <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+            </div>
+          </div>
+        ) : <Button type="button" variant="outline" className="w-fit" onClick={() => setAdding(true)}>Add account</Button>}
       </>
     );
   }
@@ -170,6 +239,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
   return (
     <>
       {told}
+      {panel(undefined)}
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
       {snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
     </>

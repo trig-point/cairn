@@ -79,5 +79,9 @@ void test("a change whose reply never settles is unconfirmed, and a list is read
     uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
   });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true), { status: "unconfirmed" });
+  assert.deepEqual(await dispatch({ balancer: "codex", op: "add" }, () => true), { status: "unconfirmed" });
+  // A lost poll changed nothing, so the page may ask again.
+  assert.deepEqual(await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true),
+    { status: "unavailable", reason: "read-failed" });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "list" }, () => true), { status: "unavailable", reason: "read-failed" });
 });

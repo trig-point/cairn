@@ -185,3 +185,63 @@ void test("saving an unchanged name sends nothing and closes the editor", { time
   await page.getByRole("textbox").waitFor({ state: "detached" });
   assert.deepEqual(sent, []);
 });
+
+void test("Sign in again shows the code until the flow ends", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  await page.clock.install();
+  const window = { status: "unavailable" } as const;
+  let state = "sign-in-required";
+  let outcome = "pending";
+  let lists = 0;
+  let starts = 0;
+  const code = { status: "code", url: "https://auth.openai.com/codex/device" };
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string; attemptId?: string };
+    if (request.op === "list") {
+      lists += 1;
+      return route.fulfill({ json: { status: "available", observedAt,
+        accounts: [{ handle: "a".repeat(43), accountState: state, displayLabel: "Work", fiveHour: window, weekly: window }] } });
+    }
+    if (request.op === "sign-in-status") return route.fulfill({ json: { status: outcome } });
+    starts += 1;
+    return route.fulfill({ json: { ...code, attemptId: String(starts).repeat(22), code: `CODE-0000${starts}` } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountCodexAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountCodexAccounts(container);
+  }, sharedWebTestServerUrl());
+  // Two clicks before the page can redraw.
+  await page.getByRole("button", { name: "Sign in again" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await page.getByText("CODE-00001").waitFor();
+  assert.equal(await page.getByRole("link", { name: code.url }).getAttribute("href"), code.url);
+  assert.equal(starts, 1);
+  const before = lists;
+  const read = page.waitForResponse((response) => (response.request().postDataJSON() as { op?: string } | null)?.op === "list");
+  await page.clock.fastForward(61_000);
+  await read;
+  assert.ok(lists > before, "the list was read again");
+  await page.getByText("CODE-00001").waitFor();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByText("The code works until it expires").waitFor();
+  await page.getByRole("button", { name: "Sign in again" }).click();
+  await page.getByText("CODE-00002").waitFor();
+  outcome = "done";
+  state = "active";
+  await page.clock.runFor(4_000);
+  await page.getByText("Signed in", { exact: true }).waitFor();
+  assert.equal(await page.getByText("CODE-00002").count(), 0);
+  await page.getByRole("button", { name: "Sign in again" }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Add account" }).click();
+  await page.getByText("A listed account is refreshed").waitFor();
+  assert.equal(starts, 2, "asking sends nothing");
+  outcome = "pending";
+  await page.getByRole("button", { name: "Show code" }).click();
+  await page.getByText("CODE-00003").waitFor();
+});
