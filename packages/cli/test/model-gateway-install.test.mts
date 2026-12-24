@@ -4258,6 +4258,26 @@ for (const { label, rows, owned, expected, serves } of [
   assert.deepEqual([server.running, adapter.containers.has("teamclaude-login")], [true, false]);
 }));
 
+for (const version of ["the current", "an earlier"] as const)
+void test(`CAI-6884 a crash-looping server on ${version} version that looks running at first is repaired`, async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierTeamClaude(t, directory);
+  if (version === "the current") {
+    server.image = TEAMCLAUDE_IMAGE;
+    record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) => entry.kind === "container" ? { ...entry, image: TEAMCLAUDE_IMAGE } : entry) };
+  }
+  adapter.accountFileExists = false;
+  const run = adapter.run.bind(adapter);
+  let looping = true;
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList[1] === "start") looping = false;
+    if (!looping || argumentsList[0] !== "exec" || !argumentsList.includes(server.containerId)) return run(argumentsList, mode);
+    server.restarting = true;
+    return Promise.resolve({ exitCode: 1, stdout: "" });
+  };
+  assert.equal(await memberRerun(adapter, record, directory, { confirmTeamClaudeLogin: () => Promise.resolve(false) }), "TeamClaude login incomplete.");
+  assert.deepEqual([server.running, server.restarting, accountRows(adapter)], [true, false, [PLACEHOLDER_ROW]]);
+}));
+
 void test("CAI-6884 a sign-in ended by force leaves a start owed, and the next run starts the server and removes the helper", async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   adapter.accountFileExists = false;
