@@ -264,7 +264,10 @@ void test("a held notice ends unwritten when its machine never connects or its t
 
 void test("a lane's report to a machine with no control link is refused at once", () => {
   const { reports, logs } = noticeReportPath("", false, false);
-  reports.submit({ ...promptMessage(noticeTarget.occurrenceId), prompt: "lane to orch: REPORT lane DONE [send 12345678]" }, senderContext);
+  const replies: ServerMessage[] = [];
+  const message = { ...promptMessage(noticeTarget.occurrenceId), prompt: "lane to orch: REPORT lane DONE [send 12345678]" };
+  reports.submit(message, { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } });
+  assert.deepEqual(replies, [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Report target is offline" }]);
   assert.match(logs[1] ?? "", /^report failed: machine-not-connected Report target is offline: /u);
 });
 
