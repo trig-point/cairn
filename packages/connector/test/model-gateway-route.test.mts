@@ -100,7 +100,6 @@ void test("a local Codex review route opens only once the gateway accepts the ke
 
   const opened = await openReviewCodexRoute(connector);
   assert.ok("route" in opened);
-  assert.deepEqual([opened.route.pool, opened.route.metered], ["codex-cap", false]);
   assert.match(heads[0]!, /^GET \/v1\/models [\s\S]*authorization: Bearer clk-gateway-key/iu);
   assert.doesNotMatch(JSON.stringify(opened.route), new RegExp(KEY, "u"));
   assert.equal(existsSync(connector.paths.stateRoot), false);

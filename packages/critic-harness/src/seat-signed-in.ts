@@ -303,7 +303,8 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
       snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) }), Date.now() + DEFAULT_TIMEOUT_MS, input.signal, git);
     for (const { id, kind } of seats) {
       const binary = signedInReviewSeatPins[kind].command;
-      const discovery = committedSeatDiscovery(binary, repo, input.tools);
+      step = "read the seat tools";
+    const discovery = committedSeatDiscovery(binary, repo, input.tools);
       const rulesOffered = input.operatorRules !== undefined;
       try {
         reviewPrompt({ kind, prompt: input.prompt }, snapshot, toolNotice(committedToolSurface(discovery), discovery, rulesOffered),
@@ -347,7 +348,6 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
   let scratch: string | undefined;
   let preserveScratch = false;
   let step = "resolve the checkout";
-  let seatRoot: string | undefined;
   const evidence = reviewCredentialObservation(input);
   const finish = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({
     ...result(preserveScratch ? { status: "harness_error", reason: "CLI process termination could not be verified" } : outcome, timedOut),
@@ -373,7 +373,6 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const { home, tempRoot } = separateSeatRoots(repo);
     const seatScratch = mkdtempSync(join(tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
     scratch = seatScratch;
-    seatRoot = seatScratch;
     step = "prepare the review launcher";
     const launcher = prepareReviewLauncher(pin.command, command, seatScratch, input.expectedLauncher);
     const workspace = join(seatScratch, "workspace");
@@ -430,7 +429,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
     if (error instanceof SeatUnavailable) evidence.refused(error);
-    return finish(failedReview(error, timedOut || signal.aborted, step, seatRoot), timedOut);
+    return finish(failedReview(error, timedOut || signal.aborted, step, scratch), timedOut);
   } finally {
     evidence.publish();
     if (scratch && !preserveScratch) {

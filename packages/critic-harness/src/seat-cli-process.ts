@@ -70,7 +70,7 @@ export interface ReviewPreparation {
   readonly limit: number;
   readonly stderrFallback?: true;
   readonly rejectStderr?: true;
-  readonly seatExit?: (code: number | null, diagnostic: string) => void;
+  readonly seatExit?: (code: number | null) => void;
   readonly unverifiedDrain?: (() => void) | undefined;
   readonly windowsDeadline?: number;
   readonly checkLaunch?: (() => void) | undefined;
@@ -129,7 +129,7 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
           else fail(Object.assign(new Error("Review preparation output exceeded its limit"), { code: "ENOBUFS" }));
         };
         streams.stdout.on("data", receive(stdout));
-        if (options.stderrFallback || options.rejectStderr || options.seatExit) streams.stderr.on("data", receive(stderr));
+        if (options.stderrFallback || options.rejectStderr) streams.stderr.on("data", receive(stderr));
         else streams.stderr.resume();
       },
     }, signal);
@@ -145,7 +145,7 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
       throw Object.assign(new Error("Review preparation failed", { cause: signal.reason }), { code: job.code });
     }
     if (options.rejectStderr && stderr.length) throw new Error("Review preparation emitted a warning");
-    options.seatExit?.(job.code, Buffer.concat(stderr).subarray(-DIAGNOSTIC_LIMIT).toString("utf8"));
+    options.seatExit?.(job.code);
     return Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout);
   }, "preparation");
 }
@@ -164,7 +164,6 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let size = 0;
-    let diagnostic = "";
     let failure: Error | undefined;
     let drainTimer: NodeJS.Timeout | undefined;
     let drainPoll: NodeJS.Timeout | undefined;
@@ -201,10 +200,7 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
       else failed(Object.assign(new Error("Review preparation output exceeded its limit"), { code: "ENOBUFS" }));
     };
     child.stdout.on("data", receive(stdout));
-    if (options.seatExit) child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      diagnostic = (diagnostic + chunk).slice(-DIAGNOSTIC_LIMIT);
-    });
-    else if (options.stderrFallback || options.rejectStderr) child.stderr.on("data", receive(stderr));
+    if (options.stderrFallback || options.rejectStderr) child.stderr.on("data", receive(stderr));
     else child.stderr.resume();
     child.stdin.on("error", error => { if ((error as NodeJS.ErrnoException).code !== "EPIPE") failed(error); });
     child.once("error", failed);
@@ -217,12 +213,9 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
       signal.removeEventListener("abort", stop);
       clearTimeout(drainTimer);
       cancelEscalation?.();
-      if (failure || signal.aborted || (code !== 0 && !options.seatExit)) reject(failure ?? Object.assign(new Error("Review preparation failed", { cause: signal.reason }), { code }));
+      if (failure || signal.aborted || code !== 0) reject(failure ?? Object.assign(new Error("Review preparation failed", { cause: signal.reason }), { code }));
       else if (options.rejectStderr && stderr.length) reject(new Error("Review preparation emitted a warning"));
-      else {
-        options.seatExit?.(code, diagnostic);
-        resolve(Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout));
-      }
+      else resolve(Buffer.concat(options.stderrFallback && !stdout.length ? stderr : stdout));
     }
     child.once("close", finish);
     if (options.unverifiedDrain) child.once("exit", () => {

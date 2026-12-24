@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { reviewPanelRoster, type CodexGatewayRoute } from "@cairn/critic-harness";
+import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
 import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -337,11 +337,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   private async openCodexReviewListener(upstreamPort: number): Promise<ReviewCodexRoute> {
-    const billing = reviewPanelRoster.find(seat => seat.kind === "codex");
-    if (billing === undefined) return { refusal: "The review roster has no Codex seat" };
     try {
       const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
-      return { route: { flags: this.codexFlags(ingress.port), pool: billing.pool, metered: billing.metered }, release: ingress.close };
+      return { route: { flags: this.codexFlags(ingress.port) }, release: ingress.close };
     } catch (error: unknown) {
       return { refusal: listenerRefusal(error) };
     }

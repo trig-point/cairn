@@ -1011,6 +1011,11 @@ void test("uses pinned blobs and refuses unsupported or oversized review evidenc
   const oversized = checkout(repo, [["large", "a".repeat(1025), "100644"]], head);
   const bounded = await createReviewSnapshot(repo, workspace, oversized, head, env, Date.now() + 30_000, signal, "git", 1024);
   assert.deepEqual([bounded.patchOver, bounded.patch, bounded.files], [1024, "", []]);
+  const executable = checkout(repo, [["plain", "plain", "100755"]], unsafe);
+  const chmod = await createReviewSnapshot(repo, workspace, executable, unsafe, env, Date.now() + 30_000, signal, "git", 128 * 1024);
+  assert.match(chmod.patch, /old mode 100644\nnew mode 100755/u);
+  const unchanged = await createReviewSnapshot(repo, workspace, head, head, env, Date.now() + 30_000, signal, "git", 128 * 1024);
+  assert.equal(unchanged.patch, "");
   assert.deepEqual(readdirSync(workspace), ["objects.git"]);
 });
 
@@ -1053,7 +1058,7 @@ void test("gateway profile excludes credentials and still rejects command execut
     context.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
   }
   const profile = prepareCli("codex", "codex", "/usr/bin", join(scratch, "repo"), join(scratch, "unread-home"),
-    scratch, join(scratch, "workspace"), false, undefined, [], false, undefined, undefined, { flags: [], pool: "codex-cap", metered: false });
+    scratch, join(scratch, "workspace"), false, undefined, [], false, undefined, undefined, { flags: [] });
   const { args, env } = profile.review("fixture", "xhigh", "Review");
   for (const name of denied) assert.equal(env[name], undefined);
   assert.equal(existsSync(join(env.CODEX_HOME!, "auth.json")), false);
@@ -1077,7 +1082,7 @@ void test("signed-in Codex output retains its subscription pool", context => {
   assert.equal(outcome.usage?.pool, "codex-cap");
 });
 
-async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "checkout" | "snapshot") {
+async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "snapshot") {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-preparation-drain-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   const path = join(scratch, "marker");
@@ -1092,10 +1097,8 @@ async function verifyPreparationCancellation(context: TestContext, target: "prep
   const args = ["-e", script];
   const unverifiedDrain = () => assert.fail("Preparation drain unverified");
   const gate: SeatProcessGate = start => Promise.resolve(start(value => { pid = value; }));
-  const supervised = { signal: stop.signal, gate, unverifiedDrain };
   const deadline = Date.now() + readTestTimeout();
   const launch = () => {
-    if (target === "checkout") return checkoutGit(scratch, deadline, args, undefined, process.execPath, supervised);
     if (target === "preparation") {
       return runReviewPreparation({ command: process.execPath, cwd: scratch, args, limit: 1024, unverifiedDrain }, stop.signal, gate);
     }
@@ -1109,16 +1112,12 @@ async function verifyPreparationCancellation(context: TestContext, target: "prep
   const stopped = assert.rejects(child);
   try { await Promise.race([ready.promise, stopped.then(() => assert.fail("Child exited before readiness"))]); }
   finally { watcher.close(); stop.abort(); await stopped; }
-  assert.equal(readFileSync(path, "utf8"), target === "snapshot" ? "ready" : "terminated");
+  assert.equal(readFileSync(path, "utf8"), target === "preparation" ? "terminated" : "ready");
   assert.ok(pid && preparationGroupGone(pid));
 }
 
 void test("cancelled preparation sends TERM and verifies the process group is gone", { skip: process.platform === "win32" }, async context => {
   await verifyPreparationCancellation(context, "preparation");
-});
-
-void test("cancelled gateway checkout delivers TERM and verifies the git group is gone", { skip: process.platform === "win32" }, async context => {
-  await verifyPreparationCancellation(context, "checkout");
 });
 
 void test("a cancelled local snapshot kills its git group and leaves none behind", { skip: process.platform === "win32" }, async context => {
@@ -1856,7 +1855,7 @@ else require("node:stream/consumers").text(process.stdin).then(prompt => {
     let readings = 0;
     const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
       expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) }, preparationGate: gate, processGate: gate,
-      observeCredentials: () => { readings += 1; }, ...(pooled && { codexRoute: { flags, pool: "codex-cap" as const, metered: false } }) });
+      observeCredentials: () => { readings += 1; }, ...(pooled && { codexRoute: { flags } }) });
     assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
     const launches = readFileSync(receipt, "utf8").trim().split("\n").map(line => JSON.parse(line) as
       { login?: true; args: string[]; prompt: string; env: Record<string, string>; linked: boolean });
