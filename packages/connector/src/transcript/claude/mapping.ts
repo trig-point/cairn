@@ -909,7 +909,7 @@ function promptBody(
   problems: string[],
   hiddenAs?: string,
 ): ParsedBody {
-  // The sent echo compares plain text, so paste wrappers must be removed before clipping.
+  // The chat shows what the operator typed, and a clip could cut a paste wrapper in half.
   const text = promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2") ?? "";
   const drop = hiddenAs ?? promptDropOf(text);
   const found = findSentIds(text);

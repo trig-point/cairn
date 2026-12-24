@@ -1,4 +1,5 @@
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
+import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
 import { utcMillisecondTimestampField } from "../wire-fields.ts";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
@@ -266,6 +267,7 @@ export const UPLINK_ACTION_NAMES = [
   "gateway.key.store",
   "gateway.keys.reconcile",
   "balancer.accounts",
+  "balancer.gatewayEndpoints",
   "terminal.open",
   "terminal.list",
   "terminal.close",
@@ -626,6 +628,8 @@ export type AgentStartActionPayload = Readonly<{
   /** Absent means the harness default: the connector adds no flag rather than guessing one. */
   model?: string;
   effort?: AgentEffortLevel;
+  /** A permission switch's model and effort are not typed: the session's change and the saved values come first. */
+  settingsAreFallback?: boolean;
   /** The sidecar-minted Cairn agent ID the connector records before it launches (CAI-2034). */
   cairnAgentId?: string;
   /** Absent means default: the connector adds no permission flag. */
@@ -1296,6 +1300,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.key.store"; payload: GatewayKeyStoreActionPayload }>
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
   | Readonly<{ action: "balancer.accounts"; payload: ProviderAccountsRequest }>
+  | Readonly<{ action: "balancer.gatewayEndpoints"; payload: ProviderEndpointsRequest }>
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
@@ -1599,6 +1604,7 @@ type UplinkSuccessfulActionReply =
       result: GatewayKeysReconcileActionResult;
     }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.accounts"; outcome: "ok"; result: ProviderAccountsResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "balancer.gatewayEndpoints"; outcome: "ok"; result: ProviderEndpointsResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
@@ -2843,6 +2849,14 @@ function requiredRepositoryKey(payload: Record<string, unknown>): string {
   return key;
 }
 
+function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartActionPayload, "model" | "effort" | "settingsAreFallback"> {
+  return {
+    ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
+    ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
+    ...(payload.settingsAreFallback === true ? { settingsAreFallback: true } : {}),
+  };
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
@@ -2869,8 +2883,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
-    ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
+    ...parseStartSettings(payload),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
@@ -3583,6 +3596,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseGatewayReconcilePayload(record.payload) };
     case "balancer.accounts":
       return { ...base, action, payload: providerAccountsRequestSchema.parse(record.payload) };
+    case "balancer.gatewayEndpoints":
+      return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
   }
 }
 
@@ -5158,6 +5173,9 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
       };
     case "balancer.accounts":
       return { type: "connector.action.reply", requestId, action, outcome, result: providerAccountsResultSchema.parse(record.result), ...replyTiming };
+    case "balancer.gatewayEndpoints":
+      return { type: "connector.action.reply", requestId, action, outcome,
+        result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
   }
 }
 

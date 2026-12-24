@@ -16,6 +16,7 @@ import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "
 import { resolveMemberRegistryHelper, runMemberInstall, resolveMemberContext } from "./install-member.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { digest, type ServicePlan } from "./host-install-record.ts";
+import { checkMemberCodexDefault } from "./member-codex-default.ts";
 import type { MemberInstallContext, MemberInstallOptions, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { InstallOutcome } from "./install-types.ts";
 import type { SetupCheck, SetupContext } from "./setup-runner.ts";
@@ -226,13 +227,16 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
       if ((await context.manager.inspect(memberServiceTarget(context, name))).status === "unreadable") return unknown();
     }
     const reading = { uncertain: false };
-    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading);
+    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading, false, request.restartHerdr === true);
     if (reading.uncertain) return unknown();
     if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem) || problem === INTERRUPTED_TAKE_OVER));
     const admitted = await memberAdmission(plan, context, request, signal, false);
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
-    return checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
+    const registry = checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
+    if (registry.state !== "done-and-ours") return registry;
+    const { environment, platform, nodeProgram, codexPort } = context;
+    return await checkMemberCodexDefault(plan, { environment, platform, nodeProgram, codexPort });
   } catch (error) { signal.throwIfAborted(); return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot check the member install.") }; }
 }
 

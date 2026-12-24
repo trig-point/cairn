@@ -20,6 +20,10 @@ async function startAgentReport(): Promise<never> {
 if (isEntryPoint) {
   const command = process.argv[2];
   if (command === "agent" && process.argv[3] === "report") await startAgentReport();
+  else if (command === "codex-gateway-check") {
+    const { checkCodexGateway } = await import("@cairn/connector/codex-gateway-check");
+    process.exitCode = await checkCodexGateway(process.argv[3]);
+  }
   else if (command === "director" || command === "ruling") {
     const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
     await runPlaneJsonCommand(command, process.argv.slice(3));

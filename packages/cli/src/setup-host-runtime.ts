@@ -52,7 +52,7 @@ async function checkEmptyHost(request: HostInstallRequest, context: HostInstallC
   return { state: "absent" };
 }
 
-async function checkHostServices(manager: ServiceManager, services: Awaited<ReturnType<typeof requiredHostServices>>, record: InstallRecord, signal: AbortSignal): Promise<SetupCheck> {
+async function checkHostServices(manager: ServiceManager, services: Awaited<ReturnType<typeof requiredHostServices>>, record: InstallRecord, signal: AbortSignal, restartHerdr: boolean): Promise<SetupCheck> {
   let absent = false;
   const problems: string[] = [];
   for (const service of services) {
@@ -60,7 +60,7 @@ async function checkHostServices(manager: ServiceManager, services: Awaited<Retu
     const state = await manager.inspect(service.spec.target);
     if (state.status === "unreadable") return unknown();
     if (state.status === "present" && record.services[serviceName(service.spec.target)] === undefined) return conflict("Host service ownership is missing.");
-    const planned = await planService(manager, service.spec, service.digest, record, false, problems);
+    const planned = await planService(manager, service.spec, service.digest, record, false, problems, undefined, restartHerdr);
     if (planned === undefined || problems.length > 0) return conflict(problems.find(problem => problem.startsWith("Antigravity:")) ?? `Host service ${serviceName(service.spec.target)} differs from the install record.`);
     if (planned.operation !== "skip") absent = true;
   }
@@ -132,7 +132,7 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     }
     const currentTunnel = await readOptionalText(paths.tunnelConfigPath);
     if (currentTunnel !== undefined && currentTunnel !== plan.tunnelText && digest(currentTunnel) !== record.tunnelDigest) return conflict("Host tunnel configuration was changed.");
-    const checked = await checkHostServices(manager, services, record, signal);
+    const checked = await checkHostServices(manager, services, record, signal, request.restartHerdr === true);
     if (checked.state !== "done-and-ours") return checked;
     if (!isDeepStrictEqual(JSON.parse(configText), JSON.parse(plan.configText)) || currentTunnel !== plan.tunnelText
       || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))) return { state: "absent" };
@@ -244,7 +244,7 @@ export async function checkHostReachability(answers: SetupAnswers, request: Host
   } catch { return { state: "unknown", reason: "Cannot reach the host through Cloudflare." }; }
 }
 
-function localGatewayInstall({ adapter, ...runtime }: ReturnType<typeof setupGatewayTools>): Pick<HostInstallContext, "docker" | "modelGatewayRuntime"> {
+function localGatewayInstall({ adapter, ...runtime }: ReturnType<typeof setupGatewayTools> & Pick<NonNullable<HostInstallContext["modelGatewayRuntime"]>, "acceptLiveCodexSignIn">): Pick<HostInstallContext, "docker" | "modelGatewayRuntime"> {
   return { docker: adapter, modelGatewayRuntime: runtime };
 }
 
@@ -280,12 +280,14 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     } }, host: { ...installContext.host, signal, ...(context.herdrResume === undefined ? {} : { herdrResume: context.herdrResume }), runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
       keyRunner: args => runTool("ssh-keygen", args) } };
   };
-  const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
+  const install: SetupHostRuntime["install"] = async (request, ready, signal, phases, unattended) => {
       signal.throwIfAborted();
       const local = request.modelGatewayMachine === request.nodeId;
       if (local) { proof = { state: "unknown", reason: "Gateway sign-in completion was not confirmed." }; completions = []; }
       const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
-        ...(local ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
+        ...(local ? localGatewayInstall({ ...setupGatewayTools(context, signal),
+          // Answers setup can run at a terminal, where the install would otherwise still ask.
+          ...(unattended === true ? { loginPrompt: () => Promise.resolve("no"), acceptLiveCodexSignIn: true as const } : {}) }) : {}) });
       const written = outcome.status === "written";
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       if (local && written) proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
@@ -294,7 +296,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   return {
     gateway: {
-      check: async (request, signal) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal)),
+      check: async (request, signal, unattended) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal, unattended)),
       login: async (request, signal) => {
         const problems: string[] = [];
         const record = await readInstallRecord(resolveHostInstallPaths(context.environment, request.nodeId).recordPath, problems);

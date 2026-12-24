@@ -100,7 +100,7 @@ export async function memberFixture(platform: NodeJS.Platform = process.platform
     print: (line) => output.push(line), warn: (line) => warnings.push(line),
     member: { manager: launchctl.manager, keyRunner, resolveCli: fixtureCliResolver, nodeProgram: fixtureNodeProgram, clock,
       herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }),
-      preflight: () => Promise.resolve(control.preflight),
+      preflight: () => Promise.resolve(control.preflight), codexPort: () => Promise.resolve(45_999),
       admission: () => Promise.resolve(control.admission), socket: () => { throw new Error("fixture has no host socket"); },
     },
   };
@@ -146,4 +146,28 @@ export async function replyPeer(fixture: Awaited<ReturnType<typeof memberFixture
   }));
   server.listen(socketPath); await once(server, "listening");
   return server;
+}
+
+/** Real agent executables a test installs, removes and moves between folders, and the login lookup that finds them. */
+export function agentDesk(root: string) {
+  let installed = new Map<string, string>();
+  const folder = (name: string) => join(root, name);
+  return {
+    folder,
+    async install(next: Readonly<Record<string, string>>): Promise<void> {
+      for (const [command, name] of installed) await rm(join(folder(name), command));
+      for (const [command, name] of Object.entries(next)) {
+        await mkdir(folder(name), { recursive: true, mode: 0o700 });
+        await writeFile(join(folder(name), command), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      }
+      installed = new Map(Object.entries(next));
+    },
+    resolveCli: (command: string) => {
+      if (!["claude", "codex", "agy", "agy-launcher"].includes(command)) return fixtureCliResolver(command);
+      const name = installed.get(command);
+      const searchPath = [...new Set([...installed.values()].map(folder))];
+      return Promise.resolve(name === undefined ? { found: false as const, command, absent: true as const, detail: "not installed" }
+        : { found: true as const, command, directory: folder(name), executable: join(folder(name), command), searchPath });
+    },
+  };
 }

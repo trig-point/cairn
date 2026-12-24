@@ -1,3 +1,4 @@
+import { alertStatePath } from "@cairn/connector/yo-adapter";
 import type { UserEnvironment } from "./windows-user-environment.ts";
 import { INTERRUPTED_TAKE_OVER } from "./member-install-services.ts";
 import { launchdJobDisabled } from "./member-handoff-launchd.ts";
@@ -254,7 +255,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   const notifications = inputs.config?.notifications;
   const layout = await stateLayout(inputs.paths, context.environment, context.platform, inputs.protectedRoots, context.runningProgram ?? process.execPath,
     recordRemovals, marked, proofs,
-    { roster: inputs.config?.fleet.dispatchRosterPath, fleetState: inputs.config?.sidecar.fleet?.statePath, notifications: notifications?.kind === "configured" ? notifications.config.stateDirectory : undefined });
+    { roster: inputs.config?.fleet.dispatchRosterPath, spawnRoot: inputs.config?.connector?.paths.spawnRoot, fleetState: inputs.config?.sidecar.fleet?.statePath, notifications: notifications?.kind === "configured" ? notifications.config.stateDirectory : undefined });
   const bootstrap = bootstrapPaths(context.environment, context.platform, inputs.paths.home);
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
@@ -296,6 +297,21 @@ function qualifySnapshotRoots(inputs: ArtifactInputs, snapshotRoots: readonly st
 async function refuseLoginsInside(paths: ReturnType<typeof resolveHostInstallPaths>, logins: readonly string[], folders: readonly string[]): Promise<void> {
   const inside = await loginsInside(logins, [paths.cairnState, dirname(paths.configPath), join(paths.home, ".cairn"), join(paths.home, ".local", "state", "cairn"), ...folders]);
   if (inside.length > 0) throw new Error(`agent login inside a Cairn folder: ${inside.join(", ")}; move it out, then rerun`);
+}
+
+/** The sign-in ask the yo adapter may still have open; uninstall removes its state, so the ID is named first. */
+async function openSignInAsk(home: string): Promise<string[]> {
+  const path = alertStatePath(home);
+  let id: unknown;
+  try {
+    const text = await readOptionalText(path);
+    if (text === undefined) return [];
+    ({ id } = JSON.parse(text) as { id?: unknown });
+  } catch (error) {
+    return [`Could not read the yo adapter's sign-in ask from ${path}: ${error instanceof Error ? error.name : "unknown error"}.`];
+  }
+  return typeof id === "string" && /^[0-9a-f-]{36}$/u.test(id)
+    ? [`A yo sign-in ask may still be open. Withdraw it with: cairn ask withdraw ${id}`] : [];
 }
 
 /** Folders install narrowed that this uninstall keeps; it cannot restore their earlier rules (CAI-3254). */
@@ -523,6 +539,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   await nameKeptCheckoutsAndLogins(inputs, plan.state, context.sourceCheckout);
   // A run that removes this machine's balancers takes its key's listing with them.
   if (plan.gateway !== undefined) left.splice(0, left.length, ...left.filter((line) => line !== GATEWAY_KEY_NOTICE));
+  left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
   return { ...withOutsideState(plan, mcp, herdrSigning, context.platform), retained, knownHosts, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
@@ -612,7 +629,7 @@ async function unverifiedServicesAbsent(context: UninstallContext, manager: Serv
     ? [...await discover(CORPUS_SYNC_LAUNCHD_PREFIX), ...await discover(LEGACY_CORPUS_SYNC_LAUNCHD_LABEL)].filter(label => !retained.service(label)) : [];
   let absent = (context.platform !== "win32" || await unverifiedWindowsTasksAbsent(context, left)) && listed.length === 0;
   const labels = new Set([...targets.keys(), ...listed, ...(context.platform === "darwin" ? [SNAPSHOT_PRODUCER_LABEL, LEGACY_SNAPSHOT_PRODUCER_LABEL] : []),
-    ...["herdr", "connector", "front", ...PLANE_SERVICES, ...BACKUP_ROLES.map((role) => `backup-${role}`)].map((name) => `${HOST_INSTALL_SERVICE_PREFIX}${name}`)]);
+    ...["herdr", "connector", "yo-adapter", "front", ...PLANE_SERVICES, ...BACKUP_ROLES.map((role) => `backup-${role}`)].map((name) => `${HOST_INSTALL_SERVICE_PREFIX}${name}`)]);
   for (const label of labels) {
     if (retained.service(label)) continue;
     const target: ServiceTarget = context.platform === "win32" ? { kind: "windows-task", taskName: label } : { kind: "launchd", label };

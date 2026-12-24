@@ -9,10 +9,8 @@ export type CliproxyEndpoint = Readonly<{ name: string; baseUrl: string; models:
 export type CliproxyEndpointChange =
   | Readonly<{ action: "add"; name: string; baseUrl: string; models: readonly string[]; key: string }>
   | Readonly<{ action: "change"; name: string; baseUrl?: string; models?: readonly string[]; key?: string }>
+  | Readonly<{ action: "rename"; name: string; newName: string }>
   | Readonly<{ action: "on" | "off" | "remove"; name: string }>;
-
-/** Every message is fixed text, so a caller can print it: none repeats an input. */
-export class CliproxyEndpointRefusal extends Error {}
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/u;
 const MODEL = /^[!-~]{1,200}$/u;
@@ -29,6 +27,7 @@ export const ENDPOINT_INVALID = {
   missing: "No endpoint has that name.",
   keyRequired: "A new base URL needs the key again.",
   changed: "Endpoints changed. Run again.",
+  conflict: "Endpoints changed. Run again.",
   unknown: "Result unknown. Check with: cairn model-gateway endpoint list",
   keyUnknown: "Result unknown. Run endpoint key again.",
   notSaved: "Not saved. Run it again.",
@@ -36,10 +35,24 @@ export const ENDPOINT_INVALID = {
   readRefused: "CLIProxyAPI refused the endpoint read.",
   writeRefused: "CLIProxyAPI refused the endpoint update.",
   prefixes: "Forced model prefixes not confirmed.",
+  prefixesNotSaved: "Forced model prefixes not confirmed.",
+  prefixesUnknown: "Forced model prefixes not confirmed.",
 } as const;
 
-const refuse = (problem: keyof typeof ENDPOINT_INVALID, cause?: unknown): CliproxyEndpointRefusal =>
-  new CliproxyEndpointRefusal(ENDPOINT_INVALID[problem], { cause });
+export type CliproxyEndpointProblem = keyof typeof ENDPOINT_INVALID;
+
+/** Every message is fixed text, so a caller can print it: none repeats an input. */
+export class CliproxyEndpointRefusal extends Error {
+  readonly problem: CliproxyEndpointProblem;
+
+  constructor(problem: CliproxyEndpointProblem, options?: ErrorOptions) {
+    super(ENDPOINT_INVALID[problem], options);
+    this.problem = problem;
+  }
+}
+
+const refuse = (problem: CliproxyEndpointProblem, cause?: unknown): CliproxyEndpointRefusal =>
+  new CliproxyEndpointRefusal(problem, { cause });
 
 /** Checks what can be checked before anyone is asked for a key. */
 export function validateCliproxyEndpoint(input: Readonly<{ name: string; baseUrl?: string; models?: readonly string[] }>): void {
@@ -61,28 +74,41 @@ function validBaseUrl(value: string): boolean {
 type Entry = Record<string, unknown>;
 type Snapshot = Readonly<{ entries: readonly Entry[]; etag: string }>;
 
+/** Turns a stored entry, key included, into something that may leave the machine. */
+export type CliproxyEndpointDigest = (storedEntry: string) => string;
+
 export function createCliproxyEndpoints(manage: CliproxyManagement) {
   return {
     list: async (signal?: AbortSignal): Promise<readonly CliproxyEndpoint[]> => (await read(manage, signal)).entries.map(summary),
-    change: async (change: CliproxyEndpointChange, signal?: AbortSignal): Promise<void> => {
+    listRevised: async (digest: CliproxyEndpointDigest, signal?: AbortSignal): Promise<ReadonlyArray<CliproxyEndpoint & { revision: string }>> =>
+      (await read(manage, signal)).entries.map(entry => ({ ...summary(entry), revision: digest(JSON.stringify(entry)) })),
+    /** `expected` refuses the change unless the entry it names is still the one the caller was shown. */
+    change: async (change: CliproxyEndpointChange, signal?: AbortSignal,
+      expected?: Readonly<{ digest: CliproxyEndpointDigest; revision: string }>): Promise<void> => {
       const before = await read(manage, signal);
       const index = before.entries.findIndex(entry => entry.name === change.name);
-      const next = edit(before.entries[index], change);
+      const current = before.entries[index];
+      // Judged first: an entry that is gone or already as asked is still a change the caller has not seen.
+      if (expected && (current === undefined || expected.digest(JSON.stringify(current)) !== expected.revision)) throw refuse("changed");
+      const next = edit(current, change, before.entries);
       const entries = [...before.entries];
       if (change.action === "add") entries.push(next!);
       else if (next === undefined) entries.splice(index, 1);
       else entries[index] = next;
       // A write of the same list keeps the ETag, which reads as an unconfirmed write.
-      if (next !== undefined && change.action !== "add" && same(before.entries[index]!, next)) return;
+      if (next !== undefined && change.action !== "add" && same(current!, next)) return;
       const etag = next === undefined ? before.etag : await forcePrefixes(manage, before, signal);
       // The list reads the same with either key, so only another run can tell.
       const keyOnly = change.action === "change" && change.key !== undefined && change.baseUrl === undefined && change.models === undefined;
-      await write(manage, { entries, etag }, { name: change.name, intended: next, unknown: keyOnly ? "keyUnknown" : "unknown" }, signal);
+      await write(manage, { entries, etag }, {
+        name: change.action === "rename" ? change.newName : change.name, previous: change.name, intended: next, before: current,
+        unknown: keyOnly ? "keyUnknown" : "unknown",
+      }, signal);
     },
   };
 }
 
-function edit(current: Entry | undefined, change: CliproxyEndpointChange): Entry | undefined {
+function edit(current: Entry | undefined, change: CliproxyEndpointChange, entries: readonly Entry[]): Entry | undefined {
   if (change.action === "add") {
     validateCliproxyEndpoint(change);
     if (current !== undefined) throw refuse("exists");
@@ -91,6 +117,7 @@ function edit(current: Entry | undefined, change: CliproxyEndpointChange): Entry
   }
   if (current === undefined) throw refuse("missing");
   if (change.action === "remove") return undefined;
+  if (change.action === "rename") return renamed(current, change.newName, entries);
   const { baseUrl, models, enabled } = summary(current);
   if (change.action !== "change") {
     if (enabled === (change.action === "on")) return current;
@@ -103,6 +130,16 @@ function edit(current: Entry | undefined, change: CliproxyEndpointChange): Entry
   const key = change.key ?? storedKey(current);
   if (!KEY.test(key)) throw refuse("key");
   return managed(current, change.name, change.baseUrl ?? (current["base-url"] as string | undefined) ?? baseUrl, change.models ?? models, key, !enabled);
+}
+
+/** Only the name and prefix change, so a hand-made entry keeps everything else it holds. */
+function renamed(current: Entry, newName: string, entries: readonly Entry[]): Entry {
+  if (newName === current.name) return current;
+  validateCliproxyEndpoint({ name: newName });
+  if (entries.some(entry => entry !== current && (entry.name === newName || entry.prefix === newName))) throw refuse("exists");
+  const models = Array.isArray(current.models) ? current.models as unknown[] : [];
+  if (models.some(model => isObject(model) && (model.name === newName || model.alias === newName))) throw refuse("models");
+  return { ...current, name: newName, prefix: newName };
 }
 
 function managed(current: Entry, name: string, baseUrl: string, models: readonly string[], key: string, disabled: boolean): Entry {
@@ -167,15 +204,15 @@ async function forcePrefixes(manage: CliproxyManagement, before: Snapshot, signa
   let failure: unknown;
   try {
     const result = await manage({ method: "PUT", path: CLIPROXY_FORCE_PREFIX_PATH, ifMatch: before.etag, body: true }, signal);
-    if (result.status === 409 || result.status === 412) throw refuse("changed");
+    if (result.status === 409 || result.status === 412) throw refuse("conflict");
     if (result.status !== 200) throw refuse("prefixes");
     if (confirmed(result, before.etag)) return result.etag!;
   } catch (error) {
     if (!lostReply(error)) throw error;
     failure = error;
   }
-  const unconfirmed = (cause: unknown): never => { throw refuse("prefixes", cause); };
-  if (!await prefixesForced(manage, signal).catch(unconfirmed)) throw refuse("prefixes", failure);
+  const unconfirmed = (cause: unknown): never => { throw refuse("prefixesUnknown", cause); };
+  if (!await prefixesForced(manage, signal).catch(unconfirmed)) throw refuse("prefixesNotSaved", failure);
   const after = await read(manage, signal).catch(unconfirmed);
   // The fresh ETag would otherwise write over another change.
   if (JSON.stringify(after.entries) !== JSON.stringify(before.entries)) throw refuse("changed");
@@ -191,24 +228,38 @@ function lostReply(error: unknown): boolean {
   return error instanceof CliproxyInvalidWriteReceipt || (error instanceof Error && error.message === CLIPROXY_HELPER_FAILURE);
 }
 
-type Intent = Readonly<{ name: string; intended: Entry | undefined; unknown: "unknown" | "keyUnknown" }>;
+type Intent = Readonly<{
+  name: string; previous: string; intended: Entry | undefined; before: Entry | undefined; unknown: "unknown" | "keyUnknown";
+}>;
 
-async function write(manage: CliproxyManagement, { entries, etag }: Snapshot, { name, intended, unknown }: Intent,
-  signal: AbortSignal | undefined): Promise<void> {
+async function write(manage: CliproxyManagement, { entries, etag }: Snapshot, intent: Intent, signal: AbortSignal | undefined): Promise<void> {
   let failure: unknown;
   try {
     const result = await manage({ method: "PUT", path: CLIPROXY_ENDPOINTS_PATH, ifMatch: etag, body: entries }, signal);
-    if (result.status === 409 || result.status === 412) throw refuse("changed");
-    if (result.status !== 200) throw refuse("writeRefused");
+    if (result.status === 409 || result.status === 412) throw refuse("conflict");
+    if (result.status !== 200 && result.status < 500) throw refuse("writeRefused");
     if (confirmed(result, etag)) return;
   } catch (error) {
-    if (!lostReply(error)) throw error;
+    if (error instanceof CliproxyEndpointRefusal) throw error;
     failure = error;
   }
   // The write may have landed, so only the list can say.
-  const after = await read(manage, signal).catch((cause: unknown) => { throw refuse(unknown, cause); });
-  const found = after.entries.find(entry => entry.name === name);
-  if (intended === undefined ? found !== undefined : found === undefined || !same(found, intended)) throw refuse("notSaved", failure);
+  const after = await read(manage, signal).catch((cause: unknown) => { throw refuse(intent.unknown, cause); });
+  settle(after.entries, intent, failure);
+}
+
+/** Says done only for the intended list, and "not saved" only for the list as it was. */
+function settle(entries: readonly Entry[], { name, previous, intended, before, unknown }: Intent, failure: unknown): void {
+  const named = (wanted: string) => entries.find(entry => entry.name === wanted);
+  const found = named(name);
+  const moved = name !== previous;
+  const done = intended === undefined ? found === undefined
+    : found !== undefined && same(found, intended) && (!moved || named(previous) === undefined);
+  if (done) return;
+  const old = named(previous);
+  const untouched = before === undefined ? found === undefined
+    : old !== undefined && same(old, before) && (!moved || found === undefined);
+  throw refuse(untouched ? "notSaved" : unknown, failure);
 }
 
 function confirmed(result: Readonly<{ status: number; etag?: string; body: string }>, previous: string): boolean {

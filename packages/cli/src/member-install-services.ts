@@ -15,6 +15,7 @@ import { readHerdrSocket } from "./herdr-socket.ts";
 import { discoverAntigravity } from "./install-antigravity.ts";
 import { AGENT_KINDS, NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 import { memberConnectorService, memberServiceTarget } from "./member-connector-service.ts";
+import { yoAdapterServiceName } from "./member-yo-adapter.ts";
 import type { SetupAgent } from "./setup-agent-types.ts";
 
 /** Retained so reruns recognize an existing snapshot service. */
@@ -30,7 +31,7 @@ export function memberSnapshotServiceName(context: Pick<ResolvedMemberContext, "
 export type MemberPlanReading = { uncertain: boolean };
 
 export async function planMemberServices(configInput: CairnConfigInput, paths: MemberPaths, context: ResolvedMemberContext, manager: ServiceManager, record: MemberInstallRecord, herdr: string, overwrite: boolean, problems: string[],
-  reading?: MemberPlanReading, takeOverHerdr = false): Promise<readonly ServicePlan[]> {
+  reading?: MemberPlanReading, takeOverHerdr = false, restartHerdr = false): Promise<readonly ServicePlan[]> {
   const config = configSchema.parse(configInput);
   const target = (name: string) => memberServiceTarget(context, name);
   const agents = await memberAgentKinds(context, manager, target("connector"), record, problems, reading !== undefined);
@@ -55,24 +56,19 @@ export async function planMemberServices(configInput: CairnConfigInput, paths: M
       ...(antigravityPaths == null ? {} : { antigravityPaths }), logPath: join(paths.logDirectory, "herdr.log") }),
     herdrAgentKinds(discovered, record))
     : undefined;
-  const services = herdrSpec === undefined ? [connector] : [{ spec: withRecordedHerdrPath(herdrSpec, record), digest: digest(JSON.stringify(herdrSpec)) }, connector];
+  const services = herdrSpec === undefined ? [connector] : [{ spec: herdrSpec, digest: digest(JSON.stringify(herdrSpec)) }, connector];
   const plans: ServicePlan[] = [];
   for (const { spec, digest: serviceDigest } of services) {
     const supplied = spec === connector.spec ? snapshot?.inspection : undefined;
-    const plan = await planService(manager, spec, serviceDigest, record, overwrite, problems, supplied);
+    const plan = await planService(manager, spec, serviceDigest, record, overwrite, problems, supplied,
+      // A take-over installs Herdr with today's agents, so it keeps no addition back.
+      restartHerdr || takeOverHerdr);
     if (plan !== undefined) plans.push(plan);
   }
   const herdrPlan = herdrSpec === undefined ? undefined : plans.find((plan) => serviceName(plan.spec.target) === serviceName(herdrSpec.target));
   if (herdrPlan !== undefined && !takeOverHerdr) await checkHerdrPlan(config, context, manager, herdrPlan, record, problems);
-  await checkPreviousMemberServices(manager, record, plans, overwrite, problems, [memberSnapshotServiceName(context)]);
+  await checkPreviousMemberServices(manager, record, plans, overwrite, problems, [memberSnapshotServiceName(context), yoAdapterServiceName(context)]);
   return plans;
-}
-
-/** Added after the digest is taken, so carrying the recorded PATH never reads as a changed Herdr config. */
-function withRecordedHerdrPath(spec: ServiceSpec, record: MemberInstallRecord): ServiceSpec {
-  const recorded = record.services[serviceName(spec.target)]?.recorded;
-  const keptPath = spec.target.kind === "launchd" && recorded?.length === 1 ? launchdPriorAgents(recorded[0]!.text)?.path : undefined;
-  return keptPath === undefined ? spec : { ...spec, keptPath };
 }
 
 export const OLD_HERDR_NOT_RESTARTED = "The old Herdr could not be restarted";

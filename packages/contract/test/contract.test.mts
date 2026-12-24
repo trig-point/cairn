@@ -78,6 +78,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",
+  "tracked-work.may-start.get",
   "tracked-work.register",
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
@@ -677,6 +678,7 @@ void test("the action capability list is exactly the connector actions the sidec
     "gateway.key.store",
     "gateway.keys.reconcile",
   "balancer.accounts",
+  "balancer.gatewayEndpoints",
   ];
   const actionCapabilitiesField =
     wireMessageTable["agent.feed.status"].fields.actionCapabilities;

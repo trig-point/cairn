@@ -479,6 +479,7 @@ void test("an idle agent is stopped at an empty box and resumed in bypass in the
     cairnAgentId: CAIRN_AGENT_ID,
     permissionMode: "bypass",
     resumeSessionId: SESSION_ID,
+    settingsAreFallback: true,
   });
 
   target.port.screen = BYPASS_BOX;
@@ -1015,6 +1016,28 @@ void test("an agent Cairn never recorded gets a new ID and reports the flags its
   reservations = open();
   assert.partialDeepStrictEqual(reservations.withLaunchStore(true, launches =>
     launches.lookup(NODE_ID, 1, TERMINAL, CAIRN_AGENT_ID)), { model: "claude-opus-5-5" });
+});
+
+void test("a Claude switch sends the recorded values as fallbacks and records what the start replied", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const target = world({
+    ...composeRestartLaunches(reservations, nodeId => ({ nodeId, generation: 1, management: false })),
+    launchRecord: { agentName: "scratch-lane", harness: "claude", model: "claude-opus-5-5" },
+  });
+  target.port.startStep = { kind: "done", replacement: { agentId: TERMINAL, paneId: PANE, sessionId: SESSION_ID, model: "sonnet", effort: "max" } };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch");
+  const start = target.port.calls.find((call) => call.write === "start");
+  const payload = start?.write === "start" ? start.payload : undefined;
+  assert.deepEqual([payload?.model, payload !== undefined && "effort" in payload, payload?.settingsAreFallback], ["claude-opus-5-5", false, true]);
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  assert.partialDeepStrictEqual(reservations.withLaunchStore(true, launches =>
+    launches.lookup(NODE_ID, 1, TERMINAL, CAIRN_AGENT_ID)), { model: "sonnet", effort: "max" });
 });
 
 void test("a replacement in the same pane and name restarts without the previous launch settings", async context => {

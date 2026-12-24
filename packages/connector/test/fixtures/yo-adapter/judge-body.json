@@ -1,0 +1,1 @@
+{"model":"deepseek-v4.1-flash-1017","messages":[{"role":"user","content":"Judge this review."}],"max_tokens":2048,"reasoning_effort":"high","response_format":{"type":"json_object"},"temperature":0}

@@ -1043,6 +1043,35 @@ void test("CAI-5803: a current lane reads the page, summary and slices, and a st
   assert.deepEqual(reads.map(([type, body]) => code(call(type, body, flipped))), ["unauthorized", "unauthorized", "unauthorized"]);
 });
 
+void test("a may-start question charges a lane only for the host's own work, and is refused when the budget is spent, the host is busy or the credential ended", async () => {
+  let at = 0;
+  let answer: "busy" | { kind: "ready" } = { kind: "ready" };
+  let asked = 0;
+  let current = true;
+  let hold = () => {};
+  const access = { store: () => undefined, connections: [{ connectionId: "linear" }], policyFor: () => policy, refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {},
+    mayStart: (_key, meter) => { asked += 1; at += 5 * LANE_READ_BUDGET_MS; meter(() => { at += LANE_READ_BUDGET_MS / 2; }); hold(); return Promise.resolve(answer); } } satisfies TrackedWorkAccess;
+  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at })["tracked-work.may-start.get"];
+  const ask = async (connection: object = laneConnection(() => current)) => {
+    const sent: Reply[] = [];
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.may-start.get", requestId: "r1", version: "1", key: "CAI-1" }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    return sent.map(code).join();
+  };
+  const result = "tracked-work.may-start.result";
+  // The waiting alone moves the window past its first spend, so the clock is put back after each question.
+  const asks = [];
+  for (let count = 0; count < 3; count += 1) { asks.push(await ask()); at = LANE_READ_BUDGET_MS * 6; }
+  assert.deepEqual([asks, asked], [[result, result, "too-soon"], 2]);
+  assert.equal(await ask(operator), result, "an operator is not charged");
+  answer = "busy";
+  assert.equal(await ask(operator), "too-soon");
+  at += 2 * LANE_READ_WINDOW_MS;
+  answer = { kind: "ready" };
+  hold = () => { current = false; };
+  assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
+});
+
 void test("CAI-5803: a lane that would pass the operator check is refused registration and removal, and nothing changes", (t) => {
   const { register, remove, store, refreshed, cancelled } = harness(t);
   const first = register(registration());

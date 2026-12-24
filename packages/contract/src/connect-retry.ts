@@ -5,6 +5,8 @@
  */
 
 export const CONNECT_RETRY_BUDGET_MILLISECONDS = 15_000;
+/** When `cairn ask` gives up: the connect budget, then the request's own 10 s. */
+export const ASK_COMMAND_DEADLINE_MILLISECONDS = CONNECT_RETRY_BUDGET_MILLISECONDS + 10_000;
 const FIRST_DELAY_MILLISECONDS = 250;
 const MAX_DELAY_MILLISECONDS = 2_000;
 
