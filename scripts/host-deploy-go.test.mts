@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, cleanOldStages, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
 import { parseGo, sha256 } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -752,4 +752,27 @@ void test("a stage cleanup that cannot be trusted deletes nothing, and a failed 
     "Old staging folder cleanup not confirmed: the host answer has no counts");
   assert.equal(cleanOldStages(cleanupCase(context), () => ({ removed: 1, stayed: [] }), () => {}, () => { throw new Error("disk full"); }),
     "Old staging folders deleted: 1, not fully deleted: 0\nThis result is not in the journal: disk full");
+});
+
+void test("a command that its limit ends is named with that limit", () => {
+  assert.throws(() => run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], undefined, 200),
+    { message: `${process.execPath} was stopped after 0.2 s` });
+});
+
+void test("a command that fails by itself keeps its exit code and error text", () => {
+  assert.throws(() => run(process.execPath, ["-e", "process.stderr.write('no such host'); process.exit(3)"]),
+    { message: `${process.execPath} -e exited 3: no such host` });
+});
+
+void test("the build copy gets the long limit and the go file keeps the usual one", (context) => {
+  const kitDir = mkdtempSync(join(tmpdir(), "host-deploy-copy-"));
+  context.after(() => { rmSync(kitDir, { recursive: true, force: true }); });
+  writeFileSync(join(kitDir, "go-read-task.ps1"), "x".repeat(200_000));
+  const announced = context.mock.method(console, "error", () => {});
+  const limits: (number | undefined)[] = [];
+  const command = (_file: string, _args: string[], _input?: string, timeout?: number): string => { limits.push(timeout); return ""; };
+  copyToStage("host", [{ local: join(kitDir, "go-read-task.ps1"), remote: "/C:/work/stage/go-read-task.ps1", final: "'stage'", sha256: digest }], ["/C:/work/stage"], command);
+  sendGo("host", Buffer.from("{}"), digest, command);
+  assert.deepEqual(limits, [15 * 60_000, undefined]);
+  assert.deepEqual(announced.mock.calls.map((call) => call.arguments), [["Copying 0.2 MB to the host (up to 15 min)"]]);
 });

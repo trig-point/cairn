@@ -381,6 +381,8 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     transcript: connector.transcript,
     stateRoot: connector.paths.stateRoot,
     nodeId,
+    spawnRoot: connector.paths.spawnRoot,
+    agentRoutes: connector.agentRoutes,
     claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
