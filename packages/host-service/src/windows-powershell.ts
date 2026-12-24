@@ -83,7 +83,7 @@ export function encodedInvocation(operation: string, script: string): ScriptInvo
 export type PowerShellScriptFile = Readonly<{ argumentList: readonly string[]; close(): void }>;
 
 // Started from PowerShell 7, a 5.1 child inherits 7's module folders first and cannot load Get-Acl (CAI-3723).
-// It shares the script's first line, so line numbers in errors do not move.
+// It shares a line, so error line numbers stay; a "# cairn-operation:" first line stays first, where it is read back.
 const OWN_MODULES_FIRST = '$env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath"; ';
 
 /** Stages a BOM script without consuming the child's request stream. */
@@ -98,7 +98,8 @@ export function preparePowerShellScript(script: string): PowerShellScriptFile {
     catch { process.emitWarning("Could not remove temporary PowerShell script directory", { code: "CAIRN_POWERSHELL_CLEANUP" }); }
   };
   try {
-    writeFileSync(path, "\uFEFF" + OWN_MODULES_FIRST + script, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    const staged = script.replace(/^(?:# cairn-operation:[^\n]*\n)?/u, (operationLine) => operationLine + OWN_MODULES_FIRST);
+    writeFileSync(path, "\uFEFF" + staged, { encoding: "utf8", flag: "wx", mode: 0o600 });
     return { argumentList: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path], close };
   } catch (error) {
     close();
