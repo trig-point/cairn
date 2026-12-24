@@ -127,15 +127,22 @@ export function captureScore(): CliSeatCapture {
   };
 }
 
-export function verifyLogin(text: string, account?: string): void {
+export function verifyLogin(text: string, account?: string, organization?: string): void {
   let login: Record<string, unknown>;
   try { login = parseUniqueObject(text); }
   catch { throw unavailable(); }
   if (login.loggedIn !== true || login.authMethod !== ["claude", "ai"].join(".") || login.apiProvider !== "firstParty") throw unavailable();
-  if (account === undefined) return;
   const refuse = (reason: string) => new JudgeSeatFailure("transport_failed", reason);
-  if (typeof login.email !== "string" || !login.email) throw refuse("Claude reported no account for the review judge");
-  if (login.email.toLowerCase() !== account) throw refuse("The review judge is signed in to another account than its setting names");
+  if (account !== undefined) {
+    if (typeof login.email !== "string" || !login.email) throw refuse("Claude reported no account for the review judge");
+    if (login.email.toLowerCase() !== account) throw refuse("The review judge is signed in to another account than its setting names");
+  }
+  // One address can hold a team plan and a personal one, so the address alone does not say where findings go.
+  if (organization === undefined) return;
+  if (typeof login.orgId !== "string" || !login.orgId) throw refuse("Claude reported no organization for the review judge");
+  if (login.orgId.toLowerCase() !== organization) {
+    throw refuse("The review judge is signed in to another organization than its setting names");
+  }
 }
 
 function inspectFixture(fixture: SubscriptionFixture, command: string): void {
@@ -146,7 +153,7 @@ function inspectFixture(fixture: SubscriptionFixture, command: string): void {
 
 /** `userHome` is set on macOS, where the keychain lookup needs it; no `profile` beside it means the default login. */
 type Launcher = Readonly<{ command: string; prefix: string[]; check(): void; account?: string | undefined;
-  profile?: string; userHome?: { path: string; username: string } }>;
+  organization?: string | undefined; profile?: string; userHome?: { path: string; username: string } }>;
 
 export async function withSubscriptionFixture<Result>(work: SubscriptionWork & { fixture: SubscriptionFixture }, scores: number,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
@@ -168,13 +175,13 @@ export async function withSubscriptionFixture<Result>(work: SubscriptionWork & {
 }
 
 export type NativeJudgeLauncher = Readonly<{ command: string; fingerprint?: string | undefined; registryPath: string; profile: string;
-  account?: string | undefined }>;
+  account?: string | undefined; organization?: string | undefined }>;
 
 export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork, input: NativeJudgeLauncher, scores: number,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
   if (!Number.isSafeInteger(scores) || scores < 0) throw unavailable();
   requireSubscriptionTime(work, scores + 2);
-  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile, account } = input;
+  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile, account, organization } = input;
   const { uid, homedir, username } = userInfo();
   if (process.platform !== "darwin" && process.platform !== "linux") throw unavailable();
   // Resolved once, so every launch of a round runs one binary even if an update moves the link.
@@ -207,7 +214,7 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
       !settingsAllowed || !verifyReviewLauncher(command, roundFingerprint)) throw unavailable();
   };
   check();
-  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check, account,
+  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check, account, organization,
     ...(userHome && { userHome }), ...(defaultFolder ? {} : { profile }) }, scoreRound);
 }
 
@@ -220,7 +227,7 @@ function requireClaudeVersion(text: string): void {
 
 function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number,
   launcher: Launcher, scoreRound: QualifiedRound<Result>): Promise<Result> {
-  const { command, prefix, profile, userHome, account } = launcher;
+  const { command, prefix, profile, userHome, account, organization } = launcher;
   return runSeatRound(work, scores, {
     command, prefix, check: () => launcher.check(),
     // A stored Anthropic sign-in profile can belong to another account, so every launch points away from it.
@@ -237,7 +244,7 @@ function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number
       work.onPhase?.("auth probe");
       const authArgs = ["auth", "status", "--json"];
       verifyLogin(await launch(userHome ? [...isolatedClaudeArgs, ...authArgs] : authArgs,
-        captureOutput(1024 * 1024, observe("auth"))), account);
+        captureOutput(1024 * 1024, observe("auth"))), account, organization);
       return prompt => launch(argumentsForScore, captureScore(), prompt);
     },
   }, scoreRound);
