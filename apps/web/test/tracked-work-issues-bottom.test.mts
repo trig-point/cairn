@@ -83,6 +83,11 @@ void test("Blocked tickets also lists a ticket that only the plan holds, with it
   const shown = (earlierTasks?: NonNullable<ProjectDetail["members"]>[number]["earlierTasks"]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
   assert.ok(shown([{ task: "4.1", ticket: "CAI-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for Task 4.1 · CAI-7 Task 4.12`));
   assert.match(shown(), /Blocked tickets 0 No blocked tickets/u);
+  const [blocker] = tracker.members?.[1]?.blockedBy ?? [];
+  assert.ok(blocker);
+  const both = text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, blockedBy: [blocker], earlierTasks: [{ task: "4.1", ticket: blocker.identifier }, { task: "4.12" }] }] } });
+  assert.equal(both.split(blocker.identifier).length - 1, 1, both);
+  assert.match(both, / Task 4\.12/u);
 });
 
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {

@@ -30,7 +30,7 @@ import {
 import { findOrchestrator, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
@@ -242,13 +242,14 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const joined = [...input.asks ?? []].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareText(left.askId, right.askId));
   const closedSince = closedSinceReader(input.items, input.outsideTickets);
   const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
+  const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
     const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
     const base = { item, evidence, evaluatedAt, policy: derive };
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
-    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item)), closedSince);
+    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems), closedSince);
     // The one set of blocked tickets: an open link, or a confirmed open earlier task in the plan.
     const blocked = new Set([...(attention.work?.blocked ?? []).map(({ issueRef }) => refKey(issueRef)), ...plan.tickets.keys()]).size;
     const status = projectStatus({
@@ -289,12 +290,12 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
 const answersFor = ({ outsideTickets, evaluatedAt, policyFor }: PageInput, connectionId: string): Categories =>
   outsideCategories(outsideTickets?.(connectionId) ?? new Map(), evaluatedAt, policyFor(connectionId).staleAfterMs);
 
-function planReading(item: TrackedItem, evidence: ItemEvidence, input: PageInput, tickets: KeelTickets): PlanReading | null {
+function planReading(item: TrackedItem, evidence: ItemEvidence, input: PageInput, tickets: KeelTickets, currentItems: ReadonlySet<string>): PlanReading | null {
   const snapshot = keelSnapshot(item, evidence);
   if (snapshot === null) return null;
   const present = confirmedMembers(evidence);
   const placed = placeTickets(snapshot, present, tickets);
-  return { snapshot, tracked: placed.tracked, ...planTaskStates(snapshot, present, placed, answersFor(input, item.projectRef.connectionId)) };
+  return { snapshot, tracked: placed.tracked, isCurrent: ({ itemId }) => currentItems.has(itemId), ...planTaskStates(snapshot, present, placed, answersFor(input, item.projectRef.connectionId)) };
 }
 
 function railOrder<Entry extends Readonly<{ item: TrackedItem }>>(entries: readonly Entry[]): Entry[] {

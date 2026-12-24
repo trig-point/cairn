@@ -28,7 +28,9 @@ export type PlanReading = Readonly<{
   planned: ReadonlyMap<string, Readonly<{ state: "finished" | "open" | "unknown" }>>;
   states: ReadonlyMap<string, "done" | "in-flight" | "ready" | "waiting">;
   /** The tickets another tracked project holds, by uppercase key. */
-  tracked: ReadonlyMap<string, Readonly<{ member: Pick<Blocker, "issueRef" | "identifier"> }>>;
+  tracked: ReadonlyMap<string, Readonly<{ item: TrackedItem; member: Pick<Blocker, "issueRef" | "identifier"> }>>;
+  /** Whether a tracked project's last read of its tickets still counts. */
+  isCurrent: (item: TrackedItem) => boolean;
 }>;
 /** What a ticket or a task waits for. `key` is the `refKey` of a ticket, or the task's own key when it has no ticket. */
 type Wait = Readonly<{ key: string; name: string }>;
@@ -138,7 +140,7 @@ const taskKey = (task: string): string => `task:${task}`;
 /** The plan's holds, from the given task states. An earlier task in an unknown state holds nothing. */
 export function planHolds(input: FreshInput, reading: PlanReading | null, closedSince: ClosedSince): PlanHolds {
   if (reading === null) return { readyTask: false, tickets: new Map(), tasks: [] };
-  const { snapshot, planned, states, tracked } = reading;
+  const { snapshot, planned, states, tracked, isCurrent } = reading;
   const readyTask = snapshot.tasks.some(({ task, ticket }) => ticket === null && states.get(task) === "ready");
   if (freshPlan(input) === null) return { readyTask, tickets: new Map(), tasks: [] };
   const members = new Map((confirmedMembers(input.evidence) ?? []).map((member) => [member.identifier.toUpperCase(), member]));
@@ -146,9 +148,9 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, closed
   const earlierOf = ({ task, ticket, title }: Plan["tasks"][number]): EarlierTask[] => {
     if (ticket === null) return [{ task, ticket, key: taskKey(task), name: `task ${task} (${Array.from(title).slice(0, TASK_TITLE_SHOWN).join("")})` }];
     const key = ticket.toUpperCase();
-    const elsewhere = tracked.get(key)?.member;
-    if (!members.has(key) && elsewhere !== undefined && closedSince(elsewhere, -Infinity)) return [];
-    const issueRef = (members.get(key) ?? elsewhere)?.issueRef;
+    const holder = members.has(key) ? undefined : tracked.get(key);
+    if (holder !== undefined && (!isCurrent(holder.item) || closedSince(holder.member, -Infinity))) return [];
+    const issueRef = (members.get(key) ?? holder?.member)?.issueRef;
     return [{ task, ticket, key: issueRef === undefined ? key : refKey(issueRef), name: ticket }];
   };
   // A finished task that itself waits for an open one leaves later tasks waiting too, so the open task behind it is the one to name.

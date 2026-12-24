@@ -772,7 +772,8 @@ void test("a ticket that waits only for an earlier task of the plan is held, unl
 void test("a chain of links and plan tasks is followed to its end, and an earlier task in an unknown state holds nothing", () => {
   const second = member("CAI-2", "todo");
   const behind = (ticket: string | null, others: StatusSetup["others"] = []): Parameters<typeof statusOf> => [[second], { plan: planOf(["1.1", ticket, [], EVENT], ["1.2", "CAI-2", ["1.1"]]), others }];
-  const newer = (state: string) => { const held = projectHolding("second", [member("CAI-70", state)], "later"); return { ...held, evidence: { ...held.evidence, membership: held.evidence.membership.map((read) => ({ ...read, confirmed: { ...read.confirmed!, readAt: iso(1) } })) } }; };
+  const readAt = (minutes: number, state: string) => { const held = projectHolding("second", [member("CAI-70", state)], "later"); const at = { readAt: iso(minutes) };
+    return { ...held, evidence: { ...held.evidence, membership: held.evidence.membership.map((read) => ({ ...read, latest: { ...read.latest, ...at }, confirmed: { ...read.confirmed!, ...at } })) } }; };
   const circle = (team: string, title: string): Parameters<typeof statusOf> => [[member(`${team}-1`, "todo", [blockedBy(`${team}-2`)]), member(`${team}-2`, "todo")],
     { plan: planOf(["1.1", `${team}-1`], ["1.2", null, ["1.1"], { title }], ["1.3", `${team}-2`, ["1.2"]]) }];
   const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
@@ -780,7 +781,8 @@ void test("a chain of links and plan tasks is followed to its end, and an earlie
     ["a task without a ticket that waits for an event", behind(null), "Waits for: a vendor reply"],
     ["through a finished task", [[member("CAI-1", "todo"), member("CAI-90", "done"), second], { plan: planOf(["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-90", ["1.1"]], ["1.3", "CAI-2", ["1.2"]]) }], "Waits for: a vendor reply"],
     ["a ticket another project holds", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later")]), "Waits for CAI-70"],
-    ["one that a newer read elsewhere shows closed", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later"), newer("done")]), "in-progress"],
+    ["one that a newer read elsewhere shows closed", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later"), readAt(1, "done")]), "in-progress"],
+    ["one that another project's old read shows open", [[second], { ...behind("CAI-70", [readAt(-10, "todo")])[1], policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }) }], "in-progress"],
     ["a ticket nobody has read", behind("CAI-70"), "in-progress"],
     ["a circle of links and tasks", circle("CAI", "Ship it"), "Waits for CAI-1"],
     ["one whose first is a task without a ticket", circle("WEB", "Ship it"), "Waits for task 1.2 (Ship it)"],

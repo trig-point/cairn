@@ -236,7 +236,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                   {blocker.title === null && <span className="tw-muted">{blocker.projectName ?? "Other project"}</span>}
                 </Fragment>
               ))}
-              {member.earlierTasks?.map(({ task, ticket }) => <span key={task}>{[`Task ${task}`, ticket].filter(Boolean).join(" · ")}</span>)}
+              {member.earlierTasks?.filter(({ ticket }) => !member.blockedBy.some(({ identifier }) => identifier === ticket)).map(({ task, ticket }) => <span key={task}>{[`Task ${task}`, ticket].filter(Boolean).join(" · ")}</span>)}
             </li>
           ))}
         </ul>
