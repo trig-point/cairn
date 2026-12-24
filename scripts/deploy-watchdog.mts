@@ -31,8 +31,8 @@ export type Deps = {
   readAddress: () => Promise<AddressReading>;
   send: (text: string) => Promise<void>;
 };
-/** One thing that is wrong. `key` names the incident, so the same one alerts once. */
-type Incident = { key: string; what: string; release?: string };
+/** One thing that is wrong. `key` names the incident; `wayBack` says restoring the old release can help. */
+type Incident = { key: string; what: string; release?: string; wayBack?: true };
 type Update = { digest: string; release: string };
 /** `open` holds the incidents already alerted; `pending` the alerts not yet accepted; `update` one still without a result. */
 type Outbox = { open: string[]; pending: string[]; update?: Update };
@@ -93,7 +93,7 @@ async function writeJson(path: string, value: unknown): Promise<void> {
 }
 
 const badOutcome = (digest: string | undefined, outcome: string, release: string): Incident =>
-  ({ key: `outcome:${String(digest)}:${outcome}`, what: `Cairn update ended ${outcome}`, release });
+  ({ key: `outcome:${String(digest)}:${outcome}`, what: `Cairn update ended ${outcome}`, release, wayBack: true });
 
 /** A held update removes the deploy from the state file, so its outcome is in the go script's hold file. */
 async function heldIncident(machine: Machine, state: State): Promise<Incident | undefined> {
@@ -134,10 +134,10 @@ function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined
   }
   if (!installing) return undefined;
   if (host.claimed === true && isStopped(host.taskState)) {
-    return { key: `dead:${String(installing.goDigest)}`, what: "Cairn update runner died without a result", release: installing.release };
+    return { key: `dead:${String(installing.goDigest)}`, what: "Cairn update runner died without a result", release: installing.release, wayBack: true };
   }
   if (now - Date.parse(String(installing.startedAt)) < UPDATE_WINDOW_MS) return "running";
-  return { key: `unfinished:${String(installing.goDigest)}`, what: "Cairn update has not finished after 20 min", release: installing.release };
+  return { key: `unfinished:${String(installing.goDigest)}`, what: "Cairn update has not finished after 20 min", release: installing.release, wayBack: true };
 }
 
 /** Which builds may be served: the receipt settles an installing record the go script has not rewritten. */
@@ -152,7 +152,7 @@ function acceptedBuilds(expected: string, installing: Deploy | undefined, outcom
 /** The host's own Cairn first; the public address is judged only when that is well. */
 async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps): Promise<Incident | undefined> {
   const problem = cairnProblem(host, accepted);
-  if (problem !== undefined) return { key: "cairn", what: problem, release };
+  if (problem !== undefined) return { key: "cairn", what: problem, release, wayBack: true };
   const address = await deps.readAddress();
   if (address.open) return { key: "open", what: `${machine.origin} answers without sign-in`, release };
   if (address.status === 200) return undefined;
@@ -189,7 +189,8 @@ async function look(machine: Machine, state: State, deps: Deps, outbox: Outbox):
 function alertText(incident: Incident, now: number): string {
   const since = new Date(now).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const release = incident.release === undefined ? "" : `, release ${incident.release.slice(0, 8)}`;
-  return `${incident.what}. Since ${since} ET${release}.\nWay back: ${WAY_BACK}`;
+  const line = `${incident.what}. Since ${since} ET${release}.`;
+  return incident.wayBack ? `${line}\nWay back (loses data written since the backup): ${WAY_BACK}` : line;
 }
 
 export async function runCycle(machine: Machine, deps: Deps) {

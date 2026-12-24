@@ -38,7 +38,9 @@ async function setup(context: TestContext, state: unknown) {
   return { machine, world, cycle };
 }
 
-const text = (what: string, shortSha: string) => `${what}. Since Dec 2, 7:01 AM ET, release ${shortSha}.\nWay back: ${WAY_BACK}`;
+const alone = (what: string, shortSha: string) => `${what}. Since Dec 2, 7:01 AM ET, release ${shortSha}.`;
+const costly = `Way back (loses data written since the backup): ${WAY_BACK}`;
+const text = (what: string, shortSha: string) => `${alone(what, shortSha)}\n${costly}`;
 
 void test("an update that ended badly alerts once inside its window, even with Cairn down", async (context) => {
   const { world, cycle } = await setup(context, installing);
@@ -57,7 +59,7 @@ void test("a rolled-back update alerts although the go script already restored t
   world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "ROLLED-BACK" } };
   await cycle();
   await cycle();
-  assert.deepEqual(world.sent, [`Cairn update ended ROLLED-BACK. Since Dec 2, 7:05 AM ET, release bbbbbbbb.\nWay back: ${WAY_BACK}`]);
+  assert.deepEqual(world.sent, [`Cairn update ended ROLLED-BACK. Since Dec 2, 7:05 AM ET, release bbbbbbbb.\n${costly}`]);
 });
 
 void test("a held update alerts from the go script's hold file", async (context) => {
@@ -95,7 +97,7 @@ void test("an unreachable host is called unreachable, and a recovery arms the ne
   world.host = "unreachable";
   await cycle();
   await cycle();
-  assert.deepEqual(world.sent, [text("Cannot reach the host", "bbbbbbbb")]);
+  assert.deepEqual(world.sent, [alone("Cannot reach the host", "bbbbbbbb")]);
   world.host = { served: release, health: "ok" };
   await cycle();
   world.host = "unreachable";
@@ -111,7 +113,7 @@ void test("an address that fails or skips sign-in has its own words", async (con
     const { world, cycle } = await setup(context, live);
     world.address = address;
     await cycle();
-    assert.deepEqual(world.sent, [text(what, "bbbbbbbb")]);
+    assert.deepEqual(world.sent, [alone(what, "bbbbbbbb")]);
   }
 });
 
@@ -141,7 +143,7 @@ void test("an alert that could not be sent is sent in the next cycle", async (co
   world.sending = true;
   world.host = { served: release, health: "ok" };
   assert.equal((await cycle()).unsent, 0);
-  assert.deepEqual(world.sent, [text("Cannot reach the host", "bbbbbbbb")]);
+  assert.deepEqual(world.sent, [alone("Cannot reach the host", "bbbbbbbb")]);
 });
 
 void test("an unreadable state file alerts that the watchdog cannot check", async (context) => {
