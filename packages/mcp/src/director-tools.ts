@@ -295,6 +295,9 @@ function changeEndpoint({op, name, revision, newName}: ProviderEndpointChange, o
 		gatewayEditAnswer(op), "change-unconfirmed", {undoable: true}, options, ENDPOINTS_REPLY_MILLISECONDS);
 }
 
+/** The host's reasons that prove a dismissal never reached the machine; after any other it may have been applied. */
+const NOTHING_SENT: ReadonlySet<string> = new Set(["not connected", "its Cairn does not list restarts", "not authorized", "stale fence", "stale daemon generation", "unsupported"]);
+
 /** `lost` names an answer that never said what happened, which differs for a read and a dismissal. */
 function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolean) {
 	if (reply.type === "error") {
@@ -302,11 +305,13 @@ function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolea
 		if (reply.code === "not-found") return failure("machine-not-found");
 		return failure(reply.code === "internal" ? lost : "refused");
 	}
-	if (reply.type !== "agent.restarts.result") return failure("invalid-reply");
+	if (reply.type !== "agent.restarts.result") return failure(dismissing ? lost : "invalid-reply");
 	const listed = line(JSON.stringify(reply.machines));
 	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
 	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
-	return undone ? {...listed, isError: true as const} : listed;
+	if (!undone) return listed;
+	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason));
+	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
 }
 
 function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string) {

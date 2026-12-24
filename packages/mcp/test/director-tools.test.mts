@@ -416,10 +416,14 @@ void test("a refused not-back dismissal is an error that says why", async contex
 void test("a not-back dismissal with no answer says it is not known whether it was applied, and a read says only that none came", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const unknown = "[dismissal-unconfirmed] It is not known whether the dismissal was applied; read the list to see.";
+	const silent = (reason: string) => ({nodeId: "alpha", state: "no-answer", reason});
 	for (const [options, reply, text] of [
 		[{closeOnRequest: 1011}, {}, unknown],
 		[{}, {type: "error", code: "internal", message: "detail"}, unknown],
-		[{}, restarts({nodeId: "alpha", state: "no-answer", reason: "deadline"}), JSON.stringify([{nodeId: "alpha", state: "no-answer", reason: "deadline"}])],
+		[{}, gatewayReply({status: "done"}), unknown],
+		[{}, restarts(silent("deadline")), `${unknown}\n${JSON.stringify([silent("deadline")])}`],
+		[{}, restarts(silent("reply")), `${unknown}\n${JSON.stringify([silent("reply")])}`],
+		[{}, restarts(silent("not connected")), JSON.stringify([silent("not connected")])],
 	] as [FakeOptions, Record<string, unknown>, string][]) {
 		const sidecar = await host(context, () => reply, options);
 		const {call} = await machine(context, sidecar.port, {});
