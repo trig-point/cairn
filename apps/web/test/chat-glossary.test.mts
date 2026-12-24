@@ -1321,7 +1321,9 @@ void test("a refused prompt has its images back in the composer, with previews t
     await page.locator("textarea").press("Enter");
     await preview.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Refuse A's send" }).click();
-    await preview.waitFor();
+    // The notice shows once the refusal is handled, whether or not the images came back.
+    await page.getByText("Images could not be saved on the machine.").first().waitFor();
+    assert.equal(await preview.count(), 1, "the refused image is back in the composer");
     assert.ok(await preview.evaluate(async (image: HTMLImageElement) => {
       await image.decode();
       return image.naturalWidth > 0;
