@@ -19,14 +19,13 @@ before(async () => {
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });
 
-function draft(reply = "", reviewRound?: OperatorAsk["reviewRound"]) {
+function draft(reply = "", options = ["Proceed", "Hold"]) {
   const submissions: Array<{ reply: string; option?: string | undefined }> = [];
-  const options = reviewRound === undefined ? ["Proceed", "Hold"] : [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND];
   let updatedAt = "2026-11-24T20:50:00.000Z";
   let selectedOption: Parameters<typeof AskReply>[0]["selectedOption"];
   function render() {
     const form = renderReply({
-      ask: { options, updatedAt, reviewRound }, reply, setReply: () => undefined, disabled: false,
+      ask: { options, updatedAt }, reply, setReply: () => undefined, disabled: false,
       selectedOption, setSelectedOption: value => { selectedOption = value; },
       submit: (reply, option) => { submissions.push({ reply, option }); },
     }) as ReactElement<{
@@ -61,13 +60,17 @@ void test("sends a selected option on Send", () => {
   assert.deepEqual(answer.answers, ["Proceed"]);
 });
 
-void test("a review click sends the option and identical free text sends only the reply", () => {
-  const answer = draft(APPROVE_REVIEW_ROUND, { repository: "example/repo", pr: 17, round: 4, checkpoint: 1234 });
-  answer.send();
-  answer.select(0);
-  assert.deepEqual(answer.submissions, [
+void test("a review option and its typed text send together, and identical free text names no option", () => {
+  const reviewOptions = [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND];
+  const typed = draft(APPROVE_REVIEW_ROUND, reviewOptions);
+  typed.send();
+  const chosen = draft("Why again?", reviewOptions);
+  chosen.select(0);
+  assert.deepEqual(chosen.submissions, []);
+  chosen.send();
+  assert.deepEqual([...typed.submissions, ...chosen.submissions], [
     { reply: APPROVE_REVIEW_ROUND, option: undefined },
-    { reply: APPROVE_REVIEW_ROUND, option: APPROVE_REVIEW_ROUND },
+    { reply: `${APPROVE_REVIEW_ROUND}: Why again?`, option: APPROVE_REVIEW_ROUND },
   ]);
 });
 
@@ -257,6 +260,21 @@ void test("an open ask looks nothing up until a hover, which leaves the reply fi
     await leaveTicket(page);
     assert.deepEqual(await reply.evaluate((field: HTMLTextAreaElement) => [field === document.activeElement, field.value]), [true, "Half a reply"]);
     assert.equal(await page.getByRole("button", { name: "Retry", exact: true }).getAttribute("aria-pressed"), "false");
+  }));
+
+void test("a click on a review option only selects it, and Send reply sends it with the typed text", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND],
+    reviewRound: { repository: "example/repo", pr: 17, round: 4, checkpoint: 1234 }, reviewAnswers: ["No", "Different causes", "Yes"] }] }, async (page) => {
+    await page.getByRole("textbox", { name: "Reply" }).fill("Why again?");
+    const approve = page.getByRole("button", { name: APPROVE_REVIEW_ROUND, exact: true });
+    await approve.click();
+    assert.equal(await approve.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await sentFrames(page, "operator.ask.request"), []);
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await nextFrame(page, "operator.ask.request");
+    const sent = await sentFrames(page, "operator.ask.request");
+    assert.equal(sent.length, 1);
+    assert.partialDeepStrictEqual(sent[0], { operation: { action: "answer", answer: `${APPROVE_REVIEW_ROUND}: Why again?`, option: APPROVE_REVIEW_ROUND } });
   }));
 
 void test("an answered ask opened from the list has both hovers", () =>

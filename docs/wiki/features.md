@@ -64,9 +64,8 @@ reply goes back to the agent's pane.
 - The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
 - The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
-  lets you choose an option or type a reply. Select **Send reply** to submit it. For a review-round
-  ask, selecting an option sends the answer immediately. **Retry delivery** appears when a failed
-  delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
+  lets you choose an option, type a reply, or both. Select **Send reply** to submit it.
+  **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
   `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
