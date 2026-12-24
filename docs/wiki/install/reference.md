@@ -16,9 +16,9 @@ accepts, and what it prints. The install pages link here for details.
 
 ## Gateway sign-in
 
-On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because the web address comes with that part.
+On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address.
 
-If setup stops with `The gateways have no key yet.`, the host's service has not made the key. What is installed stays. Rerun setup in a few minutes.
+If setup stops with `The gateways have no key yet.`, the host's service hasn't made the key. What is installed stays. Rerun setup in a few minutes.
 
 Without a browser for Settings, run `cairn model-gateway login` in a terminal on the host. A member that runs the gateway asks for each selected kind's sign-in during its setup. Both ask as described below. Docker must be running on the gateway machine, and the machine must stay awake.
 
