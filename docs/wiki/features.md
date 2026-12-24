@@ -179,7 +179,7 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 line: date, tasks, what, reason and words.
 
 ```
-- 2026-12-23 | 6.47 | added | operator | He asked for it on Dec 23.
+- 2026-12-23 | 6.47 | added | operator | The owner asked for this.
 ```
 
 - Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
