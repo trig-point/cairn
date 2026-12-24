@@ -4018,6 +4018,8 @@ async function movable(t: TestContext) {
   const resources = record.modelGateway!.resources.map((entry) => entry.kind === "container" ? { ...entry, containerId: server.containerId } : entry);
   record.modelGateway = { ...record.modelGateway!, resources };
   adapter.caFileExists = true;
+  // The record says Cairn created this volume, and Cairn creates one with its label.
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
   await mkdir(dirname(teamClaudeCaPath(paths.cairnState)), { recursive: true });
   await writeFile(teamClaudeCaPath(paths.cairnState), PUBLIC_CA_FIXTURE);
   await writeInstallRecord(paths.recordPath, record);

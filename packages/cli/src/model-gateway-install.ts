@@ -1761,7 +1761,7 @@ async function volumeCarriesLabel(adapter: ModelGatewayDockerAdapter, name: stri
   return await volumeLabelState(adapter, name) === "cairn";
 }
 
-async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string): Promise<"cairn" | "other" | "unread"> {
+export async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string): Promise<"cairn" | "other" | "unread"> {
   const [key = "", value = ""] = CAIRN_CREATED_LABEL.split("=");
   try {
     const result = await adapter.run(["volume", "inspect", "--format", `{{index .Labels "${key}"}}`, name], "capture");
