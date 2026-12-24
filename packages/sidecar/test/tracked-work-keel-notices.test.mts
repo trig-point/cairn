@@ -134,7 +134,8 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const sent: Sent[] = [];
   const counts = { fleet: 0, director: 0 };
   const diagnostics: unknown[] = [];
-  const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading, policy: POLICY };
+  const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading };
+  const reads = { policy: POLICY };
   const notices = new KeelNotices({
     store,
     reports: { submitNotice: (target, text, receipts) => {
@@ -150,20 +151,20 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const round = (evaluatedAt: number) => {
     state.clock = evaluatedAt;
     const pass = notices.pass();
-    for (const item of store.listItems()) notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: state.policy, refreshIntervalMs: INTERVAL }, pass);
+    for (const item of store.listItems()) notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: reads.policy, refreshIntervalMs: INTERVAL }, pass);
   };
   /** Every ticket now outside the plan was first seen there six hours ago. The scout stays in its startup grace, so it only stores rows. */
   const wait = (evaluatedAt = READY) => {
     const scout = new KeelNotices({ store, reports: { submitNotice: () => assert.fail("the scout sent") }, fleet: () => state.fleet, director: { crews: undefined, pane: () => undefined }, now: () => evaluatedAt });
     for (const item of store.listItems()) {
-      scout.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: state.policy, refreshIntervalMs: INTERVAL });
+      scout.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: reads.policy, refreshIntervalMs: INTERVAL });
       const early = store.keelNotices(item.itemId).filter(({ outsideSince }) => Date.parse(outsideSince) > evaluatedAt - 6 * HOUR);
       if (early.length > 0) store.saveKeelNotices(item.itemId, early.map((row) => ({ ...row, outsideSince: at(evaluatedAt - 6 * HOUR) })));
     }
   };
   const evaluate = (evaluatedAt = READY) => { wait(evaluatedAt); round(evaluatedAt); };
   const deliver = (index = sent.length - 1) => { sent[index]!.receipts.written(); sent[index]!.receipts.settled("written"); };
-  return { notices, sent, counts, diagnostics, state, round, wait, evaluate, deliver };
+  return { notices, sent, counts, diagnostics, state, reads, round, wait, evaluate, deliver };
 }
 
 /** The tickets the store counts as told to anyone. */
@@ -379,7 +380,7 @@ void test("CAI-6840: a notice names forty tickets, ten with titles, and the othe
   const outside = Array.from({ length: 45 }, (_, index) => member(`CAI-${100 + index}`));
   observe(store, "project-1", { members: [member("CAI-1", "started"), ...outside], keel: ["CAI-1"] });
   const run = harness(store);
-  run.state.policy = LASTING;
+  run.reads.policy = LASTING;
   run.evaluate();
   const keys = (text: string) => [...new Set(text.match(/CAI-1\d\d\b/gu))].sort();
   const all = outside.map(({ identifier }) => identifier);
@@ -399,7 +400,7 @@ function oneOutside(context: TestContext, fleet: Partial<FleetReading> = {}) {
   const itemId = register(store);
   observe(store, "project-1", { members: [member("CAI-1", "started"), member("CAI-2")], keel: ["CAI-1"] });
   const run = harness(store, fleet);
-  run.state.policy = LASTING;
+  run.reads.policy = LASTING;
   return { store, itemId, run, row: () => store.keelNotices(itemId)[0]! };
 }
 
@@ -532,7 +533,7 @@ void test("CAI-6840: a restart keeps the hour between two notices of a project, 
       run = harness(store);
     }
     const before = run.sent.length;
-    run.state.policy = LASTING;
+    run.reads.policy = LASTING;
     run.evaluate(READY + HOUR - 1);
     assert.deepEqual([run.sent.length, store.keelNotices(itemId).some(({ issueId }) => issueId === "id-CAI-3")], [before, true]);
     run.round(READY + HOUR);
@@ -628,7 +629,7 @@ void test("CAI-6167: the board's outside-keel count equals the notifier's confir
   run.deliver(0);
   commit(store, { connectionId: "linear", externalId: "project-2" }, { role: "keel", ...KEEL_SOURCE },
     { outcome: "read", snapshot: { sections: [], tasks: [] } }, NOW + MINUTE);
-  run.state.policy = LASTING;
+  run.reads.policy = LASTING;
   run.evaluate(READY + HOUR);
   assert.deepEqual(run.sent.map(({ text }) => ticketsIn(text)), [["CAI-3"], ["CAI-2"]], "the next pass sees a keel-only commit");
 
