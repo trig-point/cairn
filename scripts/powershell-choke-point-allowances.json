@@ -502,14 +502,6 @@
       "arguments": "launch",
       "reason": "runShipReviewCommand: a parameter reaches runReview"
     },
-    "packages/cli/src/review-request.ts#runInstalledReviewRequest": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "runInstalledReviewRequest: a parameter reaches a PowerShell launch"
-    },
     "packages/cli/src/revoke-cleanup.ts#waitForRevokeCleanup": {
       "value": [
         ""
@@ -1221,7 +1213,7 @@
         "actionExecutor.endProcesses"
       ],
       "arguments": "launch",
-      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches FleetConnector; stores a PowerShell value callers can reach"
+      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches claudeSessionStatusReaderFor; stores a PowerShell value callers can reach"
     },
     "packages/connector/src/bin.ts#closeOperationStore": {
       "value": [
@@ -2496,6 +2488,12 @@
     "packages/cli/src/outside-command.ts#withOutsideCommands": {
       "reason": "withOutsideCommands starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/review-request.ts#runInstalledReviewRequest": {
+      "reason": "runInstalledReviewRequest starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/review-request.ts#runReviewReport": {
+      "reason": "runReviewReport starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/setup-answers.ts#setupAnswersStep": {
       "reason": "setupAnswersStep starts PowerShell inside and hands callers data only"
     },
@@ -2727,8 +2725,8 @@
       "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 38,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 37,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
