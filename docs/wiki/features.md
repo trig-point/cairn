@@ -156,6 +156,9 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 ## Keel wave map
 
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
+earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
@@ -249,11 +252,14 @@ including `--template` for saved spawn templates.
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
-finished on each machine, with **Check pane**, **Release** and **Cancel** for each. If a released
-start still holds the machine's launch slot, its row reads `Launch slot is still held` and has no
-buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
-lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
+The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
+reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
+**Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
+freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
+day and holds nothing. From a terminal, `cairn lane starts list --machine <node>` lists them, marking
+ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
+has not ended.
 
 ## Corpus and agent documents
 

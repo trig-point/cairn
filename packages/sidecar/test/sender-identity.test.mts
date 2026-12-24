@@ -220,7 +220,7 @@ async function deliveryStore(context: TestContext, senders: Readonly<Record<stri
   let clockMs = 1_000;
   const store = new SenderIdentityStore({ path: join(dir, "sender.sqlite"), nowMs: nowMs ?? (() => clockMs++) });
   context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
-  for (const [deliveryId, sender] of Object.entries(senders)) assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), true);
+  for (const [deliveryId, sender] of Object.entries(senders)) assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), "recorded");
   return store;
 }
 
@@ -364,10 +364,10 @@ void test("an empty image prompt in the middle of a turn keeps its image", { tim
 });
 
 /** Records one operator send with this many kept images. */
-const sendImages = (store: SenderIdentityStore, deliveryId: string, count: number, sender: PromptSender = OPERATOR) => assert.equal(store.recordDelivery({
-  deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender,
-  images: Array.from({ length: count }, (_, position) => ({ number: position + 1, type: "png", sizeBytes: 9, state: "kept" })),
-}), true);
+function sendImages(store: SenderIdentityStore, deliveryId: string, count: number, sender: PromptSender = OPERATOR, state: "kept" | "not-kept" = "kept"): void {
+  assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), "recorded");
+  assert.equal(store.recordImages(deliveryId, Array.from({ length: count }, (_, position) => ({ number: position + 1, type: "png", sizeBytes: 9, state }))), true);
+}
 /** Each returned item's image IDs, for a live operator. */
 const imageIds = (store: SenderIdentityStore, item: TranscriptPageMessage["items"][number]) =>
   store.annotateTranscriptItems("worker-a", "session-neon", [item], "after", true).map(row => row.kind === "you" ? row.images?.map(image => image.id) : null);
@@ -413,7 +413,7 @@ void test("a record outlives 30 days while its image is kept or gone for room, a
   sendImages(store, SEND_ONE, 1);
   sendImages(store, SEND_TWO, 1);
   store.markImagesGone(SEND_TWO);
-  store.recordDelivery({ deliveryId: SEND_THREE, nodeId: "worker-a", sessionId: "session-neon", sender: OPERATOR, images: [{ number: 1, type: "png", sizeBytes: 9, state: "not-kept" }] });
+  sendImages(store, SEND_THREE, 1, OPERATOR, "not-kept");
   nowMs += 31 * 24 * 60 * 60 * 1_000;
   sendImages(store, SEND_FOUR, 0);
   const states = [SEND_ONE, SEND_TWO, SEND_THREE].map(deliveryId => store.annotateTranscriptItems("worker-a", "session-neon", [turn(`${stamp(deliveryId)}\nx`)], "after", true)

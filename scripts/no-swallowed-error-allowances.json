@@ -1235,6 +1235,34 @@
     "count": 1,
     "reason": "startWindowsPrivatePipe: silent rejection handler."
   },
+  "packages/connector/src/yo-adapter/adapter-config.ts": {
+    "count": 2,
+    "reason": "openPrivate: caught error not rethrown, returned or recorded; parseSettings: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/adapter.ts": {
+    "count": 1,
+    "reason": "requiresYoLogin: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/login-alert.ts": {
+    "count": 1,
+    "reason": "markPosted: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/request-policy.ts": {
+    "count": 2,
+    "reason": "readBody: catch without a binding; answerCompletion: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/response-policy.ts": {
+    "count": 2,
+    "reason": "judgeBuffered: catch without a binding; push: catch without a binding."
+  },
+  "packages/connector/src/yo-adapter/service.ts": {
+    "count": 3,
+    "reason": "tryWrite: catch without a binding; stop: caught error not rethrown, returned or recorded; serve: caught error not rethrown, returned or recorded."
+  },
+  "packages/connector/src/yo-adapter/yo-credential.ts": {
+    "count": 2,
+    "reason": "acquire: catch without a binding; kill: catch without a binding."
+  },
   "packages/contract/src/config-writer.ts": {
     "count": 2,
     "reason": "inspectExistingConfigFile: catch without a binding; discardStage: caught error not rethrown, returned or recorded."
@@ -1548,12 +1576,12 @@
     "reason": "clearEmptyCodexCapture: catch without a binding; record: catch without a binding."
   },
   "packages/critic-harness/src/seat-cli-process.ts": {
-    "count": 15,
-    "reason": "preparationGroupGone: caught error not rethrown, returned or recorded; stopReviewGroup: catch without a binding; runGatewayReview: caught error not rethrown, returned or recorded; stop: catch without a binding (x2); runReviewPreparation: caught error not rethrown, returned or recorded; seatProcessBinder: catch without a binding; windowsSeatOutcome: catch without a binding; start: catch without a binding (x2); verifyStop: catch without a binding; killChild: catch without a binding; verifyBoundedDrain: catch without a binding; checkDrain: catch without a binding; bindAndRelease: catch without a binding."
+    "count": 14,
+    "reason": "preparationGroupGone: caught error not rethrown, returned or recorded; stopReviewGroup: catch without a binding; stop: catch without a binding (x2); runReviewPreparation: caught error not rethrown, returned or recorded; seatProcessBinder: catch without a binding; windowsSeatOutcome: catch without a binding; start: catch without a binding (x2); verifyStop: catch without a binding; killChild: catch without a binding; verifyBoundedDrain: catch without a binding; checkDrain: catch without a binding; bindAndRelease: catch without a binding."
   },
   "packages/critic-harness/src/seat-cli-profile.ts": {
-    "count": 9,
-    "reason": "qualifyingLogin: catch without a binding; absent: catch without a binding; emptyClaudePolicy: catch without a binding; reviewMachinePolicy: catch without a binding; reviewCodexStore: catch without a binding; readMuseContributorMode: catch without a binding; prepareMuse: catch without a binding; qualifyCli: catch without a binding; qualifyCodexGateway: catch without a binding."
+    "count": 8,
+    "reason": "qualifyingLogin: catch without a binding; absent: catch without a binding; emptyClaudePolicy: catch without a binding; reviewMachinePolicy: catch without a binding; reviewCodexStore: catch without a binding; readMuseContributorMode: catch without a binding; prepareMuse: catch without a binding; qualifyCli: catch without a binding."
   },
   "packages/critic-harness/src/seat-launcher.ts": {
     "count": 3,
@@ -1580,8 +1608,8 @@
     "reason": "killToolProcess: catch without a binding; startJobToolProcess: caught error not rethrown, returned or recorded; startToolProcess: caught error not rethrown, returned or recorded (x2)."
   },
   "packages/critic-harness/src/seat-tools.ts": {
-    "count": 4,
-    "reason": "verifyPatchDelivery: catch without a binding; patchReader: catch without a binding; accessible: catch without a binding; ambientDirectory: catch without a binding."
+    "count": 2,
+    "reason": "accessible: catch without a binding; ambientDirectory: catch without a binding."
   },
   "packages/critic-harness/src/seat-transport.ts": {
     "count": 2,
@@ -2001,7 +2029,7 @@
   },
   "packages/sidecar/src/spawn-relay.ts": {
     "count": 2,
-    "reason": "startOnly: catch without a binding; startupReason: catch without a binding."
+    "reason": "startOnly: catch without a binding; readStartupScreen: catch without a binding."
   },
   "packages/sidecar/src/spawn/index.ts": {
     "count": 1,

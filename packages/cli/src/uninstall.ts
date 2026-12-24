@@ -13,6 +13,7 @@ import { LAUNCH_DAEMONS_DIRECTORY, parseWindowsTaskName, createWindowsTaskServic
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
+import { removeMemberCodexDefault } from "./member-codex-default.ts";
 import { cacheKind, checkArtifactKind, entryAt, qualifyFile, removeArtifact, treeBytes, type ArtifactKind } from "./uninstall-files.ts";
 import { bootstrapPaths, cacheFolder, ownedLaunchers } from "./uninstall-layout.ts";
 import { loginRoots, planReceiptOnlyUninstall, planUninstall, saveRetainedMember, type UninstallContext, type UninstallPlan } from "./uninstall-plan.ts";
@@ -699,7 +700,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     await requireNoMemberHandoff(context.environment);
     if (confirmed || context.ask !== undefined) releaseLocks = await takeMacUninstallLocks(context);
     if (releaseLocks !== undefined) await requireNoMemberHandoff(context.environment);
-    const { loaded, manager, receiptPaths, initial } = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
+    const { loaded, manager, receiptPaths, initial, recordPath } = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
       const paths = resolveHostInstallPaths(context.environment, "");
       const record = await readInstallRecord(paths.recordPath, []);
       // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
@@ -719,12 +720,13 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       const receiptPaths = (loaded.receipt?.entries ?? []).flatMap((entry) =>
         (entry.kind === "file" || entry.kind === "folder") && entry.ownership === "created" ? [entry.path] : []);
       const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);
-      return { loaded, manager, receiptPaths, initial };
+      return { loaded, manager, receiptPaths, initial, recordPath: paths.recordPath };
     });
     const receiptPlan = await planReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false, new Set()));
     const preview = receiptPlan.planned;
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
     if (refused !== undefined) return refused;
+    await removeMemberCodexDefault(recordPath, context.print);
     const lockedReplay = releaseLocks === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;
     const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);

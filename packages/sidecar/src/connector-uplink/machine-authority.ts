@@ -282,12 +282,15 @@ const ACTION_AUTHORITY = {
   "agent.ticket.set": { mutation: true, scope: "spawn", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
   "agent.sessions.list": { mutation: false, scope: "read", evidence: "none" },
+  // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
+  "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },
   "gateway.keys.reconcile": { mutation: false, scope: "read", evidence: "none" },
   // A list of the gateway's balancer accounts; no daemon or pane is touched.
   "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
+  "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
   Record<
     UplinkActionName,

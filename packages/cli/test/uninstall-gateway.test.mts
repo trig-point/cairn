@@ -54,8 +54,8 @@ void test("a gateway on earlier pins uninstalls with its containers and images",
   for (const [kind, current] of [["claude", TEAMCLAUDE_IMAGE], ["codex", CODEX_LB_IMAGE]] as const) {
     const repository = current.slice(0, current.lastIndexOf(":"));
     const list = MODEL_GATEWAY_IMAGES[kind].earlier as { reference: string; repoDigest: string; keys: boolean }[];
-    list.push({ reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: false });
-    context.after(() => { list.length = 0; });
+    const added = list.push({ reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: false }) - 1;
+    context.after(() => { list.splice(added, 1); });
     earlier.set(current, `${repository}:1.0.0`);
   }
   let record = await readFile(fixture.paths.recordPath, "utf8");

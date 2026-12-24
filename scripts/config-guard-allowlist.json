@@ -1,4 +1,7 @@
 [
+  ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom"], "reason": "OpenAI's device sign-in link, the only link Settings may show; it is the vendor's address, not a setting"}]],
+  ["packages/connector/test/codex-lb-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","auth\u002eopenai\u002ecom\u002eexample\u002einvalid"], "reason": "The fake codex-lb returns OpenAI's device link, and one case checks that a look-alike is not shown"}]],
+  ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom"], "reason": "The page case checks the link it shows against OpenAI's device link written by hand"}]],
   ["packages/cli/src/model-gateway-update\u002ets", [{"className": "hostname", "values": ["reply\u002eok", "body\u002eok", "body\u002eaccounts", "body\u002edrain", "process\u002eexit", "process\u002estdout\u002ewrite", "account\u002ename", "account\u002estatus", "account\u002edisabled", "AbortSignal\u002etimeout", "JSON\u002estringify", "Array\u002eisArray"], "reason": "The script run inside the TeamClaude container reads object properties"}]],
   ["LICENSE", [{"className": "hostname", "values": ["fsf\u002eorg", "www\u002egnu\u002eorg"], "reason": "The canonical GNU AGPL-3.0 license text links to the Free Software Foundation and GNU license directory"}]],
   ["scripts/hide-windows-ci-runner\u002emts", [{"className": "hostname", "values": ["conhost\u002eexe", "IO\u002ePath", "action\u002eCommand"], "reason": "The runner action names a Windows executable, a .NET type, and a task XML field"}]],
@@ -1255,6 +1258,31 @@
   ],
   [
     "packages\u002fconnector\u002ftest\u002ffixtures\u002fteamclaude-1\u002e1\u002e32-image-inspect\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "docker-entrypoint\u002esh",
+          "ghcr\u002eio",
+          "github\u002ecom",
+          "org\u002eopencontainers\u002eimage\u002ecreated",
+          "org\u002eopencontainers\u002eimage\u002edescription",
+          "org\u002eopencontainers\u002eimage\u002elicenses",
+          "org\u002eopencontainers\u002eimage\u002erevision",
+          "org\u002eopencontainers\u002eimage\u002esource",
+          "org\u002eopencontainers\u002eimage\u002etitle",
+          "org\u002eopencontainers\u002eimage\u002eurl",
+          "org\u002eopencontainers\u002eimage\u002eversion",
+          "process\u002eenv",
+          "process\u002eexit",
+          "r\u002eok"
+  ],
+        "reason": "The public TeamClaude image inspect capture contains registry and source metadata and an embedded health check\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fconnector\u002ftest\u002ffixtures\u002fteamclaude-1\u002e1\u002e37-image-inspect\u002ejson",
     [
       {
         "className": "hostname",

@@ -81,6 +81,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
+import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -1892,6 +1893,10 @@ async function composeStartedSidecar(
         }),
         onDiagnostic: diagnostics,
       },
+      providerEndpoints: {
+        dispatch: createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink }),
+        onDiagnostic: diagnostics,
+      },
       railGroupsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
@@ -2405,7 +2410,13 @@ export function composeRestartLaunches(reservations: LaneReservations | undefine
       if (bound !== true && target.management) {
         throw new ReservationRefused("Launch changed");
       }
-      return identity => {
+      return (identity, launched) => {
+        // The connector chooses the values, so the reply replaces what the start was sent.
+        if (launched !== undefined) {
+          store.describeLaunch(nodeId, paneId, { agentName: name, harness: kind,
+            ...(launched.model === undefined ? {} : { model: launched.model }),
+            ...(launched.effort === undefined ? {} : { effort: launched.effort }) });
+        }
         store.withLaunchStore(false, launches => identity === undefined
           ? launches.finish(launch) : launches.live(launch, paneId, terminalId, identity));
       };
@@ -2601,8 +2612,10 @@ function composedSpawnHandler(options: Readonly<{
   return {
     handler,
     // The pass reads its rows one at a time, so a fence wait on each would stall the rest.
-    recover: async () => await options.reservations?.recover((row) =>
-      remotePort.recoverAttempt(row.request.nodeId, row.id, true, undefined, { waitForFenceAcknowledgement: false })),
+    recover: async () => await options.reservations?.recover(async (row) => {
+      const proof = await remotePort.recoverAttempt(row.request.nodeId, row.id, true, undefined, { waitForFenceAcknowledgement: false });
+      return proof === undefined ? undefined : await remotePort.checkPaneGone(row, proof);
+    }),
   };
 }
 

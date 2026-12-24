@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ReservationRefused } from "./spawn/reservations.ts";
+import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnPlacementMessage, AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
@@ -164,6 +164,11 @@ export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 // Reported as a refusal even when the pane stays: no launch was written, or the agent has since exited.
 const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "codex-sign-in-expired"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
+
+// An earlier start may have been dispatched, so its repeat must not say that nothing was.
+function claimRefusal(error: ReservationRefused): SpawnRelayReply {
+  return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
+}
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
   return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
@@ -435,7 +440,7 @@ export class SpawnRelay {
       });
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      return relayRefusal("spawn-failed", error.message, NOT_DISPATCHED);
+      return claimRefusal(error);
     } finally {
       if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
     }
@@ -534,7 +539,7 @@ export class SpawnRelay {
       const onWrite = (): void => { writeIssued = true; onPromptWriteIssued(); };
       const lease = currentLease();
       const answer = ready.sessionId === null
-        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite)
+        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite, undefined, { kickoff: true })
         : await this.#options.input.handleClientMessage({ type: "session.prompt", requestId: frame.requestId, nodeId: frame.nodeId, sessionId: lease.sessionId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, prompt: frame.firstPrompt },
             ownerId, undefined, undefined, signal, frame.kind === "claude" ? { firstClaudeTerminalId: spawned.agentId } : "automation",
             undefined, onWrite, undefined, { kickoff: true });

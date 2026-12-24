@@ -9,6 +9,7 @@ import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { waitForHistory } from "./review-busy.ts";
 
 type ConfigError = { readonly kind: "config-error"; readonly reason: Exclude<ConfigFailure, "missing"> };
 type RequestReply = LocalReviewHistoryResult | ConfigError;
@@ -199,7 +200,8 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
   const { request, skip, subscription, unsent } = prepared;
   const roundKey = input.data.roundKey.trim();
   try {
-    if (subscription && await io.judgeUnenrolled()) {
+    // An operation ID may name an earlier claim, which the connector can report without a judge.
+    if (subscription && !callerOperationId && await io.judgeUnenrolled()) {
       return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE",
         `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. ${handoffAdvice}`, unsent);
     }
@@ -288,7 +290,7 @@ export async function runInstalledReviewRequest(args: readonly string[]): Promis
         if ("kind" in local) {
           return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
         }
-        return installWait(wait, "Waiting for review history", admissionClock, () => requestLocalReviewHistory(local, operation));
+        return waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation), progress);
       },
       judge: async request => {
         const local = await paths();

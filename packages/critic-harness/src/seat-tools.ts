@@ -1,10 +1,9 @@
-import { accessSync, appendFileSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { createToolRuntime } from "./core/tool-runtime.ts";
 import { connectCorpus } from "./seat-corpus.ts";
-import { FILE_READ_CAP, GREP_OUTPUT_CAP, readPage, readRegularFile, runRepoTool, safeResolve, within } from "./seat-repo-tools.ts";
-import { reviewDigest, type PatchChunk } from "./seat-snapshot.ts";
+import { FILE_READ_CAP, GREP_OUTPUT_CAP, readPage, runRepoTool, within } from "./seat-repo-tools.ts";
 import { createSemanticSearch, isNodeScript, semanticSnapshotAvailable, type ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 
 export interface ReviewSeatTools {
@@ -35,48 +34,6 @@ const PAGED_READ: ToolSchema = { type: "function", function: {
     required: ["path"], additionalProperties: false },
 } };
 const SEMANTIC = tool("semantic_search", "Find code by meaning. Scope with a repository-relative file or directory.", ["query"], ["path"]);
-const CHUNK = tool("read_patch_chunk", "Read a numbered patch chunk by the path in the prompt.", ["path"]);
-export const patchChunkTool = CHUNK.function.name;
-
-export type PatchDelivery = Readonly<{ digest: string; path: string; chunks: readonly string[] }>;
-
-export const REVIEW_SEAT_SLOT = "m1-review-seat";
-export const VIEW_GROUP_DIRECTORY = "view-groups";
-export const REVIEW_SEAT_WORKSPACE_PREFIX = `${REVIEW_SEAT_SLOT}-`;
-
-export function isReviewSeatWorkspaceName(name: string): boolean {
-  return name.startsWith(REVIEW_SEAT_WORKSPACE_PREFIX) &&
-    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(name.slice(REVIEW_SEAT_WORKSPACE_PREFIX.length));
-}
-
-export function patchReceipt(delivery: PatchDelivery, chunk: PatchChunk) {
-  return JSON.stringify({ patch: delivery.digest, count: delivery.chunks.length, path: chunk.path,
-    bytes: Buffer.byteLength(chunk.text), sha256: reviewDigest(chunk.text) });
-}
-
-export function verifyPatchDelivery(delivery: PatchDelivery, chunks: readonly PatchChunk[], received: ReadonlySet<string>): boolean {
-  try {
-    const expected = chunks.map(chunk => patchReceipt(delivery, chunk));
-    const actual = new Set(readFileSync(delivery.path, "utf8").trimEnd().split("\n"));
-    return expected.length > 0 && actual.size === expected.length && expected.every(row => actual.has(row) && received.has(row));
-  } catch { return false; }
-}
-
-function patchReader(delivery: PatchDelivery | undefined) {
-  const sent = new Set<string>();
-  return (root: string, path: unknown): string => {
-    if (!delivery || typeof path !== "string" || !delivery.chunks.includes(path)) return "ERROR: invalid patch chunk";
-    try {
-      const { body, size } = readRegularFile(safeResolve(root, path));
-      if (Buffer.byteLength(body) !== size) return "ERROR: incomplete patch chunk";
-      if (!sent.has(path)) {
-        appendFileSync(delivery.path, patchReceipt(delivery, { path, text: body }) + "\n", { mode: 0o600 });
-        sent.add(path);
-      }
-      return body;
-    } catch { return "ERROR: patch chunk unavailable"; }
-  };
-}
 const CORPUS = [
   tool("cairn_search", "Search Cairn documents and return matching corpus-relative paths.", ["query"], ["path_prefix", "kind"]),
   tool("cairn_get", "Read a Cairn document by corpus-relative path.", ["path"]),
@@ -182,7 +139,6 @@ export function discoverSeatTools(repo: string, config: ReviewSeatTools | undefi
 }
 
 export type SeatToolDiscovery = ReturnType<typeof discoverSeatTools> & {
-  readonly patchDelivery?: PatchDelivery;
   /** Set for local Codex and Claude review seats only. */
   readonly pagedReads?: true;
 };
@@ -191,7 +147,7 @@ export type SeatToolDiscovery = ReturnType<typeof discoverSeatTools> & {
 export function seatToolList(discovery: SeatToolDiscovery, evalMode: boolean): ToolSchema[] {
   return [
     ...repositoryTools.map(schema => discovery.pagedReads && schema.function.name === "read_file" ? PAGED_READ : schema),
-    ...(discovery.patchDelivery ? [CHUNK] : []), ...(discovery.semanticConfigured ? [SEMANTIC] : []),
+    ...(discovery.semanticConfigured ? [SEMANTIC] : []),
     ...(discovery.corpus && !evalMode ? CORPUS : []),
   ];
 }
@@ -206,7 +162,6 @@ export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, 
   inSeatSession = false) {
   const home = { HOME: discovery.env.HOME ?? cwd, USERPROFILE: discovery.env.USERPROFILE ?? cwd };
   const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal, inSeatSession);
-  const readChunk = patchReader(discovery.patchDelivery);
   return {
     closeSemantic: semantic.close,
     buildTools: (_repo: string, evalMode: boolean) => seatToolList(discovery, evalMode),
@@ -216,7 +171,6 @@ export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, 
         return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal, inSeatSession });
       },
       runRepoTool: (root, name, args) => {
-        if (name === CHUNK.function.name) return readChunk(root, args.path);
         if (name === "read_file" && discovery.pagedReads) return readPage(root, args, signal);
         return name === "semantic_search" ? semantic.run(root, args) : runRepoTool(root, name, args, signal);
       },

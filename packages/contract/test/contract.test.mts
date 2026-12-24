@@ -67,6 +67,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ruling.request",
   "director.inbox.request",
   "director.startup-asks.request",
+  "agent.restarts.request", // No nodeId asks every machine of the fleet.
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.
   "terminal.keys",
@@ -77,6 +78,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",
+  "tracked-work.may-start.get",
   "tracked-work.register",
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
@@ -671,10 +673,12 @@ void test("the action capability list is exactly the connector actions the sidec
     "agent.parent.set",
     "agent.ticket.set",
     "agent.sessions.list",
+    "agent.restarts",
     "gateway.key.issue",
     "gateway.key.store",
     "gateway.keys.reconcile",
   "balancer.accounts",
+  "balancer.gatewayEndpoints",
   ];
   const actionCapabilitiesField =
     wireMessageTable["agent.feed.status"].fields.actionCapabilities;

@@ -1,6 +1,6 @@
 # Codex accounts in Settings
 
-Settings, Providers, lists the accounts codex-lb holds, read directly from codex-lb.
+Settings, Providers, lists the accounts codex-lb holds, read directly from codex-lb. There you can add, rename and remove them, and sign one in again.
 
 ## Before you add the login file
 
@@ -31,6 +31,22 @@ Then open Settings, Providers, signed in through Cloudflare Access.
 ## What you see
 
 The Codex row lists each account with its state and usage. When the live list cannot be read, the row says why and shows what the Usage page shows.
+
+## Rename or remove an account
+
+Use Rename or Remove on the account's row. Remove asks first.
+
+A name is not allowed when it looks like an email address or an account ID, or holds the login's user name or password.
+
+The line above the list says what happened. "Not confirmed" means the list did not show the change: check it before you try again.
+
+## Add an account, or sign one in again
+
+Press Add account below the list, or Sign in again on a row. The second shows only on an account that needs a sign-in. Open the link, enter the code and sign in to ChatGPT with the account you mean. The page says when it ends.
+
+- Adding an account that is already listed refreshes it, and the line reads "Not confirmed".
+- Sign in again with another account says "Wrong account" and changes nothing.
+- A new code replaces the older one. There is no cancel: after you close the panel, the code still works until it expires.
 
 ## Before you go back to an older release
 

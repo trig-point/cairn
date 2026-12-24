@@ -122,6 +122,10 @@ On every machine other than the gateway machine, the connector SHALL listen on a
 - **WHEN** an agent on a fleet machine other than the gateway machine sends one Claude Code request and one Codex request over WebSocket
 - **THEN** both are served through the relay by the gateway machine's balancers, and each balancer attributes its request to that machine's client
 
+#### Scenario: A Claude started by hand
+- **WHEN** Claude is configured for the gateway and the connector's gateway has started
+- **THEN** one Claude port that no lane owns is open, `<state root>/claude-ingress-port` holds its number, and the connector adds the machine's key to a model tunnel through it
+
 #### Scenario: The route stays on the spawned process
 - **WHEN** the connector spawns an agent
 - **THEN** the agent's process carries the launch route, and the connector's own environment does not
