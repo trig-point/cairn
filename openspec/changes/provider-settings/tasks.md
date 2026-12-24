@@ -440,7 +440,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   No lane reaches an endpoint of 9.4 yet: the connector's Gemini port lets only Gemini model paths through. The operator decides whether Codex lanes get a way to 9.4's endpoints or use codex-lb's own list, and how a lane chooses one. Other kinds of lanes are not planned.
 
-- [ ] 9.4 The gateway stores OpenAI-compatible endpoints in its Gemini balancer, and a request reaches one only by that endpoint's own name (CAI-6765)
+- [x] 9.4 The gateway stores OpenAI-compatible endpoints in its Gemini balancer, and a request reaches one only by that endpoint's own name (CAI-6765)
 
   With a command on the gateway machine, the only place where an endpoint's key is entered or replaced. The spec gets the rules first, then an approach gate. Every write carries `If-Match`, and a stored key never leaves the gateway machine. An endpoint needs at least one model in its list; without one the balancer answers 400. The rules also cover taking Gemini out of the gateway: it deletes the endpoints and their keys, and the warning before it names them.
 
