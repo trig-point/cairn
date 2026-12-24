@@ -105,6 +105,8 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
   A plan nobody can read stops every notice of its project. One message for each failure, also after a restart; a project without a plan is no failure, and a whole connection that is down is one message. Tests: a day and not before; once and not after a restart; good again and failed again.
 - [ ] 4.8 OPS (no PR): the host sends the ready tickets, and the program on one Mac stops (CAI-6922)
   One day of the log compared with the old program, then the old program off, then the host on "send". Done when one message with a ready ticket was seen in a crew's pane.
+- [ ] 4.9 An open question still counts for its ticket after the ticket moves to another team (CAI-6938)
+  An ask keeps the key it was posted with, so the page and the notice lose it when Linear gives the ticket a new key. The earlier keys come with the detail read that a changed ticket gets anyway.
 
 Task 4.1 requires CAI-5051. Verify the recipient's real channel read and delivery confirmation. Group 4 starts after the PR review service, the CI changes, Antigravity, then Muse.
 
@@ -302,6 +304,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "4.6", "ticket": "CAI-6842", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "The host has sent the ready tickets for 7 good days.", "complexity": "standard", "gate": "none" },
     { "task": "4.7", "ticket": "CAI-6921", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-6922", "noPr": "OPS", "dependsOn": ["4.2", "4.7"], "waitsFor": "The host runs a release with 4.2 and 4.7 and has written its log for a day.", "complexity": "standard", "gate": "none" },
+    { "task": "4.9", "ticket": "CAI-6938", "noPr": null, "dependsOn": ["4.2"], "waitsFor": "A ticket with an open question moves to another team, or such a move is planned.", "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5398", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.3", "ticket": "CAI-5400", "noPr": null, "dependsOn": ["3.1", "5.1", "5.2"], "complexity": "judgment", "gate": "mutation" },

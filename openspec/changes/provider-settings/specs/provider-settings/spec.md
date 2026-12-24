@@ -41,6 +41,14 @@ An authenticated operator SHALL be able to add, replace or remove an owner-manag
 - **THEN** the gateway owner refuses without returning or logging the key
 - **AND** a failed write reports failure and preserves the last confirmed credential when readable
 
+### Requirement: A paid key waits in its balancer until an agent asks for it
+
+A paid Anthropic key SHALL be kept in TeamClaude and a paid OpenAI key in codex-lb. Settings SHALL store each of them switched off, and SHALL never list or return the key itself. No request SHALL use a paid key unless it names that key (Anthropic) or its client key is tied to it (OpenAI). A paid key SHALL never count as an account.
+
+#### Scenario: Every subscription is used up
+- **WHEN** a request that asks for no paid key arrives while every subscription is full
+- **THEN** it does not reach the paid key, even after a restart or an update of the gateway
+
 ### Requirement: Key changes revoke the previous generation
 
 For keys managed through Settings, the gateway SHALL persist the encrypted binding and increasing generation in one commit. Deletion SHALL retain the advanced generation with no key. At rotation or deletion commit, grants and open connections for the previous generation SHALL lose access. The gateway SHALL cancel old requests and close their streams, including CONNECT tunnels and WebSockets, before acknowledging the mutation. The sidecar SHALL invalidate readiness and unused launch authorizations for the old generation. Gateway dispatch SHALL check the durable generation even before the sidecar receives the change.
