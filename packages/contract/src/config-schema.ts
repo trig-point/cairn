@@ -451,12 +451,12 @@ function validateReviewJudges(judges: { subscriptionJudge?: { account?: string |
     context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
   }
   if (set.length > 1) {
-    context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"],
-      message: "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge" });
+    const rule = "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge";
+    context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"], message: rule, params: { rule } });
   }
   if (judges.subscriptionJudge?.organization !== undefined && judges.subscriptionJudge.account === undefined) {
-    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge", "organization"],
-      message: "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account" });
+    const rule = "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account";
+    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge", "organization"], message: rule, params: { rule } });
   }
 }
 

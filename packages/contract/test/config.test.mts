@@ -395,9 +395,9 @@ void test("subscription scoring takes an optional launcher fingerprint and requi
   const placed = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...accounted, organization } });
   assert.equal(placed.data?.reviewHistory?.subscriptionJudge?.organization, organization.toLowerCase());
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...accounted, organization: "team" } }).success, false);
-  const placeless = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...unpinned, organization } });
-  assert.deepEqual(placeless.error?.issues.map(({ message }) => message),
-    ["reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account"]);
+  assert.throws(() => configModule.parseExistingConfig(JSON.stringify({ ...input,
+    reviewHistory: { dataHostNodeId: "review-data-host", subscriptionJudge: { ...unpinned, organization } } }), "judge-fixture.json"),
+    /\(reviewHistory\.subscriptionJudge\.organization needs reviewHistory\.subscriptionJudge\.account\)/u);
   assert.equal(parse({ dataHostNodeId: input.daemon.nodeId, databasePath }).success, true);
   const onDataHost = parse({ dataHostNodeId: input.daemon.nodeId, databasePath, subscriptionJudge });
   assert.equal(onDataHost.success, false);
@@ -413,8 +413,9 @@ void test("the Codex judge setting stands alone on a member and never on the dat
   const messages = (reviewHistory: object) => parse(reviewHistory).error?.issues.map(({ message }) => message) ?? [];
   assert.equal(parse({ dataHostNodeId: "review-data-host", codexJudge }).success, true);
   assert.equal(parse({ dataHostNodeId: "review-data-host", codexJudge: { ...codexJudge, command: "codex" } }).success, false);
-  assert.deepEqual(messages({ dataHostNodeId: "review-data-host", codexJudge, subscriptionJudge }),
-    ["Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge"]);
+  assert.throws(() => configModule.parseExistingConfig(JSON.stringify({ ...input,
+    reviewHistory: { dataHostNodeId: "review-data-host", codexJudge, subscriptionJudge } }), "judge-fixture.json"),
+    /\(Set only one of reviewHistory\.subscriptionJudge and reviewHistory\.codexJudge\)/u);
   assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), codexJudge }),
     ["Subscription judging requires a separate executor"]);
 });
