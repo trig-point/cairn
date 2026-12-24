@@ -21,14 +21,21 @@ interface SendRecordFields {
  * command is an instruction to the agent's own interface, which the readers do not record as a
  * message, so neither could ever be matched and both would stay pending.
  */
-export function chatSentPrompts(sends: readonly SendRecordFields[]): readonly ChatSentPrompt[] {
+export function chatSentPrompts(
+  sends: readonly SendRecordFields[],
+  /** The bytes of a send's images, held only until the machine first replies. */
+  imagesOf: (sendId: string) => readonly Readonly<{ data: string }>[] | undefined = () => undefined,
+): readonly ChatSentPrompt[] {
   return sends
     .filter((send) => send.kind === "prompt" && send.status !== "failed" && !isSlashPrompt(send.text))
-    .map(toChatEcho);
+    .map((send) => toChatEcho(send, imagesOf(send.id)));
 }
 
-function toChatEcho(send: SendRecordFields): ChatSentPrompt {
-  const echo = { sendId: send.id, text: send.text, sentAt: send.sentAt };
+// Base64 of the JPEG signature; the only other type a send takes is PNG.
+const dataUrl = ({ data }: Readonly<{ data: string }>): string => `data:image/${data.startsWith("/9j/") ? "jpeg" : "png"};base64,${data}`;
+
+function toChatEcho(send: SendRecordFields, images: readonly Readonly<{ data: string }>[] | undefined): ChatSentPrompt {
+  const echo = { sendId: send.id, text: send.text, sentAt: send.sentAt, ...(images === undefined ? {} : { images: images.map(dataUrl) }) };
   if (send.status !== "not-seen" && send.status !== "unconfirmed") return echo;
   return { ...echo, statusLabel: send.deliveryNote === "Prompt not submitted" ? "Not sent" : "Not confirmed" };
 }
@@ -142,12 +149,40 @@ function matchMergedTurn(
   for (const sendId of matched) pairs.set(sendId, item.itemId);
 }
 
+/** Sends match records by text, so the type and size say whether a record's image is this copy. */
+function isCopyOf(url: string, image: Readonly<{ type: string; sizeBytes: number }>): boolean {
+  const data = url.slice(url.indexOf(",") + 1);
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return url.startsWith(`data:image/${image.type};`) && (data.length / 4) * 3 - padding === image.sizeBytes;
+}
+
+/**
+ * Each image copy has one owner: the store's echo, then its record here. A merged turn keeps the host's
+ * pictures, and so does a box the host has no image for.
+ */
+function handOverCopies(tracking: EchoTracking, items: readonly TranscriptItem[]): void {
+  const claimed = [...tracking.matched.values()];
+  for (const [sendId, itemId] of tracking.matched) {
+    const images = tracking.prompts.get(sendId)?.images;
+    if (images === undefined || claimed.indexOf(itemId) !== claimed.lastIndexOf(itemId)) continue;
+    const record = items.find((item) => item.itemId === itemId);
+    if (record?.kind !== "you" || record.images?.length !== images.length) continue;
+    const kept = images.map((url, index) => {
+      const image = record.images?.[index];
+      return image?.state === "kept" && isCopyOf(url, image) ? url : undefined;
+    });
+    if (kept.some((url) => url !== undefined)) tracking.copies.set(itemId, kept);
+  }
+}
+
 interface EchoTracking {
   readonly beforeMount: Set<string>;
   readonly anchors: Map<string, EchoAnchor>;
   readonly segments: Map<string, number>;
   readonly prompts: Map<string, ChatSentPrompt>;
   readonly observedIds: Set<string>;
+  /** Image copies handed from a matched echo to its record, by item ID. */
+  readonly copies: Map<string, (string | undefined)[]>;
   matched: ReadonlyMap<string, string>;
   sessionId: string | null;
   segmentSerial: number;
@@ -183,6 +218,7 @@ export class ChatEchoStore {
         segments: new Map(),
         prompts: new Map(),
         observedIds: new Set(),
+        copies: new Map(),
         matched: new Map(),
         sessionId: null,
         segmentSerial: 0,
@@ -192,6 +228,7 @@ export class ChatEchoStore {
     if (sessionId !== null && sessionId !== tracking.sessionId) {
       tracking.sessionId = sessionId;
       tracking.segmentSerial += 1;
+      tracking.copies.clear();
     }
     const segmentSerial = sessionId === null ? 0 : tracking.segmentSerial;
     const currentIds = new Set(sentPrompts.map((send) => send.sendId));
@@ -225,6 +262,7 @@ export class ChatEchoStore {
       }
     }
     tracking.matched = matchEchoes(tracking.matched, [...tracking.prompts.values()], tracking.anchors, items);
+    handOverCopies(tracking, items);
     for (const sendId of tracking.matched.keys()) {
       tracking.beforeMount.add(sendId);
       tracking.anchors.delete(sendId);
@@ -247,8 +285,25 @@ export class ChatEchoStore {
       scope.nodeId === key.nodeId && scope.vendor === key.vendor && tracking.sessionId === key.sessionId && tracking.anchors.size > 0);
   }
 
+  public copiesOf(scope: ChatEchoScope, itemId: string): readonly (string | undefined)[] | undefined {
+    return this.#tracking(scope)?.copies.get(itemId);
+  }
+
+  public releaseCopy(scope: ChatEchoScope, itemId: string, index: number): void {
+    const copies = this.#tracking(scope)?.copies;
+    const held = copies?.get(itemId);
+    if (held === undefined) return;
+    const left = held.with(index, undefined);
+    if (left.some((url) => url !== undefined)) copies?.set(itemId, left);
+    else copies?.delete(itemId);
+  }
+
+  #tracking(scope: ChatEchoScope): EchoTracking | undefined {
+    return this.#agents.get(JSON.stringify([scope.nodeId, scope.vendor, scope.paneId]))?.tracking;
+  }
+
   public received(scope: ChatEchoScope): readonly string[] {
-    return [...(this.#agents.get(JSON.stringify([scope.nodeId, scope.vendor, scope.paneId]))?.tracking.matched.keys() ?? [])];
+    return [...(this.#tracking(scope)?.matched.keys() ?? [])];
   }
 
   public removeSession(key: { nodeId: string; vendor: TranscriptReadMessage["vendor"]; sessionId: string }): void {

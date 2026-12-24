@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
+import { parsePromptSenderHeaders } from "@cairn/contract";
 import type { ConnectorActionReplyFrame, TranscriptItem } from "@cairn/contract/fleet";
 import { ActionExecutor } from "../src/actions/executor.ts";
 import { CAIRN_CODEX_SESSION_LINE } from "../src/codex-thread.ts";
@@ -227,6 +228,16 @@ void test("a captured queued pasted prompt renders without its wrapper before cl
         : { clipped: false });
     });
   }
+});
+
+void test("a captured pasted prompt after blank lines still names its Cairn sender", async () => {
+  await withSession({}, async (session) => {
+    await session.write(await fixture("pasted-prompt-after-blank-lines.jsonl"));
+    const [item] = await readAll(session.reader, 1);
+    assert.ok(item?.kind === "you");
+    const leading = parsePromptSenderHeaders(item.text)?.leading;
+    assert.deepEqual([leading?.deliveryId, leading?.imagePrefix, item.text.slice(leading?.end).trimEnd()], ["0123456789abcdef", "", "redacted text"]);
+  });
 });
 
 void test("pasted user prompts keep surrounding text and leave incomplete wrappers intact", async () => {

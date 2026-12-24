@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { ChatPanelView, type ChatPanelViewProps, type ChatSegmentView } from "@cairn/chat-view/ChatPanel";
+import { SentCopiesProvider, type SentCopies } from "@cairn/chat-view/sentImages";
 import type { ChatFooterStatus } from "@cairn/chat-view/chatTypes";
 import type { LinearTeamKeysResponse, SupportedAgentKind, TranscriptReadMessage } from "@cairn/contract";
 
@@ -273,6 +274,13 @@ export function AgentChat({
     cache.echoes.pending({ nodeId, vendor, paneId }, sentPrompts, items, sessionId),
     sameEcho,
   );
+  const copies = useMemo((): SentCopies => {
+    const scope = { nodeId, vendor, paneId };
+    return {
+      of: (itemId) => cache.echoes.copiesOf(scope, itemId),
+      drawn: (itemId, index) => cache.echoes.releaseCopy(scope, itemId, index),
+    };
+  }, [cache, nodeId, paneId, vendor]);
   // A receipt can arrive before its echo renders.
   useEffect(() => {
     for (const requestId of cache.echoes.received({ nodeId, vendor, paneId })) {
@@ -295,30 +303,32 @@ export function AgentChat({
   const showToolCalls = useLatestCallback(onShowToolCalls);
   return (
     <FullOutputScopeProvider value={fullOutputScope}>
-      <ChatPanel
-        agentName={agentName}
-        agentKind={agentKind}
-        bare={bare}
-        echoes={echoes}
-        footer={footer}
-        githubRepo={githubRepo}
-        inputUnknownReason={inputUnknownReason}
-        intervalMs={interval}
-        machine={nodeId}
-        nowMs={clock.now()}
-        clock={clock}
-        onLoadMissing={loadMissing}
-        onLoadOlder={loadOlder}
-        onRetry={retry}
-        onShowTerminal={showTerminal}
-        onShowToolCalls={showToolCalls}
-        segments={segmentStates}
-        sessionChanging={sessionChanging}
-        sessionId={sessionId}
-        teamKeys={teamKeys}
-        textSize={textSize}
-        toolCalls={toolCalls}
-      />
+      <SentCopiesProvider value={copies}>
+        <ChatPanel
+          agentName={agentName}
+          agentKind={agentKind}
+          bare={bare}
+          echoes={echoes}
+          footer={footer}
+          githubRepo={githubRepo}
+          inputUnknownReason={inputUnknownReason}
+          intervalMs={interval}
+          machine={nodeId}
+          nowMs={clock.now()}
+          clock={clock}
+          onLoadMissing={loadMissing}
+          onLoadOlder={loadOlder}
+          onRetry={retry}
+          onShowTerminal={showTerminal}
+          onShowToolCalls={showToolCalls}
+          segments={segmentStates}
+          sessionChanging={sessionChanging}
+          sessionId={sessionId}
+          teamKeys={teamKeys}
+          textSize={textSize}
+          toolCalls={toolCalls}
+        />
+      </SentCopiesProvider>
     </FullOutputScopeProvider>
   );
 }

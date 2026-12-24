@@ -1,0 +1,4 @@
+# Changes to this keel
+
+- 2026-12-23 | 1.3c, 1.4 | stalled | operator | Parked on Dec 11. The trigger was only in the row's text, so the board called them ready; it is now in waitsFor.
+- 2026-12-23 | 3.1 | stalled | other | agent-config#691 is written and stays a draft until a real post can be tried, which needs a role set by the operator.
