@@ -288,7 +288,8 @@ const ATTACHED_GONE_MS = 60_000;
 /** What the connector knows about one fresh complete list beyond its agents. */
 export type AttachmentView = Readonly<{
   panes: readonly ListedPane[];
-  run: Pick<HerdrRun, "closed" | "missing">;
+  /** Absent where nothing is restarted after a Herdr restart. */
+  run: Pick<HerdrRun, "closed" | "missing"> | undefined;
   counts: GoneCounts;
   nowMs: number;
 }>;
@@ -297,6 +298,7 @@ export type AttachmentView = Readonly<{
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
  * once when another record binds on its pane, and after ATTACHED_GONE_MS with its agent gone.
  * Until then it follows its terminal to a new pane ID and notes another session listed there.
+ * With a run, a missing agent keeps its mark until the run drops it, and a pane the run never listed is not closed.
  */
 function attachmentUpdates(
   agents: readonly RawAgentSnapshot[],
@@ -322,8 +324,7 @@ function attachmentUpdates(
     if (attached === undefined) continue;
     const paneId = view.panes.find((pane) => pane.terminalId === record.lastBoundTerminalId)?.paneId;
     const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
-    // The mark of an agent that is not back goes only with a closed pane.
-    const missing = view.run.missing?.has(cairnAgentId) === true;
+    const missing = view.run?.missing?.has(cairnAgentId) === true;
     if (!missing && lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
       updates.push({ cairnAgentId, attached: null });
       continue;
@@ -375,17 +376,16 @@ function listsAnotherSession(record: AgentIdentityRecord, agents: readonly RawAg
   return listed.length === 0 ? undefined : !listed.some((agent) => sameListedTuple(agent, record.tuple));
 }
 
-/**
- * Its pane was closed, or its terminal holds no agent of its kind. A pane with a new terminal is
- * neither, nor is one this Herdr run never listed. A moved pane gets a new ID, so the terminal is looked for first.
- */
+/** Its pane was closed, or its terminal holds no agent of its kind. A moved pane gets a new ID, so the terminal is looked for first. */
 function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], { panes, run }: AttachmentView,
   missing: boolean): boolean {
-  const { lastBoundTerminalId } = record;
+  const { lastBoundTerminalId, lastBoundPaneId } = record;
+  // The record may have followed another terminal, so only the run can say a missing agent's pane closed.
+  if (missing) return false;
   if (!panes.some((pane) => pane.terminalId === lastBoundTerminalId)) {
-    return run.closed(record, panes);
+    return run?.closed(record, panes) ?? !panes.some((pane) => pane.paneId === lastBoundPaneId);
   }
-  return !missing && !agents.some((agent) => agent.terminal_id === lastBoundTerminalId
+  return !agents.some((agent) => agent.terminal_id === lastBoundTerminalId
     && supportedAgentKindFor(agent.agent) === record.agentKind);
 }
 

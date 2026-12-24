@@ -18,6 +18,7 @@ import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
+import { fakeSource } from "./fake-claude-session-source.mts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
@@ -87,18 +88,11 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     now: 0, ready: true, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
-    sessionFiles: new Map<string, string>(),
+    sessionFiles: {} as Record<string, string>,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun();
-  const sessions = new ClaudeSessionStatusReader({
-    source: {
-      listFileNames: () => Promise.resolve([...state.sessionFiles.keys()]),
-      readFile: (fileName) => Promise.resolve(state.sessionFiles.get(fileName)),
-      readProcessStartTimes: (pids) => Promise.resolve(new Map(pids.map((pid) => [pid, Date.parse(`${PROCESS_STARTED_AGAIN} UTC`)]))),
-      isAlive: () => true,
-    },
-  });
+  const sessions = new ClaudeSessionStatusReader({ source: fakeSource(state.sessionFiles, new Map([[20, Date.parse(`${PROCESS_STARTED_AGAIN} UTC`)]])) });
   const sweep = new RestartSweep({
     gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), check),
     herdrSession: "default",
@@ -656,11 +650,11 @@ void test("an agent resumed with no session on its command line is back by Claud
   await made.sweep.settled();
   const file = { pid: 20, sessionId: sessionOf(1), procStart: PROCESS_STARTED, status: "idle", statusUpdatedAt: 1 };
   for (const unreadable of ["{", JSON.stringify({ ...file, procStart: "Thu Dec 24 07:00:00 2026" })]) {
-    made.state.sessionFiles.set("20.json", unreadable);
+    made.state.sessionFiles["20.json"] = unreadable;
     await made.list([pane(1, { agent: "claude" })], [agent(1)]);
     assert.deepEqual(listed(made), [[idOf(1), "another session"]]);
   }
-  made.state.sessionFiles.set("20.json", JSON.stringify({ ...file, procStart: PROCESS_STARTED_AGAIN }));
+  made.state.sessionFiles["20.json"] = JSON.stringify({ ...file, procStart: PROCESS_STARTED_AGAIN });
   await made.list([pane(1, { agent: "claude" })], [agent(1)]);
   assert.deepEqual(listed(made), []);
   const counts = { since: new Map<string, number>() };
@@ -668,15 +662,48 @@ void test("an agent resumed with no session on its command line is back by Claud
   assert.deepEqual(await unmarked(made, [pane(1)], counts, 60_000), [idOf(1)]);
 });
 
-void test("closing a new pane that took a lost pane's ID keeps the agent listed and marked", async (context) => {
-  const made = await rig(context, [record(1)]);
-  await made.list([pane(2)]);
-  await made.list([pane(2), { paneId: "w1:p1", terminalId: "fresh-1" }]);
-  await made.list([pane(2)]);
-  assert.deepEqual(listed(made), [[idOf(1), "no pane"]]);
-  // Again once the entry is gone from the list, where only the mark is left to lose.
-  made.run.missing?.delete(idOf(1));
-  const counts = { since: new Map<string, number>() };
-  await unmarked(made, [pane(2)], counts, 0);
-  assert.deepEqual(await unmarked(made, [pane(2)], counts, 60_000), []);
-});
+type Home = Readonly<{
+  name: string;
+  /** The run's first list, then the ones after it. */
+  first?: readonly ListedPane[];
+  others?: readonly AgentIdentityRecord[];
+  then: readonly (readonly ListedPane[])[];
+  listed: boolean;
+  marked: boolean;
+  startsIn?: string;
+}>;
+
+const moved = pane(1, { paneId: "w2:p1" });
+const stranger = { paneId: "w1:p1", terminalId: "fresh-1", cwd: "/work/two" };
+const HOMES: readonly Home[] = [
+  { name: "restored", then: [[pane(1)]], listed: true, marked: true, startsIn: "w1:p1" },
+  { name: "moved to another workspace", then: [[moved]], listed: true, marked: true, startsIn: "w2:p1" },
+  { name: "moved, and its old ID given to a new pane", then: [[moved, stranger]], listed: true, marked: true, startsIn: "w2:p1" },
+  { name: "moved onto the ID another lost agent had", others: [record(2, { lastBoundPaneId: "w2:p1" })], then: [[moved]], listed: true, marked: true, startsIn: "w2:p1" },
+  { name: "closed", then: [[pane(2)]], listed: false, marked: false },
+  { name: "moved and then closed, its first ID given to a new pane", then: [[moved], [stranger]], listed: false, marked: false, startsIn: "w2:p1" },
+  { name: "closed and its ID given to a new pane", then: [[stranger]], listed: true, marked: true },
+  { name: "a new shell in the same pane", then: [[pane(1, { terminalId: "fresh-1" })]], listed: true, marked: true },
+  { name: "never restored", first: [pane(2)], then: [[pane(2)]], listed: true, marked: true },
+  { name: "never restored and its ID given to a new pane", first: [pane(2)], then: [[pane(2), pane(1, { terminalId: "fresh-1" })], [pane(2)]], listed: true, marked: true },
+];
+
+for (const row of HOMES) {
+  void test(`a missing agent's pane is a terminal: ${row.name}`, async (context) => {
+    const made = await rig(context, [record(1), ...row.others ?? []]);
+    made.state.ready = false;
+    await made.list(row.first ?? [pane(1)]);
+    made.state.ready = true;
+    const counts = { since: new Map<string, number>() };
+    let at = 0;
+    let removed: string[] = [];
+    for (const panes of row.then) {
+      await made.list(panes);
+      await unmarked(made, panes, counts, at);
+      removed = await unmarked(made, panes, counts, at += 60_000);
+    }
+    const shown = made.sweep.entries().filter((entry) => entry.cairnAgentId === idOf(1)).map((entry) => entry.paneId);
+    assert.deepEqual([shown, removed.includes(idOf(1))], [row.listed ? [row.startsIn] : [], !row.marked]);
+    assert.deepEqual(made.state.started.map((target) => target.paneId), row.startsIn === undefined ? [] : [row.startsIn]);
+  });
+}

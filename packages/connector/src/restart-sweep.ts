@@ -91,16 +91,15 @@ export class RestartSweep {
   private readonly starts = new Set<Promise<void>>();
   private readonly logged = new Set<string>();
   private readonly refusedIds = new Set<string>();
-  /** True once a list from this connection was worked through, so an empty result means none. */
-  private worked = false;
 
   public constructor(options: RestartSweepOptions) {
     this.options = options;
   }
 
   public entries(): readonly RestartEntry[] {
-    return [...this.options.run.missing ?? []].flatMap(([cairnAgentId, { paneId, reason }]) =>
-      reason === undefined ? [] : [{ cairnAgentId, paneId, reason }]);
+    const { run } = this.options;
+    return [...run.missing ?? []].flatMap(([cairnAgentId, { reason }]) =>
+      reason === undefined ? [] : [{ cairnAgentId, paneId: run.pane(cairnAgentId, this.lists?.panes ?? [])?.paneId, reason }]);
   }
 
   /** A new connection to Herdr, or none: what it did about starts no longer holds. */
@@ -116,7 +115,6 @@ export class RestartSweep {
     this.pauses.clear();
     this.logged.clear();
     this.refusedIds.clear();
-    this.worked = false;
     this.gateAskAfter = 0;
   }
 
@@ -175,15 +173,13 @@ export class RestartSweep {
       const entry = missing.get(record.cairnAgentId);
       if (entry === undefined) continue;
       if (!restoreOff) {
-        missing.set(record.cairnAgentId, { reason: "waiting",
-          paneId: lists.panes.find((pane) => pane.paneId === record.lastBoundPaneId)?.paneId });
+        missing.set(record.cairnAgentId, { reason: "waiting" });
         continue;
       }
       const found = await this.consider(record, entry, store!.records, lists, epoch);
       if (epoch !== this.epoch) return;
       this.report(found);
     }
-    this.worked = true;
   }
 
   /** The agents proved back, forgotten, or whose pane a person closed. False where this pass must stop. */
@@ -192,11 +188,16 @@ export class RestartSweep {
     if (store.kind !== "ok" || epoch !== this.epoch) return false;
     let read: Promise<ReadonlyMap<number, string>> | undefined;
     const sessions = () => read ??= this.options.claudeSessions();
-    for (const [cairnAgentId, entry] of missing) {
+    const { run } = this.options;
+    for (const cairnAgentId of missing.keys()) {
       const record = store.records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
-      const left = record === undefined || this.options.run.closed(record, lists.panes) || await this.isBack(record, entry, lists, sessions);
+      if (record !== undefined && run.closed(record, lists.panes)) {
+        missing.delete(cairnAgentId);
+        continue;
+      }
+      const left = record === undefined || await this.isBack(record, lists, sessions);
       if (epoch !== this.epoch) return false;
-      if (left) missing.delete(cairnAgentId);
+      if (left) run.forget(cairnAgentId);
     }
     return true;
   }
@@ -227,7 +228,7 @@ export class RestartSweep {
     const before = this.options.run.missing?.get(cairnAgentId);
     // A newer Herdr run replaced the list while this pass was reading.
     if (before === undefined) return;
-    this.options.run.missing?.set(cairnAgentId, { paneId, reason });
+    this.options.run.missing?.set(cairnAgentId, { reason });
     if (before.reason !== reason) this.options.log(`restart sweep: pane ${paneId ?? "none"}: ${reason}`);
   }
 
@@ -235,13 +236,9 @@ export class RestartSweep {
     lists: RestartLists, epoch: number): Promise<RestartEntry> {
     const { cairnAgentId } = record;
     const entry = (reason: RestartReason, paneId: string | undefined): RestartEntry => ({ cairnAgentId, paneId, reason });
+    const pane = this.options.run.pane(cairnAgentId, lists.panes);
+    if (pane === undefined) this.attempts.delete(cairnAgentId);
     const attempt = this.attempts.get(cairnAgentId);
-    const pane = lists.panes.find((candidate) => attempt === undefined
-      ? candidate.paneId === record.lastBoundPaneId : candidate.terminalId === attempt.terminalId);
-    if (attempt !== undefined && pane === undefined) {
-      this.attempts.delete(cairnAgentId);
-      return await this.consider(record, before, records, lists, epoch);
-    }
     if (attempt?.phase === "starting") return entry("restarting", pane?.paneId);
     if (attempt?.phase === "started") return entry("started but not seen", pane?.paneId);
     if (attempt?.phase === "refused") return entry(attempt.reason, pane?.paneId);
@@ -251,7 +248,7 @@ export class RestartSweep {
       const occupied = lists.agents.some((agent) => agent.terminal_id === bound.terminalId);
       return entry(occupied ? "another session" : before.reason ?? "waiting", bound.paneId);
     }
-    const assessed = await this.assess(record, records, lists);
+    const assessed = await this.assess(record, records, pane, lists);
     if (epoch !== this.epoch) return entry("waiting", pane?.paneId);
     if (assessed.kind === "reason") return entry(assessed.reason, assessed.paneId);
     return await this.startWhenEmpty(record, assessed.pane, attempt, epoch);
@@ -286,12 +283,13 @@ export class RestartSweep {
   }
 
   /** An entry left from before the restart can list the session, so a process has to name it too. */
-  private async isBack(record: AgentIdentityRecord, { paneId: lastPane }: MissingAgent, lists: RestartLists,
+  private async isBack(record: AgentIdentityRecord, lists: RestartLists,
     sessions: () => Promise<ReadonlyMap<number, string>>): Promise<boolean> {
+    const home = this.options.run.pane(record.cairnAgentId, lists.panes)?.terminalId;
     const panes = new Set(lists.agents.filter((agent) => supportedAgentKindFor(agent.agent) === record.agentKind
       && (listedTuple(agent)?.value === record.tuple.value
-        || [record.lastBoundTerminalId, record.launchTerminalId].includes(agent.terminal_id)
-        || [record.lastBoundPaneId, record.launchPaneId, lastPane].includes(agent.pane_id))).map((agent) => agent.pane_id));
+        || [record.lastBoundTerminalId, record.launchTerminalId, home].includes(agent.terminal_id)
+        || agent.pane_id === record.launchPaneId)).map((agent) => agent.pane_id));
     for (const paneId of panes) {
       try {
         const info = await this.options.processInfo(paneId);
@@ -314,12 +312,11 @@ export class RestartSweep {
     this.options.log(message, error);
   }
 
-  private async assess(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[],
+  private async assess(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane | undefined,
     lists: RestartLists): Promise<Assessment> {
-    const pane = lists.panes.find((candidate) => candidate.paneId === record.lastBoundPaneId);
     const reason = (value: RestartReason): Assessment => ({ kind: "reason", reason: value, paneId: pane?.paneId });
     if (pane === undefined) return reason("no pane");
-    const held = heldElsewhere(record, records, pane, lists);
+    const held = heldElsewhere(record, records, pane, lists, this.options.run);
     if (held !== undefined) return reason(held);
     if (record.agentKind !== "claude") return reason("not supported yet");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
@@ -432,12 +429,12 @@ function loneShellPid(info: unknown): number | undefined {
 
 /** Why another pane, agent or record stands between this record and its own pane. */
 function heldElsewhere(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane,
-  lists: RestartLists): RestartReason | undefined {
+  lists: RestartLists, run: HerdrRun): RestartReason | undefined {
   const { value, source, agent, kind } = record.tuple;
   const same = (session: ListedPane["session"]) => session?.value === value && session.source === source
     && session.agent === agent && session.kind === kind;
   const others = records.filter((other) => other.cairnAgentId !== record.cairnAgentId);
-  if (others.some((other) => other.attached !== undefined && other.lastBoundPaneId === pane.paneId)
+  if (others.some((other) => other.attached !== undefined && run.holds(other, pane))
     || lists.panes.some((other) => other.paneId !== pane.paneId && same(other.session))
     || lists.agents.some((other) => other.pane_id !== pane.paneId && same(listedTuple(other)))) {
     return "held by two panes";

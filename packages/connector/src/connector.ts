@@ -2135,8 +2135,9 @@ export class FleetConnector {
     const processes = identities.processes;
     processes?.reader.observe(event, store, identities.port.herdrSession);
     const generation = this.daemonGeneration;
+    const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
-      this.herdrRun.observe(generation, panes, this.restartSweep === undefined || store.kind !== "ok" ? undefined
+      run?.observe(generation, panes, store.kind !== "ok" ? undefined
         : store.records.filter((record) => record.herdrSession === identities.port.herdrSession));
     }
     const stamped = stampFeedEvent(
@@ -2144,7 +2145,7 @@ export class FleetConnector {
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, run: this.herdrRun, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
