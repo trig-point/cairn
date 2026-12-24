@@ -1940,9 +1940,8 @@ async function composeStartedSidecar(
     void hostPushChecks.refresh();
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
-  const reviewLine = uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined ? undefined : dailyReviewLine({
+  const reviewLine = dailyReviewLineFor(uplink, config, hostNodeId, {
     statePath: `${statePath}.review-line.json`,
-    read: date => uplink.readReviewReport(hostNodeId, date),
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     reports: reportPrompts, diagnostics,
   });
@@ -2350,6 +2349,13 @@ function composeLaneReservations(options: Readonly<{
       finally { await closeLock(); }
     },
   };
+}
+
+/** Without a host connection or a configured data host there is no job. */
+function dailyReviewLineFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string,
+  options: Omit<Parameters<typeof dailyReviewLine>[0], "read">): ReturnType<typeof dailyReviewLine> | undefined {
+  if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
+  return dailyReviewLine({ ...options, read: date => uplink.readReviewReport(hostNodeId, date) });
 }
 
 function composeLaunchRecords(reservations: LaneReservations | undefined, hostNodeId: string, registry: RevocableMachineRegistry,
