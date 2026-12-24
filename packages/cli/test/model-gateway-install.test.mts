@@ -3741,6 +3741,7 @@ function earlierTeamClaude(t: TestContext, directory: string) {
   const server = { ...expectedContainer("teamclaude", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]), image: pin.reference };
   adapter.containers.set("teamclaude", server);
   adapter.volumes.add("teamclaude-data");
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"], modelGateway: { balancers: ["claude"], publicCaPath: teamClaudeCaPath(directory),
     resources: [{ kind: "volume", name: "teamclaude-data", created: true },
       { kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], containerId: server.containerId, created: true }] } };
