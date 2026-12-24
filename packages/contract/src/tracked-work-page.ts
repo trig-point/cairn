@@ -157,7 +157,8 @@ export const projectStatusSchema = zod.discriminatedUnion("word", [
   zod.object({ word: zod.literal("not-read-yet") }).strict(),
   zod.object({ word: zod.literal("missing"), reason: statusReason }).strict(),
   zod.object({ word: zod.literal("done") }).strict(),
-  zod.object({ word: zod.literal("blocked"), reason: statusReason }).strict(),
+  /** No open ticket can move. `notConnected` names the machines whose lanes this read could not see, sorted; absent when there are none. */
+  zod.object({ word: zod.literal("blocked"), reason: statusReason, needYou: count.optional(), notConnected: zod.array(notReportingMachineSchema.shape.machine).min(1).optional() }).strict(),
   zod.object({ word: zod.literal("in-progress"), blocked: count, needYou: count }).strict(),
   /** `needYou` is present only when a ticket in the project needs the operator. */
   zod.object({ word: zod.literal("not-started"), needYou: count.optional() }).strict(),
