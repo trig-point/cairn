@@ -9,6 +9,7 @@ import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
 import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
 
 import { createPaneReaders } from "../src/agent-readings.ts";
+import { gatewayRouteDirectories } from "../src/model-gateway/launch-route.ts";
 import { claudeProjectDirectoryName, readClaudeSessionLaunch } from "../src/claude-session-launch.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
 
@@ -327,10 +328,10 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
   const project = join(root, "project");
   await mkdir(join(project, ".git"), { recursive: true });
   const operatorFile = join(root, "operator.json");
-  const read = async (cwd: string, settingsFile: string) => {
+  const read = async (cwd: string, settingsFile: string, spawnRoot: Readonly<{ path: string | undefined }> = { path: homedir() }) => {
     const { launchReadback } = createPaneReaders({
       transcript: { claudeHome: join(root, "claude") } as Parameters<typeof createPaneReaders>[0]["transcript"],
-      stateRoot: join(root, "state"), nodeId: "node", spawnRoot: homedir(),
+      stateRoot: join(root, "state"), nodeId: "node", spawnRoot: spawnRoot.path,
       agentRoutes: { claude: { label: "Route", settingsFile: operatorFile } },
       claudeReader: { readPermissionMode: () => Promise.resolve(undefined) }, codexServer: undefined, claudeProcesses: undefined,
       readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
@@ -354,6 +355,10 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
   assert.deepEqual(elsewhere?.otherFlags, ["--settings"]);
   assert.deepEqual((await read(project, operatorFile))?.otherFlags, []);
   assert.deepEqual((await read(project, join(root, "state", "gateway-routes", "a.json")))?.otherFlags, []);
+  const profileRoutes = gatewayRouteDirectories(join(root, "state")).profile;
+  assert.deepEqual((await read(project, join(profileRoutes, "a.json")))?.otherFlags, []);
+  const unrooted = await read(homedir(), operatorFile, { path: undefined });
+  assert.equal(unrooted?.homeFolder, undefined);
 });
 
 const SECRET_SETTINGS_ARGV = ["claude", "--settings", "{\"env\":{\"ANTHROPIC_API_KEY\":\"test-credential-value\"}}"] as const;
