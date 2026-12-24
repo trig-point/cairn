@@ -30,7 +30,7 @@ export { gracefulStopNote, jobWaitUntilGoneLines, stopTaskJobLines, readTaskJobP
 export { listenForWindowsStop, windowsStopPipePath, WINDOWS_STOP_REQUEST, type WindowsStopListener } from "./windows-stop-pipe.ts";
 export type { AgentCliLookup, AgentCliResolution, AgentCliResolver } from "./agent-cli-lookup.ts";
 export { createAgentCliResolver, createWindowsAgentCliResolver, resolveAgentCliInLoginShell, resolveServiceAgentCli, runResolvedAgentCli, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath } from "./agent-cli-lookup.ts";
-export type { LoginShellOutput, LoginShellStep } from "./agent-cli-lookup.ts";
+export type { AgentCliLookupRunners, LoginShellOutput, LoginShellStep } from "./agent-cli-lookup.ts";
 export { MANAGED_HERDR_DIRECTORY, MANAGED_HERDR_RELEASE, isWindowsDrivePath, windowsPathRefreshSource } from "./windows-path.ts";
 export { darwinProcessProbeArguments, parseDarwinProcessProbe } from "./darwin-process-evidence.ts";
 export type { LaunchdServiceOptions, ToolRun, ToolRunner } from "./launchd.ts";

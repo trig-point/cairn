@@ -1,4 +1,4 @@
-import { createAgentCliResolver, resolveAgentCliInLoginShell, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type LoginShellOutput, type LoginShellStep, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
+import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type LoginShellOutput, type LoginShellStep, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { hasCode } from "./setup-tool-platform.ts";
 import type { SetupToolContext } from "./setup-tool-spec.ts";
@@ -38,7 +38,7 @@ function loggedLoginShell(context: SetupToolContext): LoginShellStep {
         output = await run(signal);
         stopped = signal.aborted;
         // Thrown so the log row carries the error's code.
-        if (output.error !== undefined) throw output.error;
+        if (output.error !== undefined) throw stopped ? Object.assign(output.error, { code: "ABORT_ERR" }) : output.error;
         record({ exitCode: output.exitCode ?? 1, stderr: "" });
       });
     } catch (error) {
@@ -59,9 +59,11 @@ export function createSetupCliResolver(context: SetupToolContext, agents?: reado
     if (agents !== undefined && (command === "claude" || command === "codex") && !agents.includes(command)) {
       return Promise.resolve({ found: false, command, detail: "Not selected", deselected: true });
     }
-    if (context.platform !== "win32") return resolveAgentCliInLoginShell(command, loggedLoginShell(context), loginEnvironment, context.signal);
-    const resolveCli = createAgentCliResolver(context.platform, transport === "service" ? createSetupCommandRunner(context) : runPowerShell, loginEnvironment);
-    return withOutsideCommandStepFallback(WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, () => resolveCli(command));
+    const windows = context.platform === "win32" && transport === "service" ? createSetupCommandRunner(context) : runPowerShell;
+    const resolveCli = createAgentCliResolver(context.platform, { windows, loginShell: loggedLoginShell(context) }, loginEnvironment, "login", undefined, context.signal);
+    return context.platform === "win32"
+      ? withOutsideCommandStepFallback(WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, () => resolveCli(command))
+      : resolveCli(command);
   };
 }
 

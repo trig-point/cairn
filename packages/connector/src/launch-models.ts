@@ -365,12 +365,12 @@ function agentCommandRunner(
     const loginLimit = new AbortController();
     const loginSignal = context.signal === undefined ? loginLimit.signal : AbortSignal.any([context.signal, loginLimit.signal]);
     const loginExpired = () => platform !== "win32" && loginSignal.aborted;
-    const resolveCli = options.resolveCli ?? createAgentCliResolver(platform, async (program, args, environment) => {
+    const resolveCli = options.resolveCli ?? createAgentCliResolver(platform, { windows: async (program, args, environment) => {
       const result = await capture(program, args, environment);
       if (result.kind === "exited") return { exitCode: result.code ?? 2, stdout: result.stdout, stderr: result.stderr ?? "" };
       lookupFailure = result.kind === "spawn-error" ? { ...result, code: undefined } : result;
       return { exitCode: 2, stdout: "", stderr: "" };
-    }, context.env, "login", windowsCacheEnvironment, loginSignal);
+    } }, context.env, "login", windowsCacheEnvironment, loginSignal);
     try {
       const lookUp = async (): Promise<SharedLookup> => {
         const limit = platform === "win32" ? undefined : context.timer.setTimeout(() => { loginLimit.abort(); }, context.deadlineMs);

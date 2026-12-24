@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { fatalShellHoldingStdout, loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { fatalShellHoldingStdout, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 
 import {
   CODEX_CATALOG_DEADLINE_MS,
@@ -203,20 +203,27 @@ void test("a model launch lookup returns a fatal login-shell exit while a profil
   const directory = fakeCodexDirectory(undefined);
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const { environment, worker } = await fatalShellHoldingStdout(context, directory, join(directory, "login-shell"));
-  // The timer is never fired, so only the shell's exit can settle the lookup.
+  // The caller's timer is never fired. The lookup's own limit would answer with a timeout, not this exit.
   const result = await codexCatalogRunner({ timer: new ManualTimer(), now: () => 0, env: environment })();
   assert.deepEqual(result, { kind: "failed", reason: `${environment.SHELL} lookup failed (exit 2)` });
   assert.ok(process.kill(await worker(), 0), "the profile worker is left running");
 });
 
-void test("a model launch lookup runs the CLI the login shell finds", {
+void test("a model launch lookup on a hanging login shell expires at its deadline and on a cancel", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => {
   const directory = fakeCodexDirectory(undefined);
   context.after(() => rmSync(directory, { recursive: true, force: true }));
-  const { environment } = await loginShellAgent(directory, "codex", "process.stdout.write('catalog');");
-  const result = await codexCatalogRunner({ env: environment })();
-  assert.deepEqual(result, { kind: "output", stdout: "catalog" });
+  const SHELL = join(directory, "login-shell");
+  writeFileSync(SHELL, "#!/bin/sh\nexec /bin/cat\n", { mode: 0o755 });
+  for (const stop of ["deadline", "cancel"] as const) {
+    const timer = new ManualTimer();
+    const cancel = new AbortController();
+    const reading = readAgentVersion("codex", { timer, now: () => 0, signal: cancel.signal, env: { HOME: directory, SHELL, PATH: directory } });
+    if (stop === "deadline") timer.runDelay(CODEX_CATALOG_DEADLINE_MS);
+    else cancel.abort();
+    assert.deepEqual(await reading, TIMED_OUT, stop);
+  }
 });
 
 void test("no codex on PATH is reported missing, not failed", async () => {

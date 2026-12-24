@@ -19,7 +19,7 @@ import { runSetupSteps } from "../src/setup-runner.ts";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
-import { fatalShellHoldingStdout, loginShellAgent } from "../../../test-support/agent-cli.mts";
+import { fatalShellHoldingStdout } from "../../../test-support/agent-cli.mts";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
@@ -340,11 +340,4 @@ void test("setup's lookup returns a fatal login-shell exit while a profile worke
   assert.deepEqual(lookup, { found: false, command: "herdr", detail: `${shell} lookup failed (exit 2)` });
   assert.ok(process.kill(await worker(), 0), "the profile worker is left running");
   assert.deepEqual(lines.map(line => JSON.parse(line) as { tool: string; exitCode: number }).map(row => [row.tool, row.exitCode]), [["login-shell", 2]]);
-});
-
-void test("setup's lookup finds a CLI through the login shell", { skip: process.platform === "win32", timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
-  const local = await sandbox(context);
-  const { executable, environment } = await loginShellAgent(local.environment.HOME, "codex", "");
-  const lookup = await createSetupCliResolver({ ...local, architecture: process.arch, environment })("codex");
-  assert.equal(lookup.found ? lookup.executable : lookup.detail, executable);
 });

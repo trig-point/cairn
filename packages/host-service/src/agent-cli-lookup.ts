@@ -30,10 +30,13 @@ const LOOKUP_MAX_OUTPUT_BYTES = 1024 * 1024;
 export const WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS = 60_000;
 const FALLBACK_LOGIN_SHELL = process.platform === "darwin" ? "/bin/zsh" : "/bin/sh";
 
-class LoginShellLookupTimeout extends Error {}
+class LoginShellLookupTimeout extends Error { readonly code = "ETIMEDOUT"; }
 
 function loginShellLookupFailure(command: string, shell: string, error: Error): Extract<AgentCliLookup, { found: false }> {
-  return { found: false, command, detail: `${shell} lookup failed: ${error.message}`,
+  const detail = error instanceof LoginShellLookupTimeout
+    ? `${shell} took over ${LOOKUP_TIMEOUT_MILLISECONDS / 1_000} s to start. Check its profile`
+    : `${shell} lookup failed: ${error.message}`;
+  return { found: false, command, detail,
     ...(error instanceof LoginShellLookupTimeout ? { timedOut: true } : {}) };
 }
 
@@ -234,11 +237,13 @@ exit "$lookup_status"`;
     environment: agentEnvironment(environment, searchPath, posix) };
 }
 
-/** `runTool` runs the Windows lookup only. */
-export function createAgentCliResolver(platform: NodeJS.Platform, runTool?: ServiceCommandPolicy["capture"], environment = process.env,
+/** A caller's part in a lookup, named by platform so none is passed where it cannot apply. */
+export type AgentCliLookupRunners = Readonly<{ windows: ServiceCommandPolicy["capture"]; loginShell?: LoginShellStep }>;
+
+export function createAgentCliResolver(platform: NodeJS.Platform, runners?: AgentCliLookupRunners, environment = process.env,
   search: "login" | "provided-path" = "login", windowsCacheEnvironment?: NodeJS.ProcessEnv, posixSignal?: AbortSignal) {
-  return platform === "win32" ? createWindowsAgentCliResolver(runTool, environment, search, windowsCacheEnvironment)
-    : (command: string) => resolveAgentCliInLoginShell(command, undefined, environment, posixSignal);
+  return platform === "win32" ? createWindowsAgentCliResolver(runners?.windows, environment, search, windowsCacheEnvironment)
+    : (command: string) => resolveAgentCliInLoginShell(command, runners?.loginShell, environment, posixSignal);
 }
 
 /** Qualifies an already-rendered service PATH using the environment the service will receive. */
