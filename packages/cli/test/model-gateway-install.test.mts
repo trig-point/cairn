@@ -322,6 +322,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
     if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
+    // Docker leaves an empty Tmpfs out of its answer, and a template that names it then fails.
+    if (format.includes(".HostConfig.Tmpfs") && container.tmpfs === undefined) return { exitCode: 1, stdout: "" };
     const effectivePorts = JSON.stringify(container.effectivePorts);
     const mounts = [
       { Type: "volume", Name: container.volume, Destination: container.mountPath, RW: !container.volumeReadOnly },
@@ -339,7 +341,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       String(container.running), String(container.restarting), JSON.stringify(container.command), JSON.stringify(container.entrypoint),
       ...(inspectionFormat.includes(".HostConfig.PortBindings") ? [JSON.stringify(container.ports)] : []),
       ...(inspectionFormat.includes("{{.Image}}") ? [container.imageId ?? fixtureImageId(container.image)] : []),
-      ...(inspectionFormat.includes(".HostConfig.Tmpfs") ? [JSON.stringify(container.tmpfs ?? null)] : []),
+      ...(inspectionFormat.includes("Tmpfs") ? [JSON.stringify(container.tmpfs ?? null)] : []),
     ].join("|");
     return { exitCode: 0, stdout: inspectedValues };
   }
