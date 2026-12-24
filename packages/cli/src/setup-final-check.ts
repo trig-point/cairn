@@ -27,11 +27,11 @@ export interface SetupFinalOptions {
 /** Replaceable in tests; production reads and protects the real folder. */
 type ProbeFolderAccess = Readonly<{ inspect?: typeof inspectNativeFile; protect?: typeof protectPrivateDirectory }>;
 
-/** Setup also runs this step before any config exists. */
+/** Setup runs this step before the one that writes, repairs or refuses the config, so an unreadable config means the home folder here. */
 async function configuredSpawnRoot(environment: SetupContext["environment"]): Promise<string | undefined> {
   try { return (await loadConfig({ environment, onWarning: () => undefined })).connector?.paths.spawnRoot; }
   catch (error) {
-    if (error instanceof ConfigResolutionError && error.failure === "missing") return undefined;
+    if (error instanceof ConfigResolutionError) return undefined;
     throw error;
   }
 }
@@ -49,8 +49,13 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
     if (!present) throw new SetupStepFailed(`connector.paths.spawnRoot is not a folder: ${root}`);
     return join(root, SETUP_PROBE_DIRECTORY);
   };
-  const qualify = async (context: SetupContext<Answers>, create: boolean): Promise<void> =>
-    qualifyProtectedDirectory(await path(context), create, { platform: context.platform, inspect });
+  const protect = access.protect ?? protectPrivateDirectory;
+  const qualify = async (context: SetupContext<Answers>, create: boolean): Promise<void> => {
+    // A configured folder can pass on wider access than the home folder does, so each folder made under it is narrowed at once.
+    const narrowNew = await configuredSpawnRoot(context.environment) === undefined ? undefined
+      : (made: string) => protect(made, { platform: context.platform });
+    await qualifyProtectedDirectory(await path(context), create, { platform: context.platform, inspect, narrowNew });
+  };
   // Only a folder the receipt says Cairn made is narrowed, and the plan refuses any explicit entry of another account.
   const needsNarrowing = async (context: SetupContext<Answers>): Promise<boolean> => {
     const made = await path(context);
@@ -78,7 +83,7 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
       try { await qualify(context, true); }
       catch (error) {
         if (!await needsNarrowing(context)) throw error;
-        await (access.protect ?? protectPrivateDirectory)(folder, { platform: context.platform });
+        await protect(folder, { platform: context.platform });
         await qualify(context, false);
       }
     },

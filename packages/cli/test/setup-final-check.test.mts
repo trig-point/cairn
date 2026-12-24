@@ -15,8 +15,8 @@ import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runSetupCheck } from "../src/setup-check.ts";
 import { setupPartsPath } from "../src/setup-parts.ts";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
-import { protectedAccessEntries, type NativeAccessEntry, type NativeFileReading } from "@cairn/host-service";
+import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
+import { inspectNativeFile, protectedAccessEntries, runWindowsServiceTool, type NativeAccessEntry, type NativeFileReading } from "@cairn/host-service";
 import { receiptSite, recordNewFolders } from "../src/install-receipt-writes.ts";
 
 await test("probe directory check retains the missing-home reason", async () => {
@@ -270,8 +270,9 @@ async function installedMachine(testContext: TestContext, spawnRoot?: (home: str
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFile(path, JSON.stringify(root === undefined ? config : { ...config, connector: { ...connector, paths: { ...connector.paths, spawnRoot: root } } }), { mode: 0o600 });
   const warned: string[] = [];
-  const install = () => ensureSetupProbeDirectory({ environment, platform: process.platform, repositoryRoot: home }, line => warned.push(line));
-  return { home, root, warned, install };
+  const machine = { environment, platform: process.platform, repositoryRoot: home };
+  const install = () => ensureSetupProbeDirectory(machine, line => warned.push(line));
+  return { home, root, warned, install, machine, configPath: path };
 }
 
 await test("the setup check folder is made under the connector's spawn root when the config sets one", TEST, async context => {
@@ -292,3 +293,36 @@ await test("a configured spawn root that is missing is one warning and is not ma
   assert.deepEqual(machine.warned, [`Setup check folder left as it is: connector.paths.spawnRoot is not a folder: ${machine.root!}`]);
   await assert.rejects(stat(machine.root!), { code: "ENOENT" });
 });
+
+await test("an unreadable config leaves setup's folder step on the home folder", TEST, async context => {
+  const world = await installedMachine(context);
+  await writeFile(world.configPath, "{");
+  const step = setupProbeDirectoryStep();
+  const given = { ...world.machine, answers: {} as SetupAnswers };
+  const signal = new AbortController().signal;
+  assert.deepEqual(await step.check(given, signal), { state: "absent" });
+  await step.action(given, {} as never, signal);
+  assert.ok((await stat(join(world.home, ".cairn", "setup-check"))).isDirectory());
+});
+
+await test("under a spawn root with inherited wide access the made folders are private, and an older .cairn keeps its rules",
+  { ...TEST, skip: process.platform !== "win32" }, async context => withWindowsFixturePowerShell(async () => {
+    const icacls = async (...given: string[]) => { const run = await runWindowsServiceTool("icacls.exe", given); assert.equal(run.exitCode, 0, run.stdout); return run.stdout; };
+    const rules = (folders: string[]) => Promise.all(folders.map(folder => icacls(folder)));
+    const isPrivate = async (path: string) => { const read = await inspectNativeFile(path, "directory"); return read.kind === "read" && read.private; };
+    for (const older of [false, true]) {
+      const world = await installedMachine(context, home => join(home, "agents"));
+      const shared = join(world.root!, ".cairn");
+      await mkdir(world.root!);
+      // What a second drive hands down: Authenticated Users may change and Users may read.
+      await icacls(world.root!, "/grant", "*S-1-5-11:(OI)(CI)M", "*S-1-5-32-545:(OI)(CI)RX");
+      if (older) await mkdir(shared);
+      const kept = older ? [world.root!, shared] : [world.root!];
+      const before = await rules(kept);
+      await world.install();
+      await world.install();
+      assert.deepEqual(world.warned, []);
+      assert.deepEqual([await isPrivate(join(shared, "setup-check")), await isPrivate(shared)], [true, !older]);
+      assert.deepEqual(await rules(kept), before);
+    }
+  }));
