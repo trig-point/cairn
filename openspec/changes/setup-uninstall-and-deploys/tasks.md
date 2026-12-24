@@ -78,7 +78,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
   - Closed without more work: the steps are written, and nobody needs them now.
-- [ ] 5.2 CAI-4909 Setup can take over a Herdr that Cairn does not manage yet, and keeps its agents
+- [x] 5.2 CAI-4909 Setup can take over a Herdr that Cairn does not manage yet, and keeps its agents
 - [ ] 5.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 5.2)
 - [ ] 5.4 CAI-4832 The Enroll machine form stores a pasted 1Password token on that machine
 - [ ] 5.5 CAI-5757 OPS (no PR): enrol one more fleet Mac in the fleet vault (depends on: 5.4)
@@ -131,7 +131,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.12 CAI-4496 A Mac connector update keeps the old plist until the new job is confirmed, and reports a cleanup failure without undoing the install
 - [ ] 7.13 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
 - [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
-- [ ] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
+- [x] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
 - [x] 7.16 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
 - [x] 7.17 CAI-6380 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
 - [ ] 7.18 CAI-6427 On `windows-latest`, find who holds the folder of the connector's concurrent Corepack test when its removal fails with `EBUSY`
