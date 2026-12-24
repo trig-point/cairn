@@ -388,6 +388,8 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
     signal.throwIfAborted();
     const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
+    // `check` and `connect` refuse the flag with their own lines.
+    requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
     if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
       requireSetup(selected !== "agents" && selected !== "check" && !values["print-join"] && !values["save-admit-line"],
         "Use gateway client ports with setup, install or connect.");
@@ -517,7 +519,6 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
     requireSetup(values["take-over-herdr"] !== true || answers.role === "member", "--take-over-herdr requires a member.");
     requireSetup(part !== "connect" || answers.role === "host", CONNECT_ON_MEMBER);
-    requireSetup(values["take-over-herdr"] !== true || part === undefined || part === "install", "--take-over-herdr goes with install or the full setup.");
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
     await preflightLegacyCorpus(options, legacySetup);
