@@ -15,7 +15,7 @@ import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
-export const ENDPOINT_USAGE = [
+const ENDPOINT_USAGE = [
   "cairn model-gateway endpoint add <name> --base-url <url> --model <model> [--model <model>]",
   "cairn model-gateway endpoint change <name> [--base-url <url>] [--model <model>]",
   "cairn model-gateway endpoint key|on|off|remove <name>",

@@ -14,7 +14,7 @@ function balancer() {
   const writes: Array<{ path: string; ifMatch: string }> = [];
   const faults = { beforeWrite: undefined as (() => void) | undefined, lose: undefined as "applied" | "dropped" | undefined };
   const etag = () => `"${createHash("sha256").update(JSON.stringify(config)).digest("hex")}"`;
-  const manage: CliproxyManagement = async request => {
+  const answer = (request: Parameters<CliproxyManagement>[0]) => {
     if (request.method === "GET") {
       if (request.path === "/config/routing/force-model-prefix") return { status: 200, etag: etag(), body: JSON.stringify(config.forced) };
       const openai = config.openai?.map(entry => ({ ...entry, "auth-index": "7",
@@ -33,11 +33,12 @@ function balancer() {
     if (lost !== undefined) throw new Error(CLIPROXY_HELPER_FAILURE);
     return { status: 200, etag: etag(), body: '{"status":"ok"}' };
   };
+  const manage: CliproxyManagement = request => new Promise(resolve => { resolve(answer(request)); });
   return { config, writes, faults, manage, endpoints: createCliproxyEndpoints(manage) };
 }
 
 const add = (name: string, key = secret()): CliproxyEndpointChange =>
-  ({ action: "add", name, baseUrl: "http://10.0.0.5:1234/v1", models: ["vendor/model-a"], key });
+  ({ action: "add", name, baseUrl: "http://127.0.0.1:1234/v1", models: ["vendor/model-a"], key });
 
 const refusal = (problem: keyof typeof ENDPOINT_INVALID) => (error: unknown) =>
   error instanceof CliproxyEndpointRefusal && error.message === ENDPOINT_INVALID[problem];
@@ -47,7 +48,7 @@ void test("an endpoint is added, changed, turned off, turned on and removed", as
   await endpoints.change(add("local"));
   await endpoints.change({ action: "change", name: "local", models: ["model-b"] });
   await endpoints.change({ action: "off", name: "local" });
-  assert.deepEqual(await endpoints.list(), [{ name: "local", baseUrl: "http://10.0.0.5:1234/v1", models: ["model-b"], enabled: false }]);
+  assert.deepEqual(await endpoints.list(), [{ name: "local", baseUrl: "http://127.0.0.1:1234/v1", models: ["model-b"], enabled: false }]);
   await endpoints.change({ action: "on", name: "local" });
   assert.equal((await endpoints.list())[0]?.enabled, true);
   await endpoints.change({ action: "remove", name: "local" });
@@ -67,18 +68,18 @@ void test("an incomplete, reserved, duplicate or unsafe endpoint is refused with
   const { writes, endpoints } = balancer();
   await endpoints.change(add("taken"));
   const count = writes.length;
-  const good = { action: "add", name: "other", baseUrl: "https://example.test/v1", models: ["m"], key: secret() } as const;
+  const good = { action: "add", name: "other", baseUrl: "https://localhost/v1", models: ["m"], key: secret() } as const;
   const rows: ReadonlyArray<readonly [Partial<typeof good> | Record<string, unknown>, keyof typeof ENDPOINT_INVALID]> = [
     [{ name: "Upper" }, "name"], [{ name: "a/b" }, "name"],
     [{ name: "gemini" }, "reserved"], [{ name: "claude" }, "reserved"], [{ name: "codex" }, "reserved"],
     [{ name: "models" }, "reserved"], [{ name: "gemini-helium" }, "reserved"],
-    [{ name: "taken" }, "exists"], [{ baseUrl: "" }, "url"], [{ baseUrl: "ftp://example.test" }, "url"],
-    [{ baseUrl: "https://user:pass@example.test" }, "url"], [{ baseUrl: "https://example.test/v1?key=x" }, "url"],
-    [{ baseUrl: "https://example.test/#x" }, "url"], [{ models: [] }, "models"], [{ models: ["m", "m"] }, "models"],
+    [{ name: "taken" }, "exists"], [{ baseUrl: "" }, "url"], [{ baseUrl: "ftp://localhost" }, "url"],
+    [{ baseUrl: "https://user:pass@localhost" }, "url"], [{ baseUrl: "https://localhost/v1?key=x" }, "url"],
+    [{ baseUrl: "https://localhost/#x" }, "url"], [{ models: [] }, "models"], [{ models: ["m", "m"] }, "models"],
     [{ models: ["other"] }, "models"], [{ key: "" }, "key"],
   ];
   for (const [fields, problem] of rows) {
-    await assert.rejects(endpoints.change({ ...good, ...fields } as CliproxyEndpointChange), refusal(problem), JSON.stringify(fields));
+    await assert.rejects(endpoints.change({ ...good, ...fields }), refusal(problem), JSON.stringify(fields));
   }
   await assert.rejects(endpoints.change({ action: "off", name: "absent" }), refusal("missing"));
   assert.equal(writes.length, count);
@@ -124,17 +125,17 @@ void test("a new base URL needs the key again, and other changes keep the stored
   const next = secret();
   const stored = () => (config.openai?.[0]?.keys as Entry[])[0]?.["api-key"];
   await endpoints.change(add("local", key));
-  await assert.rejects(endpoints.change({ action: "change", name: "local", baseUrl: "https://other.test/v1" }), refusal("keyRequired"));
+  await assert.rejects(endpoints.change({ action: "change", name: "local", baseUrl: "https://otherhost/v1" }), refusal("keyRequired"));
   await endpoints.change({ action: "change", name: "local", models: ["model-b"] });
   assert.equal(stored(), key);
-  await endpoints.change({ action: "change", name: "local", baseUrl: "https://other.test/v1", key: next });
+  await endpoints.change({ action: "change", name: "local", baseUrl: "https://otherhost/v1", key: next });
   assert.equal(stored(), next);
 });
 
 void test("the endpoint list carries no key, header or URL secret", async () => {
   const { config, endpoints } = balancer();
   const hidden = secret();
-  config.openai = [{ name: "hand", "base-url": `https://u:${hidden}@example.test/v1?k=${hidden}`,
+  config.openai = [{ name: "hand", "base-url": `https://u:${hidden}@localhost/v1?k=${hidden}`,
     headers: { authorization: hidden }, keys: [{ "api-key": hidden }], models: [{ name: "m" }] }];
   assert.equal(JSON.stringify(await endpoints.list()).includes(hidden), false);
 });
