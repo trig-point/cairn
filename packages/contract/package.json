@@ -24,6 +24,10 @@
       "types": "./dist/review-tool-input.d.ts",
       "import": "./dist/review-tool-input.js"
     },
+    "./review-report": {
+      "types": "./dist/review-report.d.ts",
+      "import": "./dist/review-report.js"
+    },
     "./review-panel": {
       "types": "./dist/review-panel.d.ts",
       "import": "./dist/review-panel.js"

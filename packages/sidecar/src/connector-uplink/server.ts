@@ -126,6 +126,7 @@ import {
   type HarnessReport,
   type HelloBypass,
   type GatewayKeyReport,
+  type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { machineSecretHash, type MachineAdmission, type MachineCredentialVerifier } from "./registry.ts";
 import { JoinServer, type JoinTokenBucket } from "./join-server.ts";
@@ -971,6 +972,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   /** Installed after construction, like the write relay; absent answers every read not-canonical-host. */
   public useCorpusReadRouter(router: CorpusReadRouter): void {
     this.corpusReads = router;
+  }
+
+  /** The host's own read of one day's review report from the data host. */
+  public readReviewReport(hostNodeId: string, date: string): Promise<ReviewHistoryResult> {
+    return this.reviewHistory.readReport(hostNodeId, date);
   }
 
   public reviewCredentialsFor(nodeId: string, generation: number | undefined): AdmittedLeg["reviewCredentials"] {

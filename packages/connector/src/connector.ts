@@ -1,4 +1,4 @@
-import type { ProviderAccountsPort } from "./uplink/codex-lb-accounts.ts";
+import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
@@ -385,7 +385,7 @@ export type FleetConnectorOptions = Readonly<{
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
-  providerAccounts?: ProviderAccountsPort;
+  providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
