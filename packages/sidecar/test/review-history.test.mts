@@ -138,6 +138,19 @@ void test("the host reads a report from the data host, and names a data host tha
   });
 });
 
+void test("a data host that leaves during the host's own read is reported as a failure", async () => {
+  await withBoundedUplinkFixture(historyWorld, async (world) => {
+    let stopped: Promise<void> | undefined;
+    const dataHost = await world.openHost({ ...world.adapterHost, async serve(frame, isCurrent) {
+      const reply = await world.adapterHost.serve!(frame, isCurrent);
+      await (stopped = dataHost.stop());
+      return reply;
+    } });
+    assert.deepEqual(await world.server.readReviewReport(member.nodeId, "2026-12-23"), { outcome: "delivery-unconfirmed" });
+    await stopped;
+  });
+});
+
 void test("records and reads by key over two control legs and retries a lost commit reply after restart", async () => {
   await withBoundedUplinkFixture(historyWorld, async (world) => {
     const dataHost = await world.openHost();

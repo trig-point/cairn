@@ -19,7 +19,8 @@ const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "sh
 const named = (day: string): string => shortDate.format(Date.parse(`${day}T12:00:00.000Z`));
 
 const daySchema = zod.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
-const stateSchema = zod.object({ toldDay: daySchema, failureToldOn: daySchema.optional() });
+// `owed` holds days before the told day that have not had their numbers; `failureToldOn` is a report morning.
+const stateSchema = zod.object({ toldDay: daySchema, owed: zod.array(daySchema).optional(), failureToldOn: daySchema.optional() });
 type State = zod.infer<typeof stateSchema>;
 
 const count = zod.number().nullable();
@@ -84,11 +85,19 @@ function tokenText(reports: readonly Report[]): string | undefined {
   return `Tokens: ${[...bills].map(([billing, sum]) => `${billing} ${sum.atLeast ? "at least " : ""}${sum.tokens}`).join(", ")}.`;
 }
 
-function reviewLine(answers: readonly DayAnswer[]): string {
-  const first = answers[0]!.date;
-  const last = answers.at(-1)!.date;
+function heading(dates: readonly string[]): string {
+  const first = dates[0]!;
+  const last = dates.at(-1)!;
+  if (dates.length === 1) return named(first);
+  // A range would claim the days between, which may have been told already.
+  return shiftDay(first, dates.length - 1) === last ? `${named(first)} to ${named(last)}` : dates.map(named).join(", ");
+}
+
+function reviewLine(answers: readonly DayAnswer[], dropped: readonly string[]): string {
+  const ended = dropped.length === 0 ? undefined : `No longer tried: ${dropped.map(named).join(", ")}.`;
+  if (answers.length === 0) return `Automated notice: review report: ${ended}`;
   const single = answers.length === 1;
-  const head = `Automated notice: review report for ${single ? named(first) : `${named(first)} to ${named(last)}`}:`;
+  const head = `Automated notice: review report for ${heading(answers.map(({ date }) => date))}:`;
   const reports = answers.flatMap((answer) => "report" in answer ? [answer.report] : []);
   const rounds = reports.reduce((sum, { day }) => sum + day.rounds, 0);
   const empty = reports.filter(({ day }) => day.rounds === 0).map(({ date }) => named(date));
@@ -99,6 +108,7 @@ function reviewLine(answers: readonly DayAnswer[]): string {
     empty.length === 0 ? undefined : single ? "No panel rounds recorded." : `No panel rounds recorded: ${empty.join(", ")}.`,
     ...answers.flatMap((answer) => "reason" in answer
       ? [`Could not be made${single ? "" : ` for ${named(answer.date)}`}: ${answer.reason.replace(/\.$/u, "")}.`] : []),
+    ended,
   ];
   return [head, ...parts.filter((part) => part !== undefined)].join(" ");
 }
@@ -114,7 +124,8 @@ export type DailyReviewLineOptions = Readonly<{
   timer?: FenceReadinessTimer | undefined;
 }>;
 
-type Line = Readonly<{ text: string; mark: Partial<State> }>;
+/** `typed` is set once a send may have reached the pane, so the line is typed twice at most. */
+type Line = { readonly text: string; readonly mark: Partial<State>; typed?: true; done?: true };
 
 /** Sends the director one line each morning about the day before, and about every day not yet told. */
 export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ check: () => Promise<void>; close: () => void }> {
@@ -159,9 +170,12 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
     }
   }
 
-  function send(target: NoticeTarget, line: Line, again: boolean): void {
+  function send(target: NoticeTarget, line: Line): void {
     const written = () => {
       if (unconfirmed === line) unconfirmed = undefined;
+      // A receipt that arrives after a later line must not bring its days back.
+      if (line.done === true) return;
+      line.done = true;
       save(line.mark);
     };
     options.reports.submitNotice(target, line.text, {
@@ -170,8 +184,11 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
         busy = false;
         if (outcome === "written") written();
         else if (outcome === "possibly-written") {
-          if (again) written();
-          else unconfirmed = line;
+          if (line.typed === true) written();
+          else {
+            line.typed = true;
+            unconfirmed = line;
+          }
         }
       },
     });
@@ -180,38 +197,44 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
   async function nextLine(): Promise<Line | undefined> {
     const at = now();
     const today = easternDay(at);
-    const due = shiftDay(today, Number(easternHour.format(at)) >= DUE_HOUR ? -1 : -2);
-    const { toldDay, failureToldOn } = state ??= load();
+    const hour = Number(easternHour.format(at));
+    // A report morning runs from 6:00 AM Eastern to the next.
+    const morning = hour >= DUE_HOUR ? today : shiftDay(today, -1);
+    const due = shiftDay(morning, -1);
+    const { toldDay, owed = [], failureToldOn } = state ??= load();
+    const oldest = shiftDay(today, -OLDEST_DAYS_BACK);
+    const dropped = owed.filter((date) => date < oldest);
+    const dates = owed.filter((date) => date >= oldest);
+    for (let date = shiftDay(toldDay, 1); date <= due; date = shiftDay(date, 1)) dates.push(date);
     const answers: DayAnswer[] = [];
-    for (let date = shiftDay(toldDay, 1); date <= due && !closed; date = shiftDay(date, 1)) {
+    for (const date of dates) {
+      if (closed) return undefined;
       answers.push(readAnswer(date, await options.read(date)));
     }
-    if (answers.length === 0 || closed) return undefined;
-    const failed = answers.findIndex((answer) => "reason" in answer);
-    if (failed === -1) {
-      failedTries = 0;
-      return { text: reviewLine(answers), mark: { toldDay: due } };
-    }
-    failedTries += 1;
-    if (failedTries < 2 || failureToldOn === today) return undefined;
-    // Days before the first failed one are told; it and every later day come again with their numbers.
-    const told = answers[failed - 1]?.date;
-    return { text: reviewLine(answers), mark: { failureToldOn: today, ...(told === undefined ? {} : { toldDay: told }) } };
+    const failed = answers.flatMap((answer) => "reason" in answer ? [answer.date] : []);
+    failedTries = failed.length === 0 ? 0 : failedTries + 1;
+    // One failed try says nothing yet, and nothing about a failure is said between midnight and 6:00.
+    if (failed.length > 0 && failedTries < 2) return undefined;
+    const tellFailure = failed.length > 0 && hour >= DUE_HOUR && failureToldOn !== morning;
+    const told = tellFailure ? answers : answers.filter((answer) => "report" in answer);
+    if (told.length === 0 && dropped.length === 0) return undefined;
+    return {
+      text: reviewLine(told, dropped),
+      mark: { toldDay: due, owed: failed, ...(tellFailure ? { failureToldOn: morning } : {}) },
+    };
   }
 
   async function check(): Promise<void> {
     if (busy || closed) return;
-    const target = options.director();
-    if (target === undefined) return;
     busy = true;
     let sent = false;
     try {
-      const again = unconfirmed;
-      unconfirmed = undefined;
-      const line = again ?? await nextLine();
+      const target = options.director();
+      if (target === undefined) return;
+      const line = unconfirmed ?? await nextLine();
       if (line !== undefined && !closed) {
         sent = true;
-        send(target, line, again !== undefined);
+        send(target, line);
       }
     } catch (error) {
       sent = false;

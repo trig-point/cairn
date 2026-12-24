@@ -341,14 +341,21 @@ export async function runReviewReport(args: readonly string[], options: Readonly
     fail("Usage: cairn review-report [YYYY-MM-DD]");
     return 2;
   }
-  let body = "";
+  const started = process.hrtime.bigint();
+  let body = "", refused = "", outcome = 1;
   const request = JSON.stringify({ name: "review_report", arguments: { date } });
-  const exitCode = await runReviewRequest([], (options.io ?? installedRequestIO)(Readable.from([request]), text => { body += text; }));
-  const markdown = exitCode === 0 ? reportMarkdownFor(date, body) : undefined;
-  if (markdown !== undefined) {
-    print(markdown);
-    return 0;
-  }
-  fail(`No review report for ${date}: ${body === "" ? "no reply" : body}`);
-  return exitCode === 0 ? 1 : exitCode;
+  try {
+    const io = (options.io ?? installedRequestIO)(Readable.from([request]), text => { body += text; });
+    // The refusal is kept for the one line below instead of being printed on its own.
+    const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
+    const markdown = exitCode === 0 ? reportMarkdownFor(date, body) : undefined;
+    if (markdown !== undefined) {
+      print(markdown);
+      outcome = 0;
+    } else {
+      fail(`No review report for ${date}: ${body || refused || "no reply"}`);
+      outcome = exitCode === 0 ? 1 : exitCode;
+    }
+    return outcome;
+  } finally { await emitCommandRun("review-report", started, outcome, process.env); }
 }

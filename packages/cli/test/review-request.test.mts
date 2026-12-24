@@ -515,6 +515,17 @@ void test("review-report prints yesterday's Markdown and fails when there is no 
   assert.deepEqual(await run(["2026-12-22"], report), { code: 1, printed: [], failed: 1,
     asked: [{ name: "review_report", arguments: { date: "2026-12-22" } }] });
   assert.deepEqual(await run(["yesterday"], report), { code: 2, printed: [], failed: 1, asked: [] });
+  const failures: string[] = [], warned: string[] = [];
+  await runReviewReport(["2026-12-23"], {
+    print: assert.fail, fail: line => failures.push(line),
+    io: (input, write) => ({
+      input, write, warn: line => warned.push(line), judge: () => assert.fail("judge"), judgeUnenrolled: () => assert.fail("enrollment"),
+      dispatch: () => Promise.resolve({ kind: "fleet", result: { outcome: "unavailable", reason: "data-host-unavailable" } }),
+    }),
+  });
+  assert.deepEqual([failures.length, warned], [1, []]);
+  assert.match(failures[0]!, /data-host-unavailable/u);
+  assert.doesNotMatch(failures[0]!, /no reply/u);
 });
 
 void test("a review query names the fix for a too-large answer and says when limit cut it off", async () => {

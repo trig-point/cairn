@@ -25,7 +25,7 @@ function world(context: TestContext, toldDay: string | null = "2026-12-22") {
   if (toldDay !== null) writeFileSync(statePath, JSON.stringify({ toldDay }));
   const view = {
     at: morning("2026-12-24"), answer: (date: string): ReviewHistoryResult => report(date), present: true,
-    receipt: "written" as "written" | "possibly-written" | "hold",
+    receipt: "written" as "written" | "possibly-written" | "not-written" | "hold",
     asked: [] as string[], sent: [] as string[], held: [] as NoticeReceipts[], logged: [] as unknown[],
     ticks: [] as Array<() => void>, delays: [] as number[],
   };
@@ -41,7 +41,7 @@ function world(context: TestContext, toldDay: string | null = "2026-12-22") {
       else view.held.push(receipts!);
     } },
   });
-  const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { toldDay: string; failureToldOn?: string };
+  const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { toldDay: string; owed?: string[]; failureToldOn?: string };
   return { view, start, state, statePath };
 }
 
@@ -83,7 +83,7 @@ void test("an unreachable store is told after two tries, once a morning, and the
   await job.check();
   await job.check();
   assert.deepEqual(view.sent, [`${HEAD} Dec 23: Could not be made: data-host-unavailable.`]);
-  assert.equal(state().toldDay, "2026-12-22");
+  assert.deepEqual([state().toldDay, state().owed], ["2026-12-23", ["2026-12-23"]]);
   view.answer = (date) => report(date);
   await job.check();
   assert.match(view.sent[1]!, /Dec 23: 10 panel rounds\./u);
@@ -165,7 +165,83 @@ void test("three missed days come as one line, with the failed one named and sti
   await job.check();
   assert.deepEqual(view.sent, [`${HEAD} Dec 21 to Dec 23: 20 panel rounds. Seats with no review: grok 4 of 20. ` +
     "Tokens: paid 240. Could not be made for Dec 22: data-host-unavailable."]);
-  assert.equal(state().toldDay, "2026-12-21");
+  assert.deepEqual([state().toldDay, state().owed], ["2026-12-23", ["2026-12-22"]]);
+});
+
+void test("a failure that lasts over midnight is told once each report morning, at 6:00", async (context) => {
+  const { view, start } = world(context);
+  view.answer = () => DOWN;
+  const job = start();
+  await job.check();
+  await job.check();
+  view.at = Date.parse("2026-12-25T05:05:00.000Z");
+  await job.check();
+  assert.equal(view.sent.length, 1);
+  view.at = morning("2026-12-25");
+  await job.check();
+  await job.check();
+  assert.deepEqual(view.sent.slice(1), [`${HEAD} Dec 23 to Dec 24:` +
+    " Could not be made for Dec 23: data-host-unavailable. Could not be made for Dec 24: data-host-unavailable."]);
+});
+
+void test("a failure first met after midnight waits for 6:00", async (context) => {
+  const { view, start } = world(context, "2026-12-21");
+  view.at = Date.parse("2026-12-24T05:05:00.000Z");
+  view.answer = () => DOWN;
+  const job = start();
+  await job.check();
+  await job.check();
+  assert.deepEqual(view.sent, []);
+  view.at = morning("2026-12-24");
+  await job.check();
+  assert.equal(view.sent.length, 1);
+});
+
+void test("a failed middle day holds nothing back, and every day's numbers are told once", async (context) => {
+  const { view, start, state } = world(context, "2026-12-20");
+  view.answer = (date) => date === "2026-12-22" ? DOWN : report(date);
+  const job = start();
+  await job.check();
+  await job.check();
+  view.at = morning("2026-12-25");
+  await job.check();
+  assert.equal(view.sent[1], `${HEAD} Dec 22, Dec 24: 10 panel rounds. Seats with no review: grok 2 of 10. Tokens: paid 120. ` +
+    "Could not be made for Dec 22: data-host-unavailable.");
+  view.answer = (date) => report(date);
+  await job.check();
+  await job.check();
+  assert.deepEqual(view.sent.slice(2), [`${HEAD} Dec 22: 10 panel rounds. Seats with no review: grok 2 of 10. Tokens: paid 120.`]);
+  assert.deepEqual([state().toldDay, state().owed], ["2026-12-24", []]);
+});
+
+void test("an owed day older than 30 days is dropped, and the line says so once", async (context) => {
+  const { view, start, statePath } = world(context, null);
+  writeFileSync(statePath, JSON.stringify({ toldDay: "2026-12-23", owed: ["2026-11-20"] }));
+  const job = start();
+  await job.check();
+  await job.check();
+  assert.deepEqual([view.sent, view.asked], [["Automated notice: review report: No longer tried: Nov 20."], []]);
+});
+
+void test("a director lookup that throws is logged and the next check runs", async (context) => {
+  const { view, start } = world(context);
+  Object.defineProperty(view, "present", { configurable: true, get: () => { throw new Error("database is locked"); } });
+  const job = start();
+  await job.check();
+  assert.deepEqual([view.logged.length, view.asked], [1, []]);
+  Object.defineProperty(view, "present", { configurable: true, value: true });
+  await job.check();
+  assert.equal(view.sent.length, 1);
+});
+
+void test("a line that may have been typed is typed twice at most, over a send that was not written", async (context) => {
+  const { view, start, state } = world(context);
+  const job = start();
+  for (const receipt of ["possibly-written", "not-written", "possibly-written", "written"] as const) {
+    view.receipt = receipt;
+    await job.check();
+  }
+  assert.deepEqual([view.sent.length, new Set(view.sent).size, state().toldDay], [3, 1, "2026-12-23"]);
 });
 
 for (const [name, content, logged] of [["missing", undefined, 0], ["malformed", "{", 1]] as const) {
