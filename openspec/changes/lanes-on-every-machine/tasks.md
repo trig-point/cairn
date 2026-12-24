@@ -489,7 +489,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Reaches the machines together with 12.31 or before it, never after it.
 - [x] 12.41 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
 - [x] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
-- [ ] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
+- [x] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
   - Split from 12.39 for size.
 - [x] 12.44 CAI-6809 agent-config: a lane never waits at a Claude permission prompt; it is refused at once and told what to do instead (merged: agent-config#724)
 - [x] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
@@ -506,16 +506,23 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.39 for size: the contract part, before its command.
 - [ ] 12.52 CAI-6878 After a Herdr restart the connector starts no agent while an upgrade runs or while it can't prove that Herdr's own restore is off, and says which agents are back
   - Split from 12.6 for size: the connector's part, still switched off.
-- [ ] 12.53 CAI-6894 A Codex start whose first text was taken is not reported as failed when Cairn has no picture of the screen from before
+- [x] 12.53 CAI-6894 A Codex start whose first text was taken is not reported as failed when Cairn has no picture of the screen from before
   - Seen once in 12 starts of the setup check on Dec 24, on the build that has 4.38.
 - [ ] 12.54 CAI-6903 The connector's gateway probe test ends on a Mac instead of spinning at exit
   - It has to answer whether a running connector can do the same.
 - [ ] 12.55 CAI-6905 A resume after a Herdr restart waits for a slow shell as long as its own time allows
   - Seen on Dec 24 on the host Mac: 35 shells started at once, and neither attached agent came back. Until it is in, no update restarts Herdr.
-- [ ] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name
+- [ ] 12.56 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name (depends on: 12.58)
   - Asked for by the operator on Dec 24. Approach check first. Its check for an idle session at an empty prompt is the one that CAI-4681 needs too.
 - [ ] 12.57 CAI-6911 A message to one agent never refuses the start or restart of another agent on the same machine
   - The fifth case of the "stale-fence" refusal, so it is fixed at its cause. Approach check first.
+- [ ] 12.58 CAI-6924 The connector types a marked command only into an idle Claude session with an empty input box, and reads from the transcript whether it worked
+- [ ] 12.59 CAI-6923 The MCP tool for such a command, and the chat and the receiving agent see who sent it (depends on: 12.56)
+- [ ] 12.60 CAI-6930 A permission switch tries again when its restart is refused by the machine's fence (depends on: 12.55, 12.57)
+- [ ] 12.61 CAI-6931 A permission switch reads the saved model and effort before it closes the old session
+- [ ] 12.62 CAI-6932 An agent that a permission switch could not restart keeps its row, with "Did not restart" and "Resume"
+- [ ] 12.63 CAI-6933 A real lease conflict on one agent no longer refuses another agent's start (depends on: 12.57)
+  - Waits for its trigger: such a refusal in the host's log on a build that has 12.57.
 
 ## Keel
 
@@ -739,8 +746,14 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.53", "ticket": "CAI-6894", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.54", "ticket": "CAI-6903", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.55", "ticket": "CAI-6905", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.56", "ticket": "CAI-6908", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.57", "ticket": "CAI-6911", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "12.56", "ticket": "CAI-6908", "noPr": null, "dependsOn": ["12.58"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.57", "ticket": "CAI-6911", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.58", "ticket": "CAI-6924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.59", "ticket": "CAI-6923", "noPr": null, "dependsOn": ["12.56"], "complexity": "standard", "gate": "none" },
+    { "task": "12.60", "ticket": "CAI-6930", "noPr": null, "dependsOn": ["12.55", "12.57"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.61", "ticket": "CAI-6931", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.62", "ticket": "CAI-6932", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.63", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["12.57"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
