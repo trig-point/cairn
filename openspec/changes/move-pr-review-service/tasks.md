@@ -60,7 +60,7 @@ Tasks 4.2 and 4.3 follow the share command (4.1). Blockers outside this keel: CA
 - [x] 5.7 Run the daily bot-round sweep against the live store on the M5 through Cairn, and switch off the host Mac's sweep job
 - [ ] 5.8 The machine that holds the review store makes the daily review report every morning, and a missing report or a day without rounds reaches the director the same morning (CAI-5265)
 - [ ] 5.9 The director reads the daily review report through an MCP tool (CAI-6784)
-- [ ] 5.10 The daily review report says what the reviews cost: tokens per pull request, round and seat, beside how often each seat was right (CAI-6801)
+- [x] 5.10 The daily review report says what the reviews cost: tokens per pull request, round and seat, beside how often each seat was right (CAI-6801, #586 merged, e80d604bc)
 
 Tasks 5.2 to 5.6 wait on the switch (2.2). Task 5.2 comes first for 5.3 and 5.6, and 5.5 comes first for 5.6. Task 5.1 also blocks the switch in Linear (CAI-4181), but the row for 2.2 does not list it.
 
