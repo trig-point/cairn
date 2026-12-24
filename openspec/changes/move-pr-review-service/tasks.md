@@ -440,7 +440,9 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.86", "ticket": "CAI-6823", "noPr": null, "dependsOn": ["10.72"], "complexity": "standard", "gate": "none"},
     {"task": "10.87", "ticket": "CAI-6826", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.88", "ticket": "CAI-6828", "noPr": null, "dependsOn": ["10.87"], "complexity": "standard", "gate": "none"},
-    {"task": "10.89", "ticket": "CAI-6827", "noPr": null, "dependsOn": ["10.84"], "complexity": "standard", "gate": "none"}
+    {"task": "10.89", "ticket": "CAI-6827", "noPr": null, "dependsOn": ["10.84"], "complexity": "standard", "gate": "none"},
+    {"task": "10.90", "ticket": "CAI-6830", "noPr": null, "dependsOn": ["10.80", "10.87", "10.89"], "complexity": "standard", "gate": "none"},
+    {"task": "10.91", "ticket": "CAI-6833", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
