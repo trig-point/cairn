@@ -28,7 +28,7 @@ function spawnMessage(
 }
 
 function handlerFor(harness: IdentityHarness): SpawnHandler {
-  return new SpawnHandler({
+  return new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },

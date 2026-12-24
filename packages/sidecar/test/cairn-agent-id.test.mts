@@ -26,7 +26,7 @@ function spawnMessage(kind: "claude" | "codex", name: string, requestId = `spawn
 
 function handlerFor(harness: IdentityHarness, mintedIds: readonly string[]): SpawnHandler {
   const queue = [...mintedIds];
-  return new SpawnHandler({
+  return new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: PASS_THROUGH,

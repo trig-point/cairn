@@ -534,7 +534,7 @@ for (const recordCase of [
       result: { status: "occupied", agentRecord: recordCase.agentRecord },
     });
     const diagnostics: string[] = [];
-    const handler = new SpawnHandler({
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       machines: { isConnected: () => true },
       port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -595,7 +595,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     const harness = spawnHarness();
     harness.dispatcher.queue("agent.start", { outcome: "refused",
       reason: { code, ...code === "codex-version-mismatch" ? { requiredVersion: "0.175.0", found: "0.174.0" } : {} } });
-    const handler = new SpawnHandler({
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       machines: { isConnected: () => true },
       port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -632,7 +632,7 @@ void test("a refused start whose pane did not close carries no refusal code", as
   const harness = spawnHarness();
   harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "claude-signed-out" } });
   harness.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-refused" } });
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
     directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent",
       name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
     startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
@@ -706,7 +706,7 @@ void test("two concurrent SpawnHandler calls keep their requester on every port 
       name: payload.name,
     }, `occurrence-${payload.name}`));
   };
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -734,7 +734,7 @@ void test("two concurrent SpawnHandler calls keep their requester on every port 
 void test("SpawnHandler maps a missing remote capability to validation-failed", async () => {
   const harness = spawnHarness();
   harness.capabilities.delete("agent.start");
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -815,7 +815,7 @@ function remoteStartHandler(
   time: ManualSpawnTime,
   delay?: (delayMs: number) => Promise<void>,
 ): SpawnHandler {
-  return new SpawnHandler({
+  return new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     readStartAttempt: (nodeId, id, revoke) => harness.port.recoverAttempt(nodeId, id, revoke),
@@ -1055,7 +1055,7 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
   const harness = spawnHarness(SPAWN_NODE_ID, { ...time, managedRouteFor: () => route,
     protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, readSpawnProfile: () => Promise.resolve(approved ? profile : "unavailable") });
   harness.capabilities.add("agent.start.attempt");
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
     startTimeoutMs: REMOTE_START_TIMEOUT_MS, readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: WORKING_DIRECTORY }) }, placement: { nodes: () => [SPAWN_NODE_ID],
       read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) }, clock: time.clock, timer: time.timer });
@@ -1129,7 +1129,7 @@ void test("an unmanaged unticketed start persists keepOpen without a capacity po
   harness.dispatcher.onDispatch = (action) => {
     if (action === "agent.start") harness.records.emit(harness.observation());
   };
-  const spawn = new SpawnHandler({
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     reservations,
@@ -1312,7 +1312,7 @@ void test("a remote agent.start still settles once as expired when the start tim
 void test("a start timeout above the connector budget ceiling still spawns, and agent.start crosses the wire within the ceiling; red: budget-too-large", async () => {
   const harness = await realFleetSpawnHarness({ maxActionBudgetMilliseconds: 60_000 });
   try {
-    const handler = new SpawnHandler({
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       machines: { isConnected: () => true },
       port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
@@ -1519,7 +1519,7 @@ void test("a reserved Gemini resume proves start from Herdr's agy row and antigr
 void test("browser router accepts direct agent.spawn for gemini without reading a managed profile", async (context) => {
   const harness = spawnHarness();
   harness.dispatcher.onDispatch = (action) => { if (action === "agent.start") harness.records.emit(harness.observation({ agent: "agy", name: "neon-web", interactive_ready: true }, "occurrence-web-agy")); };
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("gemini must not read managed profile")) });
   context.after(() => { controller.close(); consumer.close(); });

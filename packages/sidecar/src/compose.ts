@@ -15,6 +15,7 @@ import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfil
 import { SpawnRelay } from "./spawn-relay.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
+import { createGatewayAccountRefusal } from "./gateway-accounts.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
 import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
@@ -954,6 +955,9 @@ async function composeStartedSidecar(
     admittedGeneration,
     sourceFor: (provider) => getProviderUsageSource(config, provider),
   });
+  // One reading behind both the refused start and Fleet Health.
+  const hasNoAccount = (provider: "claude" | "codex") => providerUsage.hasNoAccount(provider, config.modelRelay?.gatewayNodeId);
+  const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
   const loadAllowsStart: NonNullable<ReservationPolicy["loadAllowsStart"]> = (nodeId) => {
     if (nodeId === hostNodeId) return laneLoadAllowsStart(lastHostLoad, performance.now(), loadFreshness);
     const generation = admittedGeneration(nodeId);
@@ -1505,6 +1509,7 @@ async function composeStartedSidecar(
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
+    accountRefusalFor,
     geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
@@ -1524,6 +1529,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
+    accountRefusalFor,
     reservations,
     launchTarget,
     bulkMoves,
@@ -1822,6 +1828,7 @@ async function composeStartedSidecar(
       feedTtlMs: config.feed.heartbeatSilenceMilliseconds,
       gateway: fleetModelGateway.modelGatewayFor,
       gatewayEvidence: (nodeId, gateway) => uplink?.gatewayHealthFor(nodeId, admittedGeneration(nodeId), gateway),
+      hasNoAccount,
     }),
     readGatewayKeyFailures: () => gatewayKeys?.failures(),
     readReviewCredentials: () => fleetReviewCredentials(
@@ -1920,6 +1927,7 @@ async function composeStartedSidecar(
           usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,
+          onAccountsAdded: (balancer) => providerUsage.discard(balancer),
         }),
         onDiagnostic: diagnostics,
       },
@@ -2541,6 +2549,7 @@ function composedSpawnHandler(options: Readonly<{
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
+  accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
@@ -2643,6 +2652,7 @@ function composedSpawnHandler(options: Readonly<{
       const routes = uplink?.launchRoutesFor(nodeId);
       return isManagedKind(kind) || kind === "gemini" ? routes?.[kind] : undefined;
     },
+    accountRefusalFor: options.accountRefusalFor,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),

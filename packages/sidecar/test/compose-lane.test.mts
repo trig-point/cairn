@@ -12,13 +12,14 @@ import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
@@ -123,8 +124,17 @@ after(async () => {
   if (privateParentFolder !== undefined) await rm(await privateParentFolder, { recursive: true, force: true });
 });
 
+/** Makes the lane machine the fleet's gateway, in the config and in the record each hello acknowledgment reads. */
+async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void> {
+  config.modelRelay = { ...config.modelRelay!, gatewayNodeId: LANE_NODE_ID };
+  config.tunnel.relayHostname = "localhost";
+  const cairnState = dirname(resolveFleetStatePath(undefined, { XDG_STATE_HOME: join(root, "state-home") }));
+  await mkdir(cairnState, { recursive: true, mode: 0o700 });
+  await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+}
+
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
     holdFence?: (legId: string, fence: number) => boolean;
@@ -160,6 +170,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   await daemon.ready();
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
+  if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
   if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
@@ -275,6 +286,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
+      ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -355,18 +367,74 @@ void test("a host naming a gateway machine secures the model-gateway folder unde
   await assert.rejects(fs.stat(gatewayFolder(processStateHome)), { code: "ENOENT" }, "the process state home is left untouched");
 });
 
-void test("operator and admitted machine WebSockets read the same usage states", (context) => withSharedPowerShell(async () => {
-  const world = await startWorld(context, { usage: true });
-  const request = { type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION };
-  for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
-    const replyToUsage = () => connection.messages.find((message) => "requestId" in message && message.requestId === request.requestId);
-    connection.socket.send(JSON.stringify(request));
-    await waitFor(() => replyToUsage() !== undefined, "usage reply");
-    const reply = replyToUsage();
-    assert.partialDeepStrictEqual(reply?.type === "usage.snapshot" && decodeUsageSnapshot(reply.snapshot), { nextFreshnessInMs: null,
-      providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
-  }
-  assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
+// One PowerShell session for both: the file's Windows start allowance has no room for another.
+void test("a gateway host's usage readings reach its starts and its sockets", (grouped) => withSharedPowerShell(async () => {
+  await grouped.test("a composed host refuses a Claude start while its gateway lists no account", async (context) => {
+    const world = await startWorld(context, { usage: true, gatewayOnLane: true });
+    const frames: Array<Record<string, unknown>> = [];
+    world.control.on("message", (data: RawData) => frames.push(frameOf(data)));
+    world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1,
+      providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } },
+      gatewayHealth: { binding: gatewayHealthBinding({ mode: "gateway", gatewayNodeId: LANE_NODE_ID, relayUrl: "wss://localhost", balancers: ["claude"] }),
+        routes: ["claude"], claude: { reachable: true, ageMs: 0 } } }));
+    const echo = () => frames.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "1");
+    await waitFor(() => echo() !== undefined, "usage grant");
+    const { generation } = (echo()!.providerUsage as { grants: { claude: { generation: number } } }).grants.claude;
+    world.control.send(JSON.stringify({ type: PROVIDER_USAGE_FRAME, provider: "claude", generation, revision: 1, pollNonce: "1",
+      body: JSON.stringify({ version: PROVIDER_USAGE_VERSION, provider: "claude", status: "available", observedAt: new Date().toISOString(), accounts: [] }) }));
+    const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+    const usage = () => browser.messages.filter((message) => message.type === "usage.snapshot").at(-1);
+    browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION }));
+    await waitFor(() => usage() !== undefined, "usage reply");
+    assert.partialDeepStrictEqual(decodeUsageSnapshot(usage()!.snapshot), { providers: { claude: { status: "fresh", accounts: [] } } });
+    browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
+      workingDirectory: "/repo", parentAgentId: null }));
+    const reply = () => browser.messages.find((message) => "requestId" in message && message.requestId === "start" && message.type === "error");
+    await waitFor(() => reply() !== undefined, "start refusal");
+    assert.partialDeepStrictEqual(reply(), { message: "No Claude account on the gateway. Add one in Settings." });
+    assert.deepEqual(world.actionRequests.filter((request) => String(request.action).startsWith("workspace.")), []);
+
+    const health = () => browser.messages.filter((message) => message.type === "fleet.health.snapshot").at(-1);
+    browser.socket.send(JSON.stringify({ type: "fleet.health.get", requestId: "read-health", version: "1" }));
+    await waitFor(() => health() !== undefined, "health reply");
+    assert.partialDeepStrictEqual(health()!.readings.find((row) => row.kind === "inference-gateway" && row.nodeId === LANE_NODE_ID),
+      { route: "claude", state: "unavailable", reason: "no-accounts" });
+
+    const sessionId = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
+    world.control.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{
+      terminal_id: "switch-terminal", agent_status: "working", agent: "claude", name: "switcher", cwd: "/repo",
+      agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId },
+      pane_id: "switch-pane", workspace_id: "switch-workspace", permission_mode: "bypass", observed_launch: { source: "observed" },
+    }] } }));
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    const state = () => browser.messages.filter((message) => message.type === "agent.state").find((message) => message.agentId === "switch-terminal");
+    await waitFor(() => state() !== undefined, "the agent to switch");
+    browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "claim", nodeId: LANE_NODE_ID, sessionId }));
+    const lease = () => browser.messages.find((message) => message.type === "lease.granted");
+    await waitFor(() => lease() !== undefined, "the lease");
+    const writes = () => world.actionRequests.filter((request) => ["pane.input", "pane.keys", "agent.prompt", "agent.start"].includes(request.action));
+    const before = writes().length;
+    browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "switch", nodeId: LANE_NODE_ID, agentId: "switch-terminal",
+      occurrenceId: state()!.occurrenceId, epoch: lease()!.epoch, permissionMode: "default" }));
+    const answer = () => browser.messages.find((message) => "requestId" in message && message.requestId === "switch");
+    await waitFor(() => answer() !== undefined, "switch refusal");
+    assert.partialDeepStrictEqual(answer(), { type: "error", message: "No Claude account on the gateway. Add one in Settings." });
+    assert.equal(writes().length, before);
+  });
+
+  await grouped.test("operator and admitted machine WebSockets read the same usage states", async (context) => {
+    const world = await startWorld(context, { usage: true });
+    const request = { type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION };
+    for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
+      const replyToUsage = () => connection.messages.find((message) => "requestId" in message && message.requestId === request.requestId);
+      connection.socket.send(JSON.stringify(request));
+      await waitFor(() => replyToUsage() !== undefined, "usage reply");
+      const reply = replyToUsage();
+      assert.partialDeepStrictEqual(reply?.type === "usage.snapshot" && decodeUsageSnapshot(reply.snapshot), { nextFreshnessInMs: null,
+        providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
+    }
+    assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
+  });
 }));
 
 void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", (context) => withSharedPowerShell(async () => {
