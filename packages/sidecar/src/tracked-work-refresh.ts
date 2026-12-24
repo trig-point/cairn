@@ -7,11 +7,12 @@ import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
-import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
+import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
@@ -1321,7 +1322,7 @@ export async function startTrackedWork(options: Readonly<{
     logged = next.diagnostics.join("\n");
     webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
-    return Promise.all(refresher === undefined ? [] : gone.map((name) => refresher.passConnection(name)));
+    return Promise.all(gone.flatMap((name) => [mayStarts.forget(name), refresher?.passConnection(name)]));
   };
   const discover = () => {
     if (settled || discovering !== undefined || !open || vault === undefined) return;
@@ -1350,6 +1351,7 @@ export async function startTrackedWork(options: Readonly<{
   const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
+  const mayStarts = new KeptReads<MayStartAnswer>(0);
   const lookups = new AbortController();
   const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
@@ -1377,7 +1379,7 @@ export async function startTrackedWork(options: Readonly<{
       const generations = new Map(prior.map((row) => [row.name, row.generation]));
       const replaced = next.filter((row) => kept.has(row.name) && !Object.hasOwn(connections, row.name) && generations.has(row.name) && generations.get(row.name) !== row.generation).map((row) => row.name);
       const retiring = [...removed, ...replaced];
-      for (const name of retiring) await refresher?.hold(name);
+      for (const name of retiring) await Promise.all([refresher?.hold(name), mayStarts.forget(name)]);
       try {
         await write();
       } catch (error) {
@@ -1402,10 +1404,10 @@ export async function startTrackedWork(options: Readonly<{
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
   }) : undefined) });
+  const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
   return {
     linear,
-    lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal,
-      choose: (teamKey) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey) }),
+    lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal, choose }),
     stopLookups: () => lookups.abort(),
     teamKeys: () => {
       if (refresher === undefined) return { teams: [], incomplete: "unavailable" };
@@ -1421,6 +1423,8 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
+      ...refresher === undefined ? {} : { mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
+        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
     },
     stop: async () => {
       open = false;

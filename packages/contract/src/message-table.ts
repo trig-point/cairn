@@ -1432,6 +1432,42 @@ export const wireMessageTable = {
       slice: nonEmptyStringField,
     },
   },
+  "tracked-work.may-start.get": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.may-start.get" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      key: { kind: "string", pattern: LANE_TICKET_PATTERN },
+    },
+  },
+  /** Whether a lane may start on the ticket, from its plan and Linear as they were when asked. */
+  "tracked-work.may-start.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.may-start.result" },
+      requestId: usageRequestIdField,
+      answer: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          ready: {},
+          "already-started": {},
+          finished: {},
+          /** The first open earlier task in plan order; `ticket` is null when the task has none. */
+          "waits-for-task": { task: nonEmptyStringField, ticket: { ...nonEmptyStringField, nullable: true }, title: nonEmptyStringField },
+          "waits-for-event": { event: nonEmptyStringField },
+          /** The file to change; a null `ref` is the default branch. */
+          "not-in-plan": { repository: nonEmptyStringField, ref: { ...nonEmptyStringField, nullable: true }, file: nonEmptyStringField },
+          "no-project": {},
+          "project-not-on-board": {},
+          "project-has-no-plan": {},
+          /** Says nothing about the ticket, so it never stops a start. */
+          "not-read": { reason: nonEmptyStringField },
+        },
+      },
+    },
+  },
   "tracked-work.register": {
     direction: "client-to-server",
     fields: {

@@ -4,7 +4,7 @@
  */
 import {randomUUID} from "node:crypto";
 
-import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {MAX_USAGE_REPLY_BYTES, mayStartAnswerOf, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
@@ -21,9 +21,12 @@ interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: Pa
 
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const ROLES = ["director"] as const;
+const LANE_STARTERS = ["director", "orchestrator"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
+/** Past the host's own limit of 10 seconds, so its reason arrives first. */
+const MAY_START_REPLY_MILLISECONDS = 15_000;
 const MAX_REPLY_BYTES = 256 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
@@ -185,6 +188,9 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
 
+const readMayStart = (options: DirectorToolOptions, key: string) => readHost(options, MAX_REPLY_BYTES, MAY_START_REPLY_MILLISECONDS,
+	{type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, reply => line(JSON.stringify({key, ...mayStartAnswerOf(reply)})));
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator] = trackedWorkDirectorRequestSchema.shape.operation.options;
@@ -224,4 +230,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
+	registrar.registerTool("tracked_work_may_start", {
+		roles: LANE_STARTERS,
+		title: "Read whether a lane may start on a ticket",
+		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
+			"kind is ready, already-started, finished, waits-for-task, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
+			"not-read says nothing about the ticket.",
+		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
+		annotations: {readOnlyHint: true},
+	}, ({key}) => readMayStart(options, key));
 }

@@ -21,6 +21,7 @@ import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { DirectorCheck, NamedDirector } from "./named-director.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
+import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
 import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
@@ -43,6 +44,7 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  mayStart?: MayStart;
 }>;
 
 /**
@@ -141,6 +143,9 @@ function fitSummaryPrRows(page: TrackedWorkPage | TrackedWorkSummary, encode: (v
 
 const refuse = (requestId: string, code: ErrorMessage["code"], message: string, fieldPath?: string): Reply =>
   ({ type: "error", requestId, code, message, ...(fieldPath === undefined ? {} : { fieldPath }) });
+
+const tooSoon = (requestId: string): Reply => refuse(requestId, "too-soon", "Too many tracked work reads. Try again shortly.");
+const denied = (requestId: string): Reply => refuse(requestId, "unauthorized", "Tracked work access denied");
 
 const idle = (access: TrackedWorkAccess, store: TrackedWorkStore) => access.connections.length === 0 && store.listItems().length === 0;
 
@@ -249,7 +254,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const laneSpends: { finishedAt: number; cost: number }[] = [];
@@ -265,6 +270,9 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.slice.get": { kind: "handler", handle({ requestId, request }, context) {
       context.send(readSlice(requestId, request, context));
+    } },
+    "tracked-work.may-start.get": { kind: "handler", async handle({ requestId, key }, context) {
+      context.send(await readMayStart(requestId, key, context));
     } },
     "tracked-work.register": { kind: "handler", handle({ requestId, registration }, context) {
       context.send(register(requestId, registration, context));
@@ -284,24 +292,45 @@ export function createTrackedWorkDispositions(
 
   /** The checks every read shares, then one synchronous pass over the store: no refresh can commit between two reads. */
   function read<Request>(requestId: string, decoded: PageCodecResult<Request>, context: RouterHandlerContext, answer: (store: TrackedWorkStore, request: Request) => Reply): Reply {
-    if (!mayRead(context)) return refuse(requestId, "unauthorized", "Tracked work access denied");
-    const lane = context.laneNodeId !== undefined;
-    if (lane && laneTimeSpent() >= LANE_READ_BUDGET_MS) return refuse(requestId, "too-soon", "Too many tracked work reads. Try again shortly.");
+    if (!mayRead(context)) return denied(requestId);
+    if (overLaneBudget(context)) return tooSoon(requestId);
     if (!decoded.ok) return refuse(requestId, "validation-failed", "Invalid tracked work request", "request");
     const store = access?.store();
     if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
-    const started = monotonicNow();
     try {
-      return answer(store, decoded.value);
+      return meterFor(context)(() => answer(store, decoded.value));
     } catch (error) {
       diagnostics(`Tracked work read failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Tracked work read failed");
-    } finally {
-      if (lane) {
+    }
+  }
+
+  /** The caller is checked again at the end, because its credential can end while the reads run. */
+  async function readMayStart(requestId: string, key: string, context: RouterHandlerContext): Promise<Reply> {
+    if (!mayRead(context)) return denied(requestId);
+    if (overLaneBudget(context)) return tooSoon(requestId);
+    if (access?.mayStart === undefined) return unavailable(requestId, access);
+    const answer = await access.mayStart(key, meterFor(context));
+    if (!mayRead(context)) return denied(requestId);
+    return answer === "busy" ? tooSoon(requestId) : { type: "tracked-work.may-start.result", requestId, answer };
+  }
+
+  /** Charges a lane for the time `work` holds the host; an operator is not charged. */
+  function meterFor(context: RouterHandlerContext): Meter {
+    if (context.laneNodeId === undefined) return (work) => work();
+    return (work) => {
+      const started = monotonicNow();
+      try {
+        return work();
+      } finally {
         const finishedAt = monotonicNow();
         laneSpends.push({ finishedAt, cost: finishedAt - started });
       }
-    }
+    };
+  }
+
+  function overLaneBudget(context: RouterHandlerContext): boolean {
+    return context.laneNodeId !== undefined && laneTimeSpent() >= LANE_READ_BUDGET_MS;
   }
 
   /** Lane read time that finished inside the window ending now; older spends are dropped. */

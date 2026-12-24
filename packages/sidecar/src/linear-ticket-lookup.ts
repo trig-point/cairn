@@ -1,13 +1,16 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LINEAR_TICKET_PATH, type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
-import { normalizeTicketKey } from "@cairn/contract/tracked-work";
+import { normalizeTicketKey, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { LinearTeamKeys } from "./linear-team-keys.ts";
 import { createOperatorLookupHandler, type KeptReads, type KeptScope } from "./operator-lookup.ts";
 
+export type KeelLink = Pick<SourceSnapshot<"project">, "keelSource" | "keelLinkUnreadable">;
+/** The ticket's project as the board finds it: Linear's UUID, or the slug a pasted project URL gives. */
+export type TicketProject = Readonly<{ id: string; slugId: string; link: KeelLink }>;
 export type TicketRead =
-  | Readonly<{ kind: "read"; ticket: LinearTicket }>
+  | Readonly<{ kind: "read"; ticket: LinearTicket; project: TicketProject | null }>
   | Readonly<{ kind: "not-found" }>
   | Readonly<{ kind: "quota" | "failed"; reason: string }>;
 

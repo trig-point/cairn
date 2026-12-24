@@ -10,7 +10,7 @@ import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
-import type { TicketRead } from "./linear-ticket-lookup.ts";
+import type { KeelLink, TicketRead } from "./linear-ticket-lookup.ts";
 import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -71,7 +71,7 @@ const VIEWER_QUERY = "query SettingsCheck { viewer { organization { id urlKey } 
 const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
   organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
 const TICKET_QUERY = `query TicketByKey($id: String!) {
-  issue(id: $id) { identifier title updatedAt trashed state { name type } project { name } } }`;
+  issue(id: $id) { identifier title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } } } }`;
 const WEBHOOK_QUERY = "query WebhookState($id: String!) { webhook(id: $id) { enabled archivedAt } }";
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
@@ -141,7 +141,7 @@ function keelSourceOfUrl(url: string): KeelSource | null {
  * The first link labelled Keel decides: its change, or an unreadable-link flag when it names none, so a later link never wins.
  * No fields when the reply leaves the links out, so the last confirmed link stands.
  */
-function keelFieldsOfLinks(links: unknown): Pick<SourceSnapshot<"project">, "keelSource" | "keelLinkUnreadable"> {
+function keelFieldsOfLinks(links: unknown): KeelLink {
   if (links === undefined || links === null) return {};
   const nodes = fields(links).nodes;
   if (nodes === undefined || nodes === null) return {};
@@ -503,11 +503,11 @@ export class LinearDriver implements TrackerDriver {
       const issue = single(await this.#post(session, TICKET_QUERY, { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
       const state = fields(issue.state);
-      const project = issue.project == null ? null : text(fields(issue.project).name);
+      const project = issue.project == null ? null : fields(issue.project);
       return { kind: "read", ticket: {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
-        project, updatedAt: text(issue.updatedAt),
-      } };
+        project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
+      }, project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) } };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.
