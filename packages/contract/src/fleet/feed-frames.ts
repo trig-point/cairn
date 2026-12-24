@@ -258,12 +258,16 @@ function parseObservedLaunch(record: Record<string, unknown>): RawObservedLaunch
   if (record.profilePinned !== undefined && record.profilePinned !== true) {
     throw new UplinkWireError("observed_launch profilePinned must be true when supplied");
   }
+  if (record.homeFolder !== undefined && record.homeFolder !== true) {
+    throw new UplinkWireError("observed_launch homeFolder must be true when supplied");
+  }
   return {
     source: "observed",
     ...(record.model === undefined ? {} : { model: requiredString(record, "model") }),
     ...(effort === undefined ? {} : { effort }),
     ...(record.otherFlags === undefined ? {} : { otherFlags: parseOtherFlags(record.otherFlags) }),
     ...(record.profilePinned === true ? { profilePinned: true } : {}),
+    ...(record.homeFolder === true ? { homeFolder: true } : {}),
   };
 }
 

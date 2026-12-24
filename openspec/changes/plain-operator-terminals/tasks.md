@@ -70,7 +70,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Reported on Dec 23. It stays open until Herdr answers.
 - [x] 3.20 CAI-6814 SPIKE (no PR): does one held Herdr control connection remove the typing stutter in a plain terminal
   Yes on macOS, but a smaller way does the same (3.21). On Windows the pause is rare, and it stays as it is.
-- [ ] 3.21 CAI-6829 Typing in a plain terminal on a Mac no longer stutters: Cairn's typed line reaches Herdr together with the connection
+- [x] 3.21 CAI-6829 Typing in a plain terminal on a Mac no longer stutters: Cairn's typed line reaches Herdr together with the connection
   Tests: a real local socket gets exactly one line; a Herdr that is gone reads as not sent; when the write is not possible, today's way sends it once; an error after the write reads as unconfirmed.
 
 ## Keel

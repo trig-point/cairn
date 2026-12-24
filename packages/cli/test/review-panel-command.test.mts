@@ -16,7 +16,7 @@ import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCr
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, launchSeat, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
@@ -329,6 +329,77 @@ void test("Ember remains selectable by its caller ID", () => {
   assert.deepEqual(ember.seats.map(seat => seat.id), ["ember1-gw"]);
 });
 
+void test("the default panel and a named include carry both Codex seats", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "codex-seats"];
+  const selected = (...extra: string[]) => {
+    const options = parseReviewPanelOptions([...args, ...extra]);
+    if (options === "help") assert.fail("Expected review options");
+    return options.seats.map(seat => [seat.id, seat.model, seat.pool, seat.metered]).filter(([id]) => String(id).startsWith("codex-"));
+  };
+  const both = [["codex-gpt-6.2-sol", "gpt-6.2-sol", "codex-cap", false], ["codex-gpt-6.1-terra", "gpt-6.1-terra", "codex-cap", false]];
+  assert.deepEqual(selected(), both);
+  assert.deepEqual(selected("--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"), both);
+});
+
+// Echoes the model and effort it was started with, from the catalog a case chooses.
+function codexFixture(root: string, models: readonly string[]): string {
+  const executable = join(root, "codex");
+  writeFileSync(executable, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.179.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(${JSON.stringify(JSON.stringify({ models: models.map(slug => ({ slug })) }))});
+else process.stdin.resume().on("end", () => {
+  const started = args[args.indexOf("--model") + 1] + " " + args.find(arg => arg.startsWith("model_reasoning_effort="));
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change as " + started + " and found nothing to hold.\\nAPPROVE" }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
+});
+`, { mode: 0o700 });
+  return executable;
+}
+
+async function codexSeatOutcomes(context: TestContext, models: readonly string[]) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-codex-seats-")));
+  const codexHome = process.env.CODEX_HOME;
+  context.after(() => {
+    if (codexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = codexHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  process.env.CODEX_HOME = authority;
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  const repo = join(root, "repo");
+  gitIn(root, ["init", "-q", repo]);
+  emptyCommitCheckout(repo);
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "codex-models", "--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"]);
+  if (options === "help") assert.fail("Expected review options");
+  const codexCommand = codexFixture(root, models);
+  const profile = reviewPanelProfile({ seatIds: options.seats.map(seat => seat.id), codex: codexCommand });
+  const seatContext = { repo, head, baseRef: head, prompt: "Review fixture", timeoutMs: 600_000, signal: context.signal,
+    processGate: <TProcess,>(start: (record: (pid: number | undefined) => void) => TProcess) => Promise.resolve(start(() => undefined)) };
+  const outcomes = [];
+  for (const seat of options.seats) {
+    outcomes.push((await launchSeat(seat, seatContext, { ...options, codexCommand }, { direct: undefined, gateway: undefined }, profile)).outcome);
+  }
+  return outcomes;
+}
+
+const reviewText = (outcome: object | undefined) => (outcome as { text?: string }).text ?? JSON.stringify(outcome);
+
+void test("a Codex seat whose model the CLI does not offer is unavailable by name while Sol runs", posix, async context => {
+  const [sol, terra] = await codexSeatOutcomes(context, ["gpt-6.2-sol"]);
+  assert.match(reviewText(sol), /as gpt-6\.2-sol model_reasoning_effort="xhigh"/u);
+  assert.deepEqual(terra, { status: "unavailable", reason: "Codex CLI bundled model catalog for gpt-6.1-terra check failed (0.179.0)" });
+});
+
+void test("the Terra seat starts its own model at Sol's effort", posix, async context => {
+  const [, terra] = await codexSeatOutcomes(context, ["gpt-6.2-sol", "gpt-6.1-terra"]);
+  assert.match(reviewText(terra), /as gpt-6\.1-terra model_reasoning_effort="xhigh"/u);
+});
+
 void test("a paused seat is refused by name in review and approach modes and stays excludable", { skip: pausedSeatIds.length === 0 && "No seat is paused" }, () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "paused-seats"];
   for (const include of ["gemini-4-neon", "sonnet, gemini-4-neon"]) {
@@ -556,7 +627,7 @@ void test("reclaims a dead reservation and retains an unresolved launch", posix,
   await admission.reserve("after-reclaim", "unknown", signal);
   await admission.launch("after-reclaim", signal, () => {});
   identity = "another-successor";
-  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /ownership unknown/u);
+  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /^Error: Review held by run after-reclaim \(process \d+\); restart this machine to clear it$/u);
 });
 
 void test("retains calibration exclusivity through stop and recovery", posix, async context => {
@@ -755,9 +826,9 @@ void test("an unaccounted run stops new starts and leaves a panel under way", po
   await admission.reserve("granted", "seats-two", signal);
   database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
   await launch("under-way");
-  await assert.rejects(launch("granted"), /Review ownership unknown/u);
+  await assert.rejects(launch("granted"), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   admission.enqueue("new", "seats-three");
-  await assert.rejects(admission.grant("new", signal), /Review ownership unknown/u);
+  await assert.rejects(admission.grant("new", signal), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
 });
 
@@ -1727,6 +1798,16 @@ void test("a seat launch that cannot be recorded stops the round", posix, async 
       () => action(() => { throw new Error("Review ownership unknown"); }), role, seat),
   });
   const stop = "Launch refused for seat qwen3.8-gw: Review ownership unknown";
+  assertStopped(round, stop, { "qwen3.8-gw": stop });
+});
+
+void test("a launch refused by a held machine stops the round with the holding run", posix, async context => {
+  const held = "Review held by run approach-1234 (process 4242); restart this machine to clear it";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
+      () => action(() => { throw new Error(held); }), role, seat),
+  });
+  const stop = `Launch refused for seat qwen3.8-gw: ${held}`;
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 

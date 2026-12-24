@@ -1329,6 +1329,7 @@ void test("a replace whose install fails after starting stops the new job before
   const result = await manager(host.runTool).replace(spec());
 
   assert.ok(result.outcome === "failed" && result.previousJob === "restored", JSON.stringify(result));
+  assert.equal(result.previousStarted, true, "the running task was started again");
   const operations = host.calls.map((call) => call.operation);
   assert.ok(operations.lastIndexOf("stop-job") > operations.indexOf("replace-install"), "the new job is stopped after the failed install");
   assert.ok(operations.lastIndexOf("stop-job") < operations.indexOf("replace-restore"), operations.join(" "));
