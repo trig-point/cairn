@@ -468,7 +468,11 @@ void test("reopen and recent give a Gemini lane its saved model and effort, and 
     const recent: string[] = [];
     await runLaneRecentCommand(["recent"], { environment: sandbox.environment, print: line => recent.push(line), warn: () => undefined, readLiveAgents: noLiveAgents });
     const kept = kind === "gemini";
-    assert.equal(result.starts[0]?.join(" ").includes("--model opus --effort high"), kept, kind);
+    for (const [flag, value] of [["--model", "opus"], ["--effort", "high"]] as const) {
+      const at = result.starts[0]?.indexOf(flag) ?? -1;
+      assert.equal(at >= 0 && result.starts[0]?.[at + 1] === value, kept, `${kind} ${flag}`);
+      if (!kept) assert.equal(at, -1, `${kind} ${flag}`);
+    }
     assert.equal(recent.some(line => line.includes("reopen template: cairn") && line.includes("--model opus --effort high")), kept, kind);
   }
 });

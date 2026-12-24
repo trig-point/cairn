@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { recordAgentIdentity, readAgentIdentities } from "../src/agent-identities.ts";
+import { recordAgentIdentity, readAgentIdentities, registerAgentIdentity } from "../src/agent-identities.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
-import { createSessionSettingsReader } from "../src/session-settings.ts";
+import { createSessionSettingsReader, type SessionSettingsReader } from "../src/session-settings.ts";
 
 const SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
 const NEXT_SESSION = "3297649e-199c-4330-a97f-f23d31c12bb0";
@@ -79,25 +79,50 @@ void test("a Codex session's model and effort come from the rollout's newest set
   const reader = createSessionSettingsReader({ claudeHome: directory, codexHome: directory,
     codexServer: { call: () => Promise.resolve({ thread: { id: THREAD, path } }) } });
   assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD }), { model: "gpt-6.2-astra", effort: "medium" });
+  await writeFile(path, `${JSON.stringify({ timestamp: AT, type: "turn_context", payload: { model: "gpt-6.2-sol", effort: "high" } })}\n`);
+  assert.deepEqual(await reader({ kind: "codex", sessionId: THREAD, sinceMs: Date.parse(AT) + 1 }), {}, "a record older than the launch");
 });
 
 void test("a record that moves to a new session takes the old session's changes into its launch settings", async context => {
   const { directory, project, reader } = await home(context);
-  await writeFile(join(project, `${SESSION}.jsonl`), lines([command("effort", "max"), effortSet("max")]));
-  const path = join(directory, "agent-identities.json");
+  const cairnAgentId = "5d1c2b3a-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
   const launchProcess = { pid: 42, startedAtMs: 1 };
   const tuple = { agent: "claude", source: "herdr:claude", kind: "id", value: SESSION } as const;
-  await recordAgentIdentity(path, { cairnAgentId: "5d1c2b3a-6e7f-4a8b-9c0d-1e2f3a4b5c6d", herdrSession: "default", agentKind: "claude", tuple,
-    launchTerminalId: "term-1", launchId: "launch-1", launchProcess, launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }, []);
-  const identities = createAgentIdentities({ path, herdrSession: "default", sessionSettings: reader,
-    startCodexThreadServer: () => assert.fail("no Codex server"), startMuseSessionServer: () => assert.fail("no Muse server"),
-    timer: { setTimeout: () => 0, clearTimeout: () => undefined }, processReader: {} as never, onDiagnostic: message => assert.fail(message) });
-  const rotations = identities.processes!.rotations;
-  rotations.write([{ cairnAgentId: "5d1c2b3a-6e7f-4a8b-9c0d-1e2f3a4b5c6d", fromTuple: tuple, tuple: { ...tuple, value: NEXT_SESSION },
-    launchProcess, launchTerminalId: "term-1", launchId: "launch-1" }]);
-  await rotations.idle();
-  const stored = await readAgentIdentities(path);
-  assert.equal(stored.kind, "ok");
-  const record = stored.kind === "ok" ? stored.records[0] : undefined;
-  assert.deepEqual([record?.tuple.value, record?.launchSettings], [NEXT_SESSION, { model: "opus", effort: "max", permissionMode: "default" }]);
+  const next = { ...tuple, value: NEXT_SESSION };
+  const saved = { model: "opus", effort: "low", permissionMode: "default" } as const;
+  const stalled: SessionSettingsReader = () => new Promise(() => undefined);
+  for (const row of [
+    { name: "a change", command: [command("effort", "max"), effortSet("max")], sessionSettings: reader,
+      moved: { model: "opus", effort: "max", permissionMode: "default" } },
+    { name: "auto", command: [command("effort", "auto"), output("Effort set to auto for this session")], sessionSettings: reader,
+      moved: { model: "opus", effortAuto: true, permissionMode: "default" } },
+    { name: "a read that never settles", command: [], sessionSettings: stalled, moved: saved },
+  ]) {
+    await writeFile(join(project, `${SESSION}.jsonl`), lines(row.command));
+    const path = join(directory, `${row.name}.json`);
+    await recordAgentIdentity(path, { cairnAgentId, herdrSession: "default", agentKind: "claude", tuple,
+      launchTerminalId: "term-1", launchId: "launch-1", launchProcess, launchSettings: saved }, []);
+    const diagnostics: string[] = [];
+    const scheduled = Promise.withResolvers<() => void>();
+    const identities = createAgentIdentities({ path, herdrSession: "default", sessionSettings: row.sessionSettings,
+      startCodexThreadServer: () => assert.fail("no Codex server"), startMuseSessionServer: () => assert.fail("no Muse server"),
+      timer: { setTimeout: run => { scheduled.resolve(run); return 0; }, clearTimeout: () => undefined }, processReader: {} as never,
+      onDiagnostic: message => diagnostics.push(message) });
+    const rotations = identities.processes!.rotations;
+    rotations.write([{ cairnAgentId, fromTuple: tuple, tuple: next, launchProcess, launchTerminalId: "term-1", launchId: "launch-1" }]);
+    if (row.sessionSettings === stalled) (await scheduled.promise)();
+    await rotations.idle();
+    const stored = async () => {
+      const read = await readAgentIdentities(path);
+      return read.kind === "ok" ? [read.records[0]?.tuple.value, read.records[0]?.launchSettings] : read.kind;
+    };
+    assert.deepEqual(await stored(), [NEXT_SESSION, row.moved], row.name);
+    assert.equal(diagnostics.length, row.sessionSettings === stalled ? 1 : 0, row.name);
+    if (row.name !== "auto") continue;
+    for (const [effort, kept] of [[undefined, row.moved], ["high", { model: "opus", effort: "high", permissionMode: "default" }]] as const) {
+      await registerAgentIdentity(path, { cairnAgentId, herdrSession: "default", agentKind: "claude", tuple: next,
+        launchSettings: { permissionMode: "default", ...(effort === undefined ? {} : { effort }) } }, []);
+      assert.deepEqual(await stored(), [NEXT_SESSION, kept], `registered with effort ${effort}`);
+    }
+  }
 });

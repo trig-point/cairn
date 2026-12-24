@@ -25,7 +25,7 @@ import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, 
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
-import type { SessionSettings, SessionSettingsReader } from "../session-settings.ts";
+import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher } from "../managed-pane-launch.ts";
@@ -142,6 +142,7 @@ import type {
   RelaunchIdentityOutcome,
   RelaunchIdentityRequest,
   SavedLaunchSettings,
+  SessionSettings,
 } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
@@ -496,6 +497,8 @@ type PendingAction = {
   failureCause: string | undefined;
   /** An agent.start's role: the wire's, or a resume's saved one; undefined uses the role its name implies. */
   startRole?: AgentRole | null | undefined;
+  /** A resume whose session chose `/effort auto`, saved with the launch. */
+  effortAuto?: boolean | undefined;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -3865,11 +3868,13 @@ export class ActionExecutor {
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
     const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
     // A member upgrade already sent all that applies; the record may describe an earlier launch.
-    const saved = start.local?.duringUpgrade === true ? undefined : record?.launchSettings;
+    // Of an upgrade's own settings only "auto" is not on the wire.
+    const saved = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId)?.settings : record?.launchSettings;
     // A pinned session's flags are compared in full, so nothing may change them.
     const changed = start.pinned?.launch.resumeFlags === undefined
-      ? await this.sessionChange(entry, resume, record?.launchProcess?.startedAtMs) : {};
-    const launched = resumedModelAndEffort(resume.kind, request.payload, saved, changed);
+      ? await this.sessionChange(entry, resume, record?.launchProcess?.startedAtMs ?? record?.launchedAtMs) : {};
+    const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved, changed);
+    entry.effortAuto = effortAuto;
     // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
     const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
     if (refusable && resume.kind === "codex" && launched.model === undefined) {
@@ -3889,8 +3894,7 @@ export class ActionExecutor {
     const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
     const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
     try {
-      return await Promise.race([this.sessionSettings({ kind, sessionId, sinceMs, signal }),
-        abortedOrSettled(signal, new AbortController().signal).then(() => ({}))]);
+      return await readSessionSettingsWithin(this.sessionSettings, { kind, sessionId, sinceMs }, signal);
     } catch (error: unknown) {
       this.onDiagnostic(`Session settings unreadable for ${kind} session ${sessionId}.`, error);
       return {};
@@ -5320,7 +5324,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: resumeSettingsOf(request.payload, entry.startRole),
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}) },
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
@@ -6666,13 +6670,14 @@ function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeT
 
 function resumedModelAndEffort(kind: ResumeTarget["kind"],
   sent: Readonly<{ model?: string; effort?: AgentEffortLevel; settingsAreFallback?: boolean }>,
-  saved: SavedLaunchSettings | undefined, changed: SessionSettings): { model?: string; effort?: AgentEffortLevel } {
+  saved: SavedLaunchSettings | undefined, changed: SessionSettings): { model?: string; effort?: AgentEffortLevel; effortAuto?: boolean } {
   const typed = sent.settingsAreFallback === true ? {} : sent;
   const model = typed.model ?? changed.model ?? saved?.model ?? sent.model;
-  const chosen = typed.effort ?? changed.effort ?? saved?.effort ?? sent.effort;
+  const chosen = typed.effort ?? changed.effort ?? saved?.effort ?? (saved?.effortAuto === true ? "auto" : sent.effort);
   const effort = chosen === "auto" ? undefined : chosen;
   if (kind === "gemini") return resumedGeminiLaunch(sent, model, saved?.effort);
-  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+    ...(chosen === "auto" ? { effortAuto: true } : {}) };
 }
 
 /** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */

@@ -2032,13 +2032,44 @@ void test("a resume takes what was typed, else the session's change, else the sa
     { name: "a permission switch's fallback", sessionSettings: changed, given: { model: "haiku", effort: "high", settingsAreFallback: true }, launch: ["sonnet", "max"] },
     { name: "a fallback with no change", sessionSettings: () => Promise.resolve({}), given: { model: "haiku", settingsAreFallback: true }, launch: ["opus", "low"] },
     { name: "an unreadable session", sessionSettings: () => Promise.reject(new Error("unreadable")), given: {}, launch: ["opus", "low"] },
+    { name: "a switch after a saved auto", sessionSettings: () => Promise.resolve({}), given: { effort: "high", settingsAreFallback: true },
+      recorded: { model: "opus", effortAuto: true, permissionMode: "default" } as const, launch: ["opus", undefined] },
   ]) {
     const harness = await world(context, { sessionSettings: row.sessionSettings, platform: "linux" });
-    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchSettings: saved }), []);
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchSettings: row.recorded ?? saved }), []);
     harness.receive(resumePayload("claude", { workingDirectory: harness.directory, ...row.given }));
     await harness.replied();
     assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
     assert.deepEqual([harness.reply().result?.model, harness.reply().result?.effort], row.launch, row.name);
+    const stored = await readAgentIdentities(harness.path);
+    assert.equal(stored.kind === "ok" && stored.records[0]?.launchSettings?.effortAuto === true, row.launch[1] === undefined, row.name);
+  }
+});
+
+void test("a change older than the current launch never beats that launch", async context => {
+  const low = { effort: "low" } as const;
+  const before = Date.parse("2026-12-20T12:00:00.000Z");
+  for (const row of [
+    // The session's one change is dated: the reader gives it only to a bound that is not newer.
+    { name: "a first start's /effort beats its flag", kind: "claude", record: { launchedAtMs: before - 1 }, given: {}, launch: "low" },
+    { name: "a record without a time reads the session", kind: "claude", record: {}, given: {}, launch: "low" },
+    { name: "a Claude launch with a typed value", kind: "claude", record: { launchedAtMs: before + 1 }, given: {}, launch: "high" },
+    { name: "a Codex launch with a typed value", kind: "codex", record: { launchedAtMs: before + 1 }, given: {}, launch: "high" },
+    { name: "the process start time over the launch time", kind: "claude",
+      record: { launchedAtMs: before + 1, launchProcess: { pid: 42, startedAtMs: before - 1 } }, given: {}, launch: "low" },
+  ] as const) {
+    const harness = await world(context, { platform: "linux",
+      sessionSettings: ({ sinceMs }) => Promise.resolve(sinceMs === undefined || sinceMs <= before ? low : {}) });
+    await recordAgentIdentity(harness.path, keptIdentity(row.kind, { launchId: "launch-old", ...row.record,
+      launchSettings: { model: "opus", effort: "high", permissionMode: "default" } }), []);
+    const sent = Date.now();
+    harness.receive(resumePayload(row.kind, { workingDirectory: harness.directory, ...row.given }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+    assert.equal(harness.reply().result?.effort, row.launch, row.name);
+    const stored = await readAgentIdentities(harness.path);
+    const launchedAtMs = stored.kind === "ok" ? stored.records[0]?.launchedAtMs : undefined;
+    assert.ok(launchedAtMs !== undefined && launchedAtMs >= sent, `${row.name}: the resume records its own launch time`);
   }
 });
 

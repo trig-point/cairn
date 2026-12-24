@@ -12,7 +12,7 @@ import {
   type IdentityUpdate,
   type SessionRotation,
 } from "./agent-identities.ts";
-import type { SessionSettingsReader } from "./session-settings.ts";
+import { readSessionSettingsWithin, SESSION_READ_LIMIT_MS, type SessionSettingsReader } from "./session-settings.ts";
 import type { AgentProcessReader } from "./agent-process-reader.ts";
 import { archiveCodexThread, openCodexThread, type CodexThreadServer } from "./codex-thread.ts";
 import { openGeminiSession, openMuseSession, type MuseSessionServer } from "./muse-session.ts";
@@ -79,15 +79,21 @@ export type ConnectorAgentIdentities = Readonly<{
   }>;
 }>;
 
-async function withSessionChange(update: SessionRotation, { sessionSettings, onDiagnostic }:
-  Readonly<{ sessionSettings?: SessionSettingsReader; onDiagnostic: (message: string, error?: unknown) => void }>): Promise<SessionRotation> {
+/** The read is bounded: one that never ended would stop every later rotation. */
+async function withSessionChange(update: SessionRotation, { sessionSettings, timer, onDiagnostic }:
+  Readonly<{ sessionSettings?: SessionSettingsReader; timer: UplinkTimer; onDiagnostic: (message: string, error?: unknown) => void }>): Promise<SessionRotation> {
   const { fromTuple, launchProcess } = update;
   if (sessionSettings === undefined || fromTuple.agent !== "claude" || fromTuple.kind !== "id") return update;
+  const limit = new AbortController();
+  const scheduled = timer.setTimeout(() => limit.abort(), SESSION_READ_LIMIT_MS);
   try {
-    return { ...update, changed: await sessionSettings({ kind: "claude", sessionId: fromTuple.value, sinceMs: launchProcess.startedAtMs }) };
+    return { ...update, changed: await readSessionSettingsWithin(sessionSettings,
+      { kind: "claude", sessionId: fromTuple.value, sinceMs: launchProcess.startedAtMs }, limit.signal) };
   } catch (error: unknown) {
     onDiagnostic(`Session settings unreadable for claude session ${fromTuple.value}.`, error);
     return update;
+  } finally {
+    timer.clearTimeout(scheduled);
   }
 }
 

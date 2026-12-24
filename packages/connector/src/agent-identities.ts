@@ -8,7 +8,6 @@ import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
-import type { SessionSettings } from "./session-settings.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably } from "./durable-write.ts";
 
 /** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
@@ -25,10 +24,15 @@ export type ProviderTuple = Readonly<{
 export type SavedLaunchSettings = Readonly<{
   model?: string;
   effort?: AgentEffortLevel;
+  /** The person chose `/effort auto`: no effort flag, and no older or fallback effort comes back. */
+  effortAuto?: boolean;
   permissionMode: "default" | "bypass";
   /** The start's role: null is a proven none, and an absent field is unknown. */
   agentRole?: AgentRole | null;
 }>;
+
+/** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
+export type SessionSettings = Readonly<{ model?: string; effort?: AgentEffortLevel | "auto" }>;
 
 /**
  * One Cairn agent ID and the provider conversation it names. Herdr listings update its display hints.
@@ -49,6 +53,8 @@ export type AgentIdentityRecord = Readonly<{
   launchSettings?: SavedLaunchSettings;
   /** The launch's own process, written once from the first reading that shows its launch session. */
   launchProcess?: ProcessIdentity;
+  /** When this launch was sent: the bound on its session's changes until the process is read. */
+  launchedAtMs?: number;
   /** Present only for a bypass launch; the feed marks the agent from it. */
   permissionMode?: "bypass";
   codexProfileDigest?: string;
@@ -233,7 +239,8 @@ export async function registerAgentIdentity(
       delete launch.githubRepoVerified;
       const refreshed = replaceLaunchFields(record, {
         ...launch, launchSettings: { ...record.launchSettings, ...candidate.launchSettings },
-        ...(sameLaunch ? { launchId: observedLaunchId, launchProcess } : {}),
+        ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
+          ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
         ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
       });
       registered = { ...refreshed, cairnAgentId };
@@ -250,6 +257,7 @@ export async function registerAgentIdentity(
 /** The fields that describe a record's latest launch; a resume rewrites them and nothing else. */
 type LaunchFields = Readonly<{
   herdrSession: string;
+  launchedAtMs?: number;
   launchPaneId?: string;
   launchTerminalId?: string;
   launchId?: string;
@@ -273,7 +281,7 @@ export type RelaunchIdentityOutcome =
   | Readonly<{ kind: "changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
-const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
 
 function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
   const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
@@ -288,6 +296,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchId === undefined ? {} : { launchId: record.launchId }),
     ...(record.launchSettings === undefined ? {} : { launchSettings: record.launchSettings }),
     ...(record.launchProcess === undefined ? {} : { launchProcess: record.launchProcess }),
+    ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
     ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
   };
@@ -331,12 +340,13 @@ export async function deleteAgentIdentity(identitiesPath: string, cairnAgentId: 
   return deleted;
 }
 
+/** A newer effort, "auto" included, replaces both forms of the older one. */
 function changedSettings({ launchSettings }: StoredRecord, changed: SessionSettings | undefined): Pick<StoredRecord, "launchSettings"> {
   if (launchSettings === undefined || changed === undefined) return {};
-  const { effort, ...rest } = launchSettings;
-  const next = changed.effort ?? effort;
+  const { effort, effortAuto, ...rest } = launchSettings;
+  const next = changed.effort ?? (effortAuto === true ? "auto" : effort);
   return { launchSettings: { ...rest, ...(changed.model === undefined ? {} : { model: changed.model }),
-    ...(next === undefined || next === "auto" ? {} : { effort: next }) } };
+    ...(next === undefined ? {} : next === "auto" ? { effortAuto: true } : { effort: next }) } };
 }
 
 /**
@@ -542,6 +552,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
     permissionMode: value.permissionMode,
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
+    ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
     ...role,
   };
 }
@@ -606,11 +617,17 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...(value.launchId === undefined ? {} : { launchId: value.launchId as string }),
     ...storedLaunchSettings(value, value.agentKind),
     ...(launchProcess === undefined ? {} : { launchProcess }),
+    ...storedLaunchedAt(value),
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
     ...storedAttached(value),
   };
+}
+
+/** A malformed time is dropped alone: the whole session is then read. */
+function storedLaunchedAt({ launchedAtMs }: Record<string, unknown>): Pick<AgentIdentityRecord, "launchedAtMs"> {
+  return typeof launchedAtMs === "number" && Number.isFinite(launchedAtMs) ? { launchedAtMs } : {};
 }
 
 /** A malformed mark is dropped alone; the next complete list writes it again. */

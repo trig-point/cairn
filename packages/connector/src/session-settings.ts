@@ -1,12 +1,10 @@
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+import type { SessionSettings } from "./agent-identities.ts";
 import { codexRolloutPath } from "./live-permission-mode.ts";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
 import { readClaudeSessionBackwards } from "./transcript/claude/file-reader.ts";
 import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type JsonlBackwardCursor,
   type ReadJsonlBackwardsResult } from "./transcript/jsonl-file-reader.ts";
-
-/** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
-export type SessionSettings = Readonly<{ model?: string; effort?: AgentEffortLevel | "auto" }>;
 
 export type SessionSettingsTarget = Readonly<{
   kind: "claude" | "codex";
@@ -63,6 +61,11 @@ function commandChange(name: "model" | "effort", argument: string, named: string
   return { effort: level as AgentEffortLevel | "auto" };
 }
 
+/** Read newest first, so the first record from before the launch ends the search. */
+function olderThan(record: Readonly<Record<string, unknown>>, sinceMs: number | undefined): boolean {
+  return sinceMs !== undefined && typeof record.timestamp === "string" && Date.parse(record.timestamp) < sinceMs;
+}
+
 async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }: SessionSettingsTarget): Promise<SessionSettings> {
   let found: Change = {};
   const settled = new Set<"model" | "effort">();
@@ -70,7 +73,7 @@ async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }
   const outputs = new Map<string, string>();
   await scanBackwards(async cursor => await readClaudeSessionBackwards({ claudeHome, sessionId, ...(cursor === undefined ? {} : { cursor }) }),
     signal, record => {
-      if (sinceMs !== undefined && typeof record.timestamp === "string" && Date.parse(record.timestamp) < sinceMs) return true;
+      if (olderThan(record, sinceMs)) return true;
       if (record.isSidechain === true) return false;
       const message = object(record.message);
       if (record.type === "assistant") {
@@ -96,7 +99,7 @@ async function claudeSettings(claudeHome: string, { sessionId, sinceMs, signal }
 }
 
 async function codexSettings(server: CodexAppServerClient, codexHome: string,
-  { sessionId, signal }: SessionSettingsTarget): Promise<SessionSettings> {
+  { sessionId, sinceMs, signal }: SessionSettingsTarget): Promise<SessionSettings> {
   const path = await codexRolloutPath(server, codexHome, sessionId, signal);
   if (path === undefined) return {};
   const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
@@ -105,6 +108,7 @@ async function codexSettings(server: CodexAppServerClient, codexHome: string,
     ...(cursor === undefined ? {} : { cursor }), makeError,
     openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Codex", makeError) }),
   signal, record => {
+    if (olderThan(record, sinceMs)) return true;
     const payload = object(record.payload);
     const settings = record.type === "turn_context" ? payload
       : record.type === "event_msg" && payload?.type === "thread_settings_applied" ? object(payload.thread_settings) : undefined;
@@ -115,6 +119,23 @@ async function codexSettings(server: CodexAppServerClient, codexHome: string,
     return true;
   });
   return found;
+}
+
+/** The longest a read with no action deadline of its own may take. */
+export const SESSION_READ_LIMIT_MS = 5_000;
+
+/** A read that outlives its signal is left behind, so nothing waits on it. */
+export async function readSessionSettingsWithin(reader: SessionSettingsReader, target: SessionSettingsTarget,
+  signal: AbortSignal): Promise<SessionSettings> {
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const abort = (): void => aborted.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([reader({ ...target, signal }), aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 export function createSessionSettingsReader(options: Readonly<{
