@@ -75,6 +75,16 @@ void test("CAI-5554: Blocked tickets lists every open ticket with an open blocke
   assert.match(unlaned, /Blocked tickets 1 CAI-5411 waits for CAI-5126 Other project/u);
 });
 
+void test("Blocked tickets also lists a ticket that only the plan holds, with its open earlier tasks", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const [first] = tracker.members ?? [];
+  assert.ok(first);
+  const open = { ...first, category: "unstarted", blockedBy: [] } as const;
+  const shown = (earlierTasks?: { task: string; ticket?: string }[]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
+  assert.ok(shown([{ task: "4.1", ticket: "CAI-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for Task 4.1 · CAI-7 Task 4.12`));
+  assert.match(shown(), /Blocked tickets 0 No blocked tickets/u);
+});
+
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
   assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
 });

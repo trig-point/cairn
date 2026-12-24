@@ -196,7 +196,7 @@ function SectionHeading({ title, count }: { title: string; count?: string | unde
   return <div className="tw-heading"><h3>{title}</h3>{count !== undefined && <span className="tw-count">{count}</span>}</div>;
 }
 
-/** Project asks, open tickets with open blockers, and keel tasks waiting on prerequisites or an outside event. */
+/** Project asks, open tickets with open blockers or open earlier tasks, and keel tasks waiting on prerequisites or an outside event. */
 export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }: IssuesSectionProps): React.JSX.Element {
   const { asks, assignments } = detail;
   const asksSetUp = notSetUp?.has("asks") !== true;
@@ -236,6 +236,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                   {blocker.title === null && <span className="tw-muted">{blocker.projectName ?? "Other project"}</span>}
                 </Fragment>
               ))}
+              {member.earlierTasks?.map(({ task, ticket }) => <span key={task}>{[`Task ${task}`, ticket].filter(Boolean).join(" · ")}</span>)}
             </li>
           ))}
         </ul>
