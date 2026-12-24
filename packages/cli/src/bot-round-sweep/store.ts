@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult } from "@cairn/connector";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { askUntilFree, busyClock, type BusyClock } from "../review-busy.ts";
 import { prCorrelationParser } from "./pr-correlation.ts";
 import { family, type Round } from "./recorder.ts";
 
@@ -15,13 +15,6 @@ interface StoredRow extends ObjectValue { seat: string; targetRef: string; round
 const PAGE_ROUNDS = 100;
 
 class ReplyTooLarge extends Error {}
-
-/** The waits of `historyRetryDelays` in review-store's judge-round.ts, which owns them; importing it would add a dependency. */
-const BUSY_WAITS = [500, 1_000];
-/** How a busy review store words a refused read or write, quoted as it arrives in the reply. */
-const BUSY_STORE = '"Review history lock is busy"';
-
-class Busy extends Error {}
 
 function object(value: unknown): ObjectValue {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Malformed review history object");
@@ -48,40 +41,22 @@ function recordOperationId(args: ObjectValue): string {
 
 /** Calls a review operation on this machine's Cairn review history route and returns the parsed JSON result. */
 export function routeCall(paths: HistoryPaths, dispatch: Dispatch = requestLocalReviewHistory,
-  wait: (milliseconds: number) => Promise<unknown> = delay): Call {
+  clock: BusyClock = busyClock): Call {
   return async (name, args) => {
     const operation = (name === "review_record"
       ? { name, arguments: args, operationId: recordOperationId(args) }
       : { name, arguments: args }) as ReviewHistoryOperation;
-    const attempt = async (): Promise<unknown> => {
-      const reply = await dispatch(paths, operation);
-      if (reply.kind !== "fleet") {
-        const message = `${name}: review history ${reply.kind}${"reason" in reply ? ` (${reply.reason})` : ""}`;
-        throw "reason" in reply && reply.reason === "busy" ? new Busy(message) : new Error(message);
-      }
-      if (reply.result.outcome !== "tool-result") {
-        const reason = "reason" in reply.result ? reply.result.reason : undefined;
-        const message = `${name}: review history ${reply.result.outcome}${reason ? ` (${reason})` : ""}`;
-        throw reason === "reply-too-large" ? new ReplyTooLarge(message) : new Error(message);
-      }
-      const text = reply.result.result.content.map(part => part.text).filter(part => typeof part === "string").join("\n");
-      if (reply.result.result.isError) {
-        const message = `${name}: ${text}`;
-        throw text.includes(BUSY_STORE) ? new Busy(message) : new Error(message);
-      }
-      if (!text) throw new Error(`${name}: empty result`);
-      return JSON.parse(text) as unknown;
-    };
-    for (let retry = 0; ; retry++) {
-      try {
-        return await attempt();
-      } catch (error) {
-        const pause = BUSY_WAITS[retry];
-        // A repeated record replays its receipt, so retrying a write is safe.
-        if (!(error instanceof Busy) || pause === undefined) throw error;
-        await wait(pause);
-      }
+    const reply = await askUntilFree(() => dispatch(paths, operation), clock);
+    if (reply.kind !== "fleet") throw new Error(`${name}: review history ${reply.kind}${"reason" in reply ? ` (${reply.reason})` : ""}`);
+    if (reply.result.outcome !== "tool-result") {
+      const reason = "reason" in reply.result ? reply.result.reason : undefined;
+      const message = `${name}: review history ${reply.result.outcome}${reason ? ` (${reason})` : ""}`;
+      throw reason === "reply-too-large" ? new ReplyTooLarge(message) : new Error(message);
     }
+    const text = reply.result.result.content.map(part => part.text).filter(part => typeof part === "string").join("\n");
+    if (reply.result.result.isError) throw new Error(`${name}: ${text}`);
+    if (!text) throw new Error(`${name}: empty result`);
+    return JSON.parse(text) as unknown;
   };
 }
 

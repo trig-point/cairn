@@ -328,6 +328,10 @@ export type FenceHarness = Readonly<{
 
 export type FenceHarnessOptions = Readonly<{
   withActionExecutor?: boolean;
+  /** What the fake daemon answers a method with, over its defaults. */
+  daemonResults?: Readonly<Record<string, unknown>>;
+  /** Settles each harness dispatch with the connector's own reply. */
+  relayReplies?: boolean;
   modelGatewayFor?: NonNullable<Parameters<typeof ConnectorUplinkServer.start>[0]["modelGatewayFor"]>;
 }>;
 
@@ -369,6 +373,17 @@ export async function fenceHarness(options: FenceHarnessOptions = {}): Promise<F
       onDiagnostic: (message) => diagnostics.push(message),
     });
     server.useAuthority(authority);
+    if (options.relayReplies === true) {
+      const actions = (server as unknown as { actionDispatcher: {
+        replyReceived(leg: unknown, frame: { requestId: string; action: UplinkActionName; outcome: "ok"; result: unknown }): void;
+      } }).actionDispatcher;
+      const received = actions.replyReceived.bind(actions);
+      actions.replyReceived = (leg, frame) => {
+        received(leg, frame);
+        const { requestId, action, outcome, result } = frame;
+        dispatcher.settle(HARNESS_NODE_ID, { requestId, action, outcome, cause: "reply", result } as Parameters<HarnessDispatcher["settle"]>[1]);
+      };
+    }
     const stopLeaseObservation = authority.observeLeases(leases);
     return { server, authority, dispatcher, stopLeaseObservation };
   };
@@ -406,14 +421,14 @@ export async function fenceHarness(options: FenceHarnessOptions = {}): Promise<F
     clock: monotonic,
     socketFactory: () => {
       const socket = new FakeDaemonSocket((request, activeSocket) => {
-        const reply =
+        const reply = options.daemonResults?.[request.method] ?? (
           request.method === "ping"
             ? { type: "pong", version: "test", protocol: 20, capabilities: {} }
             : request.method === "pane.read"
               ? { type: "pane_read", read: { text: HARNESS_PANE_TEXT, truncated: false } }
             : request.method === "agent.prompt"
               ? { type: "agent_prompted" }
-              : { type: "ok" };
+              : { type: "ok" });
         const deliver = (): void => {
           activeSocket.emitData(`${JSON.stringify({ id: request.id, result: reply })}\n`);
         };
