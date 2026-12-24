@@ -48,9 +48,13 @@ function knownZone(zone: string): boolean {
 }
 
 // Only the reset time leaves a message: the rest of an error's text can hold request content.
-function limitReason(message: string): string {
+export function limitResetTime(message: string): string | undefined {
   const found = resetForms.map(form => form.exec(message)?.groups).find(Boolean);
-  const resets = found && (found.zone === undefined || knownZone(found.zone)) ? found.time : undefined;
+  return found && (found.zone === undefined || knownZone(found.zone)) ? found.time : undefined;
+}
+
+function limitReason(message: string): string {
+  const resets = limitResetTime(message);
   return resets ? `Account limit is used up, resets ${resets}` : "Account limit is used up";
 }
 
