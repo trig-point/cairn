@@ -34,6 +34,7 @@ import {
   requireConnectorConfig,
   closeOperationStore,
 } from "../src/bin.ts";
+import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import {
   connectorRestartInvocation,
@@ -1366,7 +1367,7 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
-async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error) {
+async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {
   const root = await mkdtemp(join(tmpdir(), "cairn-startup-probes-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const stateRoot = join(root, "state");
@@ -1377,6 +1378,8 @@ async function startupProbeFixture(context: TestContext, port = 0, presenceError
   const config = configSchema.parse({
     ...input,
     daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl },
+    ...(admissionAsked && { reviewHistory: { dataHostNodeId: "review-data-host",
+      codexJudge: { command: join(root, "codex"), registryPath: join(root, "models.env") } } }),
   });
   const ownerPath = `${nodeLockPath(stateRoot, nodeId)}.connector-owner.json`;
   const catalog = Promise.withResolvers<CodexCatalogRun>();
@@ -1402,6 +1405,9 @@ async function startupProbeFixture(context: TestContext, port = 0, presenceError
     return heldLock;
   }, undefined, { HOME: root, CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root }, undefined, undefined, {
     onDiagnostic: uplink.onDiagnostic,
+    // A service owned by another user settles nothing, so an answer that asks its owner came from review admission.
+    ...(admissionAsked && { reviewAdmissionService: (node: string) =>
+      ({ directory: join(root, "admission"), nodeId: node, get uid() { admissionAsked.push(node); return -1; } }) }),
     agentCli: {
       platform: "darwin",
       resolveCli: fixtureAgentResolution,
@@ -1473,11 +1479,12 @@ void test("buildConnector waits for both startup probes and sends the released c
 }, async (context) => {
   const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
   context.after(() => closeWebSocketServer(server));
+  const asked: string[] = [];
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   server.on("connection", (socket) => socket.once("message", (data) => hello.resolve(
     JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>,
   )));
-  const fixture = await startupProbeFixture(context, await listenWebSocketServer(server));
+  const fixture = await startupProbeFixture(context, await listenWebSocketServer(server), undefined, asked);
   try {
     await fixture.waitForOwner();
     await fixture.presenceStarted.promise;
@@ -1489,6 +1496,15 @@ void test("buildConnector waits for both startup probes and sends the released c
     const connector = await fixture.build;
     assert.deepEqual(await awaitWithDeadline(fixture.startupContinued, "GitHub lane setup"),
       { catalogReleased: true, presenceReleased: true });
+    const { judgeReservationSettled } = Reflect.get(connector, "options") as { judgeReservationSettled?: (id: string) => Promise<boolean> };
+    assert.ok(judgeReservationSettled, "a member would never settle an interrupted run");
+    const before = asked.length;
+    assert.equal(await judgeReservationSettled("run"), false);
+    assert.ok(asked.length > before);
+    const { subscriptionJudge } = Reflect.get(connector, "options") as { subscriptionJudge?: ReturnType<typeof createCodexJudge> };
+    assert.ok(subscriptionJudge, "the configured Codex judge reaches the connector");
+    const admission = subscriptionJudge(context.signal, {} as Parameters<typeof subscriptionJudge>[1]);
+    assert.equal(admission.identity.role, "JUDGE_CODEX");
     connector.start();
     const frame = await fixture.uplink.waitFor(hello.promise);
     assert.equal(frame.type, "connector.hello");

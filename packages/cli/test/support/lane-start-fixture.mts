@@ -104,7 +104,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     cleanups.push(() => listener.close());
     const output: string[] = [];
     const warnings: string[] = [];
-    const options = { environment, clock, progress: { isTerminal: true, write: (text: string) => progress.push(text) },
+    const options = { environment, clock, checkPane: () => Promise.resolve(undefined), progress: { isTerminal: true, write: (text: string) => progress.push(text) },
       print: (line: string) => output.push(line), warn: (line: string) => warnings.push(line) };
     const accountHome = join(root, "account-home.mts");
     await writeFile(accountHome, `import os from "node:os"; import { syncBuiltinESMExports } from "node:module";\nos.userInfo = () => ({ homedir: ${JSON.stringify(root)} }); syncBuiltinESMExports();\n`);
@@ -122,7 +122,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
       let stdout = "", stderr = "";
       // A launch has a start time of its own, after every earlier start settled; the next millisecond guarantees that here.
       const invokedAt = Math.floor(performance.timeOrigin + performance.now()) + 1;
-      const commandOptions = { invokedAt, environment: { ...environment }, heartbeat: true, signal: new AbortController().signal,
+      const commandOptions = { invokedAt, environment: { ...environment }, checkPane: options.checkPane, heartbeat: true, signal: new AbortController().signal,
         progress: { isTerminal: false, write: (text: string) => { stderr += text; } },
         print: (line: string) => { stdout += `${line}\n`; }, warn: (line: string) => { stderr += `${line}\n`; } };
       const [first, ...rest] = [...command, ...extra];

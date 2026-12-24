@@ -60,7 +60,7 @@ const RESUMED_SESSION = "11111111-1111-4111-8111-111111111111";
 async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ parentAgentId: string | null; resumeSessionId?: string }>,
   storedRoleFor?: SpawnHandlerOptions["storedRoleFor"]) {
   const started: Array<Readonly<{ agentRole?: string | null; parentAgentId?: string | null }>> = [];
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: {
       createPane: () => Promise.resolve({ paneId: "pane-child", terminalId: "term_child", workspaceId: "workspace-child", ownership: "ownership-child" }),
@@ -135,7 +135,7 @@ void test("CAI-1877: the refusal reaches the browser as a typed parentAgentId fa
     startAgent: () => Promise.reject(new Error("startAgent must not run")),
     closePane: () => Promise.resolve(),
   };
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: unusedPort,
     directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },

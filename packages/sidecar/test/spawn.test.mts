@@ -46,7 +46,7 @@ void test("managed candidates match the launch prerequisites on each node", asyn
     await fc.assert(fc.asyncProperty(state, state, fc.constantFrom("valid", "resume", "parent", "drive", "blank", "root", "gemini"), async (mac, windows, variant) => {
       const states = { mac, windows };
       const probes: [node: string, path: string][] = [];
-      const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool,
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool,
         startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
         placement: { nodes: () => nodes, read: node => {
           const reading = states[node as keyof typeof states];
@@ -93,7 +93,7 @@ void test("a paused managed preview leaves confirmation free to claim the attemp
     }
   }();
   let probes = 0;
-  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port, reservations: pool,
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
     placement: { nodes: () => [nodeId], read: () => reading },
     directoryResolver: { resolve: async () => ++probes === 1 ? await release.promise : { absolutePath: "/workspace/project" } },
@@ -127,7 +127,7 @@ void test("without lane policy a managed start needs a named machine and can rep
   const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
   const port = new FakeSpawnPort();
   const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route: { label: "Own login", revision: "a".repeat(64) } };
-  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
     placement: { nodes: () => [nodeId], read: () => reading },
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
@@ -163,7 +163,7 @@ void test("a browser keeps an observed start when its final write fails", async 
       WHEN json_type(NEW.state, '$.reply') = 'object' BEGIN SELECT RAISE(FAIL, 'fixture write fault'); END`);
     const port = new FakeSpawnPort();
     const route = { label: "Own login", revision: "a".repeat(64) };
-    const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
       placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
       directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
@@ -196,7 +196,7 @@ void test("Forget before final settlement prevents a late success from changing 
     }
   }();
   const route = { label: "Own login", revision: "a".repeat(64) };
-  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, clock: clock.clock, timer: clock.timer,
     placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
@@ -252,7 +252,7 @@ void test("a relay replay stays consumed when storage faults during its connecto
     start.bind(port.createdPane);
     start.beforeStart({});
     start.finish();
-    const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
       placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
       readStartAttempt: async (_nodeId, id, revoke) => {
@@ -285,7 +285,7 @@ void test("a source hold after busy leaves a reserved pane open even when sample
   const route = { label: "Own login", revision: "a".repeat(64) };
   const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route };
   const recoveryReads: string[] = [];
-  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
     placement: { nodes: () => [nodeId], read: () => reading },
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
@@ -321,7 +321,7 @@ void test("a late reservation proof cannot trigger a pane close", async () => {
   const releaseProof = Promise.withResolvers<void>();
   const route = { label: "Own login", revision: "a".repeat(64) };
   const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route };
-  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool,
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, clock: clock.clock, timer: clock.timer,
     placement: { nodes: () => [nodeId], read: () => reading },
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
@@ -686,7 +686,7 @@ function handlerFor(
   const fakeClock = new FakeSpawnClock();
   const resolverCalls: Array<Readonly<{ nodeId: string; path: string }>> = [];
   const diagnostics: string[] = [];
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: new FixedMachineDirectory(connected),
     port,
     directoryResolver: {
@@ -782,7 +782,7 @@ void test("out-of-root working directories are refused before workspace creation
     resolve: () => Promise.resolve({ reason: "outside_root" }),
   };
   const fakeClock = new FakeSpawnClock();
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: new FixedMachineDirectory(true),
     port,
     directoryResolver: resolver,
@@ -1072,4 +1072,45 @@ void test("a bypass spawn on a machine that allows it asks the connector for byp
   assert.equal(response.type, "agent.spawned");
   assert.equal(response.type === "agent.spawned" ? response.permissionMode : undefined, "bypass");
   assert.equal(port.startOptions[0]?.permissionMode, "bypass");
+});
+
+void test("a start the gateway has no account for is refused before any pane exists", async () => {
+  const port = new FakeSpawnPort();
+  const message = "No Codex account on the gateway. Add one in Settings.";
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port,
+    accountRefusalFor: () => message,
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    allowedKinds: ["codex"], startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [] });
+  assert.deepEqual(await handler.handleClientMessage(SPAWN_MESSAGE), {
+    type: "error", requestId: SPAWN_MESSAGE.requestId, code: "validation-failed", message, dispatch: "not dispatched",
+  });
+  assert.deepEqual(port.calls, []);
+});
+
+void test("an automatic lane start says why no machine takes it when the gateway has no account", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const message = "No Codex account on the gateway. Add one in Settings.";
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 1, "machine-b": 1 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] }, "machine-b": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const port = new FakeSpawnPort();
+  const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route: { label: "model gateway", revision: "a".repeat(64) } };
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool, accountRefusalFor: () => message,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    placement: { nodes: () => [nodeId], read: () => reading },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+  });
+  try {
+    const placement = { mode: "automatic", version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".", placement },
+      { ownerId: "operator", admissionOwner: "operator" }), { type: "agent.spawn.placement", status: "reusable", message });
+    assert.deepEqual(port.calls, []);
+    const shared = new SpawnHandler({ machines: { isConnected: () => true }, port, reservations: pool,
+      accountRefusalFor: (node) => node === nodeId ? message : undefined,
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+      placement: { nodes: () => [nodeId, "machine-b"], read: () => reading },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    assert.partialDeepStrictEqual(await shared.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".", placement },
+      { ownerId: "operator", admissionOwner: "operator" }), { type: "agent.spawn.placement", status: "confirm", offer: { nodeId: "machine-b" } });
+  } finally { pool.close(); }
 });

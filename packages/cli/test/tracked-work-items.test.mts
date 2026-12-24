@@ -293,16 +293,38 @@ void test("CAI-6069: tracked-work show prints one escaped line for each waiting 
     ({ task, section: 1, wave: 1, line: task, title: task, flag: null, complexity: null, dependsOn: [], state, ticket: null, ...(waitsFor === undefined ? {} : { waitsFor }) });
   const tasks = [row("1.1", "waiting", "three green nights"), row("1.2", "in-flight", "a vendor reply"), row("1.3", "waiting"), row("1.4", "waiting", HOSTILE), row("1.5", "ready")];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
-    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [] }) }] });
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [], openCriticalPath: [] }) }] });
   context.after(plane.close);
   const cairn = await member(context, plane.endpoint.url, secret);
   assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.includes("Waits for")), ["Task 1.1  Waits for: three green nights", `Task 1.4  Waits for: ${HOSTILE_ESCAPED}`]);
 });
 
+// Purpose: an agent reading show learns that a ticket is unknown, and why, rather than that its task waits.
+void test("tracked-work show prints each task whose ticket was not read or not found, and the tasks after it, also as JSON", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  type Task = NonNullable<SummaryDetail["keel"]>["tasks"][number];
+  const row = (task: string, state: Task["state"], more: Partial<Task> = {}): Task =>
+    ({ task, section: 1, wave: 1, line: task, title: task, flag: null, complexity: null, dependsOn: [], state, ...more });
+  const external = (identifier: string) => ({ where: "external", identifier }) as const;
+  const tasks = [row("1.1", "not-read", { ticket: external("PER-1"), notRead: "hourly-limit", waitsFor: "a vendor reply" }), row("1.2", "not-found", { ticket: external(HOSTILE) }), row("1.3", "not-read", { notRead: "project-not-read" }),
+    row("1.4", "waiting", { afterUnread: [{ ticket: "PER-1", state: "not-read" }, { ticket: HOSTILE, state: "not-found" }] }), row("1.5", "ready")];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [], openCriticalPath: [] }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.startsWith("Task ")), [
+    "Task 1.1  Waits for: a vendor reply", "Task 1.1  PER-1  Not read: Linear's hourly limit reached", `Task 1.2  ${HOSTILE_ESCAPED}  Not found`, "Task 1.3  Not read: project not read",
+    `Task 1.4  After PER-1 (not read), ${HOSTILE_ESCAPED} (not found)`,
+  ]);
+  const { detail } = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { detail: SummaryDetail };
+  assert.deepEqual(detail.keel?.tasks.map(({ state, notRead, afterUnread }) => [state, notRead, afterUnread?.length]),
+    [["not-read", "hourly-limit", undefined], ["not-found", undefined, undefined], ["not-read", "project-not-read", undefined], ["waiting", undefined, 2], ["ready", undefined, undefined]]);
+});
+
 // Purpose: the command names the tickets, times, reasons and machines that the page shows, and --json carries them as data.
 void test("tracked-work show prints the project's waits and each ticket's time or reason, plain and --json", SOCKET, async context => {
   const secret = randomBytes(32).toString("base64url");
-  const readyWaits = { waiting: 1, longestSince: "2026-12-24T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"] };
+  const readyWaits = { waiting: 1, longestSince: "2026-12-24T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"], judged: "yes" as const };
   const issueRef = { connectionId: "linear", externalId: "id-1" };
   const readyTickets = [{ issueRef, identifier: "CAI-1", task: "1.1", since: "2026-12-24T12:00:00.000Z" }, { issueRef, identifier: HOSTILE, task: null, reason: "lanes-not-read" as const }];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],

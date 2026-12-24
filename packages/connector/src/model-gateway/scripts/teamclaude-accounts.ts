@@ -5,6 +5,11 @@
  * presents the shared `proxy.apiKey`, which never leaves the container. No key or token is
  * printed; the names and identities go only to the connector's private pipe, which shows a name
  * only after its label rule.
+ *
+ * "remove" and "rename" answer nothing about what they did: the connector reads the accounts again.
+ *
+ * `INPUT.op` "start" and "finish" drive TeamClaude's own sign-in. Its error texts hold email addresses,
+ * so a finish answers with a fixed word, plus the saved account's name for the private pipe or, for another account, the new link.
  */
 export const TEAMCLAUDE_ACCOUNTS_SCRIPT = String.raw`
 import { readFileSync } from "node:fs";
@@ -18,11 +23,66 @@ async function run() {
   } catch {
     return { refused: "read-failed" };
   }
-  const read = (key) => fetch(INPUT.statusUrl, { headers: key ? { "x-api-key": key } : {} });
+  const key = loaded.proxy?.trustLoopback === false ? loaded.proxy.apiKey : undefined;
+  const headers = key ? { "x-api-key": key } : {};
+  const login = async (step, body) => {
+    const reply = await fetch(new URL("login/" + step, INPUT.statusUrl), { method: "POST",
+      headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(INPUT.timeoutMs) });
+    return { ...await reply.json().catch(() => ({})), status: reply.status };
+  };
+  const { account: target, id: loginId, code: pasted } = INPUT;
+  if (INPUT.op === "start") {
+    try {
+      const { status, id, url } = await login("start", target === undefined ? {} : { account: target });
+      return status === 200 ? { id, url } : { refused: "sign-in-failed" };
+    } catch {
+      return { refused: "sign-in-failed" };
+    }
+  }
+  if (INPUT.op === "finish") {
+    try {
+      const { status, ok, url, action, account } = await login("finish", { id: loginId, code: pasted });
+      if (status === 200 && ok === true) return { finished: "ok", action: ["added", "updated"].find((word) => word === action), name: account };
+      if (status === 409 && url) return { finished: "wrong-account", url };
+      return { finished: { 400: "paste-refused", 404: "sign-in-expired", 409: "busy", 502: "sign-in-failed" }[status] ?? "unclear" };
+    } catch {
+      return { finished: "unclear" };
+    }
+  }
+  const secrets = [loaded.proxy?.apiKey, ...(loaded.proxy?.clientKeys ?? []).map((entry) => entry?.key),
+    ...(loaded.accounts ?? []).flatMap((account) => [account.accessToken, account.refreshToken, account.apiKey])]
+    .filter((secret) => typeof secret === "string" && secret !== "");
+  const safe = (name) => typeof name === "string" && !secrets.some((secret) => name.includes(secret)) ? name : "";
+  const { account: held, accountId, org, name: renamed } = INPUT;
+  const control = (path, body) => fetch(new URL(path, INPUT.statusUrl), { method: "POST",
+    headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(INPUT.timeoutMs) });
+  if (INPUT.op === "remove") {
+    try {
+      const reply = await control("account-remove", { account: held, ...(org ? { org } : {}) });
+      return reply.status === 403 ? { refused: "write-refused" } : {};
+    } catch {
+      return {};
+    }
+  }
+  if (INPUT.op === "rename") {
+    if (safe(renamed) === "") return { refused: "name-hidden" };
+    try {
+      // TeamClaude has no rename route, so the file is changed as its command line does it, then reloaded.
+      const { renameAccount } = await import(INPUT.configOpsModule);
+      await config.atomicConfigUpdate((disk) => {
+        if (!disk.accounts.some((account) => account.id === accountId && account.name === held)) throw new Error("changed");
+        renameAccount(disk, held, renamed);
+      });
+      // The file is saved, so whatever the reload answers, the read decides.
+      await control("reload", {});
+      return {};
+    } catch {
+      return {};
+    }
+  }
   let status;
   try {
-    let reply = await read();
-    if (reply.status === 401 && loaded.proxy?.apiKey) reply = await read(loaded.proxy.apiKey);
+    const reply = await fetch(INPUT.statusUrl, { headers });
     if (reply.status === 401 || reply.status === 403) return { refused: "authentication-failed" };
     if (!reply.ok) return { refused: "read-failed" };
     status = await reply.json();
@@ -31,14 +91,17 @@ async function run() {
   }
   // loadConfig mints an id for a row without one, so the stored ids are read from the file itself.
   const stored = JSON.parse(readFileSync(INPUT.configPath, "utf8")).accounts ?? [];
-  const secrets = [loaded.proxy?.apiKey, ...(loaded.proxy?.clientKeys ?? []).map((entry) => entry?.key),
-    ...(loaded.accounts ?? []).flatMap((account) => [account.accessToken, account.refreshToken, account.apiKey])]
-    .filter((secret) => typeof secret === "string" && secret !== "");
-  const safe = (name) => typeof name === "string" && !secrets.some((secret) => name.includes(secret)) ? name : "";
   const anthropic = (account) => !account.provider || account.provider === "anthropic";
   return {
+    // TeamClaude finds a sign-in's account by name among all of them, whatever their provider.
+    names: stored.map((account) => safe(account.name)),
+    ids: stored.map((account) => account.id),
     accounts: stored.filter(anthropic).map((account) => ({
-      id: account.id, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
+      id: account.id, org: account.orgUuid, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
+      type: account.type, disabled: account.disabled === true, delegated: Boolean(account.importFrom),
+      // TeamClaude starts without a row it has no credential for, or whose import failed.
+      loadable: !account.importFrom && Boolean(account.localAI || (account.type === "apikey" ? account.apiKey : account.accessToken)),
+      identified: Boolean(account.accountUuid && account.orgUuid),
     })),
     // Only what teamClaudeAccountRow reads: a balancer's own error text never leaves.
     rows: (status.accounts ?? []).filter(anthropic).map((row) => ({

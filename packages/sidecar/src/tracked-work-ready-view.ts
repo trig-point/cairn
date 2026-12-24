@@ -8,6 +8,7 @@ export type ReadyWaitsAnswer = Readonly<{
   waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: ReadyDoubt }>[];
   switchedOff: readonly string[];
+  judged: "yes" | "no-plan" | ReadyDoubt;
 }>;
 
 type Member = Pick<Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>, "issueRef" | "identifier">;
@@ -18,9 +19,9 @@ export const lanesNeverSetUp = (fleet: FleetReading | undefined): boolean =>
 
 export function readyWaitsCount(answer: ReadyWaitsAnswer | undefined): Pick<RailEntry, "readyWaits"> {
   if (answer === undefined) return {};
-  const { waits, cannotTell, switchedOff } = answer;
+  const { waits, cannotTell, switchedOff, judged } = answer;
   return { readyWaits: { waiting: waits.length, longestSince: waits[0]?.since ?? null, cannotTell: cannotTell.length,
-    notConnected: waits.length + cannotTell.length === 0 ? [] : [...switchedOff] } };
+    notConnected: waits.length + cannotTell.length === 0 ? [] : [...switchedOff], judged } };
 }
 
 /** The answer's tickets in its own order, each with its key and its task. A ticket that left the tracked projects goes by the key the plan last used. */

@@ -20,3 +20,33 @@
 - 2026-12-24 | 7.7, 8.7 | stalled | other | What each waits for is now in waitsFor.
 - 2026-12-24 | 7.20 | added | bug | A stopped-lane notice was dropped while the orchestrator's machine was still connecting
 - 2026-12-24 | 6.17 | added | bug | An install run stopped because Defender was restarting right after the test machine booted
+- 2026-12-24 | 10.1 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.2 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.3 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.4 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.5 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.6 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.7 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.8 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 10.9 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
+- 2026-12-24 | 8.1 | stalled | operator | Canceled in Linear and replaced by 10.7.
+- 2026-12-24 | 6.12 | stalled | operator | It now waits for task 10.7, which removes this case.
+- 2026-12-24 | 2.15, 7.7, 10.2 | stalled | other | Proven, so the tasks are ticked and wait for nothing.
+- 2026-12-24 | 10.10 | added | review | Found in the review of 10.4
+- 2026-12-24 | 10.4 | dependency | review | It writes private files, so 10.10 comes first
+- 2026-12-24 | 10.10 | stalled | other | The change is merged and was checked on Windows, so the task is ticked.
+- 2026-12-24 | 5.13 | added | operator | A nearly full disk on a fleet machine should reach the phone and Fleet Health
+- 2026-12-24 | 5.13 | dependency | operator | It uses the alert way of 2.3
+- 2026-12-24 | 5.3 | stalled | other | Done and checked, so the task is ticked and waits for nothing.
+- 2026-12-24 | 10.1 | stalled | operator | The operator decided: build now, change setup after the cutover. The task is ticked.
+- 2026-12-24 | 10.3, 10.4 | stalled | operator | They are built and reviewed now and merge after the cutover.
+- 2026-12-24 | 10.7 | stalled | other | One of the three changes it waited for is in main.
+- 2026-12-24 | 10.11 | added | operator | One machine can use its own logins, and an install must leave it that way
+- 2026-12-24 | 10.12 | added | operator | Setup asks the same question before a machine joins
+- 2026-12-24 | 2.3 | stalled | other | The new watchdog has taken over, so the task is ticked and waits for nothing.
+- 2026-12-24 | 10.11, 10.12 | removed | operator | The operator does not want setup to change for this.
+- 2026-12-24 | 5.14 | added | operator | The operator asked whether deploys caused the crashes
+- 2026-12-24 | 7.21 | added | other | Seen once on a Windows run in CI
+- 2026-12-24 | 10.13 | added | split | 10.7 was larger than one pull request: the installer first, then what setup shows
+- 2026-12-24 | 10.8 | dependency | split | It needs the second half too
+- 2026-12-24 | 10.7 | stalled | operator | It is built and reviewed now and merges after the cutover. The two changes it waited for are in main.

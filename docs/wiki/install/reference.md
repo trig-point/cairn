@@ -268,6 +268,34 @@ Removing `gemini` deletes its container, its volume, your Google keys, your endp
 keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
 
+## Review judge on a member
+
+A member can score the findings of a recorded review round with its own judge. Set one of these
+three in the member config under `reviewHistory`, with absolute paths. The data host takes none,
+and a config that sets more than one is refused. Take `claudeJudge` when the machine reaches Claude
+through the model gateway, and `subscriptionJudge` when it has its own Claude sign-in. Keep `subscriptionJudge` with
+`account` where findings must be scored on one account only. Take `codexJudge` when the findings may go to the shared
+Codex accounts and the Claude pool is short.
+
+- `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+  Set `account` to the Claude email address the judge must be signed in to; `profile` must then be a folder of its own, not your everyday Claude folder. To see how that folder is signed in, run `claude auth status --json` with `CLAUDE_CONFIG_DIR` set to it. Check that its `orgId` is the approved organization before copying it into `organization` (which requires `account`); the judge refuses to score on any other sign-in. After saving these settings, run `cairn-connector restart` on that machine; until then the running connector uses the settings it read at its start. While `account` is set, paid rounds are off.
+- `claudeJudge`: Claude Code through the Claude gateway route on that machine (`command`, `registryPath`).
+  It needs no Claude sign-in; the gateway picks the account.
+- `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
+  It needs no Codex sign-in; the gateway picks the account.
+
+`codexJudge.command` must name the Codex program itself. A `codex` installed with npm is a script,
+which is refused. The program is inside the package, at
+`lib/node_modules/@openai/codex/node_modules/@openai/codex-<system>/vendor/<target>/bin/codex`
+under your Node folder. With the standalone installer, the `codex` command already points at the program.
+The model registry named by `registryPath` must hold these three lines:
+
+```
+MODEL_JUDGE_CODEX=gpt-6.2-sol
+EFFORT_JUDGE_CODEX=high
+POOL_JUDGE_CODEX=codex-cap
+```
+
 ## OpenAI-compatible endpoints
 
 The Gemini gateway can also pass requests to other OpenAI-compatible endpoints. Run these on the

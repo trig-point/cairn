@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { seatFailureReason, type CliSeatCapture } from "./seat-cli-process.ts";
-import { committedServerName, committedToolPrefix } from "./seat-cli-profile.ts";
+import { committedServerName, committedToolPrefix, isAccountGuard, permittedClaudePlugins } from "./seat-cli-profile.ts";
 import { readPathKey } from "./seat-snapshot.ts";
 import { readRegularFile } from "./seat-repo-tools.ts";
 
@@ -126,7 +126,7 @@ function permittedClaudeTools(event: Json, tools: readonly string[]): boolean {
   return Array.isArray(event.tools) && event.tools.length === tools.length && tools.every(tool => (event.tools as unknown[]).includes(tool)) &&
     Array.isArray(event.mcp_servers) && (tools.length === 0 ? event.mcp_servers.length === 0 :
       event.mcp_servers.length === 1 && record(event.mcp_servers[0])?.name === committedServerName && record(event.mcp_servers[0])?.status === "connected") &&
-    ["plugins", "skills"].every(key => Array.isArray(event[key]) && event[key].length === 0);
+    permittedClaudePlugins(event.plugins) && Array.isArray(event.skills) && event.skills.length === 0;
 }
 
 // Names come from the CLI's own event and end up in a seat's reason, so they are cleaned and capped.
@@ -142,8 +142,11 @@ function listed(value: unknown): unknown[] {
 function claudeInitSurprises(event: Json, tools: readonly string[]): string[] {
   const offered = listed(event.tools);
   const servers = listed(event.mcp_servers).map(record);
+  const plugins = listed(event.plugins);
+  // One guard is allowed, so only what came beside it is a surprise.
+  const guard = plugins.findIndex(isAccountGuard);
   const found = [
-    ...listed(event.plugins).map(item => surprise("plugin", record(item)?.source ?? record(item)?.name ?? item)),
+    ...plugins.filter((_, index) => index !== guard).map(item => surprise("plugin", record(item)?.source ?? record(item)?.name ?? item)),
     ...listed(event.skills).map(item => surprise("skill", record(item)?.name ?? item)),
     ...offered.filter(tool => !tools.includes(String(tool))).map(tool => surprise("tool", tool)),
     ...servers.filter(server => tools.length === 0 || server?.name !== committedServerName || server.status !== "connected")

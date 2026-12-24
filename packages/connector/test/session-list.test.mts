@@ -111,6 +111,17 @@ void test("a rename beats Claude Code's own title, which beats the first prompt;
   });
 });
 
+void test("a first prompt's sender line is no part of a Claude or Codex title", async () => {
+  const line = "[cairn-sender: orchestrator name=review-orch id=0123456789abcdef]";
+  await withClaudeHome([{ folder: claudeProjectKey(CHOSEN), index: 1, modifiedAtMs: BASE_TIME_MS, lines: [userRecord(CHOSEN, `${line}\nBuild the page`)] }],
+    async (claudeHome) => { assert.equal((await listChosen(claudeHome)).entries[0]?.title, "Build the page"); });
+  const server = fakeCodexServer([
+    { id: "thread-brief", updatedAt: 2, cwd: CHOSEN, preview: `${line}\nBuild the page` },
+    { id: "thread-quoting", updatedAt: 1, cwd: CHOSEN, preview: `Explain ${line}` },
+  ], []);
+  assert.deepEqual((await listCodex(server)).entries.map(entry => entry.title), ["Build the page", `Explain ${line}`]);
+});
+
 void test("more than the bound lists the newest 20 and counts the rest as older", async () => {
   const key = claudeProjectKey(CHOSEN);
   const files = Array.from({ length: 25 }, (_, index) => ({

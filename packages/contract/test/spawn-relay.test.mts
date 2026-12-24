@@ -46,6 +46,16 @@ void test("spawn relay rejects missing, empty, malformed, oversized and privileg
   assert.throws(() => parseSpawnRelayRequest("{"));
   assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...request, firstPrompt: "a".repeat(MAX_SPAWN_RELAY_BYTES) })), /spawn-relay-too-large/);
 });
+void test("a start keeps its pane on both hops, and an unusable pane is dropped without refusing it", () => {
+  const { relay, ...payload } = request;
+  for (const [parse, message] of [[parseSpawnRelayRequest, { ...payload, relay }],
+    [parseConnectorAgentSpawn, { ...payload, type: "connector.agent.spawn", requestId: "request" }]] as const) {
+    assert.equal(parse(JSON.stringify({ ...message, senderPane: "w1:p1" })).senderPane, "w1:p1");
+    for (const senderPane of ["", 7, null, "p".repeat(1025)]) {
+      assert.equal(parse(JSON.stringify({ ...message, senderPane })).senderPane, undefined);
+    }
+  }
+});
 void test("ordinary relay requests and frames enforce the lane ticket key", () => {
   const { relay, ...payload } = request;
   const frame = { ...payload, type: "connector.agent.spawn", requestId: "request" };

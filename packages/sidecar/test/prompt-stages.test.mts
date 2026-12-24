@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import type { ServerMessage } from "@cairn/contract";
@@ -107,7 +107,7 @@ void test("Claude confirms submitted text with a medium effort badge on the uppe
   await drainMicrotasks();
   await runOccurrenceToDeadline(run, sent);
   const final = await sent.finished;
-  assert.equal(final.type === "prompt.accepted" ? final.startedBy : final.type, "text");
+  assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
 });
 
 void test("Claude submission rejects malformed composer borders", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
@@ -176,3 +176,235 @@ for (const observation of ["held", "history-and-held", "submitted", "unknown-fra
 }
 }
 }
+
+const SETUP_CHECK_NAME = "setup-check-0123456789abcdef0123";
+const UNDRAWN_SCREEN = "Starting up";
+
+/** A new agent's pane: not drawn yet on the first read, then its box, then whatever the write left. */
+async function startFirstPrompt(sign: Readonly<{ kickoff?: true; agentName?: string; agentKind?: string }>, after: "submitted" | "held" | "untouched", undrawn = 1) {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  const writes: number[] = [];
+  let reads = 0;
+  const screens = {
+    submitted: `> ${PROMPT_TEXT}\n${composer}`,
+    held: composer.replace(/\n❯[^\n]*\n/u, `\n❯ ${PROMPT_TEXT}\n`),
+    untouched: composer,
+  };
+  const run = await startPromptRun({
+    ...sign,
+    initialWorking: true,
+    onSubmit: () => { writes.push(reads); },
+    readRecent: () => {
+      reads += 1;
+      if (writes.length > 0) return Promise.resolve(screens[after]);
+      return Promise.resolve(reads <= undrawn ? UNDRAWN_SCREEN : composer);
+    },
+  });
+  const finish = async (): Promise<ServerMessage> => {
+    for (let step = 0; step < 40 && run.settled() === undefined; step += 1) {
+      run.clock.advance(PROMPT_POLL_INTERVAL_MS);
+      await drainMicrotasks();
+      run.reportWorking(false);
+    }
+    return await run.finished;
+  };
+  return { run, writes, finish };
+}
+
+async function assertStartedByText(sign: Readonly<{ kickoff?: true; agentName?: string }>): Promise<void> {
+  const { writes, finish } = await startFirstPrompt(sign, "submitted");
+
+  const final = await finish();
+
+  assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
+  assert.equal(writes.length, 1);
+}
+
+async function assertStillPending(after: "submitted" | "held" | "untouched", undrawn = 1): Promise<ServerMessage> {
+  const { writes, finish } = await startFirstPrompt({ agentName: SETUP_CHECK_NAME }, after, undrawn);
+
+  const final = await finish();
+
+  assert.equal(final.type, "prompt.pending");
+  assert.equal(writes.length, 1);
+  return final;
+}
+
+void test("a setup check's first prompt to an agent already read as running is seen started by its text", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStartedByText({ agentName: SETUP_CHECK_NAME });
+});
+
+void test("a lane's first prompt to an agent already read as running is seen started by its text", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStartedByText({ kickoff: true, agentName: "review-lane" });
+});
+
+void test("a first prompt whose screen is never recognised stays pending with the missing count", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const final = await assertStillPending("submitted", Number.POSITIVE_INFINITY);
+
+  assert.match(final.type === "prompt.pending" ? final.deliveryNote ?? "" : "", /could not establish a prompt text baseline/u);
+});
+
+void test("a first prompt that a busy agent never takes stays pending", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStillPending("untouched");
+});
+
+void test("a first prompt left in the input box stays pending", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await assertStillPending("held");
+});
+
+void test("a reply to a running agent is written after one read of an unrecognised screen", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { run, writes, finish } = await startFirstPrompt({ agentName: "review-lane" }, "submitted");
+
+  assert.deepEqual(writes, [1]);
+  assert.equal(run.clock.nowMs, 0);
+  assert.equal((await finish()).type, "prompt.pending");
+});
+
+void test("a first prompt to a kind whose screen cannot be recognised is written after one read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { run, writes, finish } = await startFirstPrompt({ kickoff: true, agentName: "review-lane", agentKind: "gemini" }, "submitted");
+
+  assert.deepEqual(writes, [1]);
+  assert.equal(run.clock.nowMs, 0);
+  assert.equal((await finish()).type, "prompt.pending");
+});
+
+const CODEX_CAPTURES = new URL("./fixtures/prompt/", import.meta.url);
+
+async function codexCapture(name: string): Promise<string> {
+  return stripVTControlCharacters(await readFile(new URL(name, CODEX_CAPTURES), "utf8"));
+}
+
+/** A new Codex: not drawn on the first read, then its fresh-start box, then the sent prompt above that box. */
+async function codexFirstScreens(): Promise<{ read: (written: boolean) => Promise<string>; reads: () => number }> {
+  const fresh = await codexCapture("codex-0.174.0-fresh-start-idle-ansi.txt");
+  const submitted = fresh.replace(/\n(─{10,}\r?\n› Ask Codex to do anything)/u, `\n› ${PROMPT_TEXT}\n\n$1`);
+  assert.notEqual(submitted, fresh);
+  let reads = 0;
+  return {
+    reads: () => reads,
+    read: (written) => {
+      reads += 1;
+      if (written) return Promise.resolve(submitted);
+      return Promise.resolve(reads === 1 ? UNDRAWN_SCREEN : fresh);
+    },
+  };
+}
+
+/** Steps far past the write's own waits, so a prompt that is never confirmed settles and fails instead of hanging. */
+async function stepUntilSettled(clock: { advance: (stepMs: number) => void }, settled: () => ServerMessage | undefined): Promise<void> {
+  for (let step = 0; step < 600 && settled() === undefined; step += 1) {
+    clock.advance(PROMPT_POLL_INTERVAL_MS);
+    await drainMicrotasks();
+  }
+}
+
+void test("a new Codex 0.174 takes its first prompt as soon as its ruled box is drawn", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const screens = await codexFirstScreens();
+  const writes: number[] = [];
+  const run = await startPromptRun({
+    agentName: SETUP_CHECK_NAME, agentKind: "codex", initialWorking: true,
+    onSubmit: () => { writes.push(screens.reads()); },
+    readRecent: () => screens.read(writes.length > 0),
+  });
+
+  await stepUntilSettled(run.clock, run.settled);
+  const final = await run.finished;
+
+  assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
+  assert.deepEqual(writes, [2]);
+});
+
+void test("a new Codex with no session yet takes its first keys once its box is drawn", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const screens = await codexFirstScreens();
+  const writes: number[] = [];
+  const run = startOccurrenceHandler({
+    kickoff: true, agentKind: "codex", initialWorking: true,
+    onSubmit: () => { writes.push(screens.reads()); },
+    readRecent: () => screens.read(writes.length > 0),
+  });
+  const sent = run.send("codex-kickoff", PROMPT_TEXT);
+  await drainMicrotasks();
+
+  await stepUntilSettled(run.clock, sent.settlement);
+  const final = await sent.finished;
+
+  assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
+  assert.deepEqual(writes, [2]);
+});
+
+/** Whether a submitted prompt can be looked for on each captured Codex screen. */
+const CODEX_SCREENS_RECOGNISED: Readonly<Record<string, boolean>> = {
+  "codex-0.162.1-branch-status-idle-ansi.txt": true,
+  "codex-0.162.1-branch-status-idle-plain.txt": true,
+  "codex-0.162.1-new-activity-idle-ansi.txt": false,
+  "codex-0.162.1-new-activity-idle-plain.txt": false,
+  "codex-0.162.1-queued-question-collapsed-ansi.txt": true,
+  "codex-0.162.1-queued-question-collapsed-plain.txt": true,
+  "codex-0.162.1-queued-question-long-collapsed-ansi.txt": true,
+  "codex-0.162.1-queued-question-long-collapsed-plain.txt": true,
+  "codex-0.162.1-queued-question-long-open-ansi.txt": false,
+  "codex-0.162.1-queued-question-long-open-plain.txt": false,
+  "codex-0.162.1-queued-question-open-ansi.txt": false,
+  "codex-0.162.1-queued-question-open-plain.txt": false,
+  "codex-0.162.1-resumed-idle-ansi.txt": true,
+  "codex-0.162.1-resumed-idle-plain.txt": true,
+  "codex-0.162.1-windows-queued-question-footer-only-ansi.txt": true,
+  "codex-0.162.1-windows-queued-question-footer-only-plain.txt": true,
+  "codex-0.162.1-windows-queued-question-open-ansi.txt": false,
+  "codex-0.162.1-windows-queued-question-open-plain.txt": false,
+  "codex-0.162.1-windows-queued-question-other-plain.txt": false,
+  "codex-0.169.1-idle-ansi.txt": true,
+  "codex-0.169.1-working-ansi.txt": true,
+  "codex-0.171.0-inline-context-warning-ansi.txt": false,
+  "codex-0.171.0-inline-context-warning-draft-ansi.txt": false,
+  "codex-0.172.0-resumed-inline-context-ansi.txt": false,
+  "codex-0.174.0-draft-ansi.txt": true,
+  "codex-0.174.0-fresh-start-idle-ansi.txt": true,
+  "codex-0.174.0-idle-ansi.txt": true,
+  "codex-0.174.0-question-12h-ansi.txt": true,
+  "codex-0.174.0-question-24h-ansi.txt": true,
+  "codex-0.174.0-question-placeholder-draft-ansi.txt": true,
+  "codex-0.174.0-working-ansi.txt": true,
+  "codex-0.175.0-permissions-modal-ansi.txt": false,
+  "codex-0.179.0-pasted-brief-ansi.txt": true,
+  "codex-mac-approval-ansi.txt": false,
+  "codex-mac-idle-ansi.txt": true,
+  "codex-mac-idle-plain.txt": true,
+  "codex-mac-postanswer-0159-ansi.txt": true,
+  "codex-mac-postanswer-0159-plain.txt": true,
+  "codex-mac-postturn-idle-ansi.txt": true,
+  "codex-mac-prose-question-0159-ansi.txt": true,
+  "codex-mac-prose-question-0159-no-tip-derived-ansi.txt": true,
+  "codex-mac-prose-question-0159-no-tip-derived-plain.txt": true,
+  "codex-mac-prose-question-0159-plain.txt": true,
+  "codex-windows-approval-ansi.txt": false,
+  "codex-windows-approval-visible.txt": false,
+  "codex-windows-idle-ansi.txt": true,
+  "codex-windows-queued-question-footer-plain.txt": true,
+  "codex-windows-update-prompt-ansi.txt": false,
+};
+
+void test("every captured Codex screen is read as a transcript or left alone", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const names = (await readdir(CODEX_CAPTURES)).filter((name) => name.startsWith("codex-")).sort();
+  const seen: [string, boolean][] = [];
+  for (const name of names) {
+    const screen = await codexCapture(name);
+    const run = await startPromptRun({ initialWorking: false, readRecent: () => Promise.resolve(screen) });
+    const final = await runToDeadline(run);
+    seen.push([name, !(final.type === "prompt.pending" && /could not establish a prompt text baseline/u.test(final.deliveryNote ?? ""))]);
+  }
+
+  assert.deepEqual(Object.fromEntries(seen), CODEX_SCREENS_RECOGNISED);
+});
+
+void test("a draft or a pasted-content row in a ruled box is never counted as sent", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const pasted = await codexCapture("codex-0.179.0-pasted-brief-ansi.txt");
+  const marker = /› (\[Pasted Content \d+ chars\])/u.exec(pasted)?.[1] ?? assert.fail("no pasted row");
+  for (const [prompt, box] of [[marker, pasted], [PROMPT_TEXT, pasted.replace(marker, PROMPT_TEXT)]] as const) {
+    let written = false;
+    const empty = box.replace(`› ${prompt}`, "› Ask Codex to do anything");
+    const run = await startPromptRun({ prompt, initialWorking: false, onSubmit: () => { written = true; }, readRecent: () => Promise.resolve(written ? box : empty) });
+
+    assert.equal((await runToDeadline(run)).type, "prompt.pending", prompt);
+  }
+});

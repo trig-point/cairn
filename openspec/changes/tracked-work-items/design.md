@@ -79,7 +79,7 @@ The director named on the Operator asks page may add a project and set its orche
 
 ### Use the existing message channel
 
-Agent-to-agent observations, staleness alerts, next-step notices, and director reports use the CAI-5051 and CAI-5128 store-first channel and its read path. The receiver reads the stored message when ready and delivery is confirmable through that channel. The tracked-work store holds domain evidence. It adds no message store, pane prompts, or other delivery path. Local source collection, evaluation, and board reads can land before the channel is ready.
+Agent-to-agent observations, staleness alerts, and director reports use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, are typed into the recipient's pane instead. The receiver reads the stored message when ready and delivery is confirmable through that channel. The tracked-work store holds domain evidence. It adds no message store and no delivery path besides these two. Local source collection, evaluation, and board reads can land before the channel is ready.
 
 ## Risks / Trade-offs
 

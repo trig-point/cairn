@@ -28,21 +28,74 @@ const edgesOf = (map: KeelMap) => map.edges.map((edge) => [edge.id, edge.critica
 const columnOfEachTask = (map: KeelMap) => [...map.nodeOfTask].map(([task, id]) => [task, map.nodes.find((node) => node.id === id)?.column]);
 const waveOfEachTask = (input: MapInput, map: KeelMap) => [...map.nodeOfTask.keys()].map((task) => [task, input.tasks.find((entry) => entry.task === task)?.wave]);
 
-void test("the folded view draws one box per section per wave in its wave's column, merges equal edges, keeps the critical path and focuses the next critical step", () => {
+void test("the folded view holds every finished group in one box, draws each open group in its wave's column, and names the wave", () => {
   const map = mapKeel(mapFixture, { kind: "folded" });
-  assert.deepEqual(drawn(map), [
-    ["fold:alpha:1", 1, false, "2 of 2 done"], ["fold:alpha:2", 2, false, "0 of 1 done"],
-    ["fold:beta:2", 2, false, "0 of 1 done"], ["fold:beta:3", 3, false, "0 of 1 done"],
-  ]);
-  assert.deepEqual(columnOfEachTask(map), waveOfEachTask(mapFixture, map));
-  assert.deepEqual(edgesOf(map), [
-    ["fold:alpha:1->fold:alpha:2", false], ["fold:alpha:1->fold:beta:2", true], ["fold:beta:2->fold:beta:3", true], ["fold:alpha:1->fold:beta:3", false],
-  ]);
-  assert.deepEqual([map.tray.map((task) => task.task), map.focus], [["2.3"], "fold:beta:2"]);
-  assert.deepEqual([...map.targets], [
-    ["fold:alpha:1", { kind: "section", section: "alpha" }], ["fold:alpha:2", { kind: "section", section: "alpha" }],
-    ["fold:beta:2", { kind: "section", section: "beta" }], ["fold:beta:3", { kind: "section", section: "beta" }],
-  ]);
+  assert.deepEqual(drawn(map), [["fold:finished", 1, false, undefined], ["fold:alpha:2", 2, false, "0 of 1 done"], ["fold:beta:2", 2, false, "0 of 1 done"], ["fold:beta:3", 3, false, "0 of 2 done"]]);
+  assert.deepEqual(map.nodes.map((node) => node.label), ["2 done", "Wave 2 · Alpha", "Wave 2 · Beta", "Wave 3 · Beta"]);
+  assert.deepEqual(edgesOf(map), [["fold:finished->fold:alpha:2", false], ["fold:finished->fold:beta:2", false], ["fold:beta:2->fold:beta:3", true], ["fold:finished->fold:beta:3", false]]);
+  assert.deepEqual([map.finished, map.focus], [2, "fold:beta:2"]);
+  assert.deepEqual([...map.targets].slice(0, 2), [["fold:finished", { kind: "finished" }], ["fold:alpha:2", { kind: "section", section: "alpha" }]]);
+});
+
+void test("an opened finished box shows its groups as boxes of their own, with no arrow into a finished group", () => {
+  const map = mapKeel(mapFixture, { kind: "folded" }, true);
+  assert.deepEqual(drawn(map)[0], ["fold:alpha:1", 1, false, "2 of 2 done"]);
+  assert.deepEqual([map.finished, edgesOf(map).map(([id]) => id).filter((id) => String(id).endsWith("fold:alpha:1"))], [2, []]);
+  assert.ok(edgesOf(map).some(([id]) => id === "fold:alpha:1->fold:beta:2"));
+  // Alpha's first wave has open work again and its second is finished; the only link between them starts at a finished task.
+  const states = new Map<string, MapInput["tasks"][number]["state"]>([["1.2", "ready"], ["1.3", "done"]]);
+  const mixed = mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: states.get(task.task) ?? task.state })) }, { kind: "folded" });
+  assert.deepEqual([mixed.nodeOfTask.get("1.3"), edgesOf(mixed).filter(([id]) => String(id).endsWith("->fold:finished"))], ["fold:finished", []]);
+});
+
+void test("a box names its open tasks by ticket or number and title, says how many more do not fit, and names no finished task", () => {
+  const extra = [1, 2, 3, 4, 5].map((index) => ({ ...mapFixture.tasks[2]!, task: `5.${index}`, name: `Extra ${index}`, ticket: index === 1 ? "CAI-7" : null }));
+  const { nodes } = mapKeel({ ...mapFixture, tasks: [...mapFixture.tasks, ...extra] }, { kind: "folded" }, true);
+  const box = nodes.find((node) => node.id === "fold:alpha:2");
+  assert.deepEqual(box?.description?.split("\n"), ["1.3 Step 1.3", "CAI-7 Extra 1", "5.2 Extra 2", "5.3 Extra 3", "+2 more"]);
+  assert.match(box?.ariaLabel ?? "", /Extra 5/u);
+  assert.equal(box?.hover?.split("\n").slice(0, 2).join(" | "), "Wave 2 · Alpha | 0 of 6 done");
+  assert.match(box?.hover ?? "", /\nCAI-7 Extra 1\n[^]*Extra 5$/u);
+  assert.equal(nodes.find((node) => node.id === "fold:alpha:1")?.description, undefined);
+});
+
+void test("an open task that waits says for which tickets, events and unread tickets, and one that waits for nothing says nothing", () => {
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, waitsFor: "the operator", dependsOn: ["2.1", "1.1", "1.3"], afterUnread: [{ ticket: "1.3", state: "not-read" as const }] } : task)) };
+  const lines = (id: string) => mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === id)?.description?.split("\n");
+  assert.deepEqual(lines("fold:beta:3")?.slice(0, 3), ["2.2 Step 2.2", "  Waits for: CAI-1", "  Waits for: the operator"]);
+  assert.equal(lines("fold:beta:3")?.[3], "  After 1.3 (not read)");
+  assert.deepEqual(lines("fold:beta:2"), ["CAI-1 Step 2.1"]);
+});
+
+void test("a task whose direct dependencies are finished still says which open task further back holds it, each once", () => {
+  const states = new Map<string, MapInput["tasks"][number]["state"]>([["1.1", "ready"], ["1.3", "done"], ["2.1", "done"]]);
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: states.get(task.task) ?? task.state, dependsOn: task.task === "2.2" ? ["2.1", "1.3"] : task.dependsOn })) };
+  assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2), ["2.2 Step 2.2", "  Waits for: 1.1"]);
+});
+
+void test("one unread prerequisite is named once, also while this project's tickets are not read and it has no key on the map", () => {
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? { ...task, ticket: null, state: "not-read" as const }
+    : task.task === "2.2" ? { ...task, dependsOn: ["2.1"], afterUnread: [{ ticket: "CAI-9", state: "not-read" as const }] } : task)) };
+  assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2), ["2.2 Step 2.2", "  After CAI-9 (not read)"]);
+});
+
+void test("the map takes its marked path from the page's longest chain of open work", () => {
+  const detail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("no project");
+  const keel = { ...detail.keel!, criticalPath: ["9.1"], openCriticalPath: ["9.2", "9.3"] };
+  assert.deepEqual(mapInputOf({ ...detail, keel })?.criticalPath, ["9.2", "9.3"]);
+});
+
+void test("an open task without links stands on the map, and a section view keeps it in Not linked", () => {
+  const map = mapKeel(mapFixture, { kind: "folded" });
+  assert.deepEqual([map.nodeOfTask.get("2.3"), map.tray], ["fold:beta:3", []]);
+  assert.deepEqual(mapKeel(mapFixture, { kind: "section", section: "beta" }).tray.map((task) => task.task), ["2.3"]);
+});
+
+void test("a group with an unread ticket never folds away, and a project with every task done is one box", () => {
+  const all = (state: "done" | "not-read", only?: string) => ({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (only === undefined || task.task === only ? { ...task, state } : task)) });
+  assert.ok(mapKeel(all("not-read", "1.2"), { kind: "folded" }).nodes.some((node) => node.id === "fold:alpha:1"));
+  const done = mapKeel(all("done"), { kind: "folded" });
+  assert.deepEqual([done.nodes.map((node) => node.label), done.edges, done.finished], [["6 done"], [], 6]);
 });
 
 void test("the wave view draws its tasks with their direct dependencies and dependents muted in their own columns, and only a task with a ticket opens", () => {
@@ -50,11 +103,20 @@ void test("the wave view draws its tasks with their direct dependencies and depe
   assert.deepEqual(drawn(map), [
     ["task:1.1", 1, true, "Done"], ["task:1.2", 1, true, "Done"], ["task:1.3", 2, false, "In flight"], ["task:2.1", 2, false, "Ready"], ["task:2.2", 3, true, "Waiting"],
   ]);
-  assert.deepEqual(edgesOf(map), [["task:1.1->task:1.3", false], ["task:1.1->task:2.1", true], ["task:1.2->task:2.1", false], ["task:2.1->task:2.2", true]]);
+  assert.deepEqual(edgesOf(map), [["task:1.1->task:1.3", false], ["task:1.1->task:2.1", false], ["task:1.2->task:2.1", false], ["task:2.1->task:2.2", true]]);
   assert.deepEqual([...map.targets], [["task:2.1", { kind: "task", task: "2.1" }]]);
   assert.equal(map.nodes.find((node) => node.id === "task:2.1")?.label, "2.1 CAI-1");
   assert.equal(map.nodes.find((node) => node.id === "task:1.3")?.label, "1.3");
   assert.deepEqual([map.focus, mapKeel(mapFixture, { kind: "wave", wave: 3 }).tray.map((task) => task.task), mapKeel(mapFixture, { kind: "wave", wave: 1 }).tray], ["task:2.1", ["2.3"], []]);
+});
+
+void test("a folded box counts its tasks whose ticket was not read or not found, and a box without one says nothing of it", () => {
+  const states = new Map<string, MapInput["tasks"][number]["state"]>([["1.1", "not-read"], ["1.2", "not-found"], ["2.1", "not-read"]]);
+  const { nodes } = mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: states.get(task.task) ?? task.state })) }, { kind: "folded" });
+  assert.deepEqual(nodes.map((node) => node.chips?.map(({ text, tone }) => `${text} ${tone}`)), [
+    ["0 of 2 done neutral", "1 not read warning", "1 not found critical"], ["0 of 1 done neutral"], ["0 of 1 done neutral", "1 not read warning"], ["0 of 2 done neutral"],
+  ]);
+  assert.equal(nodes[0]?.ariaLabel, "Wave 1 · Alpha, 0 of 2 done, 1 not read, 1 not found, open: 1.1 Step 1.1, 1.2 Step 1.2");
 });
 
 void test("the section view keeps a task linked only to another section in its wave's column, and has no focus when the next critical step is elsewhere", () => {
@@ -71,6 +133,7 @@ void test("the views are everything folded, then each section, then each wave", 
 void test("every keel state has its own label and tone", () => {
   assert.deepEqual(Object.entries(MAP_STYLE.states).map(([state, { label, tone }]) => [state, label, tone]), [
     ["done", "Done", "success"], ["in-flight", "In flight", "info"], ["ready", "Ready", "warning"], ["waiting", "Waiting", "neutral"],
+    ["not-read", "Not read", "warning"], ["not-found", "Not found", "critical"],
   ]);
 });
 
@@ -80,17 +143,17 @@ async function columnsHoldUnderElk(map: KeelMap): Promise<boolean> {
   return columnsHold(map.nodes, graph.fromElkResult(await new ElkBundled.default().layout(request.graph), request.graph));
 }
 
-void test("on the Web V1 page keel every view keeps each task in its wave's column, folds one box per linked section and wave, and trays exactly the unlinked tasks", async () => {
+void test("on the Web V1 page keel every view keeps each task in its wave's column, folds one box per section and wave, and trays nothing", async () => {
   const detail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("the Web V1 sample selects a project");
   const input = mapInputOf(detail) ?? assert.fail("the Web V1 sample has a keel");
   const edgeCount = input.tasks.reduce((total, task) => total + task.dependsOn.length, 0);
   const dependedOn = new Set(input.tasks.flatMap((task) => task.dependsOn));
   const unlinked = input.tasks.filter((task) => task.dependsOn.length === 0 && !dependedOn.has(task.task)).map((task) => task.task);
-  const linkedFolds = new Set(input.tasks.filter((task) => !unlinked.includes(task.task)).map((task) => `${task.section.id}:${task.wave}`));
+  const folds = new Set(input.tasks.map((task) => `${task.section.id}:${task.wave}`));
   assert.ok(edgeCount > 0 && unlinked.length > 0);
 
-  const folded = mapKeel(input, { kind: "folded" });
-  assert.deepEqual([folded.nodes.length, folded.tray.map((task) => task.task)], [linkedFolds.size, unlinked]);
+  const folded = mapKeel(input, { kind: "folded" }, true);
+  assert.deepEqual([folded.nodes.length, folded.tray], [folds.size, []]);
   const choices = mapViews(input).slice(1);
   const views = choices.map((choice) => mapKeel(input, choice.view));
   const waveViews = choices.flatMap((choice) => choice.view.kind === "wave" ? [mapKeel(input, choice.view)] : []);

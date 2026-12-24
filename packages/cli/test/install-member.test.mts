@@ -372,6 +372,26 @@ void test("a member upgrade keeps a hand-written review history section byte-ide
   assert.equal(await readFile(fixture.paths.configPath, "utf8"), after);
 }));
 
+void test("an overwrite that moves the review data host keeps the Codex judge setting", async () => sandbox(async (fixture) => {
+  await admitted(fixture);
+  const codexJudge = { command: join(fixture.root, "codex"), registryPath: join(fixture.root, "models.env") };
+  await writeFile(fixture.paths.configPath, JSON.stringify({ ...await config(fixture),
+    reviewHistory: { dataHostNodeId: "review-data-node", codexJudge } }));
+  const moved = await runMemberInstall({ ...rerun, reviewDataHost: "other-data-node", overwrite: true }, fixture.context);
+  assert.equal(moved.status, "written", moved.status === "refused" ? moved.reason : "");
+  assert.deepEqual((await config(fixture)).reviewHistory, { dataHostNodeId: "other-data-node", codexJudge });
+}));
+
+void test("an overwrite that moves the review data host keeps the Claude judge setting", async () => sandbox(async (fixture) => {
+  await admitted(fixture);
+  const claudeJudge = { command: join(fixture.root, "claude"), registryPath: join(fixture.root, "models.env") };
+  await writeFile(fixture.paths.configPath, JSON.stringify({ ...await config(fixture),
+    reviewHistory: { dataHostNodeId: "review-data-node", claudeJudge } }));
+  const moved = await runMemberInstall({ ...rerun, reviewDataHost: "other-data-node", overwrite: true }, fixture.context);
+  assert.equal(moved.status, "written", moved.status === "refused" ? moved.reason : "");
+  assert.deepEqual((await config(fixture)).reviewHistory, { dataHostNodeId: "other-data-node", claudeJudge });
+}));
+
 void test("an admitted member install that runs a second pass says review history is not set up once", async () => sandbox(async (fixture) => {
   const helper = join(fixture.paths.home, ".claude", "bin", "install-models-env.mts");
   const calls = join(fixture.paths.home, "registry-calls");

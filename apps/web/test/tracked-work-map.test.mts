@@ -6,9 +6,10 @@ import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 
 import { chooseView, mapKeel, mapViews, type MapInput } from "../src/shared/keel-map/keelMap.ts";
-import type { MapView as MapViewComponent, viewKey as ViewKey } from "../src/features/tracked-work/map/MapView.tsx";
+import type { mapPreset as MapPreset, MapView as MapViewComponent, viewKey as ViewKey } from "../src/features/tracked-work/map/MapView.tsx";
 import type { mapInputOf as MapInputOf, mapUnavailable as MapUnavailable } from "../src/features/tracked-work/map/mapInput.ts";
 import type { ProjectView as ProjectViewComponent, shownView as ShownView } from "../src/features/tracked-work/ProjectView.tsx";
+import { UI_ZOOM_PERCENTS } from "../src/features/settings/uiZoom.ts";
 import { projectNoteLines, recordText } from "../src/features/tracked-work/railText.ts";
 import { mapFixture } from "./support/keel-map-sample.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -17,14 +18,15 @@ let mapInputOf: typeof MapInputOf;
 let mapUnavailable: typeof MapUnavailable;
 let MapView: typeof MapViewComponent;
 let viewKey: typeof ViewKey;
+let mapPreset: typeof MapPreset;
 let ProjectView: typeof ProjectViewComponent;
 let shownView: typeof ShownView;
 before(async () => {
   const [input, view, project] = await loadWebSsrModules([
     "/src/features/tracked-work/map/mapInput.ts", "/src/features/tracked-work/map/MapView.tsx", "/src/features/tracked-work/ProjectView.tsx",
-  ]) as [{ mapInputOf: typeof MapInputOf; mapUnavailable: typeof MapUnavailable }, { MapView: typeof MapViewComponent; viewKey: typeof ViewKey }, { ProjectView: typeof ProjectViewComponent; shownView: typeof ShownView }];
+  ]) as [{ mapInputOf: typeof MapInputOf; mapUnavailable: typeof MapUnavailable }, { mapPreset: typeof MapPreset; MapView: typeof MapViewComponent; viewKey: typeof ViewKey }, { ProjectView: typeof ProjectViewComponent; shownView: typeof ShownView }];
   ({ mapInputOf, mapUnavailable } = input);
-  ({ MapView, viewKey } = view);
+  ({ mapPreset, MapView, viewKey } = view);
   ({ ProjectView, shownView } = project);
 });
 
@@ -55,6 +57,15 @@ void test("each Map view gets its own diagram key, so a view change remounts the
   assert.ok(views.length > 2, "the sample offers folded, section and wave views");
   assert.equal(new Set(views).size, views.length);
   assert.equal(viewKey({ kind: "folded" }), viewKey({ kind: "folded" }));
+});
+
+void test("the map's boxes scale with every zoom setting, with one line of chips and with two", () => {
+  const sizes = (twoChipLines: boolean) => UI_ZOOM_PERCENTS.map((percent) => {
+    const { nodeWidth, nodeHeight } = mapPreset(twoChipLines, percent);
+    return `${percent}: ${nodeWidth} by ${nodeHeight}`;
+  });
+  assert.deepEqual(sizes(false), ["80: 176 by 51", "90: 198 by 58", "100: 220 by 64", "110: 242 by 70", "125: 275 by 80", "150: 330 by 96"]);
+  assert.deepEqual(sizes(true), ["80: 176 by 64", "90: 198 by 72", "100: 220 by 80", "110: 242 by 88", "125: 275 by 100", "150: 330 by 120"]);
 });
 
 void test("the project view keeps the task panel outside both tabs, and the Map tab shows only its own view", () => {
@@ -88,8 +99,10 @@ void test("the header says who added the project and who set its orchestrator, a
   ]);
 });
 
-const mapMarkup = (input: Parameters<typeof MapViewComponent>[0]["input"], notInKeel = 0) =>
-  renderToStaticMarkup(createElement(MapView, { input, notInKeel, onOpenTask: () => undefined }));
+type ViewProps = Parameters<typeof MapViewComponent>[0];
+/** The Not linked list is part of a section or wave view, so these draw the sample's section that has one. */
+const mapMarkup = (input: ViewProps["input"], notInKeel = 0, initialView: ViewProps["initialView"] = { kind: "section", section: "beta" }) =>
+  renderToStaticMarkup(createElement(MapView, { input, notInKeel, initialView, onOpenTask: () => undefined }));
 
 void test("the map offers every view, shows the not-in-keel count, and lists unlinked tasks with only a ticketed one openable", () => {
   const markup = mapMarkup({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.3" ? { ...task, ticket: "CAI-9" } : task)) }, 2);
@@ -112,11 +125,25 @@ void test("CAI-6114: a keel with every task linked shows no Not linked pill", ()
   assert.doesNotMatch(markup, /Not linked/u);
 });
 
+void test("the view of everything has no Not linked list, and says so when every task is done", () => {
+  const whole = (input: ViewProps["input"]) => mapMarkup(input, 0, { kind: "folded" });
+  assert.doesNotMatch(whole(mapFixture), /Not linked|All 6 tasks done/u);
+  const done = whole({ ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: "done" })) });
+  assert.match(done, />All 6 tasks done</u);
+  assert.match(done, /tracked-map__canvas/u);
+});
+
+void test("the map's boxes grow by the lines of open tasks they name", () => {
+  const { nodeWidth, nodeHeight } = mapPreset(false, 100, 5);
+  assert.deepEqual([nodeWidth, nodeHeight], [300, 141]);
+  assert.deepEqual([false, true].map((stacked) => mapPreset(false, 100, 5, stacked ? 390 : undefined).elkOptions["elk.direction"]), ["RIGHT", "DOWN"]);
+});
+
 void test("a keel with no links says there is nothing to draw and still lists its tasks", () => {
   const markup = mapMarkup({ criticalPath: [], tasks: mapFixture.tasks.map((task) => ({ ...task, dependsOn: [] })) });
   assert.match(markup, /Nothing linked to draw/u);
   assert.doesNotMatch(markup, /tracked-map__canvas/u);
-  assert.match(visibleText(markup), /Not linked to other tasks 6 /u);
+  assert.match(visibleText(markup), /Not linked to other tasks 3 /u);
 });
 
 void test("CAI-5729: a Keel link that does not parse gives Map its reason, and a project with a keel gives none", () => {
@@ -156,7 +183,7 @@ void test("CAI-5779: a part view draws its own tasks with muted neighbors, and a
   const map = mapKeel(unlinked, { kind: "wave", wave: 3, part: "B" });
   assert.deepEqual(map.nodes.map((node) => [node.id, node.muted === true]), [["task:2.1", true], ["task:4.2", false]]);
   assert.deepEqual(map.tray.map((task) => task.task), ["4.9"]);
-  const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
+  const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, initialView: { kind: "section", section: "beta" }, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
   assert.match(visibleText(markup), /4\.9 Waiting Wave 3B/u);
 });
 
@@ -169,6 +196,18 @@ void test("CAI-6069: a wait goes from the page task to its Map card and to the u
   assert.deepEqual(card?.chips?.at(-1), { text: "Waits for: three green nights", tone: "neutral", title: "Waits for: three green nights" });
   assert.match(card?.ariaLabel ?? "", /waiting, Waits for: three green nights, wave 3$/u);
   assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
+});
+
+void test("a card and the unlinked list say why a ticket was not read and which such tickets come before a task", () => {
+  const [first] = detail.keel!.tasks;
+  const notes = { state: "not-read" as const, notRead: "failed" as const, afterUnread: [{ ticket: "PER-1", state: "not-found" as const }] };
+  const placed = mapInputOf({ ...detail, keel: { ...detail.keel!, tasks: [{ ...first!, ...notes }] } })!.tasks[0]!;
+  const unread = { state: placed.state, notRead: placed.notRead!, afterUnread: placed.afterUnread! };
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.state === "waiting" ? { ...task, ...unread } : task)) };
+  const card = mapKeel(input, { kind: "wave", wave: 3 }).nodes.find((node) => node.id === "task:2.2");
+  assert.deepEqual(card?.chips?.map(({ text }) => text), ["Not read", "Read failed", "After PER-1 (not found)"]);
+  assert.match(card?.ariaLabel ?? "", /not read, Read failed, After PER-1 \(not found\), wave 3$/u);
+  assert.match(visibleText(mapMarkup(input)), /2\.3 Not read Read failed After PER-1 \(not found\)/u);
 });
 
 void test("CAI-6188: a ticket outside the project shows its key, owner and live state on the card and in the tray, and an absent field reads through the task mapping", () => {

@@ -1,5 +1,8 @@
 import { JudgeSeatFailure, judgeSeatFailureFor } from "./judge-seat-supervisor.ts";
-import { nativeJudgeIdentity, withNativeSubscriptionSeat, withSubscriptionFixture, type NativeJudgeLauncher } from "./judge-subscription-seat.ts";
+import { nativeJudgeIdentity, withNativePooledSeat, withNativeSubscriptionSeat, withSubscriptionFixture,
+  type NativeJudgeLauncher, type PooledJudgeLauncher } from "./judge-subscription-seat.ts";
+import { codexJudgeIdentity, withNativeCodexSeat, type NativeCodexLauncher } from "./judge-codex-seat.ts";
+import type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 import type { PaidReviewPermit } from "./review-admission/paid-admission.ts";
 import { isAbsolute } from "node:path";
 import type { JudgeExecutionFailureCode, JudgeRecordedRound } from "@cairn/contract/judge-history";
@@ -155,24 +158,48 @@ type FixtureWork = Parameters<typeof withSubscriptionFixture>[0];
 type NativeWork = Omit<Parameters<typeof withNativeSubscriptionSeat>[0], "gate" | "unverifiedDrain" | "executionFinished">;
 export type SubscriptionRound = (round: JudgeRecordedRound, repoRoot: string, now: () => string) => Promise<ExecutionResult>;
 
-export type { NativeJudgeLauncher };
-export { nativeJudgeIdentity };
+export type { NativeJudgeLauncher, PooledJudgeLauncher, ClaudeGatewayRoute };
+export { codexJudgeIdentity, nativeJudgeIdentity, type CodexGatewayRoute, type NativeCodexLauncher };
+
+type OpenedSeat<Result> = (work: Parameters<typeof withNativeSubscriptionSeat>[0],
+  score: Parameters<typeof withNativeSubscriptionSeat<Result>>[3]) => Promise<Result>;
+
+function withPermittedSeat<Result>(permit: PaidReviewPermit, work: NativeWork, judgeVersion: string, findingCount: number,
+  open: OpenedSeat<Result>, run: (execute: SubscriptionRound) => Promise<Result>): Promise<Result> {
+  if (process.platform === "win32") return Promise.reject(new JudgeSeatFailure("transport_failed", "Judge execution is unavailable on Windows"));
+  return permit.supervise((gate, unverifiedDrain, signal, executionFinished) =>
+    open({ ...work, gate, unverifiedDrain, executionFinished, signal: AbortSignal.any([work.signal, signal]) },
+      (...seat) => run((round, repoRoot, now) => round.findings.length === findingCount
+        ? scoreSubscriptionRound(round, repoRoot, now,
+          { gate, unverifiedDrain, judgeVersion, ...(work.onPhase ? { onPhase: work.onPhase } : {}) }, ...seat)
+        : Promise.resolve(subscriptionFailure("evidence_failed", "Judge finding count changed after preflight")))));
+}
 
 export function withQualifiedSubscriptionJudge<Result>(permit: PaidReviewPermit, work: NativeWork,
   launcher: NativeJudgeLauncher, findingCount: number, run: (execute: SubscriptionRound) => Promise<Result>): Promise<Result> {
-  if (process.platform === "win32") return Promise.reject(new JudgeSeatFailure("transport_failed", "Judge execution is unavailable on Windows"));
-  return permit.supervise((gate, unverifiedDrain, signal, executionFinished) =>
-    withNativeSubscriptionSeat({ ...work, gate, unverifiedDrain, executionFinished, signal: AbortSignal.any([work.signal, signal]) }, launcher, findingCount,
-      (...seat) => run((round, repoRoot, now) => round.findings.length === findingCount
-        ? scoreSubscriptionRound(round, repoRoot, now, { gate, unverifiedDrain, ...(work.onPhase ? { onPhase: work.onPhase } : {}) }, ...seat)
-        : Promise.resolve(subscriptionFailure("evidence_failed", "Judge finding count changed after preflight")))));
+  return withPermittedSeat(permit, work, nativeJudgeIdentity.judgeVersion, findingCount,
+    (permitted, score) => withNativeSubscriptionSeat(permitted, launcher, findingCount, score), run);
+}
+
+export function withQualifiedPooledJudge<Result>(permit: PaidReviewPermit, work: NativeWork, launcher: PooledJudgeLauncher,
+  route: ClaudeGatewayRoute, findingCount: number, run: (execute: SubscriptionRound) => Promise<Result>,
+  seat = withNativePooledSeat<Result>): Promise<Result> {
+  return withPermittedSeat(permit, work, nativeJudgeIdentity.judgeVersion, findingCount,
+    (permitted, score) => seat(permitted, launcher, route, findingCount, score), run);
+}
+
+export function withQualifiedCodexJudge<Result>(permit: PaidReviewPermit, work: NativeWork, launcher: NativeCodexLauncher,
+  gateway: CodexGatewayRoute, findingCount: number, diagnostic: (line: string) => void,
+  run: (execute: SubscriptionRound) => Promise<Result>, seat = withNativeCodexSeat<Result>): Promise<Result> {
+  return withPermittedSeat(permit, work, codexJudgeIdentity.judgeVersion, findingCount,
+    (permitted, score) => seat(permitted, launcher, gateway, findingCount, diagnostic, score), run);
 }
 
 const subscriptionFailure = (code: JudgeExecutionFailureCode, message: string): ExecutionResult =>
   ({ ok: false, code, message, cost: subscriptionCost });
 
 async function scoreSubscriptionRound(round: JudgeRecordedRound, repoRoot: string, now: () => string,
-  work: Pick<FixtureWork, "gate" | "unverifiedDrain" | "onPhase">, ...seat: Parameters<Parameters<typeof withSubscriptionFixture>[2]>): Promise<ExecutionResult> {
+  work: Pick<FixtureWork, "gate" | "unverifiedDrain" | "onPhase"> & { judgeVersion: string }, ...seat: Parameters<Parameters<typeof withSubscriptionFixture>[2]>): Promise<ExecutionResult> {
   const revision = round.targetRef.slice(round.targetRef.lastIndexOf("@") + 1);
   if (!isAbsolute(repoRoot) || !fullEvidenceRevision.test(revision)) {
     return subscriptionFailure("revision_unavailable", "Expected an absolute checkout and full recorded commit ID");
@@ -182,7 +209,7 @@ async function scoreSubscriptionRound(round: JudgeRecordedRound, repoRoot: strin
   const evidence = await prepareEvidence(round, repoRoot, revision, { ...work, signal }, supervise, makeScratch);
   if (!evidence.ok) throw new JudgeSeatFailure(evidence.code, evidence.message);
   const plan = planSubscriptionFindings(round.findings.map(finding =>
-    ({ ...finding, reviewRevision: revision, claimPolarity: "other" })), evidence.records, nativeJudgeIdentity.judgeVersion);
+    ({ ...finding, reviewRevision: revision, claimPolarity: "other" })), evidence.records, work.judgeVersion);
   checkScore(plan.scores);
   let scored = 0;
   const decision = await plan.execute(async prompt => {
@@ -203,7 +230,7 @@ export async function executeSubscriptionJudgeRound(round: JudgeRecordedRound, r
   }
   try {
     return await withSubscriptionFixture(work, round.findings.length, (...seat) =>
-      scoreSubscriptionRound(round, repoRoot, now, work, ...seat));
+      scoreSubscriptionRound(round, repoRoot, now, { ...work, judgeVersion: nativeJudgeIdentity.judgeVersion }, ...seat));
   } catch (error) {
     const outcome = error instanceof JudgeSeatFailure ? error : judgeSeatFailureFor(error, work);
     return subscriptionFailure(outcome.code, outcome.message);

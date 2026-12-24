@@ -1,15 +1,16 @@
 /*
  * The director's tools, kept outside registerCorpusTools because they never touch the corpus. All but the
- * review report send one message to the host, which checks the caller; that read goes to this machine's connector.
+ * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_RESTARTS_REQUEST_MILLISECONDS, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
+import {decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -18,7 +19,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -30,6 +31,10 @@ const FOR_WHOM = "Only the director named on the Operator asks page can use this
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
+/** Past the host's own deadline for the gateway, so its answer to a slow write still arrives. */
+const ENDPOINTS_REPLY_MILLISECONDS = PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS + REPLY_MILLISECONDS;
+/** The contract sets no limit on the not-back list, so its reply gets more room than the others. */
+const MAX_RESTARTS_REPLY_BYTES = 4 * 1024 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	...CALLER_PANE_REFUSALS,
@@ -42,9 +47,16 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
 	"asks-unavailable": "The host could not read its asks.",
+	"change-unconfirmed": "Not confirmed; read the list before trying again.",
+	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
+	"machine-not-found": "No machine has that ID.",
+	"dismissal-unconfirmed": "It is not known whether the dismissal was applied; read the list to see.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
+	// Ten seconds is LANE_READ_WINDOW_MS in packages/sidecar/src/tracked-work-read.ts.
+	"too-many-reads": "The host has had too many Tracked work reads; try again in ten seconds.",
+	"project-too-large": "That project is too large to read.",
 	"pane-not-found": "The host does not see this session's pane.",
 	"not-the-director": "This session is not the named director.",
 	"no-director-named": "No director is named on the Operator asks page.",
@@ -85,6 +97,7 @@ function answer(reply: ServerMessage) {
 		case "already-tracked": return line(`Already on the board as item ${result.itemId}.`);
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
+		case "directed-crews": return line(JSON.stringify(result.crews));
 		case "error": return failure(result.code);
 	}
 }
@@ -107,13 +120,13 @@ async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBy
 
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
-	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions) {
+	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
 	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
 	const shared = options.environment.MCPMUX_ENGINE === "1";
 	if (shared && !undoable) return failure("pane-proof-needed");
-	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS);
+	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
 		// Last before the send, because the pane can change hands while the connection opens.
@@ -160,16 +173,16 @@ function usageAnswer(reply: ServerMessage) {
 	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));
 }
 
-/** One read over its own connection, closed afterwards. It sends no pane ID. */
+/** One request over its own connection, closed after the answer; `answerWith` may send more over it. It sends no pane ID. */
 async function readHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number,
-	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>) {
+	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage, link: Link) => ReturnType<typeof line> | Promise<ReturnType<typeof line>>, noAnswer: LocalCode = "no-answer") {
 	const link = await connectHost(options, maxReplyBytes, replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
-		return answerWith(await sendAndWait(link.connection, request, link.signal));
+		return await answerWith(await sendAndWait(link.connection, request, link.signal), link);
 	} catch (error) {
-		console.error("[cairn-mcp] no answer to a read request:", request.type, error instanceof Error ? error.name : typeof error);
-		return failure("no-answer");
+		console.error("[cairn-mcp] no answer to a host request:", request.type, error instanceof Error ? error.name : typeof error);
+		return failure(noAnswer);
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -189,6 +202,125 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
+
+function boardRequest(project: string | null) {
+	const request = encodeTrackedWorkPageRequest({directors: {scope: "all"}, project});
+	if (!request.ok) throw new Error("the board request does not fit the contract");
+	return {type: "tracked-work.summary.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+}
+
+function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCode {
+	if (reply.type === "error") return reply.code === "too-soon" ? "too-many-reads" : reply.code === "internal" || reply.code === "not-configured" ? "unavailable" : "refused";
+	const summary = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined;
+	return summary?.ok === true ? summary.value : "invalid-reply";
+}
+
+const projectName = (entry: RailEntry) => entry.project?.name ?? entry.words;
+
+/** The page's own lines. The page shows nothing for a judged project without a waiting ticket or without a plan; here both are said. */
+function waitsOf({readyWaits}: RailEntry): string[] {
+	if (readyWaits === undefined) return ["Cannot tell: the host gives no lanes"];
+	const {counts, machines} = readyWaitsLines(readyWaits, time => time);
+	if (counts.length > 0) return [...counts, ...machines];
+	return [readyWaits.judged === "no-plan" ? "Cairn has no plan for this project" : "No ready ticket seen waiting"];
+}
+
+function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: SummaryDetail) {
+	const rows = readyTickets.map(ticket => {
+		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
+		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
+	});
+	return {project: projectName(entry), waits: waitsOf(entry), waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+}
+
+/** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
+async function readyAnswer(first: ServerMessage, {connection, signal}: Link, name: string | undefined) {
+	const board = boardOf(first);
+	if (typeof board === "string") return failure(board);
+	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
+	if (name === undefined) return line(JSON.stringify({sources, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
+	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
+	const projects: ReturnType<typeof ticketsOf>[] = [];
+	for (const {itemId} of named) {
+		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
+		if (typeof read === "string") return failure(read);
+		const entry = read.rail.find(candidate => candidate.itemId === itemId);
+		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
+		projects.push(ticketsOf(entry, read.selection.detail));
+	}
+	return line(JSON.stringify({sources, projects}));
+}
+
+const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
+	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
+
+const DONE: Readonly<Record<Exclude<ProviderEndpointsWrite["op"], "remove">, string>> = {rename: "Renamed", on: "Turned on", off: "Turned off"};
+
+function gatewayEditAnswer(op: "list" | keyof typeof DONE) {
+	const lost: LocalCode = op === "list" ? "no-answer" : "change-unconfirmed";
+	return (reply: ServerMessage) => {
+		if (reply.type === "error") {
+			if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+			return failure(reply.code === "internal" ? lost : "refused");
+		}
+		if (reply.type !== "director.gateway.result") return failure(lost);
+		if (reply.result.kind === "error") return failure(reply.result.code);
+		let value: unknown;
+		try { value = JSON.parse(reply.result.reply); }
+		catch (error) {
+			console.error("[cairn-mcp] endpoints reply not parsed:", error instanceof Error ? error.name : typeof error);
+			return failure(lost);
+		}
+		const answered = providerEndpointsResultSchema.safeParse(value);
+		if (!answered.success) return failure(lost);
+		const {data} = answered;
+		switch (data.status) {
+			case "available": return line(JSON.stringify(data.endpoints));
+			case "done": return op === "list" ? failure("invalid-reply") : line(`${DONE[op]}.`);
+			case "changed": return {...line("[changed] Not saved; read the list again."), isError: true as const};
+			case "unconfirmed": return failure("change-unconfirmed");
+			case "unavailable": return {...line(`[${data.reason}] ${PROVIDER_ENDPOINTS_REASON_TEXT[data.reason]}.`), isError: true as const};
+		}
+	};
+}
+
+// The list names no pane, as the usage read does not.
+const readGatewayList = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, ENDPOINTS_REPLY_MILLISECONDS,
+	{type: "director.gateway.request", requestId: randomUUID(), operation: {op: "list"}}, gatewayEditAnswer("list"));
+
+function changeEndpoint({op, name, revision, newName}: ProviderEndpointChange, options: SessionToolOptions) {
+	if ((op === "rename") !== (newName !== undefined)) return failure("invalid-change");
+	const operation = newName === undefined ? {op: op as "on" | "off", name, revision} : {op: "rename" as const, name, revision, newName};
+	return askAsSession(paneId => ({type: "director.gateway.request", requestId: randomUUID(), operation: {...operation, paneId}}),
+		gatewayEditAnswer(op), "change-unconfirmed", {undoable: true}, options, ENDPOINTS_REPLY_MILLISECONDS);
+}
+
+/** The host's reasons that prove a dismissal never reached the machine; after any other it may have been applied. */
+const NOTHING_SENT: ReadonlySet<string> = new Set(["not connected", "its Cairn does not list restarts", "not authorized", "stale fence", "stale daemon generation", "unsupported"]);
+
+/** `lost` names an answer that never said what happened, which differs for a read and a dismissal. */
+function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolean) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		if (reply.code === "not-found") return failure("machine-not-found");
+		return failure(reply.code === "internal" ? lost : "refused");
+	}
+	if (reply.type !== "agent.restarts.result") return failure(dismissing ? lost : "invalid-reply");
+	const listed = line(JSON.stringify(reply.machines));
+	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
+	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
+	if (!undone) return listed;
+	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
+	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
+}
+
+function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string) {
+	const lost = dismiss === undefined ? "no-answer" : "dismissal-unconfirmed";
+	return readHost(options, MAX_RESTARTS_REPLY_BYTES, AGENT_RESTARTS_REQUEST_MILLISECONDS,
+		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...(dismiss === undefined ? {} : {dismiss})},
+		reply => notBackAnswer(reply, lost, dismiss !== undefined), lost);
+}
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
 async function readMayStart(options: DirectorToolOptions, key: string) {
@@ -282,6 +414,23 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
 		inputSchema: setOrchestrator.omit({action: true}),
 	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options));
+	registrar.registerTool("tracked_work_ready_read", {
+		roles: ROLES,
+		title: "Read the ready tickets that nobody works on",
+		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
+			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
+			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
+			"then the tickets that cannot be judged, each with the reason. Times are in UTC.",
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
+		annotations: {readOnlyHint: true},
+	}, ({name}) => readReady(options, name));
+	registrar.registerTool("directed_crews_read", {
+		roles: ROLES,
+		title: "Read the directed crews",
+		description: `Returns as JSON the names of the crews the director directs. ${FOR_WHOM} ` +
+			"Only the operator changes the list, on the Operator asks page.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",
@@ -297,6 +446,20 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"An empty list means that no failure has lasted two minutes.",
 		annotations: {readOnlyHint: true},
 	}, () => readGatewayKeys(options));
+	registrar.registerTool("gateway_endpoints_read", {
+		roles: ROLES,
+		title: "Read the gateway's endpoints",
+		description: "Returns as JSON the gateway's OpenAI-compatible endpoints, each with its name, baseUrl, models, enabled and revision. It holds no key.",
+		annotations: {readOnlyHint: true},
+	}, () => readGatewayList(options));
+	registrar.registerTool("gateway_endpoint_change", {
+		roles: ROLES,
+		title: "Rename a gateway endpoint or turn it on or off",
+		description: `Renames a gateway endpoint, or turns it on or off. ${FOR_WHOM} ` +
+			"name and revision are the ones gateway_endpoints_read gave. newName goes with rename only. " +
+			"After a rename, callers must use the new name/model. If no answer comes, read the list before trying again.",
+		inputSchema: providerEndpointChangeSchema,
+	}, change => changeEndpoint(change, options));
 	registrar.registerTool("startup_asks_read", {
 		roles: ROLES,
 		title: "Read the open start-up asks",
@@ -304,6 +467,24 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
+	const {nodeId, dismiss} = agentRestartsRequestSchema.shape;
+	const noArguments = agentRestartsRequestSchema.pick({});
+	registrar.registerTool("agents_not_back_read", {
+		roles: ROLES,
+		title: "Read the agents that did not come back",
+		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
+			"machine is a machine ID; leave it out to ask every machine.",
+		inputSchema: noArguments.extend({machine: nodeId}),
+		annotations: {readOnlyHint: true},
+	}, ({machine}) => askNotBack(options, machine));
+	registrar.registerTool("agents_not_back_dismiss", {
+		roles: ROLES,
+		title: "Dismiss an agent that did not come back",
+		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
+			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId.",
+		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
+		annotations: {destructiveHint: true},
+	}, ({machine, agentId}) => askNotBack(options, machine, agentId));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",

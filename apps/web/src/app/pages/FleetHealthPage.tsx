@@ -39,7 +39,7 @@ const serviceStates: Record<ServiceReading["state"], string> = {
 const reasons: Record<NonNullable<ServiceReading["reason"]>, string> = {
   "feed-unavailable": "Feed unavailable", "probe-failed": "Check failed", "probe-timeout": "Check timed out",
   "no-reading": "Waiting for a reading", expired: "Reading expired", "upgrade-needed": "Upgrade required",
-  "not-configured": "Not configured", "member-offline": "Member offline",
+  "not-configured": "Not configured", "member-offline": "Member offline", "no-accounts": "No accounts",
 };
 const laneModes: Record<LaneReading["authMode"], string> = {
   "own-login": "Own login", gateway: "Inference gateway", "configured-route": "Configured route",
@@ -83,7 +83,8 @@ function ServiceHelp({ reading }: { reading: ServiceReading }): React.JSX.Elemen
   const guidance = member
     ? reading.reason === "upgrade-needed" ? "Compare the host and member releases." : connectorRestartInstruction(reading.nodeId)
     : corpus ? "Check the corpus folder on the host."
-      : reading.kind === "inference-gateway" ? "Check the balancer on the named machine."
+      : reading.kind === "inference-gateway"
+        ? reading.reason === "no-accounts" ? "Add an account in Settings." : "Check the balancer on the named machine."
         : "Check the sidecar service on the host.";
   return (
     <details className="text-step--1">

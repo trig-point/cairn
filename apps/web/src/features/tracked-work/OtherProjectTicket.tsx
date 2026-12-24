@@ -10,7 +10,10 @@ export type OpenProjectTicket = (itemId: string, ticket: string) => void;
 export function OtherProjectTicket({ ticket, onOpenProjectTicket }: { ticket: TicketElsewhere; onOpenProjectTicket: OpenProjectTicket | undefined }): React.JSX.Element {
   const key = <code className="whitespace-nowrap font-mono">{ticket.identifier}</code>;
   const owner = ownerName(ticket);
-  if (ticket.where === "external") return <span>{key} <span className="text-ink-2">{owner}</span></span>;
+  const inLinear = `Open ${ticket.identifier} in Linear`;
+  if (ticket.where === "external") {
+    return <span>{ticket.url === undefined ? key : <ExternalLink className="text-accent underline underline-offset-2" title={inLinear} url={ticket.url}>{key}</ExternalLink>} <span className="text-ink-2">{owner}</span></span>;
+  }
   const label = <>{key} <Badge className="h-auto min-w-0 shrink whitespace-normal wrap-anywhere">{owner}</Badge></>;
   const labelClass = "inline-flex min-w-0 max-w-full items-center gap-2 text-left";
   return (
@@ -19,7 +22,7 @@ export function OtherProjectTicket({ ticket, onOpenProjectTicket }: { ticket: Ti
         <button type="button" className={`tw-task ${labelClass}`} title={`Open ${ticket.identifier} in ${owner}`} onClick={() => onOpenProjectTicket(ticket.itemId, ticket.identifier)}>{label}</button>
       )}
       <span className="wrap-anywhere text-ink-2">{ticket.workflowStateName}</span>
-      <ExternalLink className="inline-flex items-center text-ink-2 underline underline-offset-2" title={`Open ${ticket.identifier} in Linear`} url={ticket.url}>Linear</ExternalLink>
+      <ExternalLink className="inline-flex items-center text-ink-2 underline underline-offset-2" title={inLinear} url={ticket.url}>Linear</ExternalLink>
     </span>
   );
 }

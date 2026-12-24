@@ -15,3 +15,20 @@
 - 2026-12-24 | 12.11, 12.12 | stalled | operator | Checked on the M1 today: both need something only the operator can give, so they are not ready.
 - 2026-12-24 | 12.51 | added | split | 12.39 was too large for one review seat, so its wire contract became its own pull request.
 - 2026-12-24 | 12.39 | dependency | split | It needs the wire contract, which is now 12.51.
+- 2026-12-24 | 12.52 | added | split | 12.6 came to about 1,300 lines in its design, so the connector's part became its own pull request.
+- 2026-12-24 | 12.32 | dependency | other | It comes before 12.6, so the upgrade needs no separate list of Codex and Gemini agents.
+- 2026-12-24 | 12.6 | dependency | split | It waits for 12.52 and 12.32 and switches everything on in one pull request.
+- 2026-12-24 | 12.53 | added | bug | A setup check failed at a Codex start on a Mac although the agent had started.
+- 2026-12-24 | 12.54 | added | bug | The test hung at exit in 10 of 40 runs of main on a Mac.
+- 2026-12-24 | 12.55 | added | bug | No attached agent came back after the Herdr restart on the host Mac.
+- 2026-12-24 | 12.6 | dependency | bug | It resumes agents the same way, so it waits for 12.55.
+- 2026-12-24 | 12.56 | added | operator | Four crews needed one reconnect line, and typed by an agent it looks like the operator's.
+- 2026-12-24 | 12.57 | added | bug | A permission switch closed an agent on jetragon and did not start it again.
+- 2026-12-24 | 12.58 | added | split | The connector's part of 12.56, which came to about 700 lines.
+- 2026-12-24 | 12.56 | dependency | split | It builds on 12.58.
+- 2026-12-24 | 12.59 | added | split | The MCP tool and the visible sender of 12.56.
+- 2026-12-24 | 12.60 | added | split | The second rule of CAI-6911.
+- 2026-12-24 | 12.61 | added | split | The fourth rule of CAI-6911.
+- 2026-12-24 | 12.62 | added | split | The third rule of CAI-6911.
+- 2026-12-24 | 12.63 | added | split | What 12.57 leaves open, for the day it is seen.
+- 2026-12-24 | 12.64 | added | split | The older ways to send a slash command, once 12.56 is in use.

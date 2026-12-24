@@ -5,11 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import {
   fleetParentRefFromWire, fleetParentRefKey,
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
-  type AgentParentLink, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
+  type AgentParentLink, type AgentSpawnedMessage, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
   type SentId, type SentImage, sentImageId, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
+import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -36,6 +37,8 @@ export type ResolvePromptSenderInput = Readonly<{
 
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
+/** The agent that ran a start, and the fleet around it, as they were when the start was admitted. */
+type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
 
 function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
@@ -56,6 +59,10 @@ export function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage
   const pairs = entries.map(entry => ({ entry, groupable: toGroupable(entry) }));
   const matched = resolveFleetParentRef(pairs.map(item => item.groupable), { kind: ref.kind, node: nodeId, id: ref.value });
   return matched === undefined ? undefined : pairs.find(item => item.groupable === matched);
+}
+
+function displayNameOf({ agentName, name, paneId }: AttributedAgentStateMessage["message"]): string {
+  return realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
 }
 
 function openDatabase(path: string): DatabaseSync {
@@ -130,6 +137,8 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
 export class SenderIdentityStore {
+  /** Length of an ID made here, as a sender line shows it. */
+  public readonly deliveryIdLength = DELIVERY_ID_BYTES * 2;
   readonly #path: string;
   readonly #readDesignatedDirector: (() => DirectorDesignation | null) | undefined;
   readonly #nowMs: () => number;
@@ -238,8 +247,6 @@ export class SenderIdentityStore {
     const resolved = resolveSenderOnNode(roster, input.laneNodeId, input.senderRef);
     if (resolved === undefined) return undefined;
     try {
-      const { agentName, name, paneId } = resolved.entry.message;
-      const displayName = realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
       const targets = roster.filter(entry => entry.nodeId === input.targetNodeId
         && (input.targetOccurrenceId !== undefined ? entry.message.occurrenceId === input.targetOccurrenceId : entry.message.sessionId === input.targetSessionId));
       const sender = resolveRelativeAgentSender({
@@ -249,13 +256,59 @@ export class SenderIdentityStore {
         roster: roster.map(toGroupable),
         roleOf: agent => this.effectiveRoleForAgent(agent),
         primaryDirectorKey: this.primaryDirectorKey(),
-        senderDisplayName: displayName,
+        senderDisplayName: displayNameOf(resolved.entry.message),
       });
       this.#loggedFailure = false;
       return sender;
     } catch (error: unknown) {
       this.#logStoreFailure("resolve prompt sender", error);
       return undefined;
+    }
+  }
+
+  /** Names the single agent now in a pane, for the brief of a lane it starts, or says why it cannot. */
+  public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): ((spawned: AgentSpawnedMessage) => PromptSender) | string {
+    const found = resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });
+    if (found === undefined) return "the pane does not hold exactly one agent";
+    const agent = found.groupable;
+    try {
+      // A role can be stored under the session from before the agent had its Cairn ID.
+      const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
+      const role = refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
+      const startedBy = { agent, name: displayNameOf(found.entry.message), role, roster: roster.map(toGroupable) };
+      return spawned => this.#briefSender(startedBy, spawned);
+    } catch (error: unknown) {
+      return `the role store failed: ${error instanceof Error ? error.message : "store error"}`;
+    }
+  }
+
+  /** The sender of a started lane's brief; its relation is kept only when the start says who the lane's parent is. */
+  #briefSender({ agent, name, role, roster }: StartedBy, spawned: AgentSpawnedMessage): PromptSender {
+    const parentRef = spawned.parentRef === undefined ? undefined : fleetParentRefFromWire(spawned.parentRef);
+    const parentKnown = parentRef === undefined ? spawned.groupingStatus !== "ungrouped"
+      : spawned.groupingStatus === "grouped" && resolveFleetParentRef(roster, parentRef) !== undefined;
+    const alone = { kind: role, name, machine: agent.nodeId };
+    if (!parentKnown) return alone;
+    try {
+      return resolveRelativeAgentSender({
+        sender: agent, senderRole: role, senderDisplayName: name, roster,
+        target: { nodeId: spawned.nodeId, agentId: spawned.agentId, name: spawned.name, ...(parentRef === undefined ? {} : { parentRef }) },
+        roleOf: candidate => this.effectiveRoleForAgent(candidate), primaryDirectorKey: this.primaryDirectorKey(),
+      });
+    } catch (error: unknown) {
+      this.#logStoreFailure("read the relation of a brief's sender", error);
+      return alone;
+    }
+  }
+
+  /** Moves what was typed into a start to the start's first session; nothing is left to move a second time. */
+  public bindStart(nodeId: string, occurrenceId: string, sessionId: string): void {
+    if (this.#closed) return;
+    try {
+      this.#store().prepare("UPDATE prompt_deliveries SET session_id = ? WHERE node_id = ? AND session_id = ?")
+        .run(sessionId, nodeId, occurrenceLeaseKey(nodeId, occurrenceId).sessionId);
+    } catch (error: unknown) {
+      this.#logStoreFailure("bind a brief to its session", error);
     }
   }
 

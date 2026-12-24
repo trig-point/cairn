@@ -344,6 +344,15 @@ void test("CAI-6069: an in-flight row whose task waits for an event shows it, an
   assert.equal(html.split("Waits for:").length, 2);
 });
 
+void test("an in-flight row names the unread ticket its task comes after", () => {
+  const detail = selected(webV1WorstCasePage);
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const task = detail.keel!.tasks[0]!.task;
+  const afterUnread = [{ ticket: "PER-1", state: "not-read" as const }];
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((entry) => (entry.task === task ? { ...entry, state: "in-flight" as const, afterUnread } : entry)) };
+  assert.match(row(render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] }), "CAI-2024"), />After PER-1 \(not read\)<\/span>$/u);
+});
+
 const urlSearch = (page: Page) => page.evaluate(() => (window.dashboardHistory!.location as unknown as Location).search);
 /** The router drops a used ticket in a later step than the one that opens the panel. */
 const ticketDropped = (page: Page) => page.waitForFunction(() => !(window.dashboardHistory!.location as unknown as Location).search.includes("ticket"));
@@ -365,7 +374,7 @@ void test("CAI-6188: the key in a row or its panel opens the ticket in its own p
   const sample = selected(trackedWorkSamplePage("antigravity"));
   const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
   const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: selected(webV1WorstCasePage).members![0]!.url } as const;
-  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
+  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], openCriticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
   await withBrowser(async (browser) => {
     const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: { ...sample, keel } });
     const choose = async (project: string) => {

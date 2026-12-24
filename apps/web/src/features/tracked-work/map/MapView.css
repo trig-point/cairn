@@ -146,6 +146,19 @@ main:has(.tracked-map__canvas),
   flex-wrap: nowrap;
 }
 
+/* One line for each open task, cut at the box's edge, so the box's height can be counted from its lines. */
+.tracked-map .diagram-card-description {
+  display: block;
+  color: var(--diagram-ink);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.tracked-map .diagram-card[data-kind="group"] .diagram-card-chips {
+  flex-wrap: wrap;
+}
+
 .tracked-map .diagram-chip {
   flex: none;
 }
@@ -169,3 +182,4 @@ main:has(.tracked-map__canvas),
 .tracked-map__state[data-tone="info"] { color: var(--diagram-chip-info); }
 .tracked-map__state[data-tone="success"] { color: var(--diagram-chip-success); }
 .tracked-map__state[data-tone="warning"] { color: var(--diagram-chip-warning); }
+.tracked-map__state[data-tone="critical"] { color: var(--diagram-chip-critical); }

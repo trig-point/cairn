@@ -5,9 +5,12 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
+import {CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
+import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
 import {withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
@@ -24,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "tracked_work_may_start"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -35,7 +38,18 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
+const notBack = (machine?: string) => ({name: "agents_not_back_read", arguments: machine === undefined ? {} : {machine}});
+const DISMISS = {name: "agents_not_back_dismiss", arguments: {machine: "alpha", agentId: "agent-1"}};
+const LISTED = {nodeId: "alpha", state: "listed", since: "2026-12-24T10:00:00.000Z",
+	entries: [{cairnAgentId: "agent-2", name: "lane-two", kind: "claude", paneId: "w1:p2", reason: "pane closed", working: false}]};
+const SILENT = {nodeId: "beta", state: "no-answer", reason: "not connected"};
+const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
+const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
+const ENDPOINTS = {name: "gateway_endpoints_read", arguments: {}};
+const REVISION = "r".repeat(43);
+const change = (op: string, extra: Record<string, string> = {}) => ({name: "gateway_endpoint_change", arguments: {op, name: "local", revision: REVISION, ...extra}});
+const gatewayReply = (answer: Record<string, unknown>) => ({type: "director.gateway.result", result: {kind: "answered", reply: JSON.stringify(answer)}});
 const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
 type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
 const stored = (value: unknown, isError?: boolean): StoreResult => ({outcome: "tool-result",
@@ -72,7 +86,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | ReturnType<typeof report>) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -289,6 +303,137 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 	assert.doesNotMatch(answer.text, /may have been made/u);
 });
 
+const issue = (identifier: string) => ({issueRef: {connectionId: "linear", externalId: `internal-${identifier}`}, identifier, task: null});
+/** The board as the host sends it: the first project has waits, the second only doubt, the third has a plan with nothing ready, the fourth no plan, and the last an old plan. */
+const board = (project: string | null, lanes = true) => {
+	const {rail, selection, ...page} = trackedWorkSamplePage(project);
+	const none = {waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: "yes"};
+	const waits = [{waiting: 2, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"], judged: "yes"}, {...none, cannotTell: 2},
+		none, {...none, judged: "no-plan"}, {...none, judged: "readiness-not-confirmed"}];
+	const detail = selection.kind === "project" ? selection.detail : assert.fail(selection.kind);
+	return {type: "tracked-work.summary.snapshot", version: "1", summary: JSON.stringify(trackedWorkSummarySchema.parse({...page,
+		rail: rail.map((entry, index) => ({...entry, ...(lanes ? {readyWaits: waits[index]} : {})})),
+		selection: {kind: "project", detail: {...detail, members: detail.members, completed: null, pullRequests: null, notes: [], keelNotes: {notInKeel: 0}, readyTickets: [
+			{...issue("CAI-5412"), since: "2026-12-22T12:00:00.000Z"}, {...issue("CAI-9"), since: "2026-12-23T12:00:00.000Z"}, {...issue("CAI-5410"), reason: "lanes-not-read"}]}}}))};
+};
+const hostBoard = (frame: Record<string, unknown>) => board((JSON.parse(String(frame.request)) as {project: string | null}).project);
+
+void test("the ready tickets read counts every project in one read, and one that cannot be judged never reads as nothing waiting", async context => {
+	const sidecar = await host(context, hostBoard);
+	const {call} = await machine(context, sidecar.port, {});
+	const answer = await call(ready());
+	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
+		{project: "Sample tracker", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
+		{project: "Sample review-service", waits: ["Cannot tell if waiting: 2 tickets"]},
+		{project: "Sample installer", waits: ["No ready ticket seen waiting"]},
+		{project: "Sample antigravity", waits: ["Cairn has no plan for this project"]},
+		{project: "Sample project muse", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
+	]});
+	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
+	const bare = await host(context, () => board(null, false));
+	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
+	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);
+});
+
+void test("a named project gives its ready tickets in the host's order, those that cannot be judged apart, and no internal id", async context => {
+	const sidecar = await host(context, hostBoard);
+	const {call} = await machine(context, sidecar.port, {});
+	const answer = await call(ready("sample TRACKER"));
+	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker",
+		waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"],
+		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
+		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]);
+	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
+	const old = await call(ready("Sample project muse"));
+	assert.deepEqual((JSON.parse(old.text) as {projects: {waits: string[]}[]}).projects[0]?.waits, ["Cannot tell if tickets wait: plan or tickets not up to date"]);
+});
+
+void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const refused = (code: string) => ({type: "error", code, message: "detail"});
+	const tooLarge = (frame: Record<string, unknown>) => {
+		const reply = hostBoard(frame);
+		return {...reply, summary: JSON.stringify({...JSON.parse(reply.summary) as object, selection: {kind: "too-large", itemId: "tracker"}})};
+	};
+	for (const [code, reply, options] of [
+		["host-unreachable", hostBoard, {startingConnections: Number.POSITIVE_INFINITY}],
+		["no-answer", hostBoard, {closeOnRequest: 1011}],
+		["too-many-reads", () => refused("too-soon"), {}],
+		["unavailable", () => refused("internal"), {}],
+		["refused", () => refused("unauthorized"), {}],
+		["invalid-reply", () => ({type: "tracked-work.summary.snapshot", version: "1", summary: "{}"}), {}],
+		["too-many-reads", (frame: Record<string, unknown>) => String(frame.request).includes("tracker") ? refused("too-soon") : hostBoard(frame), {}],
+		["project-too-large", tooLarge, {}],
+	] as [string, Parameters<typeof fakeSidecar>[0], FakeOptions][]) {
+		const sidecar = await host(context, reply, options);
+		const answer = await (await machine(context, sidecar.port, {})).call(ready("Sample tracker"));
+		assert.equal(answer.isError, true, code);
+		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+	}
+	const sidecar = await host(context, hostBoard);
+	assert.deepEqual(await (await machine(context, sidecar.port, {})).call(ready("nobody")), {isError: true,
+		text: '[unknown-project] No tracked project has that name. Projects: ["Sample tracker","Sample review-service","Sample installer","Sample antigravity","Sample project muse"]'});
+});
+
+void test("the not-back read sends the machine only when one is named, sends no pane ID and names a silent machine", async context => {
+	for (const [machineName, machines] of [[undefined, [LISTED, SILENT]], ["beta", [SILENT]]] as const) {
+		const sidecar = await host(context, () => restarts(...machines));
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(notBack(machineName)), {text: JSON.stringify(machines), isError: false});
+		const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+		assert.equal(typeof requestId, "string");
+		assert.deepEqual(request, {type: "agent.restarts.request", ...(machineName === undefined ? {} : {nodeId: machineName})});
+	}
+});
+
+void test("a not-back dismissal sends the machine and the agent ID and answers the list that is left", async context => {
+	const sidecar = await host(context, () => restarts(LISTED));
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call(DISMISS), {text: JSON.stringify([LISTED]), isError: false});
+	const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+	assert.equal(typeof requestId, "string");
+	assert.deepEqual(request, {type: "agent.restarts.request", nodeId: "alpha", dismiss: "agent-1"});
+});
+
+void test("a refused not-back dismissal is an error that says why", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const refused = {...LISTED, refused: "that agent is not listed"};
+	for (const [reply, text] of [
+		[restarts(refused), [refused]],
+		[{type: "error", code: "not-found", message: "Unknown machine alpha"}, "[machine-not-found] No machine has that ID."],
+		[{type: "error", code: "unauthorized", message: "detail"}, "[refused] The host refused the request."],
+		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, "[host-too-old] Update Cairn on the host to use this tool."],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port, {});
+		const answer = await call(DISMISS);
+		assert.equal(answer.isError, true);
+		// The reply's schema orders the keys, so the list is compared as data.
+		assert.deepEqual(answer.text.startsWith("[{") ? JSON.parse(answer.text) : answer.text, text);
+	}
+});
+
+void test("a not-back dismissal with no answer says it is not known whether it was applied, and a read says only that none came", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const unknown = "[dismissal-unconfirmed] It is not known whether the dismissal was applied; read the list to see.";
+	const silent = (reason: string) => ({nodeId: "alpha", state: "no-answer", reason});
+	for (const [options, reply, text] of [
+		[{closeOnRequest: 1011}, {}, unknown],
+		[{}, {type: "error", code: "internal", message: "detail"}, unknown],
+		[{}, gatewayReply({status: "done"}), unknown],
+		[{}, restarts(silent("deadline")), `${unknown}\n${JSON.stringify([silent("deadline")])}`],
+		[{}, restarts(silent("reply")), `${unknown}\n${JSON.stringify([silent("reply")])}`],
+		[{}, restarts(silent("not connected")), JSON.stringify([silent("not connected")])],
+	] as [FakeOptions, Record<string, unknown>, string][]) {
+		const sidecar = await host(context, () => reply, options);
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(DISMISS), {text, isError: true});
+	}
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, lost.port, {});
+	assert.deepEqual(await call(notBack()), {text: "[no-answer] The host did not answer the request.", isError: true});
+});
+
 void test("only a session started as a lane hides the tools that do not name lanes", async context => {
 	for (const kind of ["lane", "orchestrator", "director", "Lane", "", undefined]) {
 		const server = new McpServer({name: "role-test", version: "1"});
@@ -351,6 +496,9 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "agents_not_back_dismiss")?.annotations?.destructiveHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "agents_not_back_dismiss")?.description ?? "", /cannot be undone/u);
 		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
@@ -400,3 +548,50 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	await writeFile(configPath, "{");
 	await refused("2026-12-22", /^\[config-error\] /u);
 }));
+
+void test("the endpoint tools read the list with no pane, send each change with its pane and say what the host answered", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const listed = [{name: "local", baseUrl: ADDRESS, models: ["small"], enabled: true, revision: REVISION}];
+	const target = {name: "local", revision: REVISION, paneId: PANE};
+	for (const [request, operation, reply, text, isError] of [
+		[ENDPOINTS, {op: "list"}, gatewayReply({status: "available", endpoints: listed}), JSON.stringify(listed), false],
+		[ENDPOINTS, {op: "list"}, gatewayReply({status: "unavailable", reason: "unreachable"}), "[unreachable] Gateway machine unreachable.", true],
+		[change("rename", {newName: "spare"}), {op: "rename", ...target, newName: "spare"}, gatewayReply({status: "done"}), "Renamed.", false],
+		[change("off"), {op: "off", ...target}, gatewayReply({status: "done"}), "Turned off.", false],
+		[change("on"), {op: "on", ...target}, gatewayReply({status: "done"}), "Turned on.", false],
+		[change("on"), {op: "on", ...target}, gatewayReply({status: "changed"}), "[changed] Not saved; read the list again.", true],
+		[change("on"), {op: "on", ...target}, gatewayReply({status: "unconfirmed"}), "[change-unconfirmed] Not confirmed; read the list before trying again.", true],
+		[change("on"), {op: "on", ...target}, {type: "error", code: "internal", message: "detail"}, "[change-unconfirmed] Not confirmed; read the list before trying again.", true],
+		[change("on"), {op: "on", ...target}, {type: "director.gateway.result", result: {kind: "error", code: "not-the-director"}}, "[not-the-director] This session is not the named director.", true],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call(request), {text, isError});
+		const sent = sidecar.connections[0]?.frames.at(-1);
+		assert.equal(sent?.type, "director.gateway.request");
+		assert.deepEqual(sent.operation, operation);
+	}
+	const sidecar = await host(context, () => gatewayReply({status: "done"}));
+	const {call} = await machine(context, sidecar.port);
+	for (const bad of [change("remove"), change("rename"), change("off", {newName: "spare"})]) assert.equal((await call(bad)).isError, true);
+	assert.equal(sidecar.connections.length, 0);
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	assert.equal((await (await machine(context, lost.port)).call(change("off"))).text, "[change-unconfirmed] Not confirmed; read the list before trying again.");
+});
+
+void test("a write that takes the host's whole deadline is not reported as failed", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const waits: {milliseconds: number; end: AbortController}[] = [];
+	context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+		const end = new AbortController();
+		waits.push({milliseconds, end});
+		return end.signal;
+	});
+	const sidecar = await host(context, () => {
+		// The host's deadline passes before it answers, after a connect that used its whole retry budget.
+		for (const wait of waits) if (wait.milliseconds <= CONNECT_RETRY_BUDGET_MILLISECONDS + PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS) wait.end.abort();
+		return gatewayReply({status: "done"});
+	});
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(change("off")), {text: "Turned off.", isError: false});
+});

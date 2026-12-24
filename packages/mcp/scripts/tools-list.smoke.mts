@@ -12,6 +12,8 @@ import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
+	["agents_not_back_dismiss", ["machine", "agentId"]],
+	["agents_not_back_read", []],
 	["aidb_backlinks", ["relative_path"]],
 	["aidb_conventions", []],
 	["aidb_disposition_lookup", ["dedupe_key"]],
@@ -28,6 +30,9 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["aidb_write", ["relative_path", "content"]],
 	["cockpit_handoff", ["summary"]],
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
+	["directed_crews_read", []],
+	["gateway_endpoint_change", ["name", "revision", "op"]],
+	["gateway_endpoints_read", []],
 	["gateway_keys_read", []],
 	["index_status", []],
 	["knowledge_name_topic", ["name", "operator_confirmed"]],
@@ -37,11 +42,12 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["startup_asks_read", []],
 	["tracked_work_add_project", ["url"]],
 	["tracked_work_may_start", ["key"]],
+	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */
-const HIDDEN_FROM_LANES = ["account_usage_read", "gateway_keys_read", "review_report_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_may_start", "tracked_work_set_orchestrator"];
+const HIDDEN_FROM_LANES = ["agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "review_report_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator"];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;

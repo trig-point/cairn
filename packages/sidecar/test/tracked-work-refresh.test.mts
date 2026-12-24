@@ -31,7 +31,7 @@ import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-stor
 import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
 import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
-import { PROJECT_UUID, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
+import { PROJECT_UUID, classLabel, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
 const directory = mkdtempSync(join(tmpdir(), "tracked-work-refresh-"));
 const openedStores: TrackedWorkStore[] = [];
@@ -93,7 +93,7 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule,
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, calls, diagnostics };
 }
@@ -417,19 +417,19 @@ void test("a member whose links fail keeps its last good links while its sibling
 void test("each member's link scope comes from a membership read taken just before its ticket begins", async () => {
   const store = openStore();
   const itemId = register(store);
-  const ids = Array.from({ length: 11 }, (_, index) => `m${String(index + 1).padStart(2, "0")}`);
+  const ids = Array.from({ length: 26 }, (_, index) => `m${String(index + 1).padStart(2, "0")}`);
   let recompleted = false;
   const respond = (call: Call) => {
     if (call.name !== "IssueLinks" || recompleted) return undefined;
     recompleted = true;
-    // Another reader commits a membership read in which m11 was completed again, while the first batch is in flight.
+    // Another reader commits a membership read in which m26 was completed again, while the first batch is in flight.
     const confirmed = stored(membershipOf(store)).confirmed;
     const members = (confirmed?.outcome === "read" ? confirmed.snapshot.members : []).map((member) => {
       if (member.presence !== "present") return member;
       const { completion, retainedHistory, ...rest } = member;
       void completion;
       void retainedHistory;
-      return rest.issueRef.externalId === "m11" ? { ...rest, completedAt: Y } : rest;
+      return rest.issueRef.externalId === "m26" ? { ...rest, completedAt: Y } : rest;
     });
     const begun = store.beginRefresh(projectRef(), { role: "membership" }, NOW.toISOString());
     assert.ok(begun.kind === "begun");
@@ -438,7 +438,7 @@ void test("each member's link scope comes from a membership read taken just befo
   };
   const { refresher } = linearRefresher(store, completedSource(ids.map((id) => done(id, X)), { respond }));
   await refresher.refreshItem(itemId);
-  assert.deepEqual(linkRows(store, "m11").map((row) => row.scope.completion.sourceChangedAt), [Y]);
+  assert.deepEqual(linkRows(store, "m26").map((row) => row.scope.completion.sourceChangedAt), [Y]);
   assert.deepEqual(linkRows(store, "m01").map((row) => row.scope.completion.sourceChangedAt), [X]);
 });
 
@@ -988,7 +988,7 @@ void test("thirteen projects of one owner keep their check status for an hour on
   planOf(run, ready.flat().map((id, index) => ({ task: `1.${index + 1}`, ticket: `CAI-${id}` })));
   await run.poll(0);
   const requests = run.linksAsked.length;
-  assert.equal(requests, 21, "one request per ten tickets of a project, the started one included");
+  assert.equal(requests, 15, "one request per twenty-five tickets of a project, the started one included");
   // Three ready tickets stay for the hour, since every read is a disk write; each sweep still pays for all of them.
   const kept = ready.slice(0, 3).map((ids) => ids[0]!);
   for (const member of run.members) if (member.category === "unstarted" && !kept.includes(member.id)) member.category = "canceled";
@@ -1750,13 +1750,13 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   planOf(run, [...OUTSIDE_PLAN, { task: "1.3", ticket: "NOBODY-9" }]);
   run.outside.tickets.set("PER-1", "unstarted");
   await run.pass(0);
-  assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"]], ["ready", "waiting", "waiting"]], "two plans name the key, and no connection reads NOBODY");
+  assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"]], ["ready", "waiting", "not-read"]], "two plans name the key, and no connection reads NOBODY");
   assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 1 plan tickets outside every tracked project: 1 answered, 0 refused, 0 failed, 1 requests, 1 points."));
   await run.pass(15);
   assert.equal(run.outside.asked.length, 1);
   run.outside.tickets.set("PER-1", "completed");
   await run.pass(30);
-  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "waiting"], []]);
+  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], []]);
   run.fireDue(32);
   await run.refresher.idle();
   assert.deepEqual(run.linksAsked, [["1"]], "the ready ticket is read, never the outside one");
@@ -2453,25 +2453,25 @@ void test("a failed links read is read again before the poll, and the PR it name
 
 void test("a links follow-up reads at most one batch of members, so it stays one budgeted read", async () => {
   const { link, poll, wake, linkFailure, store, refresher } = mergeSetup();
-  const ids = Array.from({ length: 12 }, (_, index) => `member-${index}`);
+  const ids = Array.from({ length: 27 }, (_, index) => `member-${index}`);
   for (const id of ids) link(id, []);
   linkFailure.reason = "unreachable";
   await poll(0);
   linkFailure.reason = undefined;
   await wake(2);
   const outcomes = ids.map((id) => linkRows(store, id)[0]?.latest.outcome);
-  assert.deepEqual([outcomes.filter((outcome) => outcome === "read").length, outcomes.filter((outcome) => outcome === "failed").length], [10, 2]);
+  assert.deepEqual([outcomes.filter((outcome) => outcome === "read").length, outcomes.filter((outcome) => outcome === "failed").length], [25, 2]);
   await refresher.stop();
 });
 
-void test("a refused links follow-up charges and writes ten members at a time, so twelve members are refused across two steps", async () => {
-  const { refresher, store, steer, quota, fire, delays } = followSetup({ quota: true, members: 12 });
+void test("a refused links follow-up charges and writes twenty-five members at a time, so twenty-seven members are refused across two steps", async () => {
+  const { refresher, store, steer, quota, fire, delays } = followSetup({ quota: true, members: 27 });
   exhaustHour(quota);
   await refresher.start();
   await fire(1, 60_000);
   await fire(1, 0);
-  const failures = Array.from({ length: 12 }, (_, index) => stored(linkRows(store, `member-${index}`)[0]!).latest.failure);
-  assert.deepEqual([steer.asked, failures, delays()], [1, Array.from({ length: 12 }, () => "hourly-request-budget"), [SWEEP, POLL]]);
+  const failures = Array.from({ length: 27 }, (_, index) => stored(linkRows(store, `member-${index}`)[0]!).latest.failure);
+  assert.deepEqual([steer.asked, failures, delays()], [1, Array.from({ length: 27 }, () => "hourly-request-budget"), [SWEEP, POLL]]);
   await refresher.stop();
 });
 
@@ -2858,9 +2858,13 @@ void test("CAI-5846: a successful remove passes the removed connection exactly o
   const run = await startWith("successful-remove", vault, { schedule: steppedSchedule().schedule, configWork: false, fetchRequest: fakeLinear({ issues: [issue("a")] }).fetchRequest });
   run.access.refreshItem(register(run.access.store()!, projectRef("settings-work")));
   await run.logged(readOf("settings-work"));
-  await run.started.linear!.change(settingsRows, [], () => vault.write(JSON.stringify([])));
+  const readsTeam = () => run.access.readsTeam!("settings-work", "NOBODY");
+  let during: boolean | undefined;
+  await run.started.linear!.change(settingsRows, [], () => { during = readsTeam(); return vault.write(JSON.stringify([])); });
+  const after = readsTeam();
   await run.started.stop();
   assert.deepEqual(run.messages.filter((message) => message.startsWith(unknownRead)).length, 1);
+  assert.deepEqual([during, after], [true, false], "a removed connection reads no team, and until the write ends nobody knows");
 });
 
 void test("CAI-5821: a key replaced while a scheduled poll's read is held never sends the old key after the replace resolves", async () => {
@@ -3102,6 +3106,8 @@ void test("the team key list keeps the last keys after a failed read and stays i
   const run = await startWith("team-keys-failed", rowsVault([settingsRow("second", "lin_api_b")]), { fetchRequest, configKeyPath: tokenPath, schedule: stepped.schedule });
   await run.logged("Linear team keys of second could not be read");
   const unread = await listedOnce(run, ({ teams }) => teams.length > 0);
+  // Only a list that was read can rule a team out.
+  assert.deepEqual([["config-work", "CAI"], ["config-work", "OPS"], ["second", "OPS"]].map(([connection, team]) => run.access.readsTeam!(connection!, team!)), [true, false, true]);
   sources.lin_api_fixture = refused;
   const configReads = () => sent.filter((call) => call === "lin_api_fixture WorkspaceTeams").length;
   // A tick that finds the first pass still running only joins it, so the tick is repeated until one reads.
@@ -3310,5 +3316,52 @@ void test("each pass asks Linear once whether the connection's webhook is on, th
   } finally {
     answer.resolve(Response.json({}));
     await run.started.stop();
+  }
+});
+
+void test("a round over three projects with nothing changed reads the labels and states once, and logs the hour's use", async () => {
+  const store = openStore();
+  for (const project of ["project-1", "project-2", "project-3"]) register(store, projectRef("linear-work", project));
+  const source: Source = { issues: [issue("a")], teamStates: { team: ["state-backlog"] } };
+  await linearRefresher(store, source).refresher.start();
+  const quota = new LinearQuota(() => NOW);
+  const { refresher, calls, diagnostics } = linearRefresher(store, source, undefined, undefined, quota);
+  await refresher.start();
+  const asked = (name: string) => calls.filter((call) => call.name === name).length;
+  assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
+  // Three project pages at 442 points; the labels, the states and three blocker batches at 100.
+  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests and 1826 points in the last hour."), inspect(diagnostics));
+});
+
+void test("sixty finished tickets due for their links make three link requests", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const done = Array.from({ length: 60 }, (_, index) => issue(`done-${index}`, "completed", { completedAt: "2026-12-01T09:00:00.000Z" }));
+  const { refresher, calls } = linearRefresher(store, { issues: done });
+  await refresher.refreshItem(itemId);
+  assert.equal(calls.filter((call) => call.name === "IssueLinks").length, 3);
+  assert.equal(askedIds(calls, "IssueLinks").length, 60);
+});
+
+void test("a class label created after a round is seen by the next one, after a pass that ends well or throws", async () => {
+  for (const throws of [false, true]) {
+    const store = openStore();
+    register(store);
+    // The label edit leaves updatedAt alone, so only a fresh label list shows it.
+    const ticket = issue("a", "backlog", { labelIds: [classLabel("judgment")], updatedAt: NOW.toISOString() });
+    let created = false;
+    const { refresher, diagnostics } = linearRefresher(store, () => ({ issues: [ticket], ...created ? {} : { labels: [] } }), undefined, undefined, new LinearQuota(() => NOW));
+    const push = diagnostics.push.bind(diagnostics);
+    diagnostics.push = (message) => {
+      if (throws && !created && String(message).includes("Linear used")) throw new Error("log failed");
+      return push(message);
+    };
+    await refresher.passConnection("linear-work");
+    // A pass that throws is logged rather than rejected to its caller.
+    assert.equal(diagnostics.some((message) => message instanceof Error && message.message === "log failed"), throws);
+    created = true;
+    await refresher.passConnection("linear-work");
+    const confirmed = stored(membershipOf(store)).confirmed;
+    assert.deepEqual(confirmed?.outcome === "read" && confirmed.snapshot.members.map((member) => member.presence === "present" && member.classLabels), [["judgment"]], `throws: ${throws}`);
   }
 });

@@ -46,6 +46,8 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  /** False when the connection is gone, or its team list is read and lacks this team key. */
+  readsTeam?: (connectionId: string, teamKey: string) => boolean;
   /** Absent on a host that never watches lanes. */
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
@@ -238,7 +240,7 @@ const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || is
 export const LANE_READ_BUDGET_MS = 2_500;
 export const LANE_READ_WINDOW_MS = 10_000;
 
-/** Refused director writes logged in any window; one more line says that the rest are left out. */
+/** Refused director requests logged in any window; one more line says that the rest are left out. */
 export const REFUSAL_LOG_LIMIT = 20;
 export const REFUSAL_LOG_WINDOW_MS = 60_000;
 
@@ -257,7 +259,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[] }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -398,6 +400,7 @@ export function createTrackedWorkDispositions(
         linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+        ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
         readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
           : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
         pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
@@ -492,15 +495,19 @@ export function createTrackedWorkDispositions(
     if (at - refusalLog.startedAt >= REFUSAL_LOG_WINDOW_MS) refusalLog = { startedAt: at, lines: 0 };
     refusalLog.lines += 1;
     if (refusalLog.lines <= REFUSAL_LOG_LIMIT) diagnostics(line);
-    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director writes are left out of the log for up to a minute");
+    else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director requests are left out of the log for up to a minute");
   }
 
-  /** The named director's two writes. Check and write are one synchronous pass, so the director cannot change between them. */
+  /** The named director's two writes and one read. Check and use are one synchronous pass, so the director cannot change between them. */
   function directorWrite(operation: DirectorOperation, paneId: string, context: RouterHandlerContext): DirectorResult {
     try {
       const director = options.checkDirector?.(context, paneId);
       if (director === undefined) return refuseDirector("unavailable");
       if ("refused" in director) return refuseDirector(director.refused);
+      if (operation.action === "directed-crews") {
+        const crews = options.directedCrews?.();
+        return crews === undefined ? refuseDirector("unavailable") : { kind: "directed-crews", crews };
+      }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");
       return operation.action === "add" ? directorAdd(store, access, operation.url, director) : directorSetOrchestrator(store, operation, director);

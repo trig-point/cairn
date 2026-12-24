@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
-import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
@@ -16,8 +16,6 @@ import { codexProviderSettings } from "./codex-default.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
-/** What the spawn form shows for a CLI the gateway serves. */
-const GATEWAY_ROUTE_LABEL = "model gateway";
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
 const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
 const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
@@ -40,6 +38,7 @@ export type ReviewCodexRoute =
 
 const UNSAFE_REVIEW_KEY = "The pool route is unusable: gateway-key-unsafe";
 export const CODEX_ROUTE_STOPPED = "The round stopped before the Codex gateway answered";
+export const CLAUDE_ROUTE_STOPPED = "The round stopped before the gateway answered";
 
 /** For a local seat: the login route alone, opened only once the gateway accepts this machine's key. */
 export async function openReviewCodexRoute(
@@ -501,7 +500,7 @@ function listenerRefusal(error: unknown): string {
 
 function tunnelRefusal(reply: TunnelReply): string {
   if (reply === "timeout") return "The gateway gave no answer in time";
-  if (reply === "aborted") return "The round stopped before the gateway answered";
+  if (reply === "aborted") return CLAUDE_ROUTE_STOPPED;
   return reply === "closed" ? "The gateway closed the connection without answering" : `The gateway answered HTTP ${String(reply)}`;
 }
 

@@ -947,7 +947,7 @@ const fleetHealthReading = {
     route: { kind: "string", pattern: "^[a-z][a-z0-9-]{0,63}$", optional: true },
     source: { kind: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
     state: { kind: "enum", values: ["live", "unavailable", "unknown", "stale", "unsupported", "disabled"] },
-    reason: { kind: "enum", values: ["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline"], optional: true },
+    reason: { kind: "enum", values: ["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline", "no-accounts"], optional: true },
     ageMs: { kind: "integer", min: 0, max: 2_147_483_647 },
     expiresInMs: { kind: "integer", min: 0, max: 2_147_483_647 },
   },
@@ -1290,6 +1290,7 @@ export const wireMessageTable = {
         answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true } },
         retry: { id: askIdField },
         "get-director": {},
+        "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1352,6 +1353,8 @@ export const wireMessageTable = {
         },
         director: {
           designation: directorDesignationField,
+          directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+          tracked: { kind: "array", items: nonEmptyStringField },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
           candidates: { kind: "array", items: { kind: "object", fields: {
@@ -1560,6 +1563,44 @@ export const wireMessageTable = {
       },
     },
   },
+  "director.gateway.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.gateway.request" },
+      requestId: usageRequestIdField,
+      // Only a change names its pane, and there is no remove here. The host holds the values to the endpoint path's own schema.
+      operation: {
+        kind: "union",
+        discriminator: "op",
+        variants: {
+          list: {},
+          rename: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" }, newName: { kind: "string" } },
+          on: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" } },
+          off: { paneId: requiredIdentifier, name: { kind: "string" }, revision: { kind: "string" } },
+        },
+      },
+    },
+  },
+  "director.gateway.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.gateway.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          // The endpoint path's answer as JSON, so its shape has one schema.
+          answered: { reply: { kind: "string" } },
+          error: {
+            code: { kind: "enum", values: ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-change"] },
+          },
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -1574,6 +1615,7 @@ export const wireMessageTable = {
           // The address and the name carry no bound here, so a bad one gets its named refusal, after the sender check.
           add: { url: { kind: "string" } },
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
+          "directed-crews": {},
         },
       },
     },
@@ -1592,6 +1634,7 @@ export const wireMessageTable = {
           "already-tracked": { itemId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
+          "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",

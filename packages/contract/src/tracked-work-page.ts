@@ -50,7 +50,7 @@ const keelNoteSchemas = [
   zod.object({ code: zod.literal("task-without-ticket"), task: taskNumber }).strict(),
   zod.object({ code: zod.literal("keel-ticket-not-member"), task: taskNumber, ticket: label(200) }).strict(),
   zod.object({ code: zod.literal("task-state-disagrees"), task: taskNumber, subject: externalRefSchema, checked: zod.boolean() }).strict(),
-  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, subject: externalRefSchema, blocker: label(200), edgeIn: zod.enum(["keel", "linear"]) }).strict(),
+  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, ticket: label(200), blocker: label(200), planHasReverse: zod.boolean() }).strict(),
 ] as const;
 
 /** The largest reply the route sends and the browser accepts, in UTF-8 bytes of the JSON text. */
@@ -96,15 +96,20 @@ export const READY_DOUBT_TEXT = {
 } as const;
 export type ReadyDoubt = keyof typeof READY_DOUBT_TEXT;
 
-/** `longestSince` is null while `waiting` is 0. `notConnected` names machines, and is empty unless a ticket waits or cannot be judged. */
-const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, notConnected: zod.array(label(200)) }).strict();
+const readyDoubtSchema = zod.enum(Object.keys(READY_DOUBT_TEXT) as [ReadyDoubt, ...ReadyDoubt[]]);
+/**
+ * `longestSince` is null while `waiting` is 0. `notConnected` names machines, and is empty unless a ticket waits or cannot be judged.
+ * `judged` is a reason when a ticket may be missing from both counts, so two zeros mean that nothing waits only beside "yes".
+ */
+const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, notConnected: zod.array(label(200)),
+  judged: zod.union([zod.enum(["yes", "no-plan"]), readyDoubtSchema]) }).strict();
 export type ReadyWaitsCount = zod.output<typeof readyWaitsSchema>;
 
 const readyTicketFields = { issueRef: externalRefSchema, identifier: label(200), task: taskNumber.nullable() };
 /** A ready ticket with nobody on it, or one the host cannot judge. `task` is null when the plan on the page does not name it. */
 const readyTicketSchema = zod.union([
   zod.object({ ...readyTicketFields, since: timestamp }).strict(),
-  zod.object({ ...readyTicketFields, reason: zod.enum(Object.keys(READY_DOUBT_TEXT) as [ReadyDoubt, ...ReadyDoubt[]]) }).strict(),
+  zod.object({ ...readyTicketFields, reason: readyDoubtSchema }).strict(),
 ]);
 export type ReadyTicket = zod.output<typeof readyTicketSchema>;
 
@@ -118,6 +123,7 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
     ...(waits.longestSince === null ? [] : [`${waits.waiting} ready, no lane, oldest seen ${formatTime(waits.longestSince)}`]),
     ...(waits.cannotTell === 0 ? [] : [`Cannot tell if waiting: ${waits.cannotTell} ${waits.cannotTell === 1 ? "ticket" : "tickets"}`]),
   ];
+  if (waits.judged !== "yes" && waits.judged !== "no-plan") counts.push(`Cannot tell if ${counts.length === 0 ? "" : "other "}tickets wait: ${READY_DOUBT_TEXT[waits.judged]}`);
   return { counts, machines: waits.notConnected.length === 0 ? [] : [`${waits.notConnected.join(", ")} not connected`] };
 }
 
@@ -293,12 +299,25 @@ const memberSchema = zod.object({
 }).strict();
 export type PageMember = zod.output<typeof memberSchema>;
 
+/** Why a task reads "Not read", in the words the page and the command show. The only owner of these codes. */
+export const KEEL_NOT_READ_WORDS = {
+  "never-read": "not read yet",
+  "project-not-read": "project not read",
+  "no-connection": "connection doesn't read this team",
+  "hourly-limit": "Linear's hourly limit reached",
+  failed: "read failed",
+  "too-old": "last answer too old",
+} as const;
+export type KeelNotReadReason = keyof typeof KEEL_NOT_READ_WORDS;
+const UNREAD_TICKET_STATES = ["not-read", "not-found"] as const;
+
 const keelTicketSchema = zod.discriminatedUnion("where", [
   memberSchema.pick({ identifier: true }).extend({ where: zod.literal("here") }).strict(),
   memberSchema.pick({ identifier: true, category: true, workflowStateName: true, url: true }).extend({
     where: zod.literal("tracked"), itemId: itemIdSchema, projectName: label(500).nullable(),
   }).strict(),
-  memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external") }).strict(),
+  /** `url` is the address Linear gave; absent until it has answered. */
+  memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external"), url: webLink.optional() }).strict(),
 ]);
 
 const keelSchema = zod.object({
@@ -312,12 +331,17 @@ const keelSchema = zod.object({
     flag: zod.enum(["ops", "spike"]).nullable(),
     complexity: label(64).nullable(),
     dependsOn: zod.array(taskNumber),
-    state: zod.enum(["done", "in-flight", "ready", "waiting"]),
+    /** `not-found` only when Linear answered that the ticket does not exist; every other unknown ticket is `not-read`. */
+    state: zod.enum(["done", "in-flight", "ready", "waiting", ...UNREAD_TICKET_STATES]),
+    /** Present exactly on a `not-read` task. */
+    notRead: zod.enum(Object.keys(KEEL_NOT_READ_WORDS) as KeelNotReadReason[]).optional(),
+    /** The unread or missing tickets this task comes after, directly or through finished tasks. Absent when there are none, and on a done task. */
+    afterUnread: zod.array(zod.object({ ticket: label(200), state: zod.enum(UNREAD_TICKET_STATES) }).strict()).min(1).optional(),
     /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
-    /** The part of a wave split by free lanes: A, B, ..., Z, AA. Absent on done, in-flight and unsplit tasks. */
+    /** The part of a wave split by free lanes: A, B, ..., Z, AA. Only on a ready or waiting task of a split wave. */
     part: zod.string().regex(/^[A-Z]{1,6}$/u).optional(),
     /** Only on an in-flight task: a prerequisite is not done, or no live lane or open PR is on its ticket. */
     warning: zod.discriminatedUnion("reason", [
@@ -326,6 +350,8 @@ const keelSchema = zod.object({
     ]).optional(),
   }).strict()),
   criticalPath: zod.array(taskNumber),
+  /** The longest chain among tasks that are not finished; the map marks it. */
+  openCriticalPath: zod.array(taskNumber),
 }).strict();
 
 /** One PR linked to one member; a shared PR has a row per member. `merge` is null until a merge read confirms anything. */

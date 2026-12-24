@@ -65,7 +65,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [x] 5.29 The ticket checks react to Linear's current tools for saving a ticket, not only to the old one (CAI-6846) (merged: agent-config #740)
 - [x] 5.30 The agent that files a ticket gets the ticket-sizing warning itself, not only the terminal (CAI-6855) (merged: agent-config #743)
 - [x] 5.31 Grok's drift check compares with agent-config instead of the retired claude-config repository (CAI-6856) (merged: agent-config #744)
-- [ ] 5.32 Muse's and OpenCode's drift checks compare with agent-config through the shared inventory (CAI-6861)
+- [x] 5.32 Muse's and OpenCode's drift checks compare with agent-config through the shared inventory (CAI-6861) (merged: agent-config #746)
 
 ## Keel
 
