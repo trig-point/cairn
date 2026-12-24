@@ -861,8 +861,10 @@ void test("a refusal held by a calibration row offers no restart", posix, async 
 void test("a live run whose process probe answers unknown offers no restart", posix, async context => {
   const { database, directory, evidence } = await paidFixture(context);
   database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('live',?,?,?,'fixture:fixture','running')")
-    .run(reviewBootIdentity(), process.pid, reviewProcessIdentity(process.pid));
-  const admission = await panelAdmission(context, directory, { ...panelHost(() => evidence), inspect: () => "unknown" });
+    .run(reviewBootIdentity(), process.ppid, reviewProcessIdentity(process.ppid));
+  // Only the holder's probe fails: the new panel still has to identify itself.
+  const host = panelHost(() => evidence, pid => pid === process.ppid ? "unknown" : reviewProcessIdentity(pid));
+  const admission = await panelAdmission(context, directory, host);
   await assert.rejects(admission.reserve("next", "fixture:fixture", context.signal), { message: "Review ownership unknown" });
 });
 
