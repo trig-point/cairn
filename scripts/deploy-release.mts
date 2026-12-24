@@ -122,6 +122,18 @@ export async function releasePublication(mode: string, exitCode: number, outcome
   catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
 }
 
+/** The deploy dispatches this run with a release tag, so an uncancelled skip of its page job means public downloads are off. */
+export function releasePagesOutcome(workflowRun: string, view: string): "published" | "off" {
+  const failure = "Pages publication did not pass in workflow " + workflowRun;
+  let run: { conclusion?: unknown; jobs?: { name?: unknown; conclusion?: unknown }[] };
+  try { run = JSON.parse(view) as typeof run; }
+  catch (error) { throw new Error(failure, { cause: error }); }
+  const page = run.jobs?.find(job => job.name === "page")?.conclusion;
+  if (page === "success" && run.conclusion === "success") return "published";
+  if (page === "skipped" && (run.conclusion === "skipped" || run.conclusion === "success")) return "off";
+  throw new Error(failure);
+}
+
 export function dispatchReleasePages(tag: string, command: Command): string {
   const output = command(["api", "--method", "POST", "--input", "-", apiRoot + "/actions/workflows/build-archive.yml/dispatches"], JSON.stringify({
     ref: "main", inputs: { "release-tag": tag }, return_run_details: true,

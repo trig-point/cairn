@@ -223,9 +223,14 @@ async function register(runtime: DirectRuntime, target: Target & { paneId: strin
     throw new Error("Herdr pane and agent list disagree.");
   }
   const launchSettings = readLegacyLaunchSettings(target.kind, process, { paneId: pane.id, sessionId: value });
+  const pid = agentProcessId(process);
+  const startedAtMs = pid === undefined ? undefined
+    : await directWait(options, "Reading process start time", () => runtime.startedAtMs(pid));
   const record = await runtime.register({
     cairnAgentId: randomUUID(), herdrSession: runtime.identities.herdrSession, agentKind: target.kind, tuple,
     launchPaneId: pane.id, launchTerminalId: pane.terminal,
+    // An adopted agent was never launched here: its process start is when it was.
+    ...(startedAtMs === undefined ? {} : { launchedAtMs: startedAtMs }),
     ...(launchSettings === undefined ? {} : { launchSettings, launchId: randomUUID() }),
     ...(launchSettings?.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
   }, tuples(agents.filter(entry => entry.pane_id !== pane.id)),

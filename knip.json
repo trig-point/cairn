@@ -222,6 +222,7 @@
         "src/env-probe.ts",
         "src/github-lane-entry.ts",
         "src/lane-benchmark/build.ts",
+        "src/yo-adapter/bin.ts",
         "test/**/*.test.mts", "smoke/*.mts"
       ],
       "project": [
