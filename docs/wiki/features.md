@@ -294,7 +294,8 @@ each with its reason and, where one can be given, the command that resumes it on
 `--machine <node>` for another machine or `--all` for every machine.
 `cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
 stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
-unless it is set to resume agents after a Herdr restart.
+unless it is set to resume agents after a Herdr restart. The director session reads the same list
+with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
 
 ## Corpus and agent documents
 

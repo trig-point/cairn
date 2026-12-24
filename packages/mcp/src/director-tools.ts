@@ -5,7 +5,7 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_RESTARTS_REQUEST_MILLISECONDS, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
@@ -19,7 +19,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -33,6 +33,8 @@ const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
 /** Past the host's own deadline for the gateway, so its answer to a slow write still arrives. */
 const ENDPOINTS_REPLY_MILLISECONDS = PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS + REPLY_MILLISECONDS;
+/** The contract sets no limit on the not-back list, so its reply gets more room than the others. */
+const MAX_RESTARTS_REPLY_BYTES = 4 * 1024 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	...CALLER_PANE_REFUSALS,
@@ -47,6 +49,8 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"asks-unavailable": "The host could not read its asks.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
 	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
+	"machine-not-found": "No machine has that ID.",
+	"dismissal-unconfirmed": "It is not known whether the dismissal was applied; read the list to see.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
@@ -171,14 +175,14 @@ function usageAnswer(reply: ServerMessage) {
 
 /** One request over its own connection, closed after the answer; `answerWith` may send more over it. It sends no pane ID. */
 async function readHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number,
-	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage, link: Link) => ReturnType<typeof line> | Promise<ReturnType<typeof line>>) {
+	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage, link: Link) => ReturnType<typeof line> | Promise<ReturnType<typeof line>>, noAnswer: LocalCode = "no-answer") {
 	const link = await connectHost(options, maxReplyBytes, replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
 		return await answerWith(await sendAndWait(link.connection, request, link.signal), link);
 	} catch (error) {
-		console.error("[cairn-mcp] no answer to a read request:", request.type, error instanceof Error ? error.name : typeof error);
-		return failure("no-answer");
+		console.error("[cairn-mcp] no answer to a host request:", request.type, error instanceof Error ? error.name : typeof error);
+		return failure(noAnswer);
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -290,6 +294,32 @@ function changeEndpoint({op, name, revision, newName}: ProviderEndpointChange, o
 	const operation = newName === undefined ? {op: op as "on" | "off", name, revision} : {op: "rename" as const, name, revision, newName};
 	return askAsSession(paneId => ({type: "director.gateway.request", requestId: randomUUID(), operation: {...operation, paneId}}),
 		gatewayEditAnswer(op), "change-unconfirmed", {undoable: true}, options, ENDPOINTS_REPLY_MILLISECONDS);
+}
+
+/** The host's reasons that prove a dismissal never reached the machine; after any other it may have been applied. */
+const NOTHING_SENT: ReadonlySet<string> = new Set(["not connected", "its Cairn does not list restarts", "not authorized", "stale fence", "stale daemon generation", "unsupported"]);
+
+/** `lost` names an answer that never said what happened, which differs for a read and a dismissal. */
+function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolean) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		if (reply.code === "not-found") return failure("machine-not-found");
+		return failure(reply.code === "internal" ? lost : "refused");
+	}
+	if (reply.type !== "agent.restarts.result") return failure(dismissing ? lost : "invalid-reply");
+	const listed = line(JSON.stringify(reply.machines));
+	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
+	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
+	if (!undone) return listed;
+	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
+	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
+}
+
+function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string) {
+	const lost = dismiss === undefined ? "no-answer" : "dismissal-unconfirmed";
+	return readHost(options, MAX_RESTARTS_REPLY_BYTES, AGENT_RESTARTS_REQUEST_MILLISECONDS,
+		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...(dismiss === undefined ? {} : {dismiss})},
+		reply => notBackAnswer(reply, lost, dismiss !== undefined), lost);
 }
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
@@ -437,6 +467,24 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
+	const {nodeId, dismiss} = agentRestartsRequestSchema.shape;
+	const noArguments = agentRestartsRequestSchema.pick({});
+	registrar.registerTool("agents_not_back_read", {
+		roles: ROLES,
+		title: "Read the agents that did not come back",
+		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
+			"machine is a machine ID; leave it out to ask every machine.",
+		inputSchema: noArguments.extend({machine: nodeId}),
+		annotations: {readOnlyHint: true},
+	}, ({machine}) => askNotBack(options, machine));
+	registrar.registerTool("agents_not_back_dismiss", {
+		roles: ROLES,
+		title: "Dismiss an agent that did not come back",
+		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
+			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId.",
+		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
+		annotations: {destructiveHint: true},
+	}, ({machine, agentId}) => askNotBack(options, machine, agentId));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",
