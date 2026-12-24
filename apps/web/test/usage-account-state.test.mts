@@ -197,8 +197,10 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
   let outcome = "pending";
   let lists = 0;
   let starts = 0;
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
   const code = { status: "code", url: "https://auth.openai.com/codex/device" };
-  await page.route("**/settings/provider-accounts", (route) => {
+  await page.route("**/settings/provider-accounts", async (route) => {
     const request = route.request().postDataJSON() as { op: string; attemptId?: string };
     if (request.op === "list") {
       lists += 1;
@@ -207,6 +209,7 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
     }
     if (request.op === "sign-in-status") return route.fulfill({ json: { status: outcome } });
     starts += 1;
+    if (starts === 1) await held;
     return route.fulfill({ json: { ...code, attemptId: String(starts).repeat(22), code: `CODE-0000${starts}` } });
   });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
@@ -219,6 +222,9 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
   }, sharedWebTestServerUrl());
   // Two clicks before the page can redraw.
   await page.getByRole("button", { name: "Sign in again" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await page.getByText("Starting", { exact: true }).waitFor();
+  for (const name of ["Sign in again", "Add account"]) assert.equal(await page.getByRole("button", { name }).isDisabled(), true, name);
+  release();
   await page.getByText("CODE-00001").waitFor();
   assert.equal(await page.getByRole("link", { name: code.url }).getAttribute("href"), code.url);
   assert.equal(starts, 1);
@@ -244,4 +250,42 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
   outcome = "pending";
   await page.getByRole("button", { name: "Show code" }).click();
   await page.getByText("CODE-00003").waitFor();
+});
+
+void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  await page.clock.install();
+  let answered = true;
+  let polls = 0;
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt, accounts: [] } });
+    if (request.op === "add") return route.fulfill({ json: { status: "code", url: "https://auth.openai.com/codex/device", attemptId: "1".repeat(22), code: "CODE-00001" } });
+    polls += 1;
+    return answered ? route.fulfill({ json: { status: "pending" } }) : route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountCodexAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountCodexAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Add account" }).click();
+  await page.getByRole("button", { name: "Show code" }).click();
+  await page.getByText("Waiting", { exact: true }).waitFor();
+  answered = false;
+  await page.clock.runFor(4_000);
+  await page.getByText("Cannot check", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Waiting", { exact: true }).count(), 0);
+  await page.clock.fastForward(60 * 60_000);
+  await page.getByText("Not confirmed", { exact: true }).waitFor();
+  assert.equal(await page.getByText("CODE-00001").count(), 0);
+  const asked = polls;
+  await page.clock.runFor(20_000);
+  assert.equal(polls, asked, "no poll after the end");
 });

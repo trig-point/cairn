@@ -51,6 +51,15 @@ export const providerAccountsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("unconfirmed") }),
 ]);
 
+/** A device code lives this long at most. */
+export const DEVICE_SIGN_IN_LONGEST_SECONDS = 60 * 60;
+
+/** Whether a sign-in's poll ended it. One that could not be answered is asked again. */
+export function providerSignInEnded(result: ProviderAccountsResult): boolean {
+  if (result.status === "pending") return false;
+  return result.status !== "unavailable" || !["read-failed", "unreachable", "busy"].includes(result.reason);
+}
+
 export type ProviderAccountsWrite = Extract<ProviderAccountsRequest, { op: "rename" | "remove" }>;
 export type ProviderAccountsSignIn = Extract<ProviderAccountsRequest, { op: "add" | "sign-in" | "sign-in-status" }>;
 export type ProviderAccountsRequest = z.infer<typeof providerAccountsRequestSchema>;

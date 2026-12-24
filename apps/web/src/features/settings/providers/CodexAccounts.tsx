@@ -53,8 +53,8 @@ function signInNotice(op: Start["op"], result: ProviderAccountsResult | undefine
 
 type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
 
-function AccountActions({ account, name, open, pending, onOpen, onWrite, onSignIn }: Readonly<{
-  account: ProviderAccount; name: string; open: Open | undefined; pending: boolean;
+function AccountActions({ account, name, open, pending, starting, onOpen, onWrite, onSignIn }: Readonly<{
+  account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
   onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: (request: Start) => void;
 }>): React.JSX.Element {
   const { handle } = account;
@@ -78,7 +78,7 @@ function AccountActions({ account, name, open, pending, onOpen, onWrite, onSignI
     <>
       {confirming ? <p className="m-0 break-words">Remove {name}?</p> : null}
       {account.accountState === "sign-in-required" && !confirming ? (
-        <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => onSignIn({ balancer: "codex", op: "sign-in", handle })}>Sign in again</Button>
+        <Button type="button" variant="outline" className="w-fit" disabled={pending || starting} onClick={() => onSignIn({ balancer: "codex", op: "sign-in", handle })}>Sign in again</Button>
       ) : null}
       <RowActions confirming={confirming} pending={pending} replaceLabel="Rename"
         onReplace={() => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
@@ -183,7 +183,9 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     setSignedIn({ op, result });
     void client.invalidateQueries({ queryKey });
   }, [op, client]);
-  const panel = (addedName: string | undefined) => flow === undefined
+  const panel = (addedName: string | undefined) => start.isPending
+    ? <p role="status" className="m-0 text-step--1 text-ink-2">Starting</p>
+    : flow === undefined
     ? signedIn === undefined ? null : (
       <p role="status" className="m-0 text-step--1 text-ink-2">
         {signedIn === "closed" ? "The code works until it expires" : signInNotice(signedIn.op, signedIn.result, addedName)}
@@ -218,7 +220,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
               }}>
                 <AccountActions account={account} name={names[index] ?? ""} open={open} pending={write.isPending}
-                  onOpen={setOpen} onWrite={send} onSignIn={(request) => signIn(request, names[index] ?? "")} />
+                  starting={start.isPending} onOpen={setOpen} onWrite={send} onSignIn={(request) => signIn(request, names[index] ?? "")} />
               </AccountRow>
             ))}
           </ul>
@@ -231,7 +233,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
               <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
             </div>
           </div>
-        ) : <Button type="button" variant="outline" className="w-fit" onClick={() => setAdding(true)}>Add account</Button>}
+        ) : <Button type="button" variant="outline" className="w-fit" disabled={start.isPending} onClick={() => setAdding(true)}>Add account</Button>}
       </>
     );
   }

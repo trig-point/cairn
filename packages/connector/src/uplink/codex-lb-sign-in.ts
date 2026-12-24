@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
-  DEVICE_SIGN_IN_URL, deviceSignInCode, type ProviderAccountsResult, type ProviderAccountsSignIn, type ProviderAccountsUnavailable,
+  DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, type ProviderAccountsResult, type ProviderAccountsSignIn, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import { CODEX_LB_ROUTES, type CodexLbChange, type CodexLbInventory } from "./codex-lb-usage.ts";
 import { record } from "./usage-source.ts";
@@ -12,7 +12,6 @@ const FAILURES: readonly (readonly [string, ProviderAccountsUnavailable])[] = [
   ["The account you signed in as is not the one being re-authenticated.", "wrong-account"],
   ["Multiple accounts match the authenticated identity.", "duplicate-account"],
 ];
-const LONGEST_CODE_SECONDS = 60 * 60;
 
 export type SignInRead = Readonly<{
   inventory: CodexLbInventory;
@@ -24,6 +23,8 @@ type Attempt = {
   /** The one account to sign in again; undefined for an add. */
   readonly accountId: string | undefined;
   readonly before: ReadonlySet<unknown>;
+  /** How the start's log line named it. */
+  readonly label: string;
   outcome?: ProviderAccountsResult;
 };
 
@@ -34,13 +35,21 @@ const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
  * One device sign-in at a time, held here: codex-lb answers "pending" for ever for a flow it no longer knows, so the
  * end time is kept on this side, and a newer start drops the older attempt before codex-lb is asked.
  */
-export function createCodexLbSignIn({ read, handle, needsSignIn, now }: Readonly<{
+export function createCodexLbSignIn({ read, handle, needsSignIn, now, onDiagnostic }: Readonly<{
   read(signal: AbortSignal): Promise<SignInRead | ProviderAccountsResult>;
   handle(accountId: string): string;
   needsSignIn(account: Record<string, unknown>): boolean;
   now(): number;
+  onDiagnostic(message: string): void;
 }>) {
   let attempt: Attempt | undefined;
+
+  /** The one place an attempt gets its outcome, so its end is logged once. */
+  function end(current: Attempt, result: ProviderAccountsResult): ProviderAccountsResult {
+    if (current.outcome !== undefined) return current.outcome;
+    onDiagnostic(`provider accounts: codex ${current.label} finished: ${result.status === "unavailable" ? result.reason : result.status}`);
+    return current.outcome = result;
+  }
 
   async function start(request: Exclude<ProviderAccountsSignIn, { op: "sign-in-status" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
     const before = await read(signal);
@@ -57,14 +66,16 @@ export function createCodexLbSignIn({ read, handle, needsSignIn, now }: Readonly
     const body = JSON.stringify({ forceMethod: "device", ...(accountId === undefined ? {} : { accountId }) });
     const sent = await before.witness.send({ method: "POST", path: CODEX_LB_ROUTES.signInStart, body }, signal);
     if (sent === undefined) return unavailable("read-failed");
+    // As for a change: a login without the right is refused by name.
+    if (sent.refusal !== undefined) return unavailable(sent.refusal === "account_not_found" ? "unknown-account" : "write-refused");
     const flow = record(sent.body);
     const code = deviceSignInCode.safeParse(flow?.userCode);
     const seconds = flow?.expiresInSeconds;
     if (flow?.verificationUrl !== DEVICE_SIGN_IN_URL || !code.success || typeof flow.flowId !== "string"
       || typeof seconds !== "number" || !(seconds > 0)) return unavailable("sign-in-failed");
     const id = randomBytes(16).toString("base64url");
-    attempt = { id, flowId: flow.flowId, accountId, before: new Set(accounts.map((account) => account.accountId)),
-      endsAt: now() + Math.min(seconds, LONGEST_CODE_SECONDS) * 1000 };
+    attempt = { id, flowId: flow.flowId, accountId, label: request.op === "add" ? "add" : `sign-in ${request.handle}`, before: new Set(accounts.map((account) => account.accountId)),
+      endsAt: now() + Math.min(seconds, DEVICE_SIGN_IN_LONGEST_SECONDS) * 1000 };
     return { status: "code", attemptId: id, url: DEVICE_SIGN_IN_URL, code: code.data };
   }
 
@@ -84,20 +95,20 @@ export function createCodexLbSignIn({ read, handle, needsSignIn, now }: Readonly
     if (current.outcome !== undefined) return current.outcome;
     const listed = await read(signal);
     // Past the code's end an unread list settles nothing more.
-    if (!("inventory" in listed)) return now() >= current.endsAt ? (current.outcome = unconfirmed) : listed;
+    if (!("inventory" in listed)) return now() >= current.endsAt ? end(current, unconfirmed) : listed;
     const path = `${CODEX_LB_ROUTES.signInStatus}?flowId=${encodeURIComponent(current.flowId)}`;
     const sent = await listed.witness.send({ method: "GET", path }, signal);
     const flow = record(sent?.body);
     if (flow?.status === "error") {
       const message = typeof flow.errorMessage === "string" ? flow.errorMessage : "";
-      return current.outcome = unavailable(FAILURES.find(([opening]) => message.startsWith(opening))?.[1] ?? "sign-in-failed");
+      return end(current, unavailable(FAILURES.find(([opening]) => message.startsWith(opening))?.[1] ?? "sign-in-failed"));
     }
     if (flow?.status === "success") {
       const after = await read(signal);
       // Unread accounts settle nothing yet; the next poll reads them again.
-      return "inventory" in after ? (current.outcome = judged(current, after.inventory.accounts)) : after;
+      return "inventory" in after ? end(current, judged(current, after.inventory.accounts)) : after;
     }
-    if (now() >= current.endsAt) return current.outcome = unavailable("sign-in-expired");
+    if (now() >= current.endsAt) return end(current, unavailable("sign-in-expired"));
     return flow?.status === "pending" ? { status: "pending" } : unavailable("read-failed");
   }
 

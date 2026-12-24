@@ -132,14 +132,14 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
   }
 
   const signIns = createCodexLbSignIn({
-    read: inventoryNow, handle, now: dependencies.now ?? (() => performance.now()),
+    read: inventoryNow, handle, onDiagnostic, now: dependencies.now ?? (() => performance.now()),
     needsSignIn: (account) => codexLbAccountRow(account, "", [], []).accountState === "sign-in-required",
   });
 
   return {
     list: (signal) => logged("list", () => read(signal)),
     write: (request, signal) => logged(`${request.op} ${request.handle}`, () => alone(() => change(request, signal))),
-    // A poll logs nothing: its sign-in's start is logged, and the end once below.
+    // A poll logs nothing: the sign-in logs its own end, once.
     signIn: (request, signal) => request.op === "sign-in-status" ? signIns.status(request.attemptId, signal)
       : logged(request.op === "add" ? "add" : `sign-in ${request.handle}`, () => alone(() => signIns.start(request, signal))),
   };

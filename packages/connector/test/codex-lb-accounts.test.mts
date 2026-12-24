@@ -20,7 +20,7 @@ async function gateway(context: TestContext, {
   loginStatus = 200, role = "operator", accounts = [] as { accountId: string; alias?: unknown }[], onLogin = undefined as undefined | (() => Promise<void>),
   listHeld = false, session = undefined as object | undefined, writeReply = "ok",
   onWrite = undefined as undefined | (() => Promise<void>), refusal = "read_only_access",
-  started = {}, startLost = false, onStart = undefined as undefined | (() => Promise<void>),
+  started = {}, startLost = false, onStart = undefined as undefined | (() => Promise<void>), startRefused = false,
 } = {}) {
   const stored = [...accounts] as { accountId: string; alias?: unknown; status?: string }[];
   const flows = new Map<string, { status: string; errorMessage: string | null }>();
@@ -52,6 +52,7 @@ async function gateway(context: TestContext, {
         flows.set(flowId, { status: "pending", errorMessage: null });
         void (onStart?.() ?? Promise.resolve()).then(() => {
           if (startLost) return void response.destroy();
+          if (startRefused) { response.writeHead(403); response.end(JSON.stringify({ error: { code: "read_only_access" } })); return; }
           response.end(JSON.stringify({ flowId, verificationUrl: "https://auth.openai.com/codex/device", userCode: `CODE-0000${flows.size}`, expiresInSeconds: 900, ...started }));
         });
         return;
@@ -521,4 +522,21 @@ void test("a second start while the first is held sends nothing", async (context
   release();
   assert.equal((await first).status, "code");
   assert.equal(requests.filter((entry) => entry.startsWith("POST /api/oauth/start")).length, 1);
+});
+
+void test("a start codex-lb refuses for the login reads as refused", async (context) => {
+  const { open } = await gateway(context, { startRefused: true });
+  assert.deepEqual(await open().signIn(add, signal), { status: "unavailable", reason: "write-refused" });
+});
+
+void test("the end of a sign-in is logged once with its reason", async (context) => {
+  const { messages, open, finish } = await gateway(context);
+  const accounts = open();
+  const started = await codeOf(accounts);
+  await poll(accounts, started.attemptId);
+  assert.equal(messages.some((message) => message.includes("finished")), false);
+  finish(1, "access_denied");
+  await Promise.all([poll(accounts, started.attemptId), poll(accounts, started.attemptId)]);
+  await poll(accounts, started.attemptId);
+  assert.deepEqual(messages.filter((message) => message.includes("finished")), ["provider accounts: codex add finished: sign-in-denied"]);
 });
