@@ -25,6 +25,7 @@ import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from 
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
 import { codexCorpusMcpFlags, type LaunchFlagOutcome } from "../src/actions/launch-flags.ts";
 import { profileDigest } from "../src/agent-profile.ts";
+import type { SessionSettingsReader } from "../src/session-settings.ts";
 import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
@@ -221,6 +222,7 @@ async function world(t: test.TestContext, options: Readonly<{
   trustWorkspace?: true | TrustSeedOutcome;
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
   claudeLister?: true;
+  sessionSettings?: SessionSettingsReader;
   budgetMs?: number;
   consumedBeforeStartMs?: number;
   recordRoster?: boolean;
@@ -365,6 +367,7 @@ async function world(t: test.TestContext, options: Readonly<{
       forgetAgent: async (entry) => await forgetDispatchRosterAgent({ rosterPath }, entry),
     } } : {}),
     ...(options.lister === "absent" ? {} : { sessionLister }),
+    ...(options.sessionSettings === undefined ? {} : { sessionSettings: options.sessionSettings }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
@@ -2016,4 +2019,32 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   }
   assert.equal(asked, 2);
   assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a resume takes what was typed, else the session's change, else the saved value", async context => {
+  const saved = { model: "opus", effort: "low", permissionMode: "default" } as const;
+  const changed: SessionSettingsReader = () => Promise.resolve({ model: "sonnet", effort: "max" });
+  for (const row of [
+    { name: "nothing typed", sessionSettings: changed, given: {}, launch: ["sonnet", "max"] },
+    { name: "a typed model", sessionSettings: changed, given: { model: "haiku" }, launch: ["haiku", "max"] },
+    { name: "a typed effort", sessionSettings: changed, given: { effort: "high" }, launch: ["sonnet", "high"] },
+    { name: "auto", sessionSettings: () => Promise.resolve({ effort: "auto" as const }), given: {}, launch: ["opus", undefined] },
+    { name: "a permission switch's fallback", sessionSettings: changed, given: { model: "haiku", effort: "high", settingsAreFallback: true }, launch: ["sonnet", "max"] },
+    { name: "a fallback with no change", sessionSettings: () => Promise.resolve({}), given: { model: "haiku", settingsAreFallback: true }, launch: ["opus", "low"] },
+    { name: "an unreadable session", sessionSettings: () => Promise.reject(new Error("unreadable")), given: {}, launch: ["opus", "low"] },
+  ]) {
+    const harness = await world(context, { sessionSettings: row.sessionSettings, platform: "linux" });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchSettings: saved }), []);
+    harness.receive(resumePayload("claude", { workingDirectory: harness.directory, ...row.given }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+    assert.deepEqual([harness.reply().result?.model, harness.reply().result?.effort], row.launch, row.name);
+  }
+});
+
+void test("a resume in a pane takes the session's change over the settings it recorded", async context => {
+  const harness = await paneWithRecord(context, { ownLogins: true, allowBypass: true,
+    sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings);
+  assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
+  assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
 });

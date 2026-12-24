@@ -49,6 +49,7 @@ import {
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
+import { createSessionSettingsReader } from "./session-settings.ts";
 import {
   AppliedPaneGeometry,
   HerdrDaemonClient,
@@ -374,6 +375,11 @@ export async function buildConnector(
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const sessionSettings = createSessionSettingsReader({
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+    codexServer: sharedCodexAppServer,
+  });
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
@@ -788,7 +794,9 @@ export async function buildConnector(
       onDiagnostic,
     })),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
+    sessionSettings,
     agentIdentities: createAgentIdentities({
+      sessionSettings,
       path: resolveAgentIdentitiesPath(dispatchRosterPath),
       herdrSession,
       startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>

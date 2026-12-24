@@ -8,6 +8,7 @@ import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
+import type { SessionSettings } from "./session-settings.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably } from "./durable-write.ts";
 
 /** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
@@ -91,6 +92,8 @@ export type SessionRotation = Readonly<{
   launchProcess: ProcessIdentity;
   launchTerminalId: string;
   launchId: string | undefined;
+  /** What the person had changed in the session being left. */
+  changed?: SessionSettings;
 }>;
 
 export type AgentIdentityStoreRead =
@@ -328,6 +331,14 @@ export async function deleteAgentIdentity(identitiesPath: string, cairnAgentId: 
   return deleted;
 }
 
+function changedSettings({ launchSettings }: StoredRecord, changed: SessionSettings | undefined): Pick<StoredRecord, "launchSettings"> {
+  if (launchSettings === undefined || changed === undefined) return {};
+  const { effort, ...rest } = launchSettings;
+  const next = changed.effort ?? effort;
+  return { launchSettings: { ...rest, ...(changed.model === undefined ? {} : { model: changed.model }),
+    ...(next === undefined || next === "auto" ? {} : { effort: next }) } };
+}
+
 /**
  * Moves a record to the session its own process now lists. Skipped when the record changed since the
  * read (relaunch, other tuple, other process), when a Codex profile digest pins its first session's
@@ -351,7 +362,7 @@ export async function recordSessionRotations(
         || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
         continue;
       }
-      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple } });
+      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed) });
       changed = true;
     }
     return changed;

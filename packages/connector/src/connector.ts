@@ -36,6 +36,7 @@ import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
 import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
+import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
@@ -335,6 +336,7 @@ export type FleetConnectorOptions = Readonly<{
    * complete list is stamped from the store. Absent, lists carry no identity fields.
    */
   agentIdentities?: ConnectorAgentIdentities;
+  sessionSettings?: SessionSettingsReader;
   rosterMutation?: ActionRosterMutation;
   /** Absent leaves every spawned Claude pane to meet the workspace trust dialog itself. */
   seedTrust?: ActionExecutorOptions["seedTrust"];
@@ -775,6 +777,7 @@ export class FleetConnector {
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
+          sessionSettings: options.sessionSettings,
           ...processTableOptions(options),
           ...launchOptions(options),
           ...transcriptOptions(options),

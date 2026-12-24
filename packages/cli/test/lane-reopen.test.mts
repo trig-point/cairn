@@ -125,9 +125,9 @@ void test("reopen restores the recorded parent and resumes the saved session wit
   assert.deepEqual(result.warnings, []);
   assert.equal(result.exitCode, 0);
   assert.deepEqual(result.starts, [["start", "fix-lane", "--machine", "node-alpha", "--kind", "claude", "--cwd", sandbox.folder,
-    "--resume", sessionId, "--brief", "fix.md", "--model", "opus", "--effort", "high", "--parent", "lanes-orch-jet-2", "--parent-machine", "node-gamma"]]);
+    "--resume", sessionId, "--brief", "fix.md", "--parent", "lanes-orch-jet-2", "--parent-machine", "node-gamma"]]);
   assert.deepEqual(parseLaneStartArguments(result.starts[0]!), { name: "fix-lane", nodeId: "node-alpha", kind: "claude", workingDirectory: sandbox.folder,
-    resumeSessionId: sessionId, briefPath: "fix.md", model: "opus", effort: "high", parentName: "lanes-orch-jet-2", parentNode: "node-gamma", keepOpen: false });
+    resumeSessionId: sessionId, briefPath: "fix.md", parentName: "lanes-orch-jet-2", parentNode: "node-gamma", keepOpen: false });
   const sameParent = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md", "--parent", "lanes-orch-jet-2"]);
   assert.deepEqual(sameParent.starts, result.starts);
   const recent: string[] = [];
@@ -200,13 +200,13 @@ void test("an ambiguous name prints one command per reopenable session with this
   assert.deepEqual(flagged.output, [
     `  ${museSession} on node-alpha: muse lanes cannot be reopened`,
     `  ${managedSession} on node-alpha: managed lanes cannot be reopened yet`,
-    command(otherSession, "--brief fix.md --model opus --effort high --parent other-orch --bypass --keep-open"),
-    command(sessionId, "--brief fix.md --model opus --effort high --parent other-orch --bypass --keep-open"),
+    command(otherSession, "--brief fix.md --parent other-orch --bypass --keep-open"),
+    command(sessionId, "--brief fix.md --parent other-orch --bypass --keep-open"),
   ]);
   const plain = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
   assert.deepEqual(plain.output.slice(2), [
-    command(otherSession, "--brief fix.md --model opus --effort high --parent lanes-orch-jet-2 --parent-machine node-gamma"),
-    command(sessionId, "--brief fix.md --model opus --effort high"),
+    command(otherSession, "--brief fix.md --parent lanes-orch-jet-2 --parent-machine node-gamma"),
+    command(sessionId, "--brief fix.md"),
   ]);
 });
 
@@ -219,11 +219,11 @@ void test("an ambiguous name refuses, in one line, a session that is open under 
   assert.deepEqual([result.exitCode, result.warnings, result.starts], [1, ["cairn: fix-lane matches 2 closed lanes; reopen one with:"], []]);
   assert.deepEqual(result.output, [
     `  ${otherSession} on node-alpha: still open as other-lane on node-alpha`,
-    `  cairn lane start fix-lane --machine node-alpha --kind claude --cwd ${sandbox.folder} --resume ${sessionId} --brief fix.md --model opus --effort high`,
+    `  cairn lane start fix-lane --machine node-alpha --kind claude --cwd ${sandbox.folder} --resume ${sessionId} --brief fix.md`,
   ]);
 });
 
-void test("rows the sidecar stores as done reopen with their recorded model and effort: observe() departure, receipt-only unmanaged exit, operator release and fence", async context => {
+void test("rows the sidecar stores as done reopen at their session's settings: observe() departure, receipt-only unmanaged exit, operator release and fence", async context => {
   const seen = new Map<string, unknown>();
   const expected = new Map<string, unknown>();
   for (const producer of ["observedDone", "receiptExit", "released", "fenced"] as const) {
@@ -232,7 +232,7 @@ void test("rows the sidecar stores as done reopen with their recorded model and 
     const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
     seen.set(producer, { warnings: result.warnings, starts: result.starts });
     expected.set(producer, { warnings: [], starts: [["start", "fix-lane", "--machine", "node-alpha", "--kind", "claude", "--cwd", sandbox.folder,
-      "--resume", sessionId, "--brief", "fix.md", "--model", "opus", "--effort", "high"]] });
+      "--resume", sessionId, "--brief", "fix.md"]] });
   }
   assert.deepEqual(seen, expected);
 });
@@ -457,5 +457,18 @@ void test("reopen rejects a missing brief, an empty or repeated option and extra
     const result = await reopen(sandbox.environment, args);
     assert.equal(result.exitCode, 2, args.join(" "));
     assert.deepEqual(result.starts, []);
+  }
+});
+
+void test("reopen and recent give a Gemini lane its saved model and effort, and a Claude or Codex lane neither", async context => {
+  for (const kind of ["claude", "codex", "gemini"]) {
+    const sandbox = await makeSandbox(context);
+    sandbox.writeRows([closedRow({ folder: sandbox.folder, kind })]);
+    const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
+    const recent: string[] = [];
+    await runLaneRecentCommand(["recent"], { environment: sandbox.environment, print: line => recent.push(line), warn: () => undefined, readLiveAgents: noLiveAgents });
+    const kept = kind === "gemini";
+    assert.equal(result.starts[0]?.join(" ").includes("--model opus --effort high"), kept, kind);
+    assert.equal(recent.some(line => line.includes("reopen template: cairn") && line.includes("--model opus --effort high")), kept, kind);
   }
 });

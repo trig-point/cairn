@@ -104,7 +104,7 @@ export type RestartHandlerOptions = Readonly<{
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
   trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
-    ((confirmedIdentity: string | null | undefined) => void) | undefined;
+    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
   stopWaitMs: number;
@@ -733,6 +733,7 @@ export class AgentRestartHandler {
     const watch = new AgentWatch(this.#options.feed, message.nodeId, back);
     let finishLaunch: ReturnType<NonNullable<RestartHandlerOptions["trackLaunch"]>>;
     let confirmedIdentity: string | null | undefined;
+    let launched: AgentStartActionResult | undefined;
     try {
       watch.arm(this.#schedule, this.#options.startWaitMs);
       const effect = admission?.effect("relaunch");
@@ -744,6 +745,7 @@ export class AgentRestartHandler {
         finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
       }, () => { progress.relaunchSent = true; });
       const stopped = { sessionId };
+      if (started.kind === "done") launched = started.replacement;
       if (started.kind === "refused") {
         return this.#result(message, "start-failed", { ...stopped, startCode: started.code });
       }
@@ -759,7 +761,7 @@ export class AgentRestartHandler {
       return this.#result(message, "start-unconfirmed", stopped);
     } finally {
       watch.close();
-      finishLaunch?.(confirmedIdentity);
+      finishLaunch?.(confirmedIdentity, launched);
     }
   }
 
@@ -797,8 +799,10 @@ export class AgentRestartHandler {
 
   #startPayload(target: Switch): AgentStartActionPayload {
     const { message, record, snapshot, launch } = target;
-    const model = launch?.model ?? snapshot.observed_launch?.model;
-    const effort = launch?.effort ?? snapshot.observed_launch?.effort;
+    // What the pane was read back with describes its first flags, so it speaks only for an unrecorded agent.
+    const claude = target.kind === "claude";
+    const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
+    const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
     const self = rowIdentity(snapshot);
@@ -816,6 +820,7 @@ export class AgentRestartHandler {
       ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
+      ...(target.kind === "claude" ? { settingsAreFallback: true } : {}),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
       cairnAgentId: snapshot.cairn_agent_id ?? this.#mintAgentId(),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" as const } : {}),

@@ -12,6 +12,7 @@ import {
   type IdentityUpdate,
   type SessionRotation,
 } from "./agent-identities.ts";
+import type { SessionSettingsReader } from "./session-settings.ts";
 import type { AgentProcessReader } from "./agent-process-reader.ts";
 import { archiveCodexThread, openCodexThread, type CodexThreadServer } from "./codex-thread.ts";
 import { openGeminiSession, openMuseSession, type MuseSessionServer } from "./muse-session.ts";
@@ -78,6 +79,18 @@ export type ConnectorAgentIdentities = Readonly<{
   }>;
 }>;
 
+async function withSessionChange(update: SessionRotation, { sessionSettings, onDiagnostic }:
+  Readonly<{ sessionSettings?: SessionSettingsReader; onDiagnostic: (message: string, error?: unknown) => void }>): Promise<SessionRotation> {
+  const { fromTuple, launchProcess } = update;
+  if (sessionSettings === undefined || fromTuple.agent !== "claude" || fromTuple.kind !== "id") return update;
+  try {
+    return { ...update, changed: await sessionSettings({ kind: "claude", sessionId: fromTuple.value, sinceMs: launchProcess.startedAtMs }) };
+  } catch (error: unknown) {
+    onDiagnostic(`Session settings unreadable for claude session ${fromTuple.value}.`, error);
+    return update;
+  }
+}
+
 export function createAgentIdentities(options: Readonly<{
   path: string;
   herdrSession: string;
@@ -90,6 +103,8 @@ export function createAgentIdentities(options: Readonly<{
   startGeminiSessionServer?: (cwd: string, gatewayRoute: GeminiGatewayLaunchRoute | undefined) => Promise<MuseSessionServer>;
   timer: UplinkTimer;
   processReader?: AgentProcessReader;
+  /** A rotation carries the old session's settings over, since the new session's file has no record of them. */
+  sessionSettings?: SessionSettingsReader;
   onDiagnostic: (message: string, error?: unknown) => void;
 }>): ConnectorAgentIdentities {
   return {
@@ -97,7 +112,8 @@ export function createAgentIdentities(options: Readonly<{
       processes: {
         reader: options.processReader,
         rotations: new IdentityHintWriter<SessionRotation>(
-          async (updates) => await recordSessionRotations(options.path, updates),
+          async (updates) => await recordSessionRotations(options.path,
+            await Promise.all(updates.map(async update => await withSessionChange(update, options)))),
           options.onDiagnostic,
         ),
       },

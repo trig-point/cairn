@@ -25,6 +25,7 @@ import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, 
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
+import type { SessionSettings, SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher } from "../managed-pane-launch.ts";
@@ -389,6 +390,8 @@ export type ActionExecutorOptions = Readonly<{
    * before and reports it unrecorded with reason no-store.
    */
   identities?: AgentIdentityPort;
+  /** Reads what the person changed inside a session being resumed; absent, the saved values apply. */
+  sessionSettings?: SessionSettingsReader | undefined;
   /**
    * The vendor readers for transcript.read and transcript.item.read. Each is offered only while a
    * reader that serves it is registered and controlBufferedBytes is present, since a reply paced by
@@ -842,6 +845,7 @@ export class ActionExecutor {
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly identities: ActionExecutorOptions["identities"];
+  private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
   private readonly corpusInbox: CorpusInboxPort | undefined;
@@ -930,6 +934,7 @@ export class ActionExecutor {
     this.probeAgentSignedOut = options.probeAgentSignedOut;
     this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
+    this.sessionSettings = options.sessionSettings;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.transcripts = options.transcripts;
@@ -1101,7 +1106,7 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings) },
+          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.
@@ -3634,7 +3639,7 @@ export class ActionExecutor {
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
-    request = entry.request = await this.withSavedLaunch(request, resume, { newResumePane, local, pinned });
+    request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     await this.placeRole(entry, request.payload, resume);
@@ -3851,22 +3856,47 @@ export class ActionExecutor {
     return undefined;
   }
 
-  /** Each of model and effort: the one sent, else the one saved for this conversation. */
-  private async withSavedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+  /** Each of model and effort: the one sent, else the person's change in the session, else the saved one. */
+  private async withSavedLaunch(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
   ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
     if (resume === undefined) return request;
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
     // A member upgrade already sent all that applies; the record may describe an earlier launch.
-    const saved = stored?.kind === "ok" && start.local?.duringUpgrade !== true ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
-    const launched = resumedModelAndEffort(resume.kind, request.payload, saved);
+    const saved = start.local?.duringUpgrade === true ? undefined : record?.launchSettings;
+    // A pinned session's flags are compared in full, so nothing may change them.
+    const changed = start.pinned?.launch.resumeFlags === undefined
+      ? await this.sessionChange(entry, resume, record?.launchProcess?.startedAtMs) : {};
+    const launched = resumedModelAndEffort(resume.kind, request.payload, saved, changed);
     // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
     const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
     if (refusable && resume.kind === "codex" && launched.model === undefined) {
       throw new ActionRefusalError("resume-model-unknown", "No saved model for this Codex session. Give a model.");
     }
-    return { ...request, payload: { ...request.payload, ...launched } };
+    const payload = { ...request.payload } as { model?: string; effort?: AgentEffortLevel; settingsAreFallback?: boolean };
+    delete payload.model;
+    delete payload.effort;
+    delete payload.settingsAreFallback;
+    return { ...request, payload: { ...payload as typeof request.payload, ...launched } };
+  }
+
+  /** An unreadable or slow session never holds up a resume: the saved values apply. */
+  private async sessionChange(entry: PendingAction, { kind, sessionId }: ResumeTarget, sinceMs: number | undefined): Promise<SessionSettings> {
+    if (this.sessionSettings === undefined || (kind !== "claude" && kind !== "codex")) return {};
+    const limit = new AbortController();
+    const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
+    const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
+    try {
+      return await Promise.race([this.sessionSettings({ kind, sessionId, sinceMs, signal }),
+        abortedOrSettled(signal, new AbortController().signal).then(() => ({}))]);
+    } catch (error: unknown) {
+      this.onDiagnostic(`Session settings unreadable for ${kind} session ${sessionId}.`, error);
+      return {};
+    } finally {
+      cancelTimer();
+    }
   }
 
   /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
@@ -6634,10 +6664,13 @@ function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeT
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
 }
 
-function resumedModelAndEffort(kind: ResumeTarget["kind"], sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>,
-  saved: SavedLaunchSettings | undefined): { model?: string; effort?: AgentEffortLevel } {
-  const model = sent.model ?? saved?.model;
-  const effort = sent.effort ?? saved?.effort;
+function resumedModelAndEffort(kind: ResumeTarget["kind"],
+  sent: Readonly<{ model?: string; effort?: AgentEffortLevel; settingsAreFallback?: boolean }>,
+  saved: SavedLaunchSettings | undefined, changed: SessionSettings): { model?: string; effort?: AgentEffortLevel } {
+  const typed = sent.settingsAreFallback === true ? {} : sent;
+  const model = typed.model ?? changed.model ?? saved?.model ?? sent.model;
+  const chosen = typed.effort ?? changed.effort ?? saved?.effort ?? sent.effort;
+  const effort = chosen === "auto" ? undefined : chosen;
   if (kind === "gemini") return resumedGeminiLaunch(sent, model, saved?.effort);
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
