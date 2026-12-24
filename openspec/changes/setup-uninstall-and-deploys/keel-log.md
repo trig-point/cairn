@@ -37,3 +37,9 @@
 - 2026-12-24 | 10.10 | stalled | other | The change is merged and was checked on Windows, so the task is ticked.
 - 2026-12-24 | 5.13 | added | operator | A nearly full disk on a fleet machine should reach the phone and Fleet Health
 - 2026-12-24 | 5.13 | dependency | operator | It uses the alert way of 2.3
+- 2026-12-24 | 5.3 | stalled | other | Done and checked, so the task is ticked and waits for nothing.
+- 2026-12-24 | 10.1 | stalled | operator | The operator decided: build now, change setup after the cutover. The task is ticked.
+- 2026-12-24 | 10.3, 10.4 | stalled | operator | They are built and reviewed now and merge after the cutover.
+- 2026-12-24 | 10.7 | stalled | other | One of the three changes it waited for is in main.
+- 2026-12-24 | 10.11 | added | operator | One machine can use its own logins, and an install must leave it that way
+- 2026-12-24 | 10.12 | added | operator | Setup asks the same question before a machine joins
