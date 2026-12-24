@@ -109,15 +109,18 @@ void test("a replace writes the host after reading the previous task, and report
 });
 
 void test("a replace that fails after the host is written restores the previous task and removes the new host", async () => {
-  const { events, taskHost } = world();
-  const install = as(capture("powershell-error"), "replace-install");
-  const restored = said("replace-restore", { status: "restored", enabled: answerOf(capture("replace-read")).wasEnabled });
-  const steps = tool(capture("replace-read"), capture("disable-disabled"), capture("stop-job-ended"), install, capture("disable-disabled"), capture("stop-job-ended"), restored, counted(0));
-  const result = await manager(steps.runTool, taskHost).replace(spec());
-  assert.ok(result.outcome === "failed" && result.previousJob === "restored", JSON.stringify(result));
-  // The captured task was not running, so the restore started nothing.
-  assert.equal(result.previousStarted, answerOf(capture("replace-read")).wasRunning === true ? true : undefined);
-  assert.deepEqual(events, [`write ${HOST_PATH}`, `remove ${HOST_PATH}`]);
+  // Only a task that was running is started again by the restore.
+  for (const wasRunning of [true, false]) {
+    const { events, taskHost } = world();
+    const read = withAnswer(capture("replace-read"), (answer) => { answer.wasRunning = wasRunning; });
+    const install = as(capture("powershell-error"), "replace-install");
+    const restored = said("replace-restore", { status: "restored", enabled: answerOf(capture("replace-read")).wasEnabled });
+    const steps = tool(read, capture("disable-disabled"), capture("stop-job-ended"), install, capture("disable-disabled"), capture("stop-job-ended"), restored, counted(0));
+    const result = await manager(steps.runTool, taskHost).replace(spec());
+    assert.ok(result.outcome === "failed" && result.previousJob === "restored", JSON.stringify(result));
+    assert.equal(result.previousStarted, wasRunning ? true : undefined);
+    assert.deepEqual(events, [`write ${HOST_PATH}`, `remove ${HOST_PATH}`]);
+  }
 });
 
 const OLD_ONE = windowsTaskHostPath("cd".repeat(32), LAUNCHERS);
