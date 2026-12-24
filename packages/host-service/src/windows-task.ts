@@ -279,7 +279,8 @@ export function createWindowsTaskServiceManager(options: WindowsTaskServiceOptio
       if (problem !== undefined) return failed(task.name, failure, "lost", `previous startup could not be confirmed (${problem.message})`);
     }
     const note = state === "restored" ? "previous task restored" : "the previous definition was put back, but its job did not end cleanly";
-    return failed(task.name, failure, state, note);
+    const result = failed(task.name, failure, state, note);
+    return previous.wasRunning && state === "restored" ? { ...result, previousStarted: true } : result;
   }
 
   async function placeHost(task: PreparedTask): Promise<Readonly<{ write: TaskHostWrite | undefined }> | Readonly<{ failure: StepFailure }>> {

@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, request as send } from "node:http";
+import { test, type TestContext } from "node:test";
+import { PROVIDER_ACCOUNTS_PATH } from "@cairn/contract";
+import { createProviderAccountsDispatch, createProviderAccountsHandler } from "../src/provider-accounts.ts";
+
+const origin = "https://localhost:8443";
+const available = { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [] } as const;
+const body = JSON.stringify({ balancer: "codex", op: "list" });
+type Verifier = NonNullable<Parameters<typeof createProviderAccountsHandler>[2]>;
+type Config = Parameters<typeof createProviderAccountsHandler>[0];
+
+const config = { allowedOrigins: [origin], authToken: { reveal: () => "host-token" } } as unknown as Config;
+const operator = (expiresAt = Date.now() + 60_000) => ({ verify: () => Promise.resolve({
+  kind: "identity", email: "operator@localhost",
+  operatorAccess: { email: "operator@localhost", assertion: "verified", expiresAt },
+}) }) as unknown as Verifier;
+
+async function route(context: TestContext, verifier: Verifier | undefined) {
+  const reached: unknown[] = [];
+  const handle = createProviderAccountsHandler(config, (request) => { reached.push(request); return Promise.resolve(available); }, verifier);
+  const server = createServer((request, response) => { handle(request, response); });
+  context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const call = (headers: Record<string, string>, method = "POST", text = body) => new Promise<number>((resolve, reject) => {
+    const outgoing = send({ host: "127.0.0.1", port: address.port, path: PROVIDER_ACCOUNTS_PATH, method, agent: false,
+      headers: { "content-type": "application/json", ...headers } }, (response) => { response.resume(); resolve(response.statusCode ?? 0); });
+    outgoing.on("error", reject);
+    outgoing.end(method === "GET" ? undefined : text);
+  });
+  return { reached, call };
+}
+
+void test("only an Access operator on the exact origin reaches the accounts action", async (context) => {
+  const { reached, call } = await route(context, operator());
+  assert.equal(await call({ origin }, "GET"), 403);
+  assert.equal(await call({}), 403);
+  assert.equal(await call({ origin: "https://localhost:9443" }), 403);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }), 403);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "codex", op: "remove" })), 400);
+  assert.deepEqual(reached, []);
+  assert.equal(await call({ origin }), 200);
+  assert.deepEqual(reached, [JSON.parse(body)]);
+});
+
+void test("a bearer token is refused on a host without an Access verifier", async (context) => {
+  const { reached, call } = await route(context, undefined);
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }), 403);
+  assert.deepEqual(reached, []);
+});
+
+void test("nothing is sent without codex-lb, to another machine, to an older connector or after sign-out", async () => {
+  const sent: string[] = [];
+  const dispatch = (usageNodeId: string | undefined, capabilities: readonly string[], balancers = ["codex"]) => createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers } as never, usage: usageNodeId === undefined ? undefined : { mode: "explicit", nodeId: usageNodeId },
+    authority: () => ({ dispatch: (nodeId: string) => { sent.push(nodeId); throw new Error("unexpected send"); } }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
+  });
+  const request = { balancer: "codex", op: "list" } as const;
+  assert.deepEqual(await dispatch(undefined, ["pane.read"], ["claude"])(request, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await dispatch("other-node", ["balancer.accounts"])(request, () => true), { status: "unavailable", reason: "wrong-machine" });
+  assert.deepEqual(await dispatch(undefined, ["pane.read"])(request, () => true), { status: "unavailable", reason: "unsupported" });
+  assert.deepEqual(await dispatch(undefined, [])(request, () => true), { status: "unavailable", reason: "unreachable" });
+  assert.equal(await dispatch(undefined, ["balancer.accounts"])(request, () => false), undefined);
+  assert.deepEqual(sent, []);
+});
