@@ -83,6 +83,7 @@ import {
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
+import { directorGatewayDisposition } from "./director-gateway.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -1729,6 +1730,8 @@ async function composeStartedSidecar(
     stopping: lookupsStopping.signal, diagnostics };
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
+  // One for Settings and the director's tool.
+  const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1745,6 +1748,12 @@ async function composeStartedSidecar(
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
+        onError: error => diagnostics(error),
+      }),
+      "director.gateway.request": directorGatewayDisposition({
+        checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
+        dispatch: providerEndpoints,
+        record: line => diagnostics(line),
         onError: error => diagnostics(error),
       }),
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
@@ -1904,7 +1913,7 @@ async function composeStartedSidecar(
         onDiagnostic: diagnostics,
       },
       providerEndpoints: {
-        dispatch: createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink }),
+        dispatch: providerEndpoints,
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,

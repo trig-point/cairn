@@ -41,6 +41,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   // Their handlers accept only the director named on the Operator asks page.
   "director.startup-asks.request",
   "tracked-work.director.request",
+  // A change is the named director's only; the list holds no key and names no pane.
+  "director.gateway.request",
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",

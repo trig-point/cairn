@@ -13,3 +13,6 @@
 - 2026-12-24 | 7.30 | added | split | The Claude account list of 7.3 became its own task.
 - 2026-12-24 | 7.31 | added | split | Removal and rename of Claude accounts became their own task.
 - 2026-12-24 | 7.3 | dependency | split | Add and sign in again start after the list, which starts after 9.5.
+- 2026-12-24 | 4.24 | dependency | missed | Its live run needs Gemini in the live gateway, which is 4.45.
+- 2026-12-24 | 7.32 | added | operator | Accounts move from setup to Settings, so an empty row says what to do.
+- 2026-12-24 | 7.33 | added | operator | After such a setup a gateway can have no account, and a start there fails late.

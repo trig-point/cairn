@@ -1,5 +1,5 @@
 import {
-  PROVIDER_ENDPOINTS_PATH, providerEndpointsRequestSchema,
+  PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, providerEndpointsRequestSchema,
   type ProviderEndpointsRequest, type ProviderEndpointsResult, type ProviderEndpointsUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -8,9 +8,6 @@ import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import { createOperatorPostHandler } from "./provider-accounts.ts";
-
-/** Inside the connector's 60 s budget cap. A change here is several Docker calls, and can be tried twice. */
-const PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS = 55_000;
 
 export type ProviderEndpointsDispatch = (request: ProviderEndpointsRequest, live: () => boolean) => Promise<ProviderEndpointsResult | undefined>;
 

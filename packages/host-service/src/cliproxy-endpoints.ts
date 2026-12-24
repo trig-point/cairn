@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { PROVIDER_ENDPOINT_NAME as NAME } from "@cairn/contract";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { readVolume } from "./cliproxy-install.ts";
 import { CLIPROXY_ENDPOINTS_PATH, CLIPROXY_FORCE_PREFIX_PATH, CLIPROXY_HELPER_FAILURE, CLIPROXY_PROVIDERS_PATH, CliproxyInvalidWriteReceipt,
@@ -12,7 +13,6 @@ export type CliproxyEndpointChange =
   | Readonly<{ action: "rename"; name: string; newName: string }>
   | Readonly<{ action: "on" | "off" | "remove"; name: string }>;
 
-const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/u;
 const MODEL = /^[!-~]{1,200}$/u;
 const KEY = /^[!-~]{1,4096}$/u;
 const RESERVED = new Set<string>(["gemini", "claude", "codex", "models", ...GEMINI_GATEWAY_MODELS]);
