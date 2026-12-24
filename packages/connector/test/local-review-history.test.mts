@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { chmod, readFile, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { connect, createServer } from "node:net";
 import { once } from "node:events";
 import { hkdfSync, randomBytes } from "node:crypto";
@@ -371,8 +372,8 @@ void test("a judge deadline keeps the execution slot held until the runner settl
   await judge.stop();
 });
 
-async function judgeWriterFixture(context: TestContext) {
-  const { stateRoot, closeBeforeRemove } = await fixture(context);
+async function judgeWriterFixture(context: TestContext, folder?: Readonly<{ stateRoot: string; closeBeforeRemove: (() => void)[] }>) {
+  const { stateRoot, closeBeforeRemove } = folder ?? await fixture(context);
   const databasePath = join(stateRoot, "private.sqlite");
   const fixtures = new URL("../../review-store/test/", import.meta.url);
   const seed = (JSON.parse(await readFile(new URL("fixtures/old-round-writer.json", fixtures), "utf8")) as {
@@ -400,8 +401,14 @@ type ConnectorJudge = NonNullable<Parameters<typeof shutdownFixture>[0]>;
 
 /** A member's connector over a socket that answers its history requests from a real store. */
 async function memberConnector(context: TestContext) {
-  const { seed, writer, reader, writerOptions, closeBeforeRemove, advanceClock } = await judgeWriterFixture(context);
-  closeBeforeRemove.push(() => reader.close(), () => writer.close());
+  // A plain folder: nothing here needs a private one, and each private one costs a PowerShell start on Windows.
+  const stateRoot = await mkdtemp(join(tmpdir(), "member-connector-"));
+  const { seed, writer, reader, writerOptions, advanceClock } = await judgeWriterFixture(context, { stateRoot, closeBeforeRemove: [] });
+  context.after(async () => {
+    reader.close();
+    writer.close();
+    await rm(stateRoot, { recursive: true, force: true });
+  });
   const recorded = writer.recordRound(seed.input, seed.context.timestamp);
   assert.ok(recorded.ok, "the fixture round was not recorded");
   const { roundKey } = recorded;
@@ -443,7 +450,7 @@ async function memberConnector(context: TestContext) {
   return { ask, expireLease: () => advanceClock(3_600_001) };
 }
 
-void privateFixtureTest("a member with no judge reads its receipts first and names the judge that claimed", options, async context => {
+void test("a member with no judge reads its receipts first and names the judge that claimed", options, async context => {
   const { ask, expireLease } = await memberConnector(context);
   const dying = Object.assign(() => ({ identity: subscriptionJudgeIdentities.JUDGE_CODEX, settled: () => Promise.resolve(false),
     withSeat: <Result,>(_runId: string, _count: number, run: (execute: SubscriptionRound, signal: AbortSignal) => Promise<Result>) =>
