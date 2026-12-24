@@ -13,7 +13,7 @@ import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, openInstallReceipt, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
-import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord } from "./host-install-record.ts";
+import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord, HERDR_ADDITION_KEPT } from "./host-install-record.ts";
 import { antigravityRecordMatches, plannedAntigravity, recordAntigravityRegistration } from "./install-antigravity.ts";
 import { windowsHostPathProblem } from "./windows-host-config.ts";
 import { checkWindowsInstallerToken } from "./windows-host-principal.ts";
@@ -474,7 +474,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);
   const effectiveText = effectiveMemberConfigText(plan.config, plan.paths.configPath);
   const priorAgentKinds = JSON.stringify(plan.record.agentKinds);
-  const services = await installWait(context, "checking services", context.clock ?? admissionClock, () => planMemberServices(plan.config, plan.paths, context, manager, plan.record, herdr, request.overwrite && !retainedAdmission, problems), () => problems.length === 0);
+  const services = await installWait(context, "checking services", context.clock ?? admissionClock, () => planMemberServices(plan.config, plan.paths, context, manager, plan.record, herdr, request.overwrite && !retainedAdmission, problems, undefined, request.restartHerdr === true), () => problems.length === 0);
   const legacy = await installWait(context, "checking old services", context.clock ?? admissionClock, () => checkPreviousMemberServices(manager, plan.record, services, request.overwrite, problems, [memberSnapshotServiceName(context)]), () => problems.length === 0);
   // Every pass refuses here, before the prepare hook and before the receipt, config, record or fleet-mode file is written.
   const consent = request.restartHerdr === true;
@@ -495,6 +495,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     await verifyPair();
     await setHerdrUserVariables(context, services);
     reportExternalHerdrRegistration(context, plan, services);
+    reportKeptAddition(context, services);
   });
   if (settled !== undefined) return settled;
   warnMissingGatewayKinds(context, plan, gateway);
@@ -558,6 +559,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
   reportExternalHerdrRegistration(context, plan, services);
   winners.forEach((line) => context.print?.(line));
+  reportKeptAddition(context, services);
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
 }
@@ -574,6 +576,10 @@ function reportExternalHerdrRegistration(context: ResolvedMemberContext, plan: M
   if (plan.record.member?.externalHerdr !== undefined && plannedAntigravity(services) != null) {
     context.print?.("Antigravity registered for the connector only (external Herdr).");
   }
+}
+
+function reportKeptAddition(context: ResolvedMemberContext, services: readonly ServicePlan[]): void {
+  if (services.some((plan) => plan.keptBack === true)) context.print?.(HERDR_ADDITION_KEPT);
 }
 
 function memberOwnership(plan: MemberConfigPlan): Promise<(Buffer | undefined)[]> {

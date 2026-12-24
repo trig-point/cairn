@@ -40,7 +40,7 @@ import {
 import { inspectHostCredential, publishHostCredential } from "./host-install-materials.ts";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "./windows-private-publication.ts";
 import {
-  applyServicePlan, digest, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
+  applyServicePlan, digest, HERDR_ADDITION_KEPT, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
   ROLLBACK_INPUTS_UNVERIFIED, ROLLBACK_TARGET_INCOMPATIBLE,
   type InstallRecord, type ServicePlan,
 } from "./host-install-record.ts";
@@ -885,6 +885,7 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
   const retry = notificationRetryOutcome(record, paths.recordPath);
   if (record.notificationRetry !== undefined) context.print?.(`notifications: service ${record.notificationRetry.operation} unconfirmed; rerun install to retry`);
   if (!ready.ready) return { status: "refused", reason: ready.reason, ...retry };
+  if (plans.some((plan) => plan.keptBack === true)) context.print?.(HERDR_ADDITION_KEPT);
   context.print?.(tunnelText === undefined ? "tunnel: run cairn setup connect" : "tunnel: registered; public hostnames have not been checked");
   return { status: "written", configPath: paths.configPath, role: "host", nodeId: request.nodeId, ...retry };
 }
@@ -897,7 +898,7 @@ async function checkedHostServicePlans(request: HostInstallRequest, context: Hos
   const required = await requiredHostServices(config, text, tunnelText, paths, context, programs.cloudflared, programs.herdr, problems, record);
   const plans: ServicePlan[] = [];
   for (const service of required) {
-    const plan = await planService(manager, service.spec, service.digest, record, request.overwrite, problems);
+    const plan = await planService(manager, service.spec, service.digest, record, request.overwrite, problems, undefined, request.restartHerdr === true);
     if (plan !== undefined) plans.push(plan);
   }
   if (context.platform !== "win32") await checkHerdrSocket(manager, plans, config.daemon.stateFeedUrl, problems);

@@ -43,6 +43,8 @@ export type ServiceSpec = Readonly<{
   connectorSnapshot?: ConnectorSnapshot;
   /** Launchd upgrade: the owned prior PATH, kept when the render lists the same directories in a different order. */
   keptPath?: string;
+  /** Launchd: render with exactly this PATH and these Antigravity paths, reading neither; used to compare with a recorded definition. */
+  recordedEnvironment?: Readonly<{ path: string; antigravityPaths?: VerifiedAntigravityPaths }>;
   run: ServiceRun;
   logPath?: string;
   logNode?: string;

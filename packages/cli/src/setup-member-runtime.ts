@@ -225,7 +225,7 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
       if ((await context.manager.inspect(memberServiceTarget(context, name))).status === "unreadable") return unknown();
     }
     const reading = { uncertain: false };
-    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading);
+    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading, request.restartHerdr === true);
     if (reading.uncertain) return unknown();
     if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem)));
     const admitted = await memberAdmission(plan, context, request, signal, false);

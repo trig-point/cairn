@@ -293,10 +293,10 @@ async function recordedHerdr(recordedPath: (path: string) => string) {
     repositoryRoot: member.context.repositoryRoot, nodeProgram: fixtureNodeProgram, connectorLabel: "cairn.connector" });
   const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
   const manager = member.launchctl.manager;
-  const plan = async (herdrProgram = "/opt/herdr/herdr") => {
+  const plan = async (herdrProgram = "/opt/herdr/herdr", restartHerdr = false) => {
     const problems: string[] = [];
     const plans = await planMemberServices(input, member.paths, { ...member.context, nodeProgram: fixtureNodeProgram, resolveCli: fixtureCliResolver,
-      servicePrefix: "cairn.", manager }, manager, record, herdrProgram, false, problems);
+      servicePrefix: "cairn.", manager }, manager, record, herdrProgram, false, problems, undefined, restartHerdr);
     assert.deepEqual(problems, []);
     return plans.find(candidate => isHerdrService(serviceName(candidate.spec.target)))!;
   };
@@ -321,6 +321,15 @@ void test("an owned Herdr whose recorded PATH is the rendered PATH reordered kee
     assert.deepEqual({ operation: planned.operation, cause: planned.herdrCause, changed: planned.changed, path: launchdPriorAgents(planned.definitions[0]!.text)?.path,
       refusal: herdrConsentRefusal([planned], [], false) },
     { operation: "skip", cause: undefined, changed: undefined, path: herdr.kept, refusal: undefined });
+  } finally {
+    await herdr.member.close();
+  }
+});
+
+void test("--restart-herdr leaves a Herdr whose recorded PATH only differs in order", async () => {
+  const herdr = await recordedHerdr(swapFirstSystemDirectories);
+  try {
+    assert.equal((await herdr.plan(undefined, true)).operation, "skip");
   } finally {
     await herdr.member.close();
   }

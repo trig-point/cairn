@@ -26,7 +26,8 @@ import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
 import { checkMemberPaths } from "../src/member-install-materials.ts";
-import { memberFixture, memberRequest, treeBytes } from "./member-install-fixture.mts";
+import { agentDesk, memberFixture, memberRequest, treeBytes } from "./member-install-fixture.mts";
+import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { deadSocket, filesNamingOldRelease, fixtureCliResolver, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
 import type { InstallOutcome, InstallRecord, MemberHerdrRead } from "../src/install-shared-types.ts";
 import { digest, readInstallRecord } from "../src/host-install-record.ts";
@@ -257,10 +258,8 @@ for (const present of ["claude", "codex", "neither"]) void test(`macOS member in
     assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
     fixture.launchctl.control.resolveCli = fixtureCliResolver;
     const both = { ...fixture.context, member: { ...fixture.context.member, resolveCli: fixture.launchctl.control.resolveCli } };
-    // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
-    const unflagged = await runMemberInstall(rerun, both);
-    assert.equal(unflagged.status === "refused" ? unflagged.reasonCode?.cause : undefined, "definition-changed");
-    assert.equal((await runMemberInstall({ ...rerun, restartHerdr: true }, both)).status, "written");
+    // Test contract corrected because: an agent CLI added in a folder Herdr already has renders the same definition, so it is no Herdr change (CAI-5889).
+    assert.equal((await runMemberInstall(rerun, both)).status, "written");
     assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
   }
 }));
@@ -1033,4 +1032,91 @@ void test("CAI-6740 a member install makes the setup check folder and records it
     assert.deepEqual(fixture.warnings.filter(line => line.startsWith("Setup check")), []);
     assert.deepEqual(await probeFolderRecords(environment, platform), ["created"]);
   }
+}));
+
+const KEPT_LINE = "Rerun with --restart-herdr to add new agents to Herdr (ends its panes).";
+
+/** A member installed with `before`, whose later runs read the agents the desk holds then. */
+async function deskMember(fixture: Fixture, before: Readonly<Record<string, string>>) {
+  const desk = agentDesk(fixture.root);
+  await desk.install(before);
+  fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
+  fixture.launchctl.control.proveAntigravity = true;
+  fixture.launchctl.control.resolveCli = desk.resolveCli;
+  const context = { ...fixture.context, member: { ...fixture.context.member, resolveCli: desk.resolveCli } };
+  const first = await runMemberInstall(memberRequest, context);
+  assert.equal(first.status, "written", first.status === "refused" ? first.reason : "");
+  const herdr = async () => {
+    const saved = (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).services["cairn.herdr"]!;
+    return { digest: saved.appliedDigest, text: await readFile(saved.recorded![0]!.path, "utf8"), recorded: saved.recorded![0]!.text };
+  };
+  const update = async (restartHerdr = false, overwrite = false) => {
+    const [calls, lines] = [fixture.launchctl.calls.length, fixture.output.length];
+    const outcome = await runMemberInstall({ ...rerun, overwrite, ...(restartHerdr ? { restartHerdr } : {}) }, context);
+    const changed = (label: string) => fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap", "kickstart"].includes(call[1]!) && call.join(" ").includes(label)).map(call => call[1]!);
+    return { outcome, herdr: changed("cairn.herdr"), connector: changed("cairn.connector"), kept: fixture.output.slice(lines).filter(line => line === KEPT_LINE).length };
+  };
+  const check = (restartHerdr: boolean) => checkSetupMember({ ...rerun, restartHerdr }, context, new AbortController().signal);
+  return { desk, context, herdr, update, check };
+}
+
+const ADDITIONS = [
+  { added: "agy", before: { claude: "a" }, after: { claude: "a", agy: "g" }, keptBack: 1 },
+  { added: "Codex in a new folder", before: { claude: "a" }, after: { claude: "a", codex: "b" }, keptBack: 1 },
+  { added: "Codex in Claude's folder", before: { claude: "a" }, after: { claude: "a", codex: "a" }, keptBack: 0 },
+  { added: "Codex beside a paired agy", before: { claude: "a", agy: "g" }, after: { claude: "a", agy: "g", codex: "b" }, keptBack: 1 },
+] as const;
+
+for (const row of ADDITIONS) void test(`a member update after adding ${row.added} leaves Herdr as recorded until --restart-herdr`, launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, row.before);
+  const installed = await member.herdr();
+  await member.desk.install(row.after);
+  for (const pass of ["first", "second"]) {
+    const run = await member.update();
+    assert.equal(run.outcome.status, "written", run.outcome.status === "refused" ? run.outcome.reason : "");
+    assert.deepEqual({ pass, herdr: run.herdr, kept: run.kept, definition: await member.herdr() }, { pass, herdr: [], kept: row.keptBack, definition: installed });
+    assert.equal(run.connector.includes("bootstrap"), pass === "first", pass);
+  }
+  assert.equal((await member.check(false)).state, "done-and-ours");
+  assert.equal((await member.check(true)).state === "done-and-ours", row.keptBack === 0);
+  const consented = await member.update(true);
+  assert.equal(consented.outcome.status, "written", consented.outcome.status === "refused" ? consented.outcome.reason : "");
+  assert.deepEqual([consented.herdr.includes("bootstrap"), consented.kept, (await member.herdr()).text !== installed.text], [row.keptBack === 1, 0, row.keptBack === 1]);
+}));
+
+const LOSSES = [
+  { lost: "a removed agent", before: { claude: "a", codex: "b" }, after: { claude: "a", agy: "g" } },
+  { lost: "a moved agent", before: { claude: "a", codex: "b" }, after: { claude: "a", codex: "c" } },
+  { lost: "an agent moved out of a shared folder", before: { claude: "a", codex: "a" }, after: { claude: "a", codex: "c" } },
+] as const;
+
+for (const row of LOSSES) void test(`a member update after ${row.lost} still refuses to restart Herdr`, launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, row.before);
+  const installed = await member.herdr();
+  await member.desk.install(row.after);
+  const run = await member.update();
+  assert.equal(run.outcome.status === "refused" ? run.outcome.reasonCode?.cause : run.outcome.status, "definition-changed");
+  assert.deepEqual([run.herdr, run.kept, await member.herdr()], [[], 0, installed]);
+}));
+
+void test("a changed Node folder beside an added agent still refuses and names the field", launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, { claude: "a" });
+  await member.desk.install({ claude: "a", codex: "b" });
+  const next = join(fixture.root, "node-next");
+  await mkdir(next);
+  await symlink(process.execPath, join(next, "node"));
+  Object.assign(member.context.member, { nodeProgram: join(next, "node") });
+  assert.match(refusalReason((await member.update(false, true)).outcome), /EnvironmentVariables\.PATH/u);
+}));
+
+for (const paired of [false, true]) void test(`a stopped Herdr with an added agent ${paired ? "and a recorded pair needs consent" : "starts from its recorded definition"}`, launchdOnly, async () => sandbox(async (fixture) => {
+  const before = { claude: "a", ...(paired ? { agy: "g" } : {}) };
+  const member = await deskMember(fixture, before);
+  const installed = await member.herdr();
+  await member.desk.install({ ...before, codex: "b" });
+  fixture.launchctl.loaded.delete("cairn.herdr");
+  const run = await member.update();
+  if (paired) assert.equal(run.outcome.status === "refused" ? run.outcome.reasonCode?.cause : run.outcome.status, "definition-changed");
+  else assert.deepEqual([run.outcome.status, run.herdr.includes("bootstrap"), run.herdr.includes("bootout"), run.kept], ["written", true, false, 1]);
+  assert.deepEqual(await member.herdr(), installed);
 }));
