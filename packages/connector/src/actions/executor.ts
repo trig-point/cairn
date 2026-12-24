@@ -177,7 +177,7 @@ import type { CorpusApprovalPort } from "../corpus/publish-approval.ts";
 import type { CorpusApprovalResult } from "@cairn/contract/fleet";
 import type { CorpusInboxPort } from "../corpus/inbox-port.ts";
 import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/key-actions.ts";
-import type { ProviderAccountsPort } from "../uplink/codex-lb-accounts.ts";
+import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult } from "@cairn/contract";
@@ -413,7 +413,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The gateway key actions; each is offered only where this machine serves it. */
   gatewayKeys?: GatewayKeyActions;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
-  providerAccounts?: ProviderAccountsPort;
+  providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   /**
    * Where agent.prompt writes attached images. Absent, the hello does not offer them and a prompt
@@ -902,7 +902,7 @@ export class ActionExecutor {
   private readonly replayEvictions = new WeakMap<Set<string>, { startedAtMs: number; count: number }>();
   private readonly transcripts: ActionExecutorOptions["transcripts"];
   private readonly gatewayKeys: GatewayKeyActions | undefined;
-  private readonly providerAccounts: ProviderAccountsPort | undefined;
+  private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
   /** The latest transcript.read per session, whose reply the next one on that session waits behind. */
@@ -1439,11 +1439,15 @@ export class ActionExecutor {
   }
 
   private async executeBalancerAccounts(
-    accounts: ProviderAccountsPort, request: ProviderAccountsRequest, entry: PendingAction,
+    accounts: BalancerAccounts, request: ProviderAccountsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
-    if (request.op === "list") return await accounts.list(signal);
-    return request.op === "rename" || request.op === "remove" ? await accounts.write(request, signal) : await accounts.signIn(request, signal);
+    const port = accounts[request.balancer];
+    if (port === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (request.op === "list") return await port.list(signal);
+    // The contract lets only codex-lb's accounts be changed.
+    const codex = accounts.codex!;
+    return request.op === "rename" || request.op === "remove" ? await codex.write(request, signal) : await codex.signIn(request, signal);
   }
 
   private async executeBalancerEndpoints(
