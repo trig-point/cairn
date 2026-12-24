@@ -270,6 +270,28 @@ Removing `gemini` deletes its container, its volume, your Google keys, your endp
 keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
 
+## Review judge on a member
+
+A member can score the findings of a recorded review round with its own judge. Set one of these
+two in the member config under `reviewHistory`, with absolute paths. The data host takes neither,
+and a config that sets both is refused.
+
+- `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+- `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
+  It needs no Codex sign-in; the gateway picks the account.
+
+`codexJudge.command` must name the Codex program itself. A `codex` installed with npm is a script,
+which is refused. The program is inside the package, at
+`lib/node_modules/@openai/codex/node_modules/@openai/codex-<system>/vendor/<target>/bin/codex`
+under your Node folder. With the standalone installer, the `codex` command already points at the program.
+The model registry named by `registryPath` must hold these three lines:
+
+```
+MODEL_JUDGE_CODEX=gpt-6.2-sol
+EFFORT_JUDGE_CODEX=high
+POOL_JUDGE_CODEX=codex-cap
+```
+
 ## OpenAI-compatible endpoints
 
 The Gemini gateway can also pass requests to other OpenAI-compatible endpoints. Run these on the

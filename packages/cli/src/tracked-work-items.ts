@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, KEEL_NOT_READ_WORDS, readyTicketText, readyWaitsLines, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -113,7 +113,11 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
   const members = (detail.members ?? []).map(member =>
     `  ${printable(member.identifier)}  ${printable(member.workflowStateName)}  ${member.stage}  ${printable(member.title)}`);
   const waits = (detail.keel?.tasks ?? []).flatMap(({ task, state, waitsFor }) =>
-    (state === "waiting" && waitsFor !== undefined ? [`Task ${printable(task)}  Waits for: ${printable(waitsFor)}`] : []));
+    (state !== "in-flight" && waitsFor !== undefined ? [`Task ${printable(task)}  Waits for: ${printable(waitsFor)}`] : []));
+  const unread = (detail.keel?.tasks ?? []).flatMap(({ task, ticket, state, notRead, afterUnread }) => [
+    ...(state === "not-read" || state === "not-found" ? [`Task ${printable(task)}  ${ticket ? `${printable(ticket.identifier)}  ` : ""}${state === "not-found" ? "Not found" : "Not read"}${notRead === undefined ? "" : `: ${KEEL_NOT_READ_WORDS[notRead]}`}`] : []),
+    ...(afterUnread === undefined ? [] : [`Task ${printable(task)}  After ${afterUnread.map(before => `${printable(before.ticket)} (${before.state.replace("-", " ")})`).join(", ")}`]),
+  ]);
   return [
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
@@ -122,6 +126,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `Orchestrator: ${orchestratorText(entry)}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
     ...waits,
+    ...unread,
     ...readyLines(entry, detail),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),

@@ -320,6 +320,7 @@ type OccurrencePromptContext = Readonly<{
   onPromptWriteIssued?: (() => void) | undefined;
   /** A lane's first brief, which its box may take far longer to draw than a reply. */
   kickoff?: boolean | undefined;
+  sender?: PromptSender | undefined;
 }>;
 
 type PromptWatchTracking = Readonly<{
@@ -1079,7 +1080,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     current?: () => boolean,
-    dispatch: Pick<OccurrencePromptContext, "kickoff"> = {},
+    dispatch: Pick<OccurrencePromptContext, "kickoff" | "sender"> = {},
   ): Promise<ServerMessage> {
     if (message.data.length === 0) {
       return createError(message.requestId, "validation-failed", "Occurrence keys data must be non-empty", "data");
@@ -1105,7 +1106,7 @@ export class SessionInputHandler {
           : this.#deliverOccurrenceKeys(
               outcome.deliver,
               ownerId,
-              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current, kickoff: dispatch.kickoff },
+              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current, ...dispatch },
               origin,
             );
       },
@@ -1378,9 +1379,10 @@ export class SessionInputHandler {
       const observation = promptText === undefined ? undefined : promptTextObservation({ nodeId: message.nodeId, prompt: promptText }, occurrence.paneId, baseline?.count);
       // A fresh agent can finish before its working state reaches the feed.
       const text: PromptTextObservation | undefined = observation && { ...observation, requireSubmitted: true };
+      const { typed, typedText, onNotTyped } = this.#nameStartSender(message, key.sessionId, promptText, origin, prompt.sender);
       startWatch?.markWriteIssued();
       const writeFailure = await this.#writeOccurrenceData(
-        message,
+        typed,
         ownerId,
         occurrence.paneId,
         admissionValidator,
@@ -1388,6 +1390,7 @@ export class SessionInputHandler {
         pasteText,
         this.#occurrenceLateAccept(message, confirmed, tracked === undefined ? undefined : prompt.onLatePromptSettled),
         prompt.onPromptWriteIssued,
+        onNotTyped,
       );
       if (writeFailure !== undefined) {
         return writeFailure;
@@ -1395,10 +1398,20 @@ export class SessionInputHandler {
       if (confirmed !== undefined) {
         this.#supersedePredecessors(confirmed);
       }
-      return await this.#answerOccurrenceWrite(message, occurrence.paneId, admissionValidator, prompt, { startWatch, text, promptText, baselineNote: baseline?.note });
+      return await this.#answerOccurrenceWrite(typed, occurrence.paneId, admissionValidator, prompt, { startWatch, text, promptText: typedText, baselineNote: baseline?.note });
     } finally {
       this.#stopPromptWatch(startWatch);
     }
+  }
+
+  /** Adds the sender line to a start's prompt. With no session yet, its record stands under the start itself. */
+  #nameStartSender(message: OccurrenceKeysMessage, startKey: string, promptText: string | undefined, origin: InputOrigin, sender: PromptSender | undefined):
+    Readonly<{ typed: OccurrenceKeysMessage; typedText: string | undefined; onNotTyped: () => void }> {
+    const claim = promptText === undefined || sender === undefined ? undefined
+      : this.#claimDelivery({ ...message, sessionId: startKey, prompt: promptText }, origin, sender);
+    if (promptText === undefined || typeof claim !== "object") return { typed: message, typedText: promptText, onNotTyped: () => undefined };
+    const typedText = prependPromptSenderLine(promptText, claim.sender, claim.deliveryId);
+    return { typed: { ...message, data: `${typedText}\r` }, typedText, onNotTyped: () => { this.#endClaim(claim.deliveryId, false, false); } };
   }
 
   /** Answers keys that were written: keys.accepted, or the delivered stage of a watched prompt. */
@@ -1479,6 +1492,7 @@ export class SessionInputHandler {
     pasteText: string | undefined,
     onLateAccepted: (() => void) | undefined,
     onPromptWriteIssued: (() => void) | undefined,
+    onNotTyped: () => void,
   ): Promise<ServerMessage | undefined> {
     let writtenBatches = 0;
     try {
@@ -1499,6 +1513,7 @@ export class SessionInputHandler {
       return undefined;
     } catch (failure: unknown) {
       const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined || provesNothingTyped(failure)) onNotTyped();
       if (rejectedAdmission !== undefined) {
         return withPartialDelivery(
           this.#createOccurrenceAdmissionError(message, ownerId, rejectedAdmission),
@@ -1914,7 +1929,7 @@ export class SessionInputHandler {
 
   /** Claims the ID the agent's record will carry: the page's own for a prompt it sent, else one made here. */
   #claimDelivery(
-    message: SessionPromptMessage,
+    message: Pick<SessionPromptMessage, "requestId" | "nodeId" | "sessionId" | "prompt">,
     origin: InputOrigin | undefined,
     sender: PromptSender | undefined,
   ): ClaimedDelivery | "taken" | undefined {
