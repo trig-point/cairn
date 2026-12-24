@@ -9,7 +9,7 @@ import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
-import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
+import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
@@ -568,6 +568,7 @@ export async function buildConnector(
       ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
+    judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
     ...(config.reviewHistory?.subscriptionJudge && {
       subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
     }),

@@ -309,6 +309,8 @@ export type FleetConnectorOptions = Readonly<{
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
   subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
+  /** Lets a machine with no judge check that an earlier judge's reservation has ended. */
+  judgeReservationSettled?: (judgeRunId: string) => Promise<boolean>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
   corpusInbox?: CorpusInboxPort;
@@ -537,6 +539,14 @@ export function allowsPaidJudgeOperation(operation: ReviewHistoryOperation): boo
     case "judge.fail": return !("subscription" in operation.arguments.details);
     default: return false;
   }
+}
+
+function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): void {
+  if (!tagged) {
+    throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
+  }
+  // The data host holds no subscription claim, and its own history client denies the receipt read.
+  if (link === null) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
 }
 
 export class FleetConnector {
@@ -1289,10 +1299,7 @@ export class FleetConnector {
     const paid = window.paid;
     try {
       const scorer = !skip && !paid && link !== null ? this.options.subscriptionJudge : undefined;
-      if (!skip && !paid && !window.tagged) {
-        throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
-      }
-      if (!skip && !paid && scorer === undefined) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+      if (!skip && !paid) refuseSubscriptionRequest(window.tagged, link);
       if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
         return {
           ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
@@ -1329,11 +1336,16 @@ export class FleetConnector {
         return runPaidJudgeRound(request, callHistory, { ...options, admitExecution: this.options.paidJudge.admit(signal, window.budget, route) });
       }
       if (!skip) {
+        let tier: ReturnType<typeof subscriptionJudgeTier> | undefined;
         const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
           ...options,
-          ...(scorer === undefined || !window.tagged ? {} : { admission: scorer(signal, window.budget) }),
+          onJudge: identity => { tier = subscriptionJudgeTier(identity); },
+          ...(scorer === undefined || !window.tagged ? {
+            refuseUnclaimed: () => { throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine"); },
+            ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
+          } : { admission: scorer(signal, window.budget) }),
         });
-        return recovered === undefined ? undefined : { ...recovered, tier: subscriptionJudgeTier };
+        return recovered === undefined || tier === undefined ? recovered : { ...recovered, tier };
       }
       let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
       const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options,

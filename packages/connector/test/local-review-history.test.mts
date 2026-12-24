@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { chmod, readFile, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { connect, createServer } from "node:net";
 import { once } from "node:events";
 import { hkdfSync, randomBytes } from "node:crypto";
@@ -9,11 +10,11 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   CONNECTOR_PROTOCOL_VERSION, encodeReviewHistoryReply, reviewHistoryDeliveryFailure, ReviewHistorySender, isReviewHistoryPart, parseReviewHistoryControl, MAX_LOCAL_JUDGE_REPLY_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, serializeFrame,
-  parseLocalReviewJudgeReply,
+  parseLocalReviewJudgeReply, parseReviewHistoryConnectorFrame, reviewHistoryOperationId, ReviewHistoryTransfer,
   type LocalReviewJudgeReply, type LocalReviewJudgeRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { JudgeSeatFailure, ReviewCapacityUnavailable, type SubscriptionRound } from "@cairn/critic-harness/judge-execution";
-import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
+import { subscriptionJudgeIdentities, subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "@cairn/review-store";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall } from "@cairn/review-store/judge-round";
 import type { ReviewRoundInput } from "@cairn/review-store/round";
@@ -371,8 +372,8 @@ void test("a judge deadline keeps the execution slot held until the runner settl
   await judge.stop();
 });
 
-async function judgeWriterFixture(context: TestContext) {
-  const { stateRoot, closeBeforeRemove } = await fixture(context);
+async function judgeWriterFixture(context: TestContext, folder?: Readonly<{ stateRoot: string; closeBeforeRemove: (() => void)[] }>) {
+  const { stateRoot, closeBeforeRemove } = folder ?? await fixture(context);
   const databasePath = join(stateRoot, "private.sqlite");
   const fixtures = new URL("../../review-store/test/", import.meta.url);
   const seed = (JSON.parse(await readFile(new URL("fixtures/old-round-writer.json", fixtures), "utf8")) as {
@@ -395,6 +396,83 @@ async function judgeWriterFixture(context: TestContext) {
   const reader = openReviewHistory(writerOptions);
   return { stateRoot, seed, writer, reader, writerOptions, closeBeforeRemove, advanceClock };
 }
+
+type ConnectorJudge = NonNullable<Parameters<typeof shutdownFixture>[0]>;
+
+/** A member's connector over a socket that answers its history requests from a real store. */
+async function memberConnector(context: TestContext) {
+  // A plain folder: nothing here needs a private one, and each private one costs a PowerShell start on Windows.
+  const stateRoot = await mkdtemp(join(tmpdir(), "member-connector-"));
+  const { seed, writer, reader, writerOptions, advanceClock } = await judgeWriterFixture(context, { stateRoot, closeBeforeRemove: [] });
+  context.after(async () => {
+    reader.close();
+    writer.close();
+    await rm(stateRoot, { recursive: true, force: true });
+  });
+  const recorded = writer.recordRound(seed.input, seed.context.timestamp);
+  assert.ok(recorded.ok, "the fixture round was not recorded");
+  const { roundKey } = recorded;
+  const answer = (operation: ReviewHistoryOperation) => operation.name === "judge.preflight"
+    ? readJudgePreflight(writerOptions, "gateway", operation.arguments)
+    : operation.name === "judge.runs" ? { ok: true, runs: reader.queryJudgeRuns(roundKey, seed.context.timestamp) }
+      : writer.writeJudge("gateway", operation);
+  const ask = async (invocationId: string, overrides: Pick<ConnectorJudge, "subscriptionJudge" | "judgeReservationSettled">) => {
+    const base = fakeSocket();
+    const transfer = new ReviewHistoryTransfer();
+    const send = base.send;
+    const socket = Object.assign(base, { send: (text: string) => {
+      send(text);
+      const whole = isReviewHistoryPart(text) ? transfer.receiveFrame(text)?.text : undefined;
+      const frame = whole === undefined ? undefined : parseReviewHistoryConnectorFrame(whole);
+      if (frame?.type !== "connector.review-history.request") return;
+      const { requestId, operation } = frame;
+      const reply = encodeReviewHistoryReply({ type: "connector.review-history.reply", requestId, name: operation.name,
+        operationId: reviewHistoryOperationId(operation), result: { outcome: "judge-result", result: answer(operation) } }, false);
+      assert.ok(reply);
+      const relay = new ReviewHistorySender({ current: () => true, bufferedBytes: () => 0,
+        send: part => { socket.receive(part); return Promise.resolve(true); } });
+      void relay.send(reply.text, performance.now() + CONNECTOR_TEST_HANG_CEILING_MS);
+    } });
+    const connector = shutdownFixture({
+      reviewHistory: { dataHostNodeId: "review-host" },
+      feedSource: { nodeId: "gateway", subscribe(_listener, lifecycle) { lifecycle.open(1); return () => undefined; } },
+      socketFactory: () => socket,
+      ...overrides,
+    });
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0, judgeHistory: true }));
+    try {
+      return await connector.callLocalReviewJudge({ ...judgeRequest, invocationId, subscription: 1,
+        arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
+    } finally { await connector.stop(); }
+  };
+  const runs = () => reader.queryJudgeRuns(roundKey, seed.context.timestamp).map(run => run.status);
+  return { ask, runs, expireLease: () => advanceClock(3_600_001) };
+}
+
+void test("a member with no judge reads its receipts first and names the judge that claimed", options, async context => {
+  const { ask, runs, expireLease } = await memberConnector(context);
+  const dying = Object.assign(() => ({ identity: subscriptionJudgeIdentities.JUDGE_CODEX, settled: () => Promise.resolve(false),
+    withSeat: <Result,>(_runId: string, _count: number, run: (execute: SubscriptionRound, signal: AbortSignal) => Promise<Result>) =>
+      run(() => Promise.reject(new Error("Process ended")), context.signal) }), { account: undefined });
+  assert.deepEqual(await ask("first", { subscriptionJudge: dying }), judgeUnavailable("in-doubt", "first"));
+  expireLease();
+  await ask("first", { judgeReservationSettled: () => Promise.resolve(false) });
+  assert.deepEqual(runs(), ["claimed"]);
+  const settled = await ask("first", { judgeReservationSettled: () => Promise.resolve(true) });
+  assert.ok(settled?.kind === "judge" && settled.result.status === "failed", JSON.stringify(settled));
+  assert.deepEqual(settled.tier, { model: "gpt-6.2-sol", effort: "high", pool: "codex-cap", route: "subscription" });
+  assert.deepEqual(parseLocalReviewJudgeReply(JSON.stringify(settled)), settled);
+  assert.deepEqual(await ask("unclaimed", {}), judgeUnavailable("not-enrolled", "unclaimed"));
+});
+
+void test("the data host refuses its own subscription judge request as not enrolled", options, async context => {
+  const connector = shutdownFixture({ reviewHistory: { dataHostNodeId: "gateway" } });
+  context.after(() => connector.stop());
+  const reply = await connector.callLocalReviewJudge({ ...judgeRequest, subscription: 1 }, context.signal);
+  assert.deepEqual(reply, judgeUnavailable("not-enrolled"));
+});
 
 type RoundVariant = Readonly<{
   score?: (round: Parameters<SubscriptionRound>[0], onPhase: (phase: string) => void) => ReturnType<SubscriptionRound>;
