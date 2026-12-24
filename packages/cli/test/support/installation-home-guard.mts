@@ -49,7 +49,7 @@ const refuseModules = (pattern: RegExp) => ["--import", `data:text/javascript,${
     return next(url, context);
   } });`)}`];
 export const REFUSE_CLI_MAIN = refuseModules(/\/cli-main\.[jt]s$/u);
-/** The shared CLI modules and the whole connector, which together were most of a lane parent start. */
+/** A hook waits for lane parent, so loading these again would make it too slow. */
 export const REFUSE_SHARED_MODULES = refuseModules(/\/(?:cli-main|lane-start)\.[jt]s$|\/connector\/(?:src|dist)\/index\.[jt]s$/u);
 
 /** Starts the CLI with piped stdio the caller controls; `exited` settles once the child exits and its output has drained. */
