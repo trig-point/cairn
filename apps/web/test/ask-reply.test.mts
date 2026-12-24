@@ -320,7 +320,7 @@ void test("an open start-up ask is read again, an ordinary open ask is not", asy
 
 const STARTUP = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
 const stoppable = (occurrenceId: string) => storyFleet((rows) => [...rows,
-  { ...rows[0]!, id: STARTUP.agentId, name: "stuck-lane", machine: STARTUP.nodeId, occurrenceId, sessionId: null, paneId: "pane-stuck" } as (typeof rows)[number]]);
+  { ...rows[0]!, id: STARTUP.agentId, name: "stuck-lane", machine: STARTUP.nodeId, occurrenceId, sessionId: null, paneId: "pane-stuck" }]);
 const withStartupAsk = (body: (page: Page) => Promise<void>) => withPage(
   { route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup: STARTUP }], snapshot: stoppable(STARTUP.occurrenceId), wire: true }, body);
 const stopButton = (page: Page) => page.getByRole("button", { name: "Stop the lane" });
