@@ -247,12 +247,15 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.84 SPIKE (no PR): Neon reviews a pull request through the real Antigravity program, on a Google account of its own (CAI-6813)
 - [ ] 10.85 agent-config: a review round passes when most seats that answered say SHIP and no finding is critical, even when the weights say HOLD (CAI-5001)
   - The operator's rule: 2 to 1 with only P1 or P2 findings means fix them and merge. A critical finding still goes to the operator.
-- [ ] 10.86 agent-config: the review launcher accepts a clean Windows checkout whose files have CRLF line endings (CAI-6823)
+- [x] 10.86 agent-config: the review launcher accepts a clean Windows checkout whose files have CRLF line endings (CAI-6823, trig-point/agent-config#726 merged, 220d74f88)
 - [ ] 10.87 The review panel has a second Codex seat on Terra, on the subscription, recorded apart from Sol (CAI-6826)
   - In the default panel until Jan 3, 2027. Then the operator decides with the report's numbers.
 - [ ] 10.88 agent-config: the review launcher starts Terra in the fast and normal panels, and the vote counts Sol and Terra as one family (CAI-6828)
 - [ ] 10.89 The normal panel can include a Neon seat through the real Antigravity program, for trig-point repositories only (CAI-6827)
   - Its first 20 reviews are recorded without a vote. Then the operator decides about the vote.
+- [ ] 10.90 What is still left of the Codex seat on another machine is removed from the seat launcher (CAI-6830)
+  - After 10.80, 10.87 and 10.89.
+- [ ] 10.91 agent-config: the review launcher says why it could not read the last round (CAI-6833)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85 and 10.87 to 10.89.
 
