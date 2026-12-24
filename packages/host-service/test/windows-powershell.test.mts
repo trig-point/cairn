@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -207,3 +207,20 @@ ${ending}
 function isRunning(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
+
+void test("a script loads Get-Acl when another PowerShell's security module comes first in PSModulePath", {
+  skip: process.platform !== "win32", timeout: ceiling,
+}, async context => {
+  const modules = mkdtempSync(join(tmpdir(), "cairn newer modules "));
+  context.after(() => rmSync(modules, { recursive: true, force: true }));
+  const security = join(modules, "Microsoft.PowerShell.Security");
+  mkdirSync(security);
+  // Like PowerShell 7's copy, a manifest that Windows PowerShell 5.1 finds by name and cannot load.
+  writeFileSync(join(security, "Microsoft.PowerShell.Security.psd1"),
+    "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0'; CmdletsToExport = @('Get-Acl') }");
+  const inherited = Object.entries(process.env).find(([name]) => name.toUpperCase() === "PSMODULEPATH")?.[1] ?? "";
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
+  const run = await powershell.withPowerShellScript("$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath $env:SystemRoot).GetType().Name",
+    argumentList => runToolProcess("powershell.exe", argumentList, { ...environment, PSModulePath: `${modules};${inherited}` }));
+  assert.deepEqual([run.exitCode, run.stdout.trim()], [0, "DirectorySecurity"], run.stderr);
+});
