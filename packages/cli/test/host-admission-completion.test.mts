@@ -358,6 +358,22 @@ void test("host entry point completes committed admission only after both fresh 
   });
 });
 
+void test("a host install refused at the Herdr question leaves a committed admission uncompleted", async () => {
+  await sandbox(async (state) => {
+    state.admitted();
+    const record = await state.saved();
+    await writeInstallRecord(state.paths.recordPath, { ...record, pendingRestarts: [...record.pendingRestarts, "cairn.herdr"] });
+    const before = await readFile(state.paths.recordPath, "utf8");
+    const refused = await runHostInstall(rerun, state.context);
+    assert.equal(refused.status === "refused" ? refused.reasonCode?.cause : refused.status, "pending-restart");
+    assert.equal(await readFile(state.paths.recordPath, "utf8"), before);
+    await writeInstallRecord(state.paths.recordPath, record);
+    const completed = await runHostInstall(rerun, state.context);
+    assert.equal(completed.status, "written", completed.status === "refused" ? completed.reason : "");
+    assert.equal((await state.saved()).admissions![0]!.resolution?.kind, "admitted");
+  });
+});
+
 for (const missing of ["hello", "roster", "revoked-history"] as const) void test(`host completion cannot bypass missing ${missing} evidence`, async () => {
   await sandbox(async (state) => {
     if (missing === "revoked-history") {

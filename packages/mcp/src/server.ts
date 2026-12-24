@@ -83,6 +83,19 @@ registerCorpusTools(server, {
 
 registerDirectorTools(registrar, {environment: process.env});
 
+// The SDK holds one handler, so the registrar's runs first from inside this one.
+const registrarInitialized = server.server.oninitialized;
+server.server.oninitialized = () => {
+	registrarInitialized?.();
+	// Only the connector's reader checks search at its start; an agent's server loads the index at its first search.
+	if (server.server.getClientVersion()?.name !== CORPUS_READER_MCP_CLIENT_NAME) return;
+	// Not awaited, so the reader's first answer is not delayed.
+	void resolveReadRoute().then((route) => {
+		if (route.route === "local") return searchHealthcheck(() => resolveReadRoot());
+		return undefined;
+	}).catch((error: unknown) => console.error("[cairn-mcp] search healthcheck unavailable:", error));
+};
+
 async function main(): Promise<void> {
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
@@ -91,12 +104,6 @@ async function main(): Promise<void> {
 	console.error(
 		`[cairn-mcp] aidb server ready - v${SERVER_VERSION}, build ${BUILD_HASH} @ ${BUILD_TIME} (stdio). ${registrar.describe()}`,
 	);
-
-	// Non-blocking: warm the dense cache + self-test search without delaying boot.
-	void resolveReadRoute().then((route) => {
-		if (route.route === "local") return searchHealthcheck(() => resolveReadRoot());
-		return undefined;
-	}).catch((error: unknown) => console.error("[cairn-mcp] search healthcheck unavailable:", error));
 }
 
 main().catch((error: unknown) => {
