@@ -586,7 +586,8 @@ const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
 const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
-// Bounds finding the lane shell, sending its setup and waiting for the ready marker (Windows: the wait has its own).
+// Bounds finding the lane shell, sending its setup and waiting for the ready marker. On Windows a new start's wait
+// for the marker has its own; a resume has one later end for all three.
 // Setup measured 0.7 to 1.4 s and once over 2 s on Windows (CAI-5669), 1.7 to 2.4 s in Mac login shells.
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
@@ -595,6 +596,7 @@ const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
 const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
 const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
+const LANE_SHELL_PROCESSES_UNREAD = "Lane shell processes unavailable.";
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -812,7 +814,8 @@ type LocalResumeAttempt = {
 };
 
 const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
-  LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED, GITHUB_LANE_UNAVAILABLE,
+  LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED,
+  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
 ]);
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
@@ -4669,8 +4672,7 @@ export class ActionExecutor {
     const result = await this.readTable(entry, processTable, Math.floor(deadline.remainingMs()));
     const state = windowsShellState(result, shell.pid);
     if (state.kind === "unread") {
-      const cause = "Lane shell processes unavailable.";
-      throw new ActionRefusalError("daemon-refused", cause, cause);
+      throw new ActionRefusalError("daemon-refused", LANE_SHELL_PROCESSES_UNREAD, LANE_SHELL_PROCESSES_UNREAD);
     }
     if (state.kind !== "idle" || programName(state.basename) !== shell.name) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");

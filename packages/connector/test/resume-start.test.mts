@@ -2001,6 +2001,16 @@ void test("a local resume Herdr refused without effect counts as unwritten and p
   }
 });
 
+void test("a resume Herdr refused keeps the plain refusal text, not the Herdr cause", async context => {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("invalid_agent_argument", "refused"));
+
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0),
+    { message: "Session resume refused (daemon-refused)." });
+});
+
 void test("a restart start refused as busy once is made again and succeeds", async (context) => {
   const harness = await world(context, { ownLogins: true, trustWorkspace: true });
     harness.daemon.cwd = harness.directory;
