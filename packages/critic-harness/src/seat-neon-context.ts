@@ -16,7 +16,7 @@ const DECLARED = /\b(?:function\*?|const|let|var|class|interface|type|enum|def|f
 const METHOD = /^[+-]\s+(?:(?:export|public|private|protected|static|async|get|set)\s+)*([A-Za-z_$][\w$]*)\([^;]*\)(?::[^=;]*)?\s*\{/u;
 const KEYWORDS: ReadonlySet<string> = new Set(["if", "for", "while", "switch", "catch", "function", "return"]);
 
-export function changedNames(patch: string): string[] {
+function changedNames(patch: string): string[] {
   const names = new Set<string>();
   for (const line of patch.split("\n")) {
     if (!/^(?:@@|[+-](?![+-]{2} ))/u.test(line)) continue;

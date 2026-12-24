@@ -6,14 +6,14 @@ import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, setViewDirectories } from "./approach-view.ts";
 import { resolveReviewExecutable } from "./review-launcher.ts";
 import { checkoutGit, checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
-import { reviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate, type SignedInReviewResult } from "./seat-cli-process.ts";
+import { reviewPreparation, runSeatCli, type CliSeatCapture, type SignedInReviewResult } from "./seat-cli-process.ts";
 import { NEON_LIST_FILE, NEON_PATCH_FILE, NEON_USES_FILE, writeNeonContext } from "./seat-neon-context.ts";
 import { DEFAULT_TIMEOUT_MS, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, type SignedInReviewSeatInput } from "./seat-signed-in.ts";
 import { createReviewSnapshot, omittedNotice, snapshotGitEnvironment } from "./seat-snapshot.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 
 // Medium, not higher: the account is a small plan.
-export const NEON_AGY_MODEL = "gemini-4-neon-medium";
+const NEON_AGY_MODEL = "gemini-4-neon-medium";
 // Only this owner's code may reach the personal Google account.
 const NEON_REPOSITORY_OWNER = "trig-point";
 const AGENT = "neon-seat";
@@ -44,23 +44,25 @@ function neonUsage(usage: Record<string, unknown> | undefined): SeatUsage {
 export function captureNeonOutput(): CliSeatCapture {
   let model: unknown;
   let result: Line["result"];
-  const toolCalls: Record<string, number> = {};
+  const toolCalls = new Map<string, number>();
+  const unreadable: unknown[] = [];
   return {
     record(text) {
       let line: Line;
-      try { line = JSON.parse(text) as Line; } catch { return; }
+      // Kept and counted, never printed: a parse error quotes the line, which can hold a sign-in address.
+      try { line = JSON.parse(text) as Line; } catch (error) { unreadable.push(error); return; }
       model = line.init?.model ?? model;
       result = line.result ?? result;
       const step = line.step_update;
       if (step?.step_type === "tool" && step.state !== "ACTIVE" && typeof step.tool_name === "string") {
-        toolCalls[step.tool_name] = (toolCalls[step.tool_name] ?? 0) + 1;
+        toolCalls.set(step.tool_name, (toolCalls.get(step.tool_name) ?? 0) + 1);
       }
     },
     finish({ code, diagnostic }) {
       const answer = typeof result?.response === "string" ? result.response.trim() : "";
       if (code === 0 && result?.status === "SUCCESS" && answer) {
         if (model !== NEON_AGY_MODEL) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
-        return { status: "reviewed", text: answer, observedModel: NEON_AGY_MODEL, toolCalls, usage: neonUsage(result.usage) };
+        return { status: "reviewed", text: answer, observedModel: NEON_AGY_MODEL, toolCalls: Object.fromEntries(toolCalls), usage: neonUsage(result.usage) };
       }
       const failure = `${typeof result?.error === "string" ? result.error : ""}\n${diagnostic}`;
       if (/quota|RESOURCE_EXHAUSTED/iu.test(failure)) return unavailable("The Neon account is at its limit");
@@ -68,7 +70,7 @@ export function captureNeonOutput(): CliSeatCapture {
       // A denied read ends a headless turn with a success status and no text.
       if (result?.denied_actions !== undefined && result.denied_actions !== null) return empty("agy answered nothing after a denied action");
       if (result?.status === "SUCCESS") return empty("agy returned an empty answer");
-      return empty(`agy exit ${code} without an answer`);
+      return empty(`agy exit ${code} without an answer, ${unreadable.length} unreadable lines`);
     },
   };
 }
@@ -82,7 +84,7 @@ export function neonSettings(folder: string) {
 }
 
 /** An allowlist, so no Google, Gemini or proxy variable, and so no paid key, reaches agy. */
-export function neonEnvironment(signInFolder: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+function neonEnvironment(signInFolder: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return { HOME: signInFolder, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR, USER: source.USER, LANG: "en_US.UTF-8",
     // The file store keeps this sign-in out of the keychain that other agy sessions read.
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true",
@@ -94,7 +96,7 @@ function configuredSignInFolder(override: string | undefined): { folder: string 
   let folder = override;
   try { folder ??= loadConfigSync().connector?.reviewNeonSignInFolder; }
   catch (error) {
-    if (!(error instanceof ConfigResolutionError && error.failure === "missing")) return { refusal: "The Cairn config could not be read" };
+    if (!(error instanceof ConfigResolutionError && error.failure === "missing")) return { refusal: `The Cairn config could not be read (${error instanceof ConfigResolutionError ? error.failure : "unknown"})` };
   }
   if (folder === undefined) return { refusal: "No Neon sign-in folder is configured (connector.reviewNeonSignInFolder)" };
   if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
@@ -115,7 +117,7 @@ function neonPrompt(input: NeonReviewSeatInput, omitted: readonly string[]): str
 async function repositoryRefusal(repo: string, git: (args: string[]) => Promise<string>): Promise<string | undefined> {
   let remote: string;
   try { remote = await git(["remote", "get-url", "origin"]); }
-  catch { return "The checkout has no readable origin remote"; }
+  catch (error) { return `The checkout has no readable origin remote (${(error as Error).name})`; }
   // Without a colon the remote is a local path, whatever it spells.
   const key = remote.includes(":") ? normalizeRepositoryKey(remote) : undefined;
   return key?.startsWith(`${NEON_REPOSITORY_OWNER}/`) ? undefined : `Neon reviews only ${NEON_REPOSITORY_OWNER} repositories`;
@@ -123,7 +125,7 @@ async function repositoryRefusal(repo: string, git: (args: string[]) => Promise<
 
 function removeScratch(scratch: string): void {
   try { setViewDirectories(join(scratch, "committed-view"), 0o700); rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
-  catch { process.emitWarning("Could not remove CLI review scratch"); }
+  catch (error) { process.emitWarning(`Could not remove CLI review scratch (${(error as NodeJS.ErrnoException).code})`); }
 }
 
 export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<SignedInReviewResult> {
@@ -178,10 +180,10 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     preserveScratch ||= !launched.canRemoveScratch;
     if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };
     return done(launched.outcome, launched.timedOut);
-  } catch {
+  } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
     const outcome = signal.aborted || timedOut ? empty("CLI seat stopped")
-      : { status: "config_error" as const, reason: "The Neon review folder could not be prepared", usage: null };
+      : { status: "config_error" as const, reason: `The Neon review folder could not be prepared (${(error as Error).name})`, usage: null };
     return { ...done(outcome, timedOut), ...(preserveScratch && { unverifiedDrain: true as const }) };
   } finally {
     if (scratch && !preserveScratch) removeScratch(scratch);

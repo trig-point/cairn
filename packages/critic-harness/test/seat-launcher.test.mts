@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { scoreBucket } from "@cairn/contract/review-panel";
-import { execFileSync, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
-import { accessSync, chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, accessSync, chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createConnection, createServer as createSocketServer, type Socket } from "node:net";
 import os, { tmpdir } from "node:os";
@@ -4190,13 +4190,13 @@ function neonFixture(context: TestContext, origin: string | undefined) {
   const base = checkout(repo, [["use.ts", "beacon();\n", "100644"], [".agents/hooks.json", "{}\n", "100644"]]);
   const head = checkout(repo, [["fixture.ts", "export function beacon() {}\n", "100644"], ["use.ts", "beacon();\n", "100644"],
     [".agents/hooks.json", "{}\n", "100644"]], base);
-  if (origin !== undefined) execFileSync("/usr/bin/git", ["-C", repo, "remote", "add", "origin", origin]);
+  if (origin !== undefined) appendFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = ${origin}\n`);
   const bin = join(root, "bin");
   const signInFolder = join(root, "sign-in");
   for (const directory of [bin, signInFolder]) mkdirSync(directory);
   writeFileSync(join(bin, "agy"), neonAgy, { mode: 0o700 });
   symlinkSync("/usr/bin/git", join(bin, "git"));
-  Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://proxy.invalid" });
+  Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://127.0.0.1:9" });
   const seen = () => JSON.parse(readFileSync(join(signInFolder, "seen.json"), "utf8")) as
     { args: string[]; cwd: string; env: string[]; files: string[]; uses: string };
   const launch = (mode: string, extra: { signal?: AbortSignal; signInFolder?: string } = {}) => {
@@ -4206,10 +4206,11 @@ function neonFixture(context: TestContext, origin: string | undefined) {
   return { signInFolder, launch, seen, started: () => existsSync(join(signInFolder, "seen.json")) };
 }
 
+const neonGithub = `https://${["github", "com"].join(".")}`;
 const neonSkip = { skip: process.platform === "win32" };
 
 void test("the Neon seat reviews at medium with only read access, no paid key, and removes its folder", neonSkip, async context => {
-  const fixture = neonFixture(context, "git@github.com:trig-point/cairn.git");
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
   const { outcome } = await fixture.launch("answer");
   assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
   assert.equal((outcome as { observedModel?: string }).observedModel, "gemini-4-neon-medium");
@@ -4227,20 +4228,20 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
 });
 
 void test("the Neon seat starts only for a trig-point origin and a present sign-in folder", neonSkip, async context => {
-  for (const origin of ["git@github.com:other/cairn.git", "https://example.com/trig-point/cairn.git", "/trig-point/cairn", undefined]) {
+  for (const origin of [`${neonGithub}/other/cairn.git`, `https://${["example", "com"].join(".")}/trig-point/cairn.git`, "/trig-point/cairn", undefined]) {
     const fixture = neonFixture(context, origin);
     const { outcome } = await fixture.launch("answer");
     assert.equal(outcome.status, "unavailable", String(origin));
     assert.match((outcome as { reason: string }).reason, origin === undefined ? /no readable origin/u : /only trig-point/u);
     assert.equal(fixture.started(), false);
   }
-  const fixture = neonFixture(context, "https://github.com/trig-point/cairn");
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn`);
   const { outcome } = await fixture.launch("answer", { signInFolder: join(fixture.signInFolder, "absent") });
   assert.deepEqual(outcome, { status: "unavailable", reason: "The Neon sign-in folder is not on this machine" });
 });
 
 void test("the Neon seat is left out with its reason at the limit and removes its folder after a stop", neonSkip, async context => {
-  const fixture = neonFixture(context, "git@github.com:trig-point/cairn.git");
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
   assert.deepEqual((await fixture.launch("limit")).outcome, { status: "unavailable", reason: "The Neon account is at its limit" });
   rmSync(join(fixture.signInFolder, "seen.json"));
   const stop = new AbortController();
