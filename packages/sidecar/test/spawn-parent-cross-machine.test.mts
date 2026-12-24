@@ -49,7 +49,7 @@ void test("B.1 row 4: equal terminal ids on two machines select the one on the n
 
 void test("B.1 row 1 through the handler: the spawn carries the parent's machine and name", async () => {
   const started: Array<Readonly<{ parentName?: string; parentNode?: string }>> = [];
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: {
       createPane: () => Promise.resolve({
@@ -105,7 +105,7 @@ void test("B.1 row 1 through the handler: the spawn carries the parent's machine
 
 void test("B.1 row 5: a target connector without qualified grouping is refused before any action", async () => {
   let portCalls = 0;
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: refusingPort(() => {
       portCalls += 1;

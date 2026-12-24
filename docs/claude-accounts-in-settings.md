@@ -2,6 +2,14 @@
 
 Settings, Providers, lists the accounts TeamClaude holds on the gateway machine. You need no setup: open Settings, Providers, signed in through Cloudflare Access.
 
+## Before the first account
+
+While the gateway lists no Claude account, Cairn does not start or resume a Claude agent that would use the gateway, and does not switch its permissions. It says "No Claude account on the gateway. Add one in Settings." Codex is separate: with no Codex account, and only when Cairn reads Codex usage from the gateway, it does not start or resume a Codex agent, and says the same for Codex. Fleet Health reads **No accounts** on that provider's gateway rows.
+
+A missing or old reading of the account list stops nothing.
+
+Add an account, then start the agent again. An agent you start by hand in a terminal still gets the gateway's own 429 error.
+
 ## What you see
 
 The Claude row lists each account with its state and usage.

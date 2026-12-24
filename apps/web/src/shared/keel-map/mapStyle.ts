@@ -33,5 +33,12 @@ export const MAP_STYLE = {
   freeLanes: (count: number | null): string => (count === null ? "Free lanes unknown" : count === 0 ? "No lanes free" : count === 1 ? "1 lane free" : `${count} lanes free`),
   freeLanesHint: "Admission headroom for planning; each start still goes through placement",
   foldCount: (done: number, total: number): string => `${done} of ${total} done`,
+  finishedBox: (done: number): string => `${done} done`,
+  finishedBoxHint: (done: number): string => `${done} done, open to show the finished groups`,
+  foldFinished: (done: number): string => `Fold ${done} done`,
+  allDone: (total: number): string => (total === 1 ? "The one task is done" : `All ${total} tasks done`),
+  moreTasks: (hidden: number): string => `+${hidden} more`,
+  tasksPerBox: 4,
+  reasonLineLength: 42,
   spacing: { betweenColumns: 72, betweenNodes: 20 },
 };

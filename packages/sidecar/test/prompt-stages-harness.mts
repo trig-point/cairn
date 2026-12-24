@@ -24,6 +24,13 @@ export type PromptRunOptions = Readonly<{
   signal?: AbortSignal;
   /** Replaces the scripted feed, for runs against the real feed consumer. */
   activity?: SessionActivitySource;
+  /** The spawn relay's mark on a lane's first brief. */
+  kickoff?: true;
+  /** The agent's fleet name; when set, the prompt names its occurrence as the CLI's does. */
+  agentName?: string;
+  /** What the feed says the named agent is; Claude unless a case says otherwise. */
+  agentKind?: string;
+  onSubmit?: () => void;
 }>;
 
 export type PromptRun = Readonly<{
@@ -67,12 +74,16 @@ export async function startPromptRun(options: PromptRunOptions = {}): Promise<Pr
   const handler = new SessionInputHandler({
     leases,
     locator: { locate: () => ({ paneId: "pane-stage" }) },
+    occurrenceLocator: {
+      locateOccurrence: () => ({ paneId: "pane-stage", agentId: "terminal-stage", sessionId: PROMPT_KEY.sessionId, name: options.agentName ?? "", agentKind: options.agentKind ?? "claude" }),
+    },
     port: {
       sendText: () => Promise.resolve(),
       sendKeys: () => Promise.resolve(),
-      submitPrompt: () => (options.refuseWrite === true
-        ? Promise.reject(new Error("daemon refused the prompt"))
-        : Promise.resolve()),
+      submitPrompt: () => {
+        options.onSubmit?.();
+        return options.refuseWrite === true ? Promise.reject(new Error("daemon refused the prompt")) : Promise.resolve();
+      },
     },
     observer: { readRecent: options.readRecent ?? (() => Promise.resolve(`${paneText}\n${composer}`)) },
     deliveryTimeoutMs: PROMPT_START_TIMEOUT_MS,
@@ -93,6 +104,7 @@ export async function startPromptRun(options: PromptRunOptions = {}): Promise<Pr
       sessionId: PROMPT_KEY.sessionId,
       epoch: claim.epoch,
       prompt,
+      ...(options.agentName === undefined ? {} : { occurrenceId: "occurrence-stage" }),
     },
     PROMPT_OWNER_ID,
     undefined,
@@ -101,6 +113,8 @@ export async function startPromptRun(options: PromptRunOptions = {}): Promise<Pr
       frames.push(message);
     },
     options.signal,
+    undefined, undefined, undefined, undefined,
+    options.kickoff === undefined ? {} : { kickoff: options.kickoff },
   ).then((message) => {
     finalMessage = message;
     frames.push(message);
@@ -218,6 +232,7 @@ export function startOccurrenceHandler(options: PromptRunOptions = {}): Occurren
         agentId: OCCURRENCE_AGENT_ID,
         sessionId: null,
         agentStatus: "idle",
+        agentKind: options.agentKind ?? "claude",
       }),
     },
     port: {
@@ -227,6 +242,7 @@ export function startOccurrenceHandler(options: PromptRunOptions = {}): Occurren
         if (options.refuseWrite === true || (refuseSessionWrite && paneId === "pane-moved")) {
           return Promise.reject(new Error("daemon refused the prompt"));
         }
+        options.onSubmit?.();
         writes.push(text);
         return Promise.resolve();
       },
@@ -257,6 +273,8 @@ export function startOccurrenceHandler(options: PromptRunOptions = {}): Occurren
         frames.push(delivered);
       },
       signal,
+      undefined, undefined, undefined, undefined, undefined,
+      options.kickoff === undefined ? {} : { kickoff: options.kickoff },
     ).then((message) => {
       frames.push(message);
       settled = message;

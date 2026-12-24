@@ -241,7 +241,7 @@ void test("every member receives the whole gateway list and keeps all health", (
           claude: { reachable: true, ageMs: 0 }, codex: { reachable: true, ageMs: 0 }, gemini: { reachable: true, ageMs: 0 } },
       }, frame => frame.type === "connector.heartbeat.ack" && frame.nonce === "mixed-health");
     }
-    const read = createFleetHealthReader({ hostNodeId: "host-node", members: () => [CLIENT.nodeId, GATEWAY.nodeId],
+    const read = createFleetHealthReader({ hasNoAccount: () => false, hostNodeId: "host-node", members: () => [CLIENT.nodeId, GATEWAY.nodeId],
       feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined }, feedTtlMs: 20_000,
       gateway: () => gateway, gatewayEvidence: (nodeId, choice) => server.gatewayHealthFor(nodeId, 1, choice) });
     const rows = await read();

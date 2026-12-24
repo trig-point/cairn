@@ -72,7 +72,7 @@ class RecordingPort implements DaemonSpawnPort {
 const connectedMachines: MachineDirectory = { isConnected: () => true };
 
 function handlerFor(port: DaemonSpawnPort): SpawnHandler {
-  return new SpawnHandler({
+  return new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: connectedMachines,
     port,
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: RESOLVED_DIRECTORY }) },

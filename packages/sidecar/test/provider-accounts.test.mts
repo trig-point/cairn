@@ -76,6 +76,7 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
   const sent: string[] = [];
   const dispatch = (usageNodeId: string | undefined, capabilities: readonly string[], balancers = ["codex"]) => createProviderAccountsDispatch({
     relay: { gatewayNodeId: "gateway-node", balancers } as never, usage: usageNodeId === undefined ? undefined : { mode: "explicit", nodeId: usageNodeId },
+    onAccountsAdded: () => undefined,
     authority: () => ({ dispatch: (nodeId: string) => { sent.push(nodeId); throw new Error("unexpected send"); } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
@@ -95,7 +96,7 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
 
 void test("a change whose reply never settles is unconfirmed, and a list is read as failed", async () => {
   const dispatch = createProviderAccountsDispatch({
-    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined, onAccountsAdded: () => undefined,
     authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement: { outcome: "unknown" } }) }) }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
   });
@@ -142,4 +143,51 @@ void test("an endpoint request needs a Gemini gateway, and a change that never s
   assert.deepEqual(await dispatch(["gemini"], ["balancer.accounts"])(list, () => true), { status: "unavailable", reason: "unsupported" });
   const remove = { balancer: "endpoints", op: "remove", name: "local", revision: "a".repeat(43) } as const;
   assert.deepEqual(await dispatch(["gemini"], ["balancer.gatewayEndpoints"])(remove, () => true), { status: "unconfirmed" });
+});
+
+void test("only a finished add or sign-in reports an added account", async () => {
+  let result: object = { status: "done" };
+  const added: string[] = [];
+  const dispatch = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement: { outcome: "ok", result } }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+    onAccountsAdded: balancer => added.push(balancer),
+  });
+  await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true);
+  await dispatch({ balancer: "codex", op: "rename", handle: "a".repeat(43), label: "work" }, () => true);
+  assert.deepEqual(added, []);
+  await dispatch({ balancer: "codex", op: "add" }, () => true);
+  await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true);
+  result = { status: "pending" };
+  await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true);
+  assert.deepEqual(added, ["codex", "codex"]);
+  // Claude's add and sign-in end on the pasted code, not on a poll.
+  result = { status: "done" };
+  await dispatch({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never, () => true);
+  assert.deepEqual(added, ["codex", "codex", "claude"]);
+});
+
+void test("an add or sign-in that ends unconfirmed counts as an added account, and a refusal does not", async () => {
+  let settlement: object = { outcome: "ok", result: { status: "unconfirmed" } };
+  const added: string[] = [];
+  const dispatch = createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+    onAccountsAdded: balancer => added.push(balancer),
+  });
+  const paste = { balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never;
+  const poll = { balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) } as const;
+  await dispatch(paste, () => true);
+  await dispatch(poll, () => true);
+  assert.deepEqual(added, ["claude", "codex"]);
+  settlement = { outcome: "unknown" };
+  await dispatch(paste, () => true);
+  assert.deepEqual(added, ["claude", "codex", "claude"]);
+  await dispatch(poll, () => true);
+  await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true);
+  settlement = { outcome: "ok", result: { status: "unavailable", reason: "paste-refused" } };
+  await dispatch(paste, () => true);
+  assert.deepEqual(added, ["claude", "codex", "claude"]);
 });
