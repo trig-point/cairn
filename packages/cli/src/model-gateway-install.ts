@@ -488,10 +488,12 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
   // A login helper is left out: its entry can be stale, and must not replace the server's version.
   const { codexOnboarding, ...rest } = selectedContainers(plan).reduce((saved, container) => {
-    const kind = serverKind(container);
+    const kind = BALANCER_OF[container.kind];
     const entry = dropped.find((candidate) => candidate.name === container.name);
-    if (kind === undefined || entry?.kind !== "container") return saved;
-    return withMissingImage(saved, kind, findGatewayPin(kind, entry.image) === undefined ? undefined : entry.image);
+    if (entry?.kind !== "container") return saved;
+    // An owner's codex-lb may run their own image, though its entry names Cairn's pin.
+    const ran = findGatewayPin(kind, entry.image) !== undefined && (kind !== "codex" || entry.created);
+    return withMissingImage(saved, kind, ran ? entry.image : undefined);
   }, gateway);
   // The volume an owner's container leaves behind holds the owner's data.
   const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
@@ -574,7 +576,10 @@ async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: 
   const named = recordedGemini(inputs.record, plan);
   if (plan.balancers.includes("gemini")) return undefined;
   if (named.container === undefined && named.volume === undefined) {
-    await recordFinished(inputs, "gemini");
+    const gateway = inputs.record.modelGateway;
+    if (gateway?.missingImages?.gemini !== undefined) inputs.record.modelGateway = withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini");
+    if (inputs.record.modelGateway === gateway) await recordFinished(inputs, "gemini");
+    else await inputs.persist();
     return undefined;
   }
   const stop = await installWait(inputs, "removing Gemini gateway", inputs.clock ?? admissionClock, async (endLine) => {
