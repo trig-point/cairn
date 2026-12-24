@@ -41,9 +41,12 @@ function host(context: TestContext) {
   };
   const start = () => new ReadyWaits({ store: run.store, now: () => state.now, diagnostics: (message) => diagnostics.push(String(message)),
     fleet: () => { if (state.fleet instanceof Error) throw state.fleet; return state.fleet; } });
-  const run = { state, diagnostics, path, store: open(), waits: undefined as unknown as ReadyWaits };
+  const run = { state, diagnostics, store: open(), waits: undefined as unknown as ReadyWaits };
   run.waits = start();
-  context.after(() => { run.store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const connections: DatabaseSync[] = [];
+  const connect = () => { const connection = new DatabaseSync(path); connections.push(connection); return connection; };
+  // Hooks run in the order they were added, and Windows won't delete open files, so this hook closes every connection first.
+  context.after(() => { for (const connection of connections) connection.close(); run.store.close(); rmSync(directory, { recursive: true, force: true }); });
   const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
     const begun = run.store.beginRefresh(subject, scope, at(state.now));
     assert.ok(begun.kind === "begun");
@@ -72,7 +75,7 @@ function host(context: TestContext) {
     return { waits: waits.map(({ issueRef, since }) => [issueRef.externalId, since]), cannotTell: cannotTell.map(({ issueRef, reason }) => [issueRef.externalId, reason]), switchedOff };
   };
   const restart = () => { run.store.close(); run.store = open(); run.waits = start(); };
-  return Object.assign(run, { commit, project, membership, keel, links, pullRequest, register, pass, later, answer, restart });
+  return Object.assign(run, { commit, project, membership, keel, links, pullRequest, register, pass, later, answer, restart, connect });
 }
 
 function fleetOf(roster: readonly AttributedAgentStateMessage[] = [], silent: Readonly<Record<string, NotReportingReason>> = {}): FleetReading {
@@ -241,8 +244,7 @@ void test("a lane counts on a ticket that another project holds, and the longest
 
 void test("a removed project leaves no wait, and a busy store is tried again on the next pass", (context) => {
   const run = waiting(context);
-  const other = new DatabaseSync(run.path);
-  context.after(() => other.close());
+  const other = run.connect();
   run.later(5);
   run.state.fleet = fleetOf([LANE]);
   other.exec("BEGIN IMMEDIATE");
