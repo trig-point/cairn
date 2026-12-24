@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { recordReceipt } from "@cairn/contract/install-receipt";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway } from "../src/uninstall-gateway.ts";
@@ -45,6 +46,25 @@ void test("CAI-3156: a gateway host's uninstall removes the balancer containers,
   assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
   assert.equal(fixture.output.some((line) => line.includes("gateway key")), false, fixture.output.join("\n"));
   await assert.rejects(readFile(gateway.publicCaPath), { code: "ENOENT" });
+}));
+
+void test("a gateway on earlier pins uninstalls with its containers and images", async (context) => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  const earlier = new Map<string, string>();
+  for (const [kind, current] of [["claude", TEAMCLAUDE_IMAGE], ["codex", CODEX_LB_IMAGE]] as const) {
+    const repository = current.slice(0, current.lastIndexOf(":"));
+    const list = MODEL_GATEWAY_IMAGES[kind].earlier as { reference: string; repoDigest: string; keys: boolean }[];
+    list.push({ reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: false });
+    context.after(() => { list.length = 0; });
+    earlier.set(current, `${repository}:1.0.0`);
+  }
+  let record = await readFile(fixture.paths.recordPath, "utf8");
+  for (const [current, old] of earlier) record = record.replaceAll(current, old);
+  await writeFile(fixture.paths.recordPath, record);
+  for (const [name, image] of gateway.containers) gateway.containers.set(name, earlier.get(image)!);
+  const images = new Set(earlier.values());
+  assert.equal(await uninstall(fixture, { docker: fakeDocker(gateway.containers, gateway.volumes, images) }), 0, fixture.output.join("\n"));
+  assert.deepEqual([gateway.containers.size, gateway.volumes.size, images.size], [0, 0, 0]);
 }));
 
 void test("CAI-3156: with Docker stopped, a gateway host's uninstall keeps the record and the containers for a rerun", async () => sandbox(async (fixture) => {

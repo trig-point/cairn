@@ -70,6 +70,8 @@ export {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
   MODEL_GATEWAY_IMAGES,
+  findGatewayPin,
+  type EarlierGatewayPin,
   gatewayKeyName,
   isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
