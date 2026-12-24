@@ -46,6 +46,8 @@ export function createPaneReaders(options: Readonly<{
   spawnRoot: string | undefined;
   agentRoutes: AgentRoutesConfig | undefined;
   claudeReader: Readonly<{ readPermissionMode: ReturnType<typeof claudeTranscriptReaderFromConfig>["readPermissionMode"] }>;
+  /** Undefined where no session files are read; a Claude live mode is then sent whatever its age. */
+  claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined reads no Codex live mode. */
   codexServer: CodexAppServerClient | undefined;
   readProcessInfo: (paneId: string) => Promise<unknown>;
@@ -72,7 +74,8 @@ export function createPaneReaders(options: Readonly<{
       onDiagnostic,
     }),
     livePermissionMode: new LivePermissionModeReader({
-      readClaude: (sessionId) => options.claudeReader.readPermissionMode(sessionId),
+      readClaude: async (sessionId) =>
+        await options.claudeReader.readPermissionMode(sessionId, await options.claudeProcesses?.processStartedAt(sessionId)),
       codex: options.codexServer === undefined ? undefined
         : new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
       readGeminiProcessInfo: readProcessInfo,

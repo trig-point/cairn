@@ -963,6 +963,9 @@ void test("a switch reads the live permission mode before the launch stamp", asy
       permissionMode: "default", screen: EMPTY_BOX, back: agent() },
     { name: "a bypass stamp with live default switches to bypass", snapshot: agent({ permission_mode: "bypass", live_permission_mode: "default" }),
       permissionMode: "bypass", screen: BYPASS_BOX, back: agent({ permission_mode: "bypass" }) },
+    // What the connector lists right after a switch, before the resumed process has recorded a mode.
+    { name: "a switched agent with no live mode yet switches back", snapshot: agent({ permission_mode: "bypass" }),
+      permissionMode: "default", screen: EMPTY_BOX, back: agent() },
   ] as const;
   for (const { name, snapshot, permissionMode, screen, back } of cases) {
     await context.test(name, async () => {
