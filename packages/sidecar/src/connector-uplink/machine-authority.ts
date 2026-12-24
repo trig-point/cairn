@@ -288,7 +288,7 @@ const ACTION_AUTHORITY = {
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },
   "gateway.keys.reconcile": { mutation: false, scope: "read", evidence: "none" },
-  // A list of the gateway's balancer accounts; no daemon or pane is touched.
+  // Lists and changes the gateway's balancer accounts; no daemon or pane is touched, so no fence applies.
   "balancer.accounts": { mutation: false, scope: "read", evidence: "none" },
   "balancer.gatewayEndpoints": { mutation: false, scope: "read", evidence: "none" },
 } as const satisfies Readonly<
