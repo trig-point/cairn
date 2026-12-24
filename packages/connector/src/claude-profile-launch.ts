@@ -19,7 +19,7 @@ import { CLAUDE_DISCOVERY_ENV, claudeBlockingSettings, claudeDiscoveryFlags, hoo
 import { readPrivateClaudeProfileFile, writeClaudeProfileFile } from "./claude-profile-selection.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
 import { launchArgsWith } from "./model-gateway/index.ts";
-import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, PROFILE_LAUNCH_FOLDER } from "./model-gateway/launch-route.ts";
 import { probeBalancerPort, probeRelayStream } from "./model-gateway/probe.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "./durable-write.ts";
@@ -149,7 +149,7 @@ export async function prepareMemberClaudeProfile(
   const claudeHome = memberClaudeHome(connector, target.environment);
   if (target.permissionMode === "bypass" && connector.allowBypass !== true) throw new Error("Claude bypass is disabled.");
   const table = new LaunchRouteTable(connector.agentRoutes);
-  const files = new ClaudeSettingsFiles({ routeDirectory: join(launchRoot, "claude-settings") });
+  const files = new ClaudeSettingsFiles({ routeDirectory: claudeSettingsDirectory(launchRoot) });
   const config = connector.modelGateway;
   if (config !== undefined && Object.keys(target.environment).some(name => GATEWAY_OVERRIDES.test(name))) {
     throw new Error("Claude environment overrides the gateway route.");

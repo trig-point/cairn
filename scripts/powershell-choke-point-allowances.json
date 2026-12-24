@@ -926,7 +926,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "preflightToolInstall: a parameter reaches checkToolUser"
+      "reason": "preflightToolInstall: a parameter reaches existingToolDirectory"
     },
     "packages/cli/src/setup-tool-platform.ts#exposeToolDirectory": {
       "value": [
@@ -3015,8 +3015,8 @@
       "reason": "createSetupHandoffs in runStep; runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
     },
     "packages/cli/src/setup-tool-install.ts": {
-      "count": 14,
-      "reason": "checkToolUser in installFiles; checkToolUser in preflightToolInstall; existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in checkToolUser (2); runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
+      "count": 10,
+      "reason": "existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
     },
     "packages/cli/src/setup-tool-platform.ts": {
       "count": 7,

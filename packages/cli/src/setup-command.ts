@@ -44,6 +44,7 @@ import { setupGatewayReadinessSteps, setupHostConfigStep, setupHostSteps, setupW
 import { planSetupWebhookRoute } from "./setup-host-runtime.ts";
 import type { PlannedWebhookRoute } from "./setup/webhook-route.ts";
 import { createSetupToolSteps } from "./setup-tools.ts";
+import { checkWindowsInstallerToken, WINDOWS_TOKEN_UNVERIFIED } from "./windows-host-principal.ts";
 
 import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-check.ts";
 import { runSetupCheck } from "./setup-check.ts";
@@ -52,6 +53,8 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { runHostInstall } from "./install-host.ts";
+import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { admissionClock } from "./admission-probe.ts";
 
 export const SETUP_USAGE = "  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID>] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]";
 const CONNECT_ON_MEMBER = "connect: Run this on the host.";
@@ -85,6 +88,8 @@ interface SetupCommandOptions {
   browser?: DashboardBrowser;
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
+  /** Answers the Windows administrator question; tests pass a fake, as their runners may be elevated. */
+  windowsTokenRunner?: Parameters<typeof checkWindowsInstallerToken>[0];
   /** Runs the connector handoff for --adopt-connector; tests pass a fake. */
   adopt?: typeof adoptExistingConnector;
   /** Answers the handoff saved; the run after it asks nothing and installs nothing. */
@@ -561,6 +566,14 @@ function printSetupHelp(print: SetupCommandOptions["print"], bootstrap: string |
   if (bootstrap === "1") print(BOOTSTRAP_LAUNCHER_CAPABILITY);
 }
 
+// An elevated run would start programs from the user's Path as administrator. A check installs nothing and runs over elevated SSH.
+async function refuseElevatedSetup(options: SetupCommandOptions, command: string | undefined): Promise<void> {
+  if (options.platform !== "win32" || command === "check") return;
+  const refusal = await installWait({ progress: bindInstallProgress() }, "checking windows permissions", admissionClock,
+    () => checkWindowsInstallerToken(options.windowsTokenRunner), result => result === undefined);
+  requireSetup(refusal === undefined, refusal === WINDOWS_TOKEN_UNVERIFIED ? refusal : "Run setup in a non-admin terminal");
+}
+
 export async function runSetupCommand(argumentsList: readonly string[], options: SetupCommandOptions): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -595,6 +608,7 @@ export async function runSetupCommand(argumentsList: readonly string[], options:
       exitCode = 0;
       return exitCode;
     }
+    await refuseElevatedSetup(options, parsed.positionals[0]);
     await preflightCorpusHome(options.environment, options.platform);
     const checkOnly = parsed.positionals.length === 1 && parsed.positionals[0] === "check"
       && Object.keys(parsed.values).every(key => key === "machine-only" || key === "machine");
