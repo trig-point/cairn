@@ -1,5 +1,6 @@
 import { lstat, open as openFile, opendir, readdir, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { withoutSenderLine } from "@cairn/contract";
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
   SESSION_LIST_LIMIT,
@@ -171,7 +172,7 @@ function firstPrompt(records: readonly unknown[]): string | undefined {
     if (userRecord?.type !== "user" || userRecord.isMeta === true || userRecord.isCompactSummary === true) continue;
     const text = promptText(asObject(userRecord.message)?.content);
     if (text === undefined || COMMAND_PROMPT_PATTERN.test(text.trimStart())) continue;
-    const title = sessionTitle(text);
+    const title = sessionTitle(withoutSenderLine(text));
     if (title !== undefined) return title;
   }
   return undefined;
