@@ -547,8 +547,8 @@ void test("a folded Tracked Work box shows both its not read and its not found c
     const section = { id: "1", label: "1. Board" };
     const first = states.map((state, index): Task => ({ task: `1.${index + 1}`, ticket: null, dependsOn: [], wave: 1, state, section }));
     const map: MapInput = { criticalPath: [], tasks: [...first, { task: "2.1", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] };
-    const sizes = [[80, 176, 64], [90, 198, 72], [100, 220, 80], [110, 242, 88], [125, 275, 100], [150, 330, 120]] as const;
-    for (const [percent, width, height] of sizes) {
+    const boxes = [[150, [330, 120]], [125, [275, 100]], [110, [242, 88]], [100, [220, 80]], [90, [198, 72]], [80, [176, 64]]] as const;
+    for (const [percent, size] of boxes) {
       await openMap(page, map, percent);
       const box = page.locator('.react-flow__node[data-id="fold:1:1"] .diagram-card');
       await box.waitFor();
@@ -562,7 +562,7 @@ void test("a folded Tracked Work box shows both its not read and its not found c
       });
       await capture(page, `tracked-work-map-unread-counts-${String(percent)}`);
       const chips = ["99 of 275 done", "88 not read", "88 not found"].map((text) => ({ text, whole: true }));
-      assert.deepEqual(drawn, { size: [width, height], chips }, `at ${String(percent)} percent`);
+      assert.deepEqual(drawn, { size, chips }, `at ${String(percent)} percent`);
     }
   } finally {
     await context.close();
