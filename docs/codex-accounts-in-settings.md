@@ -32,6 +32,13 @@ Then open Settings, Providers, signed in through Cloudflare Access.
 
 The Codex row lists each account with its state and usage. When the live list cannot be read, the row says why and shows what the Usage page shows.
 
+With no account to show, a row can also read:
+
+- "No accounts": press Add account.
+- "Codex gateway not installed": rerun the host install with every kind in `--model-gateway-kinds`, as [the install reference](wiki/install/reference.md) describes.
+- "No codex-lb login for Cairn": do [Set it up](#set-it-up).
+- "Waiting for usage": usage has not been read yet.
+
 ## Rename or remove an account
 
 Use Rename or Remove on the account's row. Remove asks first.

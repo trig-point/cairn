@@ -6,6 +6,12 @@ Settings, Providers, lists the accounts TeamClaude holds on the gateway machine.
 
 The Claude row lists each account with its state and usage.
 
+With no account to show, the row can also read:
+
+- "No accounts": press Add account.
+- "Claude gateway not installed": rerun the host install with every kind in `--model-gateway-kinds`, as [the install reference](wiki/install/reference.md) describes.
+- "Waiting for usage": usage has not been read yet.
+
 - An account whose name is an email address or an account ID reads "Unnamed account" with a short code.
 - Two accounts with the same name read state unknown. Give them different names in TeamClaude.
 

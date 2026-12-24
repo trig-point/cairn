@@ -111,6 +111,41 @@ void test("a Claude list that cannot be read says why and keeps the Usage rows, 
   assert.match(claudeRow("not-configured"), />Work</u);
 });
 
+void test("a Settings row with no account to show says which case applies", () => {
+  const waiting = { status: "unavailable", reason: "waiting-for-observation", lastObservedAt: null } as const;
+  const unconfigured = { status: "unconfigured" } as const;
+  const stale = { status: "unavailable", reason: "stale", lastObservedAt: observedAt } as const;
+  const rowsFor = (usage: typeof waiting | typeof unconfigured | typeof stale, list?: ProviderAccountsResult, accessSession = true) => {
+    const client = new QueryClient();
+    if (list !== undefined) for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], list);
+    return providerRows(settingsMarkup({ kind: "ready", providers: { claude: usage, codex: usage } }, undefined, client, accessSession)).slice(0, 2);
+  };
+  const lines = (row: string) => [...row.matchAll(/<(?:p|div) role="status"[^>]*>([^<]*)/gu)].map((match) => match[1]);
+  const empty = { status: "available", observedAt, accounts: [] } as const;
+  for (const [usage, list, codexLines, claudeLines] of [
+    [waiting, empty, ["No accounts"], ["No accounts"]],
+    [unconfigured, { status: "unavailable", reason: "not-configured" },
+      ["Codex gateway not installed", "Rerun the host install with every kind in --model-gateway-kinds"],
+      ["Claude gateway not installed", "Rerun the host install with every kind in --model-gateway-kinds"]],
+    [waiting, undefined, ["Waiting for usage"], ["Waiting for usage"]],
+    [stale, undefined, ["Usage stale"], ["Usage stale"]],
+    [unconfigured, { status: "unavailable", reason: "unreachable" },
+      ["Live list unavailable: gateway machine unreachable", "Usage not configured"],
+      ["Live list unavailable: gateway machine unreachable", "Usage not configured"]],
+  ] as const) {
+    const [claudeRow = "", codexRow = ""] = rowsFor(usage, list);
+    assert.deepEqual(lines(claudeRow), claudeLines);
+    assert.deepEqual(lines(codexRow), codexLines);
+    assert.equal(claudeRow.includes(">Add account<"), list?.status === "available");
+  }
+  const noLogin = rowsFor(unconfigured, { status: "unavailable", reason: "no-login" })[1] ?? "";
+  assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn", "Setup: docs/codex-accounts-in-settings.md"]);
+  for (const row of rowsFor(waiting, undefined, false)) {
+    assert.deepEqual(lines(row), ["Waiting for usage"]);
+    assert.doesNotMatch(row, /<button/u);
+  }
+});
+
 void test("a window measured too long ago is marked stale in the live Codex list", () => {
   const window = (measuredAt: string) => ({ status: "available", percentUsed: 40, resetAt: null, measuredAt }) as const;
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } },

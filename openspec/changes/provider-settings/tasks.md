@@ -434,7 +434,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 7.3. Rename is included only if a probe shows that a reload keeps the running accounts.
 
-- [ ] 7.32 An empty provider row in Settings says what to do (CAI-6879)
+- [x] 7.32 An empty provider row in Settings says what to do (CAI-6879)
 
   Starts after 7.3. Part of taking the Claude and Codex sign-in out of setup. Its own line for each case: no account, kind not installed, usage not read yet, codex-lb without a login for Cairn, gateway not reachable, Gemini without a key. "No accounts" only from a fresh empty reading. The account buttons work while usage lags. No new reading, no button that creates a container, no Gemini key field. Tests: each case shows its line; a stale or missing reading never reads "No accounts". Operator check: Settings, Providers on a host whose gateway has no account.
 

@@ -20,7 +20,7 @@ const account = z.strictObject({
   weekly: window,
 });
 const reason = z.enum([
-  "not-configured", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
+  "not-configured", "no-login", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
   "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb", "not-teamclaude",
   "name-hidden", "unknown-account", "busy", "write-refused",
   "sign-in-not-needed", "paste-refused", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",

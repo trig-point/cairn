@@ -12,8 +12,9 @@ import { EditorButtons, RowActions } from "../github-access/credentialSection.ts
 import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
 
 export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
-  // A gateway without an admin login is the normal view-only setup.
+  // These two have their own lines, see UsageRows.
   "not-configured": null,
+  "no-login": null,
   "wrong-machine": "usage is read from another machine",
   "port-mismatch": "usage port differs from codex-lb",
   "login-file-unusable": "login file unusable",
@@ -127,6 +128,25 @@ export function shown(window: ProviderAccount["fiveHour"], now: number) {
   const reset = window.resetAt !== null && Date.parse(window.resetAt) <= now;
   const old = window.measuredAt !== null && Date.parse(window.measuredAt) + MAX_USAGE_MEASUREMENT_AGE_MS <= now;
   return { ...window, stale: reset || old };
+}
+
+/** The Usage rows, and why there is no live list when they hold no account. */
+export function UsageRows({ kind, reason, snapshot, listLabel }: Readonly<{
+  kind: "Claude" | "Codex"; reason: ProviderAccountsUnavailable | undefined;
+  snapshot: UsageProviderState | undefined; listLabel: string;
+}>): React.JSX.Element {
+  const empty = snapshot?.status !== "fresh" || snapshot.accounts.length === 0;
+  const lines = !empty ? undefined
+    : reason === "not-configured" ? [`${kind} gateway not installed`, "Rerun the host install with every kind in --model-gateway-kinds"]
+    : reason === "no-login" ? ["No codex-lb login for Cairn", "Setup: docs/codex-accounts-in-settings.md"]
+    : undefined;
+  return (
+    <>
+      {lines?.map((line) => <p key={line} role="status" className="m-0 text-step--1 text-ink-2">{line}</p>)}
+      {snapshot === undefined || (lines !== undefined && snapshot.status === "unconfigured") ? null
+        : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
+    </>
+  );
 }
 
 /** codex-lb's own list where this operator can read it, else the rows the Usage page shows. */
@@ -250,7 +270,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
       {told}
       {panel(undefined)}
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
-      {snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
+      <UsageRows kind="Codex" reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />
     </>
   );
 }

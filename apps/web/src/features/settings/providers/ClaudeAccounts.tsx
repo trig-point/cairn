@@ -3,8 +3,8 @@ import { useRef, useState, type FormEvent } from "react";
 import { claudeSignInCode, requestProviderAccounts, type ClaudeAccountsSignIn, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
-import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
-import { labels, reasonText, shown, type Shown } from "./CodexAccounts.tsx";
+import { AccountRow } from "../../usage/index.tsx";
+import { labels, reasonText, shown, UsageRows, type Shown } from "./CodexAccounts.tsx";
 
 const queryKey = ["settings", "provider-accounts", "claude"];
 
@@ -97,7 +97,6 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   const available = read?.status === "available" ? read : undefined;
   const now = Date.now();
   const names = available === undefined ? [] : labels(available.accounts, shownLabels);
-  // A host without a Claude gateway is a normal setup and says nothing.
   const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
   const sendCode = (held: Flow, code: string) => {
     if (!claudeSignInCode.safeParse(code).success) return setTold(reasonText["paste-refused"] ?? null);
@@ -137,7 +136,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
           </div>
         ) : <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={() => setAdding(true)}>Add account</Button>}
         </>
-      ) : snapshot === undefined ? null : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
+      ) : <UsageRows kind="Claude" reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />}
     </>
   );
 }
