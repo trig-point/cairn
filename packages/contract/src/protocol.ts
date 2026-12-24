@@ -74,3 +74,9 @@ export const SETUP_PROBE_DIRECTORY = ".cairn/setup-check";
 export function isLoopbackBind(bindHost: string): boolean {
   return bindHost === "127.0.0.1" || bindHost === "::1";
 }
+
+/** Whether a secret may cross this uplink: TLS, or plaintext that never leaves the machine. */
+export function isSecretSafeLink(uplinkUrl: string): boolean {
+  const url = URL.parse(uplinkUrl);
+  return url?.protocol === "wss:" || (url?.protocol === "ws:" && isLoopbackBind(url.hostname.replace(/^\[|\]$/gu, "")));
+}

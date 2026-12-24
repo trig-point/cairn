@@ -84,6 +84,7 @@ import {
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
+import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
@@ -1748,6 +1749,7 @@ async function composeStartedSidecar(
   const lookUpCommit = createCommitLookUp(githubLookups);
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1933,6 +1935,10 @@ async function composeStartedSidecar(
       },
       providerEndpoints: {
         dispatch: providerEndpoints,
+        onDiagnostic: diagnostics,
+      },
+      providerKeys: {
+        dispatch: providerKeys,
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,

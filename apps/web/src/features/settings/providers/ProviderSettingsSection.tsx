@@ -7,6 +7,7 @@ import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutc
 import { ClaudeAccounts } from "./ClaudeAccounts.tsx";
 import { CodexAccounts } from "./CodexAccounts.tsx";
 import { GatewayEndpoints } from "./GatewayEndpoints.tsx";
+import { GeminiKeys } from "./GeminiKeys.tsx";
 
 const queryKey = ["settings", "providers"] as const;
 const providerNames: Record<ProviderModeChange["provider"], string> = {
@@ -57,6 +58,8 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
             const mode = savedModes[provider];
             const selectId = `provider-mode-${provider}`;
             const noteId = `${selectId}-note`;
+            // Antigravity's key row is below, so it takes no note.
+            const note = mode === "api" && provider !== "antigravity";
             const accounts = reading.kind === "ready" && (provider === "claude" || provider === "codex")
               ? reading.providers[provider] : undefined;
             return (
@@ -65,7 +68,7 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
                   <label htmlFor={selectId}>{providerNames[provider]}</label>
                   <select
                     id={selectId}
-                    aria-describedby={mode === "api" ? noteId : undefined}
+                    aria-describedby={note ? noteId : undefined}
                     className="min-h-11 min-w-20 border border-border-strong bg-bg px-2 text-ink disabled:opacity-60"
                     disabled={save.isPending || unconfirmed}
                     value={mode}
@@ -78,7 +81,7 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
                     <option value="api">API</option>
                   </select>
                 </div>
-                {mode === "api" ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
+                {note ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
                 {provider === "codex" ? <CodexAccounts operator={accessSession} snapshot={accounts} listLabel="Codex accounts" />
                   : provider === "claude" ? <ClaudeAccounts operator={accessSession} snapshot={accounts} listLabel="Claude accounts" />
                   : accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
@@ -87,6 +90,7 @@ export function ProviderSettingsSection({ accessToken, accessSession = false, us
           })}
         </ul>
       )}
+      <GeminiKeys operator={accessSession} />
       <GatewayEndpoints operator={accessSession} />
       {reading.kind === "ready" ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{usageStatusText(reading, fleetLive)}</p>}
       {error === undefined ? null : <p role="alert" className="m-0 text-caution">{error}</p>}

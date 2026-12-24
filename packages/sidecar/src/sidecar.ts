@@ -4,6 +4,7 @@ import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
+import { createProviderKeysHandler, type ProviderKeysDispatch } from "./provider-keys.ts";
 import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
 import { createRepositoryLayoutHandler, createRepositoryMapHandler, createRepositoryOnboardingHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
@@ -137,6 +138,7 @@ export type StartSidecarOptions = Readonly<{
   providerSettingsPaths?: ProviderSettingsPaths | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
+  providerKeys?: Readonly<{ dispatch: ProviderKeysDispatch; onDiagnostic: (message: string) => void }> | undefined;
   readRecentLanes?: (() => readonly RecentClosedLane[]) | undefined;
   readTeamKeys?: (() => LinearTeamKeysResponse) | undefined;
   readRepositories?: RepositoryRecordRead | undefined;
@@ -185,6 +187,8 @@ export async function startSidecar(
     : createProviderAccountsHandler(validatedConfig, options.providerAccounts.dispatch, accessVerifier, options.providerAccounts.onDiagnostic);
   const providerEndpoints = options.providerEndpoints === undefined ? undefined
     : createProviderEndpointsHandler(validatedConfig, options.providerEndpoints.dispatch, accessVerifier, options.providerEndpoints.onDiagnostic);
+  const providerKeys = options.providerKeys === undefined ? undefined
+    : createProviderKeysHandler(validatedConfig, options.providerKeys.dispatch, accessVerifier, options.providerKeys.onDiagnostic);
   const recentLanes = options.readRecentLanes === undefined ? undefined
     : createRecentLanesHandler(validatedConfig, options.readRecentLanes, accessVerifier);
   const teamKeys = options.readTeamKeys === undefined ? undefined
@@ -258,6 +262,7 @@ export async function startSidecar(
     if (providerSettings?.(request, response) === true) return;
     if (providerAccounts?.(request, response) === true) return;
     if (providerEndpoints?.(request, response) === true) return;
+    if (providerKeys?.(request, response) === true) return;
     if (recentLanes?.(request, response) === true) return;
     if (teamKeys?.(request, response) === true) return;
     if (repositories?.(request, response) === true) return;

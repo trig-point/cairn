@@ -603,6 +603,7 @@ const actionCapabilitiesField = {
       "gateway.keys.reconcile",
       "balancer.accounts",
       "balancer.gatewayEndpoints",
+      "balancer.providerKeys",
     ],
   },
   optional: true,

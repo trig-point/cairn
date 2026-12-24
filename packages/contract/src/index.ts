@@ -1,6 +1,7 @@
 export { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
 export {
   isLoopbackBind,
+  isSecretSafeLink,
   isMissingOperatorEmailHealth,
   CLIENT_HELLO_TIMEOUT_MILLISECONDS,
   JOIN_REQUESTS_CAPABILITY,
@@ -189,6 +190,7 @@ export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEA
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
+export { PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, requestProviderModes, type ProviderModeChange, type ProviderModes } from "./provider-settings.ts";
 export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";
 export {

@@ -1,3 +1,4 @@
+import { providerKey } from "@cairn/contract";
 import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "./cliproxy-management.ts";
@@ -5,6 +6,7 @@ import { geminiKeyNotFound } from "./gemini-key-errors.ts";
 
 const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
+export const GEMINI_KEY_PRESENT = "Gemini API key is already in the pool.";
 export const GEMINI_POOL_CHANGED = "Gemini key pool changed. Retry the operation.";
 
 /** A change's write got no reply, so it may or may not be stored. */
@@ -42,7 +44,7 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
       const { keys, etag } = await readPool(manage, signal);
       if (target !== undefined && !keys.has(target)) throw geminiKeyNotFound();
       const fingerprint = change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
-      if (change.action !== "remove" && keys.has(fingerprint)) throw new Error("Gemini API key is already in the pool.");
+      if (change.action !== "remove" && keys.has(fingerprint)) throw new Error(GEMINI_KEY_PRESENT);
       // The caller saw other keys and was not asked about emptying the pool.
       if (change.action === "remove" && change.keepLast === true && keys.size === 1) throw new Error(GEMINI_POOL_CHANGED);
       if (target !== undefined) keys.delete(target);
@@ -130,7 +132,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 function validUpstreamKey(value: unknown): value is string {
-  return typeof value === "string" && /^[!-~]{16,1024}$/u.test(value);
+  return providerKey.safeParse(value).success;
 }
 
 function parseJson(body: string): unknown {

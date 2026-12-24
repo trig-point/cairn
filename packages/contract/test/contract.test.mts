@@ -681,6 +681,7 @@ void test("the action capability list is exactly the connector actions the sidec
     "gateway.keys.reconcile",
   "balancer.accounts",
   "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   ];
   const actionCapabilitiesField =
     wireMessageTable["agent.feed.status"].fields.actionCapabilities;
