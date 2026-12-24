@@ -104,3 +104,15 @@ void test("blocks a ledger row that would overwrite a retired published row", ()
     after: `| **${label}** | 74 | 228 | 1 | 2 | 3 | 4 | \u2014 | retired | ${notes} |`,
   }]);
 });
+
+void test("the Neon CLI seat keeps its own scorecard row", () => {
+  const label = "Gemini 4 Neon (agy)";
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath,
+    previousDocument: `## Running totals\n| **${label}** | 1 | 1 | 0 | 0 | 0 | 0 | |`,
+    retired: [],
+    scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat: "neon-agy", reviewedRounds: 2, hits: 2 }] },
+  });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.diff.map(({ row, change }) => [row, change]), [[label, "updated"]]);
+});

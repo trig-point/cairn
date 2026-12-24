@@ -1467,7 +1467,10 @@ void test("a hung Neon seat is left out at its own limit and the round passes", 
       writeFileSync(join(bin, "agy"), `#!/bin/sh\n: > '${started}'\nexec sleep 1000\n`, { mode: 0o700 });
       writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://${["github", "com"].join(".")}/trig-point/cairn.git\n`);
       mkdirSync(join(scratch, "cairn"), { recursive: true });
-      writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify({ connector: { reviewNeonSignInFolder: scratch } }), { mode: 0o600 });
+      const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+        environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+      config.connector!.reviewNeonSignInFolder = scratch;
+      writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
       expire();
     },
   });
