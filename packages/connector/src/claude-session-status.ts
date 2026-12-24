@@ -13,7 +13,7 @@ import { readWindowsProcessStatuses } from "./windows-process-end.ts";
 
 /**
  * Claude Code writes `<pid>.json` into `<claudeHome>/sessions` for each running harness, with its
- * own status: shell means its turn ended while a background shell still runs. Only these five
+ * own status: shell means its turn ended while a background shell still runs. Only these six
  * fields are parsed, and only the status leaves this machine.
  */
 export type ClaudeSessionFile = Readonly<{
@@ -22,6 +22,8 @@ export type ClaudeSessionFile = Readonly<{
   procStart: string;
   status: ClaudeSessionStatusReading;
   statusUpdatedAt: number;
+  /** Milliseconds since 1970 on every platform; `procStart` is ticks since boot on Linux. */
+  startedAt?: number;
 }>;
 
 type ProcessStartTimes = ReadonlyMap<number, number | "unread">;
@@ -57,7 +59,7 @@ export function parseClaudeSessionFile(fileName: string, text: string): ClaudeSe
     return undefined;
   }
   const record = parsed as Record<string, unknown>;
-  const { pid, sessionId, procStart, status, statusUpdatedAt } = record;
+  const { pid, sessionId, procStart, status, statusUpdatedAt, startedAt } = record;
   if (pid !== Number(pidText) || typeof sessionId !== "string" || sessionId.length === 0
     || typeof procStart !== "string" || typeof statusUpdatedAt !== "number" || !Number.isFinite(statusUpdatedAt)) {
     return undefined;
@@ -68,6 +70,7 @@ export function parseClaudeSessionFile(fileName: string, text: string): ClaudeSe
     procStart,
     status: typeof status === "string" && KNOWN_STATUSES.has(status) ? status as ClaudeSessionStatusReading : "unread",
     statusUpdatedAt,
+    ...(typeof startedAt === "number" && Number.isFinite(startedAt) ? { startedAt } : {}),
   };
 }
 
@@ -118,6 +121,7 @@ type ReaderOptions = Readonly<{
 export class ClaudeSessionStatusReader {
   readonly #options: ReaderOptions;
   #readings: ReadonlyMap<string, ClaudeSessionStatusReading> = new Map();
+  #processStarts: ReadonlyMap<string, number> = new Map();
   // When the read that produced #readings started; undefined until one finishes.
   #readingsFrom: number | undefined;
   #inFlight: Promise<void> | undefined;
@@ -141,6 +145,12 @@ export class ClaudeSessionStatusReader {
   /** The read in progress, if any; resolves once its readings are in place. */
   public async settled(): Promise<void> {
     await this.#inFlight;
+  }
+
+  /** When the session's running process started, from the read this list began; undefined when unknown. */
+  public async processStartedAt(sessionId: string): Promise<number | undefined> {
+    await this.settled();
+    return this.#processStarts.get(sessionId);
   }
 
   #stamped(snapshot: RawAgentSnapshot): RawAgentSnapshot {
@@ -168,17 +178,22 @@ export class ClaudeSessionStatusReader {
       const live = await this.#sessionFilesWithStatus(files);
       if (live === undefined) {
         this.#readings = new Map();
+        this.#processStarts = new Map();
         this.#options.onDiagnostic?.("Claude session status: process start times could not be read; every Claude agent reads unread");
         return;
       }
       const readings = new Map<string, ClaudeSessionStatusReading>();
+      const starts = new Map<string, number>();
       for (const file of live) {
+        if (file.startedAt !== undefined) starts.set(file.sessionId, Math.max(file.startedAt, starts.get(file.sessionId) ?? 0));
         readings.set(file.sessionId, readings.has(file.sessionId) ? "unread" : file.status);
       }
       this.#readings = readings;
+      this.#processStarts = starts;
       this.#readingsFrom = startedAt;
     } catch (error: unknown) {
       this.#readings = new Map();
+      this.#processStarts = new Map();
       this.#options.onDiagnostic?.(`Claude session status: the sessions directory could not be listed; every Claude agent reads unread: ${String(error)}`);
     }
   }

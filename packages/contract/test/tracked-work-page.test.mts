@@ -136,6 +136,12 @@ void test("CAI-6644: a ticket row may wait on a run", () => {
   assert.equal(rowStateSchema.safeParse("waiting-on-run").success, true);
 });
 
+void test("CAI-6286: a lane's row state on the page is never a CI state, which the web takes from the pull requests", () => {
+  const detail = detailOf(sample);
+  const withRowState = (rowState: string) => projectDetailSchema.safeParse({ ...detail, assignments: detail.assignments.map((assignment) => ({ ...assignment, rowState })) }).success;
+  assert.deepEqual(["idle", "in-ci", "ci-failed"].map(withRowState), [true, false, false]);
+});
+
 void test("CAI-5410: each source has one status, and a source not read yet shows no time", () => {
   const withSources = (sources: object) => trackedWorkPageSchema.safeParse({ ...sample, sources }).success;
   const { linear: linearStatus, github: githubStatus } = sample.sources;

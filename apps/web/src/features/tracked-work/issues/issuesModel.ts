@@ -43,6 +43,14 @@ export type TaskOpenRequest =
   | { readonly kind: "task"; readonly task: string }
   | { readonly kind: "ticket"; readonly issueRef: ExternalRef };
 
+/** A row's state on screen. The host never sends the two CI states: the row derives them from its ticket's pull requests. */
+export type IssueRowState = RowState | "ci-failed" | "in-ci";
+
+export const ROW_STATE_WORDS: Readonly<Record<IssueRowState, string>> = {
+  "needs-you": "Needs you", blocked: "Blocked", unknown: "Unknown", "ci-failed": "CI failed", "in-ci": "In CI",
+  "in-review": "In review", working: "Working", "waiting-on-run": "Waiting on run", idle: "Idle",
+};
+
 export type ChipTarget =
   | { readonly kind: "ask"; readonly askId: string }
   | { readonly kind: "lane"; readonly lane: Lane; readonly target: LaneTarget }
@@ -57,7 +65,7 @@ export interface IssueRow {
   readonly title: string | null;
   readonly request: TaskOpenRequest | null;
   /** Null for an unblocked ticket no lane claims; the view shows its Linear state instead. */
-  readonly rowState: RowState | null;
+  readonly rowState: IssueRowState | null;
   readonly target: ChipTarget;
 }
 
@@ -127,7 +135,7 @@ export function askOn(asks: ProjectDetail["asks"], member: PageMember | null): P
   return asks.find((ask) => ask.issueRef !== null && refKey(ask.issueRef) === key);
 }
 
-const laneChip = ({ lane, target }: LaneView): ChipTarget => (target === null ? { kind: "none" } : { kind: "lane", lane, target });
+const laneChip = (view: LaneView | null): ChipTarget => (view === null || view.target === null ? { kind: "none" } : { kind: "lane", lane: view.lane, target: view.target });
 
 function blockerChip(member: PageMember | null): ChipTarget {
   const blocker = member?.blockedBy.find((entry) => entry.url !== null);
@@ -137,14 +145,35 @@ function blockerChip(member: PageMember | null): ChipTarget {
 /** Linear has no review state type: a team's In Review is a started state, so its name is the evidence. */
 const isInReview =(member: PageMember | null): boolean => member?.category === "started" && member.workflowStateName.trim().toLowerCase() === "in review";
 
+type MemberPullRequest = NonNullable<PageMember["pullRequests"]>[number];
+const refOrder = ({ prRef }: MemberPullRequest): string => JSON.stringify([prRef.externalId, prRef.connectionId]);
+
+/** The pull request a CI chip links to: an open, ready one of a started ticket, failed before pending, then the lowest ref. */
+function ciPullRequest(member: PageMember | null): { readonly rowState: "ci-failed" | "in-ci"; readonly pull: MemberPullRequest } | null {
+  if (member?.category !== "started") return null;
+  const lowest = (checks: MemberPullRequest["checks"]) => member.pullRequests?.filter((pull) => pull.state === "open" && !pull.draft && pull.checks === checks)
+    .reduce<MemberPullRequest | null>((least, pull) => (least === null || refOrder(pull) < refOrder(least) ? pull : least), null) ?? null;
+  const failed = lowest("failed");
+  if (failed !== null) return { rowState: "ci-failed", pull: failed };
+  const pending = lowest("pending");
+  return pending === null ? null : { rowState: "in-ci", pull: pending };
+}
+
+const ticketState = (member: PageMember | null): IssueRowState | null => ciPullRequest(member)?.rowState ?? (isInReview(member) ? "in-review" : null);
+
+function checksChip(member: PageMember | null): ChipTarget {
+  const pull = ciPullRequest(member)?.pull;
+  return pull?.url ? { kind: "external", url: `${pull.url}/checks`, label: `Open the checks of ${pull.name}` } : { kind: "none" };
+}
+
 function reviewChip(joined: Joins, issueRef: ExternalRef | null): ChipTarget {
   const key = issueRef === null ? null : refKey(issueRef);
   const reviewed = joined.pullRequests.find((pull) => refKey(pull.issueRef) === key && pull.review !== null);
   return reviewed?.review ? { kind: "external", url: reviewed.review.url, label: `Open ${reviewed.name} in PR review` } : { kind: "none" };
 }
 
-/** Where a row's chip leads. Asks, blockers, reviews and lanes link only when the input names a verified target. */
-function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | null, member: PageMember | null, joined: Joins): ChipTarget {
+/** Where a row's chip leads. Asks, blockers, checks, reviews and lanes link only when the input names a verified target. */
+function chipTarget(rowState: IssueRowState, lane: LaneView | null, issueRef: ExternalRef | null, member: PageMember | null, joined: Joins): ChipTarget {
   const key = issueRef === null ? null : refKey(issueRef);
   switch (rowState) {
     case "needs-you": {
@@ -153,6 +182,9 @@ function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | 
     }
     case "blocked":
       return blockerChip(member);
+    case "ci-failed":
+    case "in-ci":
+      return checksChip(member);
     case "in-review":
       return reviewChip(joined, issueRef);
     case "working":
@@ -166,8 +198,8 @@ function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | 
 function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): IssueRow {
   const { issueRef, task } = assignment;
   const member = issueRef === null ? null : joined.members?.get(refKey(issueRef)) ?? null;
-  // A lane running or waiting on its run is still working the ticket; an idle lane on an In Review ticket reads In review.
-  const rowState = assignment.rowState === "idle" && isInReview(member) ? "in-review" : assignment.rowState;
+  // A lane running or waiting on its run is still working the ticket; only an idle lane gives way to the ticket's own state.
+  const rowState = assignment.rowState === "idle" ? ticketState(member) ?? "idle" : assignment.rowState;
   const keel = keelCell(joined, task, issueRef);
   return {
     key: member?.identifier ?? (keel.kind === "task" ? keel.task : issueRef?.externalId ?? lane.lane.agentId),
@@ -182,9 +214,8 @@ function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): Iss
 
 /**
  * Rows grouped by lane in input order. A lane's row stays when membership cannot name its ticket. Started tickets no
- * lane claims follow under no lane: Needs you with an ask, blocked with an open blocker, In review in Linear's In Review, else no row
- * state. The other
- * unclaimed open tickets belong to the sections below.
+ * lane claims follow under no lane: Needs you with an ask, blocked with an open blocker, CI failed or In CI from a ready pull
+ * request, In review in Linear's In Review, else no row state. The other unclaimed open tickets belong to the sections below.
  */
 export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): readonly LaneGroup[] {
   const joined = joins(detail, fleetAgents);
@@ -199,9 +230,8 @@ export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetA
     .filter((member) => member.category === "started" && !claimed.has(refKey(member.issueRef)))
     .map((member): IssueRow => {
       const keel = keelCell(joined, null, member.issueRef);
-      const ask = askOn(joined.asks, member);
-      const rowState = ask !== undefined ? "needs-you" : member.blockedBy.length > 0 ? "blocked" : isInReview(member) ? "in-review" : null;
-      const target: ChipTarget = ask !== undefined ? { kind: "ask", askId: ask.askId } : rowState === "in-review" ? reviewChip(joined, member.issueRef) : blockerChip(member);
+      const rowState = askOn(joined.asks, member) !== undefined ? "needs-you" : member.blockedBy.length > 0 ? "blocked" : ticketState(member);
+      const target: ChipTarget = rowState === null ? { kind: "none" } : chipTarget(rowState, null, member.issueRef, member, joined);
       return { key: member.identifier, member, keel, title: member.title, request: openRequest(keel, member.issueRef), rowState, target };
     });
   const laneGroups: LaneGroup[] = [...groups.values()];

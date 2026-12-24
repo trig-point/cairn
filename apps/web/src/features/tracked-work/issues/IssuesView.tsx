@@ -9,7 +9,7 @@ import {
   type FleetAgent, type IssueRow, type KeelCell, type LaneGroup, type LaneView, type TaskOpenRequest,
 } from "./issuesModel.ts";
 import { ExternalLink, LaneLink } from "./links.tsx";
-import { RowStateChip } from "./RowStateChip.tsx";
+import { RowState } from "./RowStateChip.tsx";
 import "./IssuesView.css";
 
 /** The sections other parts of the page fill. Each renders only when given, in the order listed. */
@@ -97,7 +97,7 @@ function Row({ row, onOpenTask }: { readonly row: IssueRow; readonly onOpenTask:
       {row.member === null ? <span className="tracked-issues__ticket tracked-issues__muted">Unknown</span> : <TicketLink identifier={row.member.identifier} url={row.member.url} />}
       <TitleButton request={row.request} title={row.title} onOpenTask={onOpenTask} />
       <span className="tracked-issues__state">
-        {row.rowState === null ? row.member?.workflowStateName : <RowStateChip rowState={row.rowState} target={row.target} />}
+        <RowState row={row} />
       </span>
       {row.keel.kind === "task" && row.keel.waitsFor !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.waitsFor(row.keel.waitsFor)}</span>}
       {row.keel.kind === "task" && row.keel.afterUnread !== undefined && <span className="tracked-issues__waits tracked-issues__muted">{MAP_STYLE.afterUnread(row.keel.afterUnread)}</span>}

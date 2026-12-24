@@ -373,6 +373,14 @@ export async function buildConnector(
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const claudeSessionStatus = claudeSessionStatusReaderFor({
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    platform: process.platform,
+    processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
+    processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+    heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
+    onDiagnostic,
+  });
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
@@ -775,18 +783,12 @@ export async function buildConnector(
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       claudeReader,
+      claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
     }),
-    ...claudeSessionStatusOption(claudeSessionStatusReaderFor({
-      claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      platform: process.platform,
-      processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
-      processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-      heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
-      onDiagnostic,
-    })),
+    ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
     agentIdentities: createAgentIdentities({
       path: resolveAgentIdentitiesPath(dispatchRosterPath),

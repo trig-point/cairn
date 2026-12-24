@@ -845,7 +845,8 @@ void test("a PowerShell fallback whose winner has another ending keeps the promp
 const nativeGitHubPane = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 
 function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
-  read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false) {
+  read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false,
+  diagnostics: string[] = []) {
   const client = new FakeDaemonClient();
   const process = { shell_pid: shellPid, foreground_processes: [{ pid: shellPid, name: shell }] };
   for (const reading of [process, process]) client.enqueue("pane.process_info", { result: processInfoResult(reading) });
@@ -854,7 +855,7 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  const world = actionWorld(client, { platform: "win32", maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
+  const world = actionWorld(client, { platform: "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
     list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true),
   }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
@@ -962,7 +963,9 @@ void test("native Windows fallback refuses pane input while the shell has a chil
 
 for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
   void test(`a Windows GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-    const world = windowsGitHubStart("C:\\private bin", "powershell.exe", undefined, undefined, undefined, 60_000, true);
+    const diagnostics: string[] = [];
+    const world = windowsGitHubStart("C:\\private bin", "powershell.exe", undefined, undefined, undefined, 60_000, true, diagnostics);
+    const setupLines = () => diagnostics.filter(line => /setup (confirmed|refused)/u.test(line));
     const input = () => world.client.calls.find(call => call.method === "pane.send_input");
     await until(() => input() !== undefined || replies(world.link).length > 0, context.signal);
     const call = input() ?? assert.fail("No shell setup was sent");
@@ -970,6 +973,8 @@ for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
     await until(() => call.written, context.signal);
     const ready = /WriteAllText\('([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
     context.after(() => rmSync(dirname(ready), { recursive: true, force: true }));
+    // Time spent before the marker wait starts, which the logged total must include.
+    world.clock.advance(1_000);
     call.complete({});
     // The executor registers each poll timer only after a real stat settles. Take the next 50 ms step once it has
     // parked on that timer, and stop when it answers, so fake time never outruns the executor.
@@ -987,7 +992,11 @@ for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
       writeFileSync(ready, "");
     }
     await stepUntilReply();
-    if (scenario === "confirms after 4 s") return assert.equal(replies(world.link)[0]?.outcome, "ok");
+    if (scenario === "confirms after 4 s") {
+      assert.equal(replies(world.link)[0]?.outcome, "ok");
+      return assert.deepEqual(setupLines(), [`GitHub lane shell setup confirmed after ${world.clock.nowMs} ms`]);
+    }
+    assert.deepEqual(setupLines(), [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: GitHub lane shell did not confirm setup.`]);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
       { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane shell did not confirm setup." } });
     assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS.win32, `Refused after ${world.clock.nowMs} ms`);
@@ -1021,7 +1030,8 @@ void test("Windows lane writes refuse when GitHub readiness drops before admissi
 void test("a connector without GitHub lane commands launches no agent", async context => {
   assert.throws(() => windowsGitHubSetupFailure(undefined, () => undefined)(new Error("install failed")), /install failed/u);
   const client = new FakeDaemonClient();
-  const world = actionWorld(client, { platform: "win32", githubLane: {
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { platform: "win32", diagnostics, githubLane: {
     githubLaneReady: windowsGitHubLaneReadiness(windowsGitHubSetupFailure(() => true, () => undefined)(new Error("install failed")), () => true),
     supportsStartRefusalCause: () => true,
   } });
@@ -1030,6 +1040,7 @@ void test("a connector without GitHub lane commands launches no agent", async co
   assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
     { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane commands unavailable." } });
   assert.deepEqual(client.calls.map(call => call.method), []);
+  assert.deepEqual(diagnostics.filter(line => line.startsWith("GitHub lane shell setup")), []);
 });
 
 void test("reserved busy retries only with proof and seals known exhaustion before replying", async context => {
