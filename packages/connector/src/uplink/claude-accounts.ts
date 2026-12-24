@@ -20,7 +20,7 @@ const SCRIPT_CAP_MILLISECONDS = 15_000;
 const STEP_BUDGET_MILLISECONDS = 40_000;
 const READ_RESERVE_MILLISECONDS = 15_000;
 const FINISH_CAP_MILLISECONDS = 20_000;
-/** For the script to start and print after its own request ended. */
+/** Lets the script start and print after its own request ends. */
 const EXIT_MARGIN_MILLISECONDS = 3_000;
 const SCRIPT_INPUT = {
   configModule: "/app/src/config.js", configPath: "/data/teamclaude.json", statusUrl: "http://127.0.0.1:3456/teamclaude/status",

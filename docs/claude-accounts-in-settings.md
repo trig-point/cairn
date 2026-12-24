@@ -11,7 +11,7 @@ The Claude row lists each account with its state and usage.
 
 ## Add an account, or sign one in again
 
-Press Add account below the list, or Sign in again on a row. The second shows only on an account that needs a sign-in. Open Anthropic's sign-in, sign in with the account you mean, copy the code it shows, paste it into Code and press Send code.
+Press Add account below the list, or Sign in again on a row. The second appears only on an account that needs a sign-in. Open Anthropic's sign-in, sign in with the account you mean, copy the code it shows, paste it into Code and press Send code.
 
 - Adding an account that is already listed refreshes it, and the line reads "Not confirmed".
 - Sign in again with another account says "Wrong account" and changes nothing. Open the new link.

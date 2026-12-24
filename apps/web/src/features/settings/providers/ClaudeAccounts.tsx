@@ -10,7 +10,7 @@ const queryKey = ["settings", "provider-accounts", "claude"];
 
 type Flow = Readonly<{ attemptId: string; url: string; title: string }>;
 
-/** What a step of a sign-in came to. A lost reply reads as not confirmed. */
+/** Outcome of a sign-in step. A lost reply reads as not confirmed. */
 function notice(request: ClaudeAccountsSignIn, result: ProviderAccountsResult | undefined): string | null {
   if (result?.status === "link") return result.wrongAccount ? "Wrong account" : null;
   if (result?.status === "done") return request.op === "sign-in" ? "Signed in" : result.handle === undefined ? "Signed in" : "Added";
@@ -41,7 +41,7 @@ function ClaudeSignIn({ flow, pending, onCode, onClose }: Readonly<{
   );
 }
 
-/** TeamClaude's own list where this operator can read it, else the rows the Usage page shows. */
+/** TeamClaude's own list where this operator can read it; otherwise the rows the Usage page shows. */
 export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   readonly snapshot: UsageProviderState | undefined;
   readonly listLabel: string;
