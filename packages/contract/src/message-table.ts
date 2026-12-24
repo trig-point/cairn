@@ -602,6 +602,7 @@ const actionCapabilitiesField = {
       "gateway.key.store",
       "gateway.keys.reconcile",
       "balancer.accounts",
+      "balancer.gatewayEndpoints",
     ],
   },
   optional: true,
