@@ -368,7 +368,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
 type PaneReaders = ReturnType<typeof createPaneReaders>;
 
 // A machine with no connector section has no connector to restart an agent, so it reads neither.
-function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void): PaneReaders | undefined {
+function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void,
+  claudeProcesses: ClaudeSessionStatusReader | undefined): PaneReaders | undefined {
   const connector = config.connector;
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
@@ -382,6 +383,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     stateRoot: connector.paths.stateRoot,
     nodeId,
     claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
@@ -418,7 +420,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
   });
   const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
   const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
-  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics);
+  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus);
   const paneReaders = readers === undefined ? {} : { paneReaders: readers };
   const activeRuns = new ActiveRunReader({
     directory: activeRunDirectory(process.env, homedir()),

@@ -4463,6 +4463,20 @@ export class ActionExecutor {
 
   private async prepareGitHubLaneShell(entry: PendingAction, paneId: string, repo: string | undefined,
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
+    if (this.githubLaneCommands === undefined) return;
+    const startedAtMs = this.clock();
+    const elapsed = () => Math.round(this.clock() - startedAtMs);
+    try {
+      await this.runGitHubLaneShellSetup(entry, paneId, repo, terminalId, claude, announce, environment);
+      this.onDiagnostic(`GitHub lane shell setup confirmed after ${elapsed()} ms`);
+    } catch (error) {
+      this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}`);
+      throw error;
+    }
+  }
+
+  private async runGitHubLaneShellSetup(entry: PendingAction, paneId: string, repo: string | undefined,
+    terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
     const ceilingMs = this.platform === "win32" ? GITHUB_LANE_SHELL_CEILING_MS.win32 : GITHUB_LANE_SHELL_CEILING_MS.posix;
