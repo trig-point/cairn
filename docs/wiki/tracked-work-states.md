@@ -49,14 +49,14 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 ## When a project reads Blocked
 
-A project reads **Blocked**, with its reason, when none of its open tickets can move. The page and `cairn tracked-work` read one rule (`projectStatus`, `packages/sidecar/src/tracked-work-status.ts`).
+A project reads **Blocked**, with its reason, when none of its open tickets can move. The page and `cairn tracked-work` share one rule (`projectStatus`, `packages/sidecar/src/tracked-work-status.ts`).
 
 - **A ticket can move** when a lane works on it or waits for its own run, or when its lane's state is unknown. Otherwise an open ask holds it, in review too. Otherwise a ticket in review, or with an open pull request, can move. Otherwise an open blocker holds it, then the outside event its task waits for, if the ticket is not started. A ticket with none of these can move, in Backlog too.
 - **The reason** is one of "Waiting on you, and on CAI-n", "Waiting on you and an outside event", "Waiting on you", "Waits for CAI-n" and "Waits for: <event>". The ticket is the one at the end of the chain of blockers.
 - **A lane's question** counts in "needs you" but does not hold its ticket, since its orchestrator may answer it.
 - **Machines.** A machine that is switched off does not prevent Blocked; the status names it as not connected. A connected machine that gives no current lanes does prevent it, and so does a machine that is not connected in the first 5 minutes after the host starts.
 - **Old reads.** A project never reads Blocked on a failed or old read of its tickets, or while a finished ticket still has an open pull request.
-- **Two readers.** The command line may not see asks, so it can show another status than the operator's page.
+- **Two readers.** The command line may not see asks, so it can show a different status from the operator's page.
 - **Linear.** The mirror writes In progress for a Blocked project.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
 
@@ -105,4 +105,4 @@ Three different things are called stale. None of them changes a delivery stage, 
 
 ## Words that look the same
 
-The project status words (Blocked, In progress, Done) in the rail are a different set from row states. A project reads In progress even when a ticket is in review (`projectStatus`, `tracked-work-status.ts`). [When a project reads Blocked](#when-a-project-reads-blocked) is another rule than a row's Blocked. Waiting on run takes its words and its rule from the fleet rail. Every other row state follows the table above, not the fleet rail's word for the lane (`RowStateChip.tsx`).
+The project status words (Blocked, In progress, Done) in the rail are a different set from row states. A project reads In progress even when a ticket is in review (`projectStatus`, `tracked-work-status.ts`). [When a project reads Blocked](#when-a-project-reads-blocked) is a different rule from a row's Blocked. Waiting on run takes its words and its rule from the fleet rail. Every other row state follows the table above, not the fleet rail's word for the lane (`RowStateChip.tsx`).

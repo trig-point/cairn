@@ -17,7 +17,7 @@ const NOT_CONNECTED: ReadonlySet<NotReportingReason> = new Set(["offline", "neve
 
 type Member = NonNullable<ReturnType<typeof confirmedMembers>>[number];
 type Blocker = Member["blockedBy"][number];
-/** Whether a read newer than `since` (epoch milliseconds) shows a ticket of no member here as closed. */
+/** Whether a read newer than `since` (epoch milliseconds) shows a ticket outside these members as closed. */
 export type ClosedSince = (blocker: Blocker, since: number) => boolean;
 
 export type StatusInput = Readonly<{
@@ -41,7 +41,7 @@ export type StatusInput = Readonly<{
   closedSince: ClosedSince;
 }>;
 
-/** The project's one status, for the page, the summary and the command line. Review is a row state, so it reads In progress. */
+/** The project's status for the page, the summary and the command line. Review is a row state, so it reads In progress. */
 export function projectStatus(input: StatusInput): ProjectStatus {
   const { result, needYou, blocked, assignments } = input;
   const needs = needYou === 0 ? {} : { needYou };
@@ -78,7 +78,7 @@ function canJudge(input: StatusInput): boolean {
   return isFresh(input, membership) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
 }
 
-/** Confirmed, within the connection's stale limit, and with no later attempt that failed or was lost to a busy store. */
+/** Confirmed, within the connection's stale limit, with no later attempt that failed or was lost to a busy store. */
 function isFresh({ item, now, staleAfterMs, lostAttempts }: StatusInput, read: Observation<"membership" | "keel"> | undefined): boolean {
   if (read === undefined || !("latest" in read) || read.latest.outcome === "failed" || read.confirmed?.outcome !== "read") return false;
   if (lostAttempts?.has(requestKey({ role: read.scope.role, subject: item.projectRef, scope: read.scope })) === true) return false;
@@ -95,7 +95,7 @@ function silentMachines({ fleet, hostStarting }: StatusInput): string[] | null {
 
 type Hold = Readonly<{ kind: "ask" }> | Readonly<{ kind: "blockers"; blockers: readonly Blocker[] }> | Readonly<{ kind: "event"; event: string }>;
 
-/** What nothing can move without, or null when a ticket can move. */
+/** What holds the project when no open ticket can move, or null when one can. */
 function blockedReason(input: StatusInput): string | null {
   const open = new Map((confirmedMembers(input.evidence) ?? []).filter(({ category }) => isOpen(category)).sort(byKey).map((member) => [refKey(member.issueRef), member]));
   const holdOf = holdReader(input);
