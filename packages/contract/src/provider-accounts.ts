@@ -23,7 +23,7 @@ const reason = z.enum([
   "not-configured", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
   "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb", "not-teamclaude",
   "name-hidden", "unknown-account", "busy", "write-refused",
-  "sign-in-not-needed", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",
+  "sign-in-not-needed", "paste-refused", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",
 ]);
 
 /** The one link and code shape a page shows: codex-lb's device link, as probed on the pinned version. */
@@ -32,14 +32,30 @@ export const deviceSignInCode = z.string().regex(/^[A-Z0-9]{4}-[A-Z0-9]{4,5}$/u)
 /** Names one sign-in to the connector that started it; codex-lb's own flow id stays there. */
 const attemptId = z.string().regex(/^[A-Za-z0-9_-]{22}$/u);
 
+/** Anthropic's sign-in address with the fields TeamClaude puts in it, so a page links nowhere else and carries nothing else. */
+export const claudeSignInUrl = z.string().max(2048).refine((text) => {
+  if (!URL.canParse(text)) return false;
+  const url = new URL(text);
+  const fields = ["code", "client_id", "response_type", "redirect_uri", "scope", "code_challenge", "code_challenge_method", "state"];
+  const names = [...url.searchParams.keys()];
+  return url.origin + url.pathname === "https://claude.ai/oauth/authorize" && url.username === "" && url.password === "" && url.hash === ""
+    && new Set(names).size === names.length && names.every((name) => fields.includes(name))
+    && url.searchParams.get("redirect_uri") === "https://console.anthropic.com/oauth/code/callback"
+    && [...url.searchParams].every(([name, value]) => name === "redirect_uri" || /^[A-Za-z0-9_:. -]*$/u.test(value));
+});
+/** What the operator pastes: printable ASCII with no space, a whole address at most. */
+const pastedCode = z.string().max(2048).regex(/^[\x21-\x7e]+$/u);
+
 const balancer = z.literal("codex");
+const either = z.enum(["claude", "codex"]);
 export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
-  // TeamClaude's accounts can only be listed so far.
-  z.strictObject({ balancer: z.enum(["claude", "codex"]), op: z.literal("list") }),
+  z.strictObject({ balancer: either, op: z.literal("list") }),
   z.strictObject({ balancer, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
   z.strictObject({ balancer, op: z.literal("remove"), handle }),
-  z.strictObject({ balancer, op: z.literal("add") }),
-  z.strictObject({ balancer, op: z.literal("sign-in"), handle }),
+  z.strictObject({ balancer: either, op: z.literal("add") }),
+  z.strictObject({ balancer: either, op: z.literal("sign-in"), handle }),
+  // TeamClaude's sign-in is finished by the pasted code. Its own operation, so a lost reply never reads as a poll.
+  z.strictObject({ balancer: z.literal("claude"), op: z.literal("sign-in-code"), attemptId, code: pastedCode }),
   z.strictObject({ balancer, op: z.literal("sign-in-status"), attemptId }),
 ]);
 export const providerAccountsResultSchema = z.discriminatedUnion("status", [
@@ -49,6 +65,8 @@ export const providerAccountsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("done"), handle: handle.optional() }),
   z.strictObject({ status: z.literal("code"), attemptId, url: z.literal(DEVICE_SIGN_IN_URL), code: deviceSignInCode }),
   z.strictObject({ status: z.literal("pending") }),
+  // A refused paste of another account keeps the sign-in waiting, on a new link.
+  z.strictObject({ status: z.literal("link"), attemptId, url: claudeSignInUrl, wrongAccount: z.boolean() }),
   z.strictObject({ status: z.literal("unconfirmed") }),
 ]);
 
@@ -64,6 +82,7 @@ export function providerSignInEnded(result: ProviderAccountsResult): boolean {
 
 export type ProviderAccountsWrite = Extract<ProviderAccountsRequest, { op: "rename" | "remove" }>;
 export type ProviderAccountsSignIn = Extract<ProviderAccountsRequest, { op: "add" | "sign-in" | "sign-in-status" }>;
+export type ClaudeAccountsSignIn = Extract<ProviderAccountsRequest, { op: "add" | "sign-in" | "sign-in-code" }>;
 export type ProviderAccountsRequest = z.infer<typeof providerAccountsRequestSchema>;
 export type ProviderAccountsResult = z.infer<typeof providerAccountsResultSchema>;
 export type ProviderAccount = z.infer<typeof account>;

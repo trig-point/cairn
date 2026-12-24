@@ -1,18 +1,27 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { ProviderAccountsResult, ProviderAccountsUnavailable } from "@cairn/contract";
+import { claudeSignInUrl, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "@cairn/contract";
 import { MAX_PROVIDER_USAGE_ACCOUNTS, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { transportDebugEnabled } from "@cairn/host-service";
 import type { DockerRunner } from "../model-gateway/docker-exec.ts";
 import { TEAMCLAUDE_ACCOUNTS_SCRIPT } from "../model-gateway/scripts/teamclaude-accounts.ts";
 import type { ProviderAccountsPort } from "./codex-lb-accounts.ts";
-import { teamClaudeAccountRow } from "./teamclaude-usage.ts";
+import { isPlaceholderAccount, teamClaudeAccountRow } from "./teamclaude-usage.ts";
 import { record, sortByDisplayLabel, usageDisplayLabel } from "./usage-source.ts";
 
-type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list">;
+type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list"> & Readonly<{
+  signIn(request: ClaudeAccountsSignIn, signal: AbortSignal): Promise<ProviderAccountsResult>;
+}>;
 /** The accounts this gateway serves, by balancer. */
 export type BalancerAccounts = Readonly<{ claude?: ClaudeAccountsPort; codex?: ProviderAccountsPort }>;
 
 const DOCKER_CAP_MILLISECONDS = 5_000;
 const SCRIPT_CAP_MILLISECONDS = 15_000;
+/** The whole of one sign-in step, inside the sidecar's 45 s, with the last read's share kept back from the code's send. */
+const STEP_BUDGET_MILLISECONDS = 40_000;
+const READ_RESERVE_MILLISECONDS = 15_000;
+const FINISH_CAP_MILLISECONDS = 20_000;
+/** For the script to start and print after its own request ended. */
+const EXIT_MARGIN_MILLISECONDS = 3_000;
 const SCRIPT_INPUT = {
   configModule: "/app/src/config.js", configPath: "/data/teamclaude.json", statusUrl: "http://127.0.0.1:3456/teamclaude/status",
 };
@@ -28,14 +37,23 @@ function parsed(text: string): unknown {
   }
 }
 
+type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean }>;
+type Inventory = Readonly<{ container: string; entries: readonly Entry[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
+type Attempt = Readonly<{ id: string; loginId: string; target: Readonly<{ id: unknown; name: string }> | undefined; before: readonly unknown[] }>;
+
+const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
+
 /**
- * The Claude accounts of the TeamClaude this machine's gateway runs, read inside its container. A handle is an HMAC of
- * the config entry's stored id under a key that lives as long as this process.
+ * The Claude accounts of the TeamClaude this machine's gateway runs, read and signed in inside its container. A handle
+ * is an HMAC of the config entry's stored id under a key that lives as long as this process. One sign-in is held at a
+ * time, and TeamClaude's own id for it stays here.
  */
-export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now }: Readonly<{
-  docker: DockerRunner; onDiagnostic: (message: string) => void; now?: () => number;
+export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clock = () => performance.now() }: Readonly<{
+  docker: DockerRunner; onDiagnostic: (message: string) => void; now?: () => number; clock?: () => number;
 }>): ClaudeAccountsPort {
   const handleKey = randomBytes(32);
+  let attempt: Attempt | undefined;
+  let working = false;
 
   /** The running container's ID, or why its accounts cannot be read. Only the current pin takes the script. */
   async function container(signal: AbortSignal): Promise<string | ProviderAccountsResult> {
@@ -52,46 +70,133 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now }: R
     return unavailable(MODEL_GATEWAY_IMAGES.claude.earlier.some((pin) => list.includes(pin.repoDigest)) ? "unsupported" : "not-teamclaude");
   }
 
-  async function read(signal: AbortSignal): Promise<ProviderAccountsResult> {
+  async function script(container: string, input: object, cap: number, signal: AbortSignal) {
+    const run = await docker(["exec", "-i", "--user", "1000:1000", container, "node", "--input-type=module", "-"],
+      `const INPUT = ${JSON.stringify({ ...SCRIPT_INPUT, ...input })};\n${TEAMCLAUDE_ACCOUNTS_SCRIPT}`, cap, signal);
+    return run.exitCode === 0 ? record(parsed(run.stdout)) : undefined;
+  }
+
+  async function read(signal: AbortSignal): Promise<Inventory | ProviderAccountsResult> {
     const id = await container(signal);
     if (typeof id !== "string") return id;
-    const run = await docker(["exec", "-i", "--user", "1000:1000", id, "node", "--input-type=module", "-"],
-      `const INPUT = ${JSON.stringify(SCRIPT_INPUT)};\n${TEAMCLAUDE_ACCOUNTS_SCRIPT}`, SCRIPT_CAP_MILLISECONDS, signal);
-    const reply = record(parsed(run.stdout));
-    if (run.exitCode !== 0 || reply === undefined) return unavailable("read-failed");
+    const reply = await script(id, {}, SCRIPT_CAP_MILLISECONDS, signal);
+    if (reply === undefined) return unavailable("read-failed");
     const refused = reply.refused;
     if (refused === "not-teamclaude" || refused === "authentication-failed") return unavailable(refused);
-    const { accounts, rows } = reply;
-    if (refused !== undefined || !Array.isArray(accounts) || !Array.isArray(rows)) return unavailable("read-failed");
+    const { accounts, rows, names } = reply;
+    if (refused !== undefined || !Array.isArray(accounts) || !Array.isArray(rows) || !Array.isArray(names)) return unavailable("read-failed");
     if (accounts.length > MAX_PROVIDER_USAGE_ACCOUNTS) return unavailable("too-large");
     const observedAt = now();
     const stored = accounts.map((account) => record(account) ?? {});
-    const listed = stored.map((account, index) => {
+    const entries: Entry[] = [];
+    const listed = stored.flatMap((account, index) => {
+      if (isPlaceholderAccount(account)) return [];
       // Status rows carry no id, so a row joins its entry only by a name no other entry or row holds.
       const named = rows.map(record).filter((row) => row?.name === account.name);
-      const alone = account.name !== "" && stored.filter((other) => other.name === account.name).length === 1 && named.length === 1;
+      const unique = account.name !== "" && names.filter((name) => name === account.name).length === 1;
+      const alone = unique && named.length === 1;
       const identity = typeof account.id === "string" ? account.id : `${index}\0${String(account.name)}`;
-      return {
-        handle: createHmac("sha256", handleKey).update(identity).digest("base64url"),
-        displayLabel: usageDisplayLabel(account.name, Array.isArray(account.identities) ? account.identities : [], []),
-        ...(alone ? teamClaudeAccountRow(named[0]!, observedAt)
-          : { accountState: "unknown", fiveHour: { status: "unavailable" }, weekly: { status: "unavailable" } } as const),
-      };
+      const handle = createHmac("sha256", handleKey).update(identity).digest("base64url");
+      const state = alone ? teamClaudeAccountRow(named[0]!, observedAt)
+        : { accountState: "unknown", fiveHour: { status: "unavailable" }, weekly: { status: "unavailable" } } as const;
+      entries.push({ id: account.id, handle, name: String(account.name),
+        needsSignIn: state.accountState === "sign-in-required",
+        signedIn: state.accountState !== "sign-in-required" && state.accountState !== "unknown",
+        eligible: unique && typeof account.id === "string" && account.id !== "" && stored.filter((other) => other.id === account.id).length === 1
+          && account.type === "oauth" && account.identified === true && account.delegated !== true });
+      return [{ handle, displayLabel: usageDisplayLabel(account.name, Array.isArray(account.identities) ? account.identities : [], []), ...state }];
     });
     sortByDisplayLabel(listed);
-    return { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed };
+    return { container: id, entries, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
+  }
+
+  async function start(request: Exclude<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
+    const before = await read(signal);
+    if (!("entries" in before)) return before;
+    let target: Entry | undefined;
+    if (request.op === "sign-in") {
+      target = before.entries.find((entry) => entry.handle === request.handle);
+      if (target === undefined) return unavailable("unknown-account");
+      if (!target.needsSignIn) return unavailable("sign-in-not-needed");
+      if (!target.eligible) return unavailable("write-refused");
+    }
+    attempt = undefined;
+    const reply = await script(before.container, { op: "start", timeoutMs: DOCKER_CAP_MILLISECONDS, ...(target === undefined ? {} : { account: target.name }) },
+      DOCKER_CAP_MILLISECONDS + EXIT_MARGIN_MILLISECONDS, signal);
+    const url = claudeSignInUrl.safeParse(reply?.url);
+    if (!url.success || typeof reply?.id !== "string") return unavailable("sign-in-failed");
+    const id = randomBytes(16).toString("base64url");
+    attempt = { id, loginId: reply.id, before: before.entries.map((entry) => entry.id),
+      target: target && { id: target.id, name: target.name } };
+    return { status: "link", attemptId: id, url: url.data, wrongAccount: false };
+  }
+
+  /** What a later read shows of a sign-in: the one account signed in, or for an add exactly one new one. */
+  async function judged(current: Attempt, signal: AbortSignal): Promise<ProviderAccountsResult> {
+    const after = await read(signal);
+    if (!("entries" in after)) return unconfirmed;
+    if (current.target !== undefined) {
+      return after.entries.find((entry) => entry.id === current.target!.id)?.signedIn === true ? { status: "done" } : unconfirmed;
+    }
+    const added = after.entries.filter((entry) => !current.before.includes(entry.id));
+    const kept = current.before.every((id) => after.entries.some((entry) => entry.id === id));
+    return kept && added.length === 1 ? { status: "done", handle: added[0]!.handle } : unconfirmed;
+  }
+
+  async function finish(request: Extract<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
+    const current = attempt;
+    if (current?.id !== request.attemptId) return unconfirmed;
+    if (transportDebugEnabled()) return unavailable("read-failed");
+    const deadline = clock() + STEP_BUDGET_MILLISECONDS;
+    // The container and the account are read again, so the code goes only where the link was made for.
+    const before = await read(signal);
+    if (!("entries" in before)) return before;
+    const { target } = current;
+    if (target !== undefined && !before.entries.some((entry) => entry.id === target.id && entry.name === target.name && entry.eligible)) {
+      attempt = undefined;
+      return unavailable("unknown-account");
+    }
+    const timeoutMs = Math.floor(Math.min(FINISH_CAP_MILLISECONDS, deadline - clock() - READ_RESERVE_MILLISECONDS - EXIT_MARGIN_MILLISECONDS));
+    if (timeoutMs <= 0) return unavailable("read-failed");
+    const reply = await script(before.container, { op: "finish", id: current.loginId, code: request.code, timeoutMs },
+      timeoutMs + EXIT_MARGIN_MILLISECONDS, signal);
+    const finished = reply?.finished;
+    if (finished === "wrong-account") {
+      const url = claudeSignInUrl.safeParse(reply?.url);
+      if (url.success) return { status: "link", attemptId: current.id, url: url.data, wrongAccount: true };
+    }
+    // These leave the sign-in waiting for another paste.
+    if (finished === "paste-refused" || finished === "busy") return unavailable(finished);
+    attempt = undefined;
+    if (finished === "sign-in-expired" || finished === "sign-in-failed") return unavailable(finished);
+    return await judged(current, signal);
+  }
+
+  async function logged(label: string, work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> {
+    let outcome = "failed";
+    try {
+      const result = await work();
+      outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
+      return result;
+    } finally {
+      onDiagnostic(`provider accounts: claude ${label} ended: ${outcome}`);
+    }
   }
 
   return {
-    async list(signal) {
-      let outcome = "failed";
+    list: (signal) => logged("list", async () => {
+      const inventory = await read(signal);
+      return "entries" in inventory ? inventory.rows : inventory;
+    }),
+    signIn: (request, signal) => logged(request.op === "sign-in" ? `sign-in ${request.handle}` : request.op, async () => {
+      // One step at a time, so a second click sends nothing.
+      if (working) return unavailable("busy");
+      working = true;
       try {
-        const result = await read(signal);
-        outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
-        return result;
+        return request.op === "sign-in-code" ? await finish(request, signal) : await start(request, signal);
       } finally {
-        onDiagnostic(`provider accounts: claude list ended: ${outcome}`);
+        working = false;
       }
-    },
+    }),
   };
 }

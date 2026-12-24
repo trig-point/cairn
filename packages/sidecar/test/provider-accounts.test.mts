@@ -49,8 +49,11 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   assert.equal(await call({}, "POST", write), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", write), 403);
   assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", JSON.stringify({ balancer: "claude", op: "list" })), 403);
-  // TeamClaude's accounts can only be listed.
-  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "add" })), 400);
+  const paste = (code: string) => JSON.stringify({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code });
+  assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", paste("made-up")), 403);
+  assert.equal(await call({}, "POST", paste("made-up")), 403);
+  assert.equal(await call({ origin }, "POST", paste("two words")), 400);
+  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "remove", handle: "a".repeat(43) })), 400);
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }), 200);
   assert.deepEqual(reached, [JSON.parse(body)]);
@@ -85,12 +88,13 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
 
 void test("a change whose reply never settles is unconfirmed, and a list is read as failed", async () => {
   const dispatch = createProviderAccountsDispatch({
-    relay: { gatewayNodeId: "gateway-node", balancers: ["codex"] } as never, usage: undefined,
+    relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude"] } as never, usage: undefined,
     authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement: { outcome: "unknown" } }) }) }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
   });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "remove", handle: "a".repeat(43) }, () => true), { status: "unconfirmed" });
   assert.deepEqual(await dispatch({ balancer: "codex", op: "add" }, () => true), { status: "unconfirmed" });
+  assert.deepEqual(await dispatch({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made-up" } as never, () => true), { status: "unconfirmed" });
   // A lost poll changed nothing, so the page may ask again.
   assert.deepEqual(await dispatch({ balancer: "codex", op: "sign-in-status", attemptId: "a".repeat(22) }, () => true),
     { status: "unavailable", reason: "read-failed" });

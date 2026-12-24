@@ -302,6 +302,57 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
   await page.getByText("Added Spare", { exact: true }).waitFor();
 });
 
+void test("a Claude sign-in takes the pasted code, clears it and gives a new link for a wrong account", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const url = (state: string) => `https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&state=${state}`;
+  const link = { status: "link", attemptId: "1".repeat(22) };
+  const sent: unknown[] = [];
+  let pasted = 0;
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt,
+      accounts: [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: "Work", fiveHour: window, weekly: window }] } });
+    sent.push(request);
+    if (request.op === "sign-in") return route.fulfill({ json: { ...link, url: url("one"), wrongAccount: false } });
+    pasted += 1;
+    return route.fulfill({ json: pasted === 1 ? { status: "unavailable", reason: "paste-refused" }
+      : pasted === 2 ? { ...link, url: url("two"), wrongAccount: true } : { status: "done" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountClaudeAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountClaudeAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Add account" }).click();
+  await page.getByText("A listed account is refreshed").waitFor();
+  assert.deepEqual(sent, [], "asking sends nothing");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Sign in again" }).click();
+  const field = page.getByLabel("Code");
+  assert.equal(await field.getAttribute("type"), "password");
+  await field.fill("part");
+  await page.getByRole("button", { name: "Send code" }).click();
+  await page.getByText("Paste the whole code from this link", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "", "a sent code leaves the field, on the same link too");
+  await field.fill("  made-up#one  ");
+  await page.getByRole("button", { name: "Send code" }).click();
+  await page.getByText("Wrong account", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link").getAttribute("href"), url("two"));
+  assert.equal(await field.inputValue(), "");
+  await field.fill("made-up#two");
+  await page.getByRole("button", { name: "Send code" }).click();
+  await page.getByText("Signed in", { exact: true }).waitFor();
+  assert.equal(await field.count(), 0);
+  assert.deepEqual(sent.slice(1).map((request) => (request as { code: string }).code), ["part", "made-up#one", "made-up#two"]);
+});
+
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());
