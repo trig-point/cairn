@@ -68,9 +68,12 @@ async function readParent(runtime: LaneParentRuntime, pane: string, signal: Abor
       nodeId: opened.nodeId, signal, onFeedError: message => new Error(`refused (${message.code})`) });
     const roster = readFleetRoster(plane.history(), opened.nodeId);
     if (roster.feed(opened.nodeId) !== "available") return unreadable("feed-unavailable");
-    const lane = roster.agents.find(agent => agent.nodeId === opened.nodeId && agent.paneId === pane);
-    if (lane === undefined) return unreadable("pane-not-listed");
+    const [lane, earlier] = roster.agents.filter(agent => agent.nodeId === opened.nodeId && agent.paneId === pane);
+    if (lane === undefined || earlier !== undefined) return unreadable("pane-not-listed");
     if (lane.parentLinksUnavailable === true) return unreadable("parent-links-unavailable");
+    // As parentPlacement in the sidecar's start-placement.ts: an unproven identity can miss a link, so only a found one counts.
+    const unproven = lane.cairnAgentIdStatus === "unproven" || lane.cairnAgentIdStatus === "store-unreadable";
+    if (unproven && lane.parentRef?.kind !== "cairn" && lane.parentRef?.kind !== "session") return unreadable("parent-links-unavailable");
     if (lane.parentRef === undefined && lane.parentAgentId === null) {
       // The connector stamps no roster parent on a row that lost its name, so nothing was read for it.
       return lane.agentName === undefined ? unreadable("agent-name-lost") : await noParent(runtime, lane);
@@ -78,10 +81,11 @@ async function readParent(runtime: LaneParentRuntime, pane: string, signal: Abor
     const reference = lane.parentRef === undefined ? undefined : fleetParentRefFromWire(lane.parentRef);
     if (reference !== undefined && reference.kind !== "id" && roster.feed(reference.node) !== "available") return unreadable("feed-unavailable");
     const parent = parentOf(roster.agents, lane);
-    if (parent === undefined || parent.name === null) return unreadable("parent-unresolved");
-    const byName = resolveFleetParentRef(roster.agents, { kind: "name", node: parent.nodeId, name: parent.name });
+    // Without agentName the row's name is a placeholder that no agent answers to.
+    if (parent?.agentName === undefined) return unreadable("parent-unresolved");
+    const byName = resolveFleetParentRef(roster.agents, { kind: "name", node: parent.nodeId, name: parent.agentName });
     if (byName === undefined) return unreadable("parent-name-ambiguous");
-    return { status: "parent", name: parent.name, machine: parent.nodeId };
+    return { status: "parent", name: parent.agentName, machine: parent.nodeId };
   } catch (error) {
     runtime.warn(`cairn: lane parent: ${messageOf(error)}`);
     return unreadable("plane-unavailable");
