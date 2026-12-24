@@ -41,7 +41,7 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
 const queryKey = ["settings", "provider-accounts", "codex"];
 
 /** What a change came to, in a few words. A lost reply reads as not confirmed. */
-function notice(request: ProviderAccountsWrite, result: ProviderAccountsResult | undefined): string {
+export function writeNotice(request: ProviderAccountsWrite, result: ProviderAccountsResult | undefined): string {
   if (result?.status === "done") return request.op === "remove" ? "Removed" : "Renamed";
   return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
 }
@@ -54,11 +54,11 @@ function signInNotice(op: Start["op"], result: ProviderAccountsResult | undefine
   return result?.status === "unavailable" ? reasonText[result.reason] ?? "Not set up" : "Not confirmed";
 }
 
-type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
+export type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
 
-function AccountActions({ account, name, open, pending, starting, onOpen, onWrite, onSignIn }: Readonly<{
-  account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
-  onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: (request: Start) => void;
+export function AccountActions({ balancer, account, name, open, pending, starting, onOpen, onWrite, onSignIn }: Readonly<{
+  balancer: ProviderAccountsWrite["balancer"]; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
+  onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: () => void;
 }>): React.JSX.Element {
   const { handle } = account;
   if (open?.handle === handle && open.op === "rename") {
@@ -67,7 +67,7 @@ function AccountActions({ account, name, open, pending, starting, onOpen, onWrit
       const value = new FormData(event.currentTarget).get("label");
       const label = typeof value === "string" ? value.trim() : "";
       if (label === account.displayLabel) return onOpen(undefined);
-      if (label !== "") onWrite({ balancer: "codex", op: "rename", handle, label });
+      if (label !== "") onWrite({ balancer, op: "rename", handle, label });
     };
     return (
       <form className="grid gap-2" onSubmit={rename}>
@@ -81,11 +81,11 @@ function AccountActions({ account, name, open, pending, starting, onOpen, onWrit
     <>
       {confirming ? <p className="m-0 break-words">Remove {name}?</p> : null}
       {account.accountState === "sign-in-required" && !confirming ? (
-        <Button type="button" variant="outline" className="w-fit" disabled={pending || starting} onClick={() => onSignIn({ balancer: "codex", op: "sign-in", handle })}>Sign in again</Button>
+        <Button type="button" variant="outline" className="w-fit" disabled={pending || starting} onClick={onSignIn}>Sign in again</Button>
       ) : null}
       <RowActions confirming={confirming} pending={pending || starting} replaceLabel="Rename"
         onReplace={() => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
-        onConfirm={() => onWrite({ balancer: "codex", op: "remove", handle })} onCancel={() => onOpen(undefined)} />
+        onConfirm={() => onWrite({ balancer, op: "remove", handle })} onCancel={() => onOpen(undefined)} />
     </>
   );
 }
@@ -200,7 +200,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     )
     : <CodexSignIn key={flow.attemptId} flow={flow} onEnd={end} onClose={() => { setFlow(undefined); setSignedIn("closed"); }} />;
   const told = write.variables === undefined || write.isPending ? null
-    : <p role="status" className="m-0 text-step--1 text-ink-2">{notice(write.variables, write.data)}</p>;
+    : <p role="status" className="m-0 text-step--1 text-ink-2">{writeNotice(write.variables, write.data)}</p>;
   const live = useQuery({
     queryKey,
     queryFn: ({ signal }) => requestProviderAccounts({ balancer: "codex", op: "list" }, signal),
@@ -226,8 +226,8 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
                 provider: "codex", observedAt: read.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
                 fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
               }}>
-                <AccountActions account={account} name={names[index] ?? ""} open={open} pending={write.isPending}
-                  starting={start.isPending} onOpen={setOpen} onWrite={send} onSignIn={(request) => signIn(request, names[index] ?? "")} />
+                <AccountActions balancer="codex" account={account} name={names[index] ?? ""} open={open} pending={write.isPending}
+                  starting={start.isPending} onOpen={setOpen} onWrite={send} onSignIn={() => signIn({ balancer: "codex", op: "sign-in", handle: account.handle }, names[index] ?? "")} />
               </AccountRow>
             ))}
           </ul>

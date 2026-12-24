@@ -430,7 +430,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 9.5. The operator action path of 7.28, with a script inside the TeamClaude container: safe name, state and usage, view only. A gateway on an earlier TeamClaude keeps the Usage rows and says it needs an update.
 
-- [ ] 7.31 The operator removes a Claude account in Settings, and renames one if TeamClaude can (CAI-6875)
+- [x] 7.31 The operator removes a Claude account in Settings, and renames one if TeamClaude can (CAI-6875)
 
   Starts after 7.3. Rename is included only if a probe shows that a reload keeps the running accounts.
 

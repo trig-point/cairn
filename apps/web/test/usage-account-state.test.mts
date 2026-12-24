@@ -399,6 +399,49 @@ void test("the Claude sign-in form outlives a failed list read and closes only w
   await field.waitFor({ state: "detached" });
 });
 
+void test("a Claude account is removed after asking, renamed, and an open sign-in for a removed one closes", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const url = `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=one`;
+  let label = "Work";
+  let gone = false;
+  const sent: unknown[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string; label?: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt,
+      accounts: gone ? [] : [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: label, fiveHour: window, weekly: window }] } });
+    sent.push(request);
+    if (request.op === "sign-in") return route.fulfill({ json: { status: "link", attemptId: "1".repeat(22), url, wrongAccount: false } });
+    if (request.op === "rename") label = request.label!; else gone = true;
+    return route.fulfill({ json: { status: "done" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountClaudeAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountClaudeAccounts(container);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByLabel("New name for Work").fill("Spare");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Renamed", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Sign in again" }).click();
+  await page.getByLabel("Code").waitFor();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Remove Spare?").waitFor();
+  assert.equal(sent.length, 2, "asking sends nothing");
+  await page.getByRole("button", { name: "Confirm removal" }).click();
+  await page.getByText("Removed", { exact: true }).waitFor();
+  await page.getByText("No accounts", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Code").count(), 0);
+  assert.deepEqual(sent.map((request) => (request as { balancer: string; op: string }).balancer), ["claude", "claude", "claude"]);
+});
+
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());

@@ -18,6 +18,12 @@ Press Add account below the list and then Show link, or press Sign in again on a
 - "Not confirmed" means the list did not show the change: check it before you try again.
 - A link lasts five minutes. A code sent after that reads "Code expired": start again.
 
+## Rename or remove one
+
+- Press Rename on a row, type the new name and press Save. A rename that reads "Refused" means the name is taken, another account holds the old name, or TeamClaude has no account ID for this one. "Name not allowed" means the new name would show an email address, an ID or a key.
+- Press Remove, then Confirm removal. There is no undo: add the account again.
+- "Not confirmed" means the list did not show the change: check it before you try again.
+
 ## The list
 
 When the live list cannot be read, the row says why and shows what the Usage page shows. "Gateway machine needs an update" means the gateway runs an earlier TeamClaude. Run `cairn model-gateway update` on that machine.

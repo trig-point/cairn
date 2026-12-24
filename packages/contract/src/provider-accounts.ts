@@ -50,8 +50,8 @@ const balancer = z.literal("codex");
 const either = z.enum(["claude", "codex"]);
 export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer: either, op: z.literal("list") }),
-  z.strictObject({ balancer, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
-  z.strictObject({ balancer, op: z.literal("remove"), handle }),
+  z.strictObject({ balancer: either, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
+  z.strictObject({ balancer: either, op: z.literal("remove"), handle }),
   z.strictObject({ balancer: either, op: z.literal("add") }),
   z.strictObject({ balancer: either, op: z.literal("sign-in"), handle }),
   // TeamClaude's sign-in is finished by the pasted code. Its own operation, so a lost reply never reads as a poll.

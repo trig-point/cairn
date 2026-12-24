@@ -5570,7 +5570,7 @@ void test("cancelling a balancer account list aborts the read", async () => {
 void test("a Claude account list reaches the Claude port, and reads not configured without one", async (context) => {
   const unused = () => Promise.reject(new Error("unused"));
   const listed = { status: "unavailable", reason: "unsupported" } as const;
-  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
+  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused, write: unused }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
     const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
       codex: { list: unused, write: unused, signIn: unused }, ...(claude === undefined ? {} : { claude }) } } });
     world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "list" }, "claude-list"), world.link);
@@ -5587,4 +5587,14 @@ void test("a balancer sign-in reaches the sign-in port and not the writes", asyn
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "add" }, "add"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
   assert.deepEqual(asked, [{ balancer: "codex", op: "add" }]);
+});
+
+void test("a Claude account change reaches the Claude port and not codex-lb", async (context) => {
+  const asked: unknown[] = [];
+  const unused = () => Promise.reject(new Error("unused"));
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { list: unused, write: unused, signIn: unused },
+    claude: { list: unused, signIn: unused, write: (request) => { asked.push(request.op); return Promise.resolve({ status: "done" }); } } } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "remove", handle: "a".repeat(43) }, "claude-remove"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.deepEqual(asked, ["remove"]);
 });
