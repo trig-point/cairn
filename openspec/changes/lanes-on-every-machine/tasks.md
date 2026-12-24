@@ -481,7 +481,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
 - [x] 12.38 CAI-6737 After a Herdr restart the connector can tell what each pane holds, and the attached mark follows its agent and says whether it was working (depends on: 12.37)
   - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
-- [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31, 12.48)
+- [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31, 12.48, 12.51)
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
   - The director tool is 12.43.
 - [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
@@ -497,10 +497,12 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.47 CAI-6836 A lane start on a Mac waits up to 10 seconds for its GitHub shell setup, instead of refusing after 2
 - [x] 12.48 CAI-6838 After a Herdr restart, an agent that was resumed by hand counts as back, and only its own closed pane takes it off the list
   - Split from 12.39: the connector's part, before its command and tool.
-- [ ] 12.49 CAI-6848 An agent's knowledge-base server on the host loads the search index at the first search, instead of at every start
+- [x] 12.49 CAI-6848 An agent's knowledge-base server on the host loads the search index at the first search, instead of at every start
   - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
 - [ ] 12.50 CAI-6857 `cairn lane parent` starts without loading the whole CLI, so a lane hook on a Windows machine gets its answer in time (depends on: 12.45)
   - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
+- [ ] 12.51 CAI-6858 The messages that list and dismiss agents that did not come back are in the wire contract
+  - Split from 12.39 for size: the contract part, before its command.
 
 ## Keel
 
@@ -707,7 +709,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" },
     { "task": "12.38", "ticket": "CAI-6737", "noPr": null, "dependsOn": ["12.37"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31", "12.48"], "complexity": "standard", "gate": "none" },
+    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31", "12.48", "12.51"], "complexity": "standard", "gate": "none" },
     { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.41", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -718,7 +720,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.47", "ticket": "CAI-6836", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.48", "ticket": "CAI-6838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.50", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" }
+    { "task": "12.50", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
+    { "task": "12.51", "ticket": "CAI-6858", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

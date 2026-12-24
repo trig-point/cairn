@@ -1,0 +1,9 @@
+────────────────────────────────────────────────────────────
+❯ [cairn-sender: other-orchestrator name=example-orchestra
+  tor-for-the-capture-lane-of-the-windows-machine
+  machine=example-workstation-in-the-back-office-running-n
+  ative-windows-el id=0123456789abcdef0123456789abcdef]
+  Read C:/tmp/brief.md and start.
+────────────────────────────────────────────────────────────
+  lane │ Ctx: 0% │ Opus 5.6 │ ⚡ medium │ 🧠
+  ⏵⏵ auto mode on (shift+tab to cycle)
