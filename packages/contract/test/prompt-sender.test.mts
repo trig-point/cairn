@@ -20,6 +20,8 @@ void test("prompt sender formatting, slash exemption, and line-1 extraction hand
     [{ kind: "orchestrator", relation: "other", name: "review-orch", machine: "mac" }, `[cairn-sender: other-orchestrator name=review-orch machine=mac id=${ID}]`],
     [{ kind: "lane", name: "neon [bad]\nline", machine: "worker-a" }, `[cairn-sender: lane name=neon-bad-line machine=worker-a id=${ID}]`],
     [{ kind: "automation", machine: "m5" }, `[cairn-sender: automation machine=m5 id=${ID}]`],
+    [{ kind: "orchestrator", name: "review-orch" }, `[cairn-sender: orchestrator name=review-orch id=${ID}]`],
+    [{ kind: "director" }, `[cairn-sender: director id=${ID}]`],
   ];
   for (const [sender, expected] of cases) assert.equal(formatPromptSenderLine(sender, ID), expected);
   assert.throws(() => formatPromptSenderLine({ kind: "operator" }, "short"), RangeError);

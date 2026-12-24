@@ -40,6 +40,8 @@ const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, paren
   ticket: schema.string().refine(isLaneTicketKey).optional(),
   keepOpen: schema.boolean(),
   profile: spawnProfileSchema.optional(),
+  /** The pane the start was run in, on the requesting machine. An unusable value is dropped, never refused. */
+  senderPane: identifier.optional().catch(undefined),
   firstPrompt: schema.string().refine(value => value.trim().length > 0 && Buffer.byteLength(value) < 64 * 1024),
 }).strict();
 const musePayloadSchema = payloadSchema.extend({ kind: schema.literal("muse"), profile: schema.null() });

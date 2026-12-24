@@ -1539,7 +1539,8 @@ async function composeStartedSidecar(
     fenceReadinessClock: options.fenceReadinessClock,
   });
   const spawnRelay = new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
-    parentAllowed: (nodeId, paneId) => terminals.current?.paneOpenToOthers(nodeId, paneId, "a named parent") === true,
+    parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
+    senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
