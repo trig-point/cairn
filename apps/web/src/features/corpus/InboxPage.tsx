@@ -1,35 +1,15 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 
-import { useFleetSnapshot } from "../fleet/index.ts";
+import { useCanonicalInbox, type CanonicalInbox } from "./canonical-inbox.ts";
 import { InboxView } from "./inbox-view.tsx";
 import { useRememberedCorpusSearch } from "./adapters/corpus-session.tsx";
 import { NoCorpusConfigured } from "./no-corpus-configured.tsx";
 import { useCorpusStatus, useCorpusTransport } from "./state.ts";
 import { CorpusDesktop, EmptyState } from "./ui/index.ts";
 
-const INBOX_ACTION_CAPABILITY = "corpus.inbox";
 const stripLinkClassName =
   "text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent";
-
-type CanonicalInbox = Readonly<{ nodeId: string | undefined; advertisingCount: number }>;
-
-/**
- * The connector offers the inbox actions only on the machine the config names canonical, so a live
- * feed advertising them is where the inbox lives. Two advertising machines is a misconfiguration;
- * the smallest id is used so the choice does not depend on feed order.
- */
-function useCanonicalInbox(): CanonicalInbox {
-  const snapshot = useFleetSnapshot().data;
-  return useMemo(() => {
-    const advertising = (snapshot?.feeds ?? [])
-      .filter((machineFeed) => machineFeed.feed === "live"
-        && machineFeed.actionCapabilities?.includes(INBOX_ACTION_CAPABILITY) === true)
-      .map((machineFeed) => machineFeed.machine)
-      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-    return { nodeId: advertising[0], advertisingCount: advertising.length };
-  }, [snapshot]);
-}
 
 function multipleAdvertisersNotice(canonical: CanonicalInbox): string | null {
   if (canonical.advertisingCount < 2 || canonical.nodeId === undefined) return null;

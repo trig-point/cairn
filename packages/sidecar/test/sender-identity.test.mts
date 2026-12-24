@@ -98,7 +98,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
     activity: { watchSession: (_nodeId, _sessionId, listener) => { listener(false); working.add(listener); return () => working.delete(listener); }, watchAgent: () => () => undefined },
   });
   const workerOwner = askOwner({ nodeId: "worker-a", secretHash: "h", credentialGeneration: 1 });
-  const asks = operatorAskDisposition(join(dir, "asks.sqlite"), "http://127.0.0.1:5191", true, askAnswerDelivery(feed, leases, input, () => workerOwner, error => assert.fail(error.message), undefined));
+  const asks = operatorAskDisposition(join(dir, "asks.sqlite"), "http://127.0.0.1:5191", true, askAnswerDelivery(feed, leases, input, () => workerOwner, error => assert.fail(error.message), () => []));
   context.after(async () => { asks.close(); feed.close(); store.close(); await rm(dir, { recursive: true, force: true }); });
 
   const neonOcc = feed.locateSession("worker-a", "session-neon")!.occurrenceId;
@@ -530,6 +530,8 @@ type StartOptions = Readonly<{ kind: Kind; sessionId: string | null; firstPrompt
 
 /** A host with the real feed, lease, input, store and relay; only the machine's daemon is scripted. */
 async function startingHost(context: TestContext) {
+  // A first brief is held until its pane shows a drawn input box.
+  const idleScreen = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
   const dir = await mkdtemp(join(tmpdir(), "sender-start-"));
   const store = new SenderIdentityStore({ path: join(dir, "sender.sqlite") });
   const [host, worker] = [new ScriptedFeedSource("host"), new ScriptedFeedSource("worker-a")];
@@ -561,7 +563,7 @@ async function startingHost(context: TestContext) {
     const working = new Set<(isWorking: boolean, waiting?: boolean) => void>();
     const watch = (listener: (isWorking: boolean, waiting?: boolean) => void) => { listener(false); working.add(listener); return () => working.delete(listener); };
     const input = new SessionInputHandler({
-      leases, locator: feed, occurrenceLocator: feed, promptSender: store, observer: { readRecent: () => Promise.resolve("") },
+      leases, locator: feed, occurrenceLocator: feed, promptSender: store, observer: { readRecent: () => Promise.resolve(idleScreen) },
       deliveryTimeoutMs: ceiling, pollIntervalMs: ceiling, observationLines: 40,
       activity: { watchSession: (_node, _session, listener) => watch(listener), watchAgent: (_node, _agent, listener) => watch(listener) },
       port: { sendText: () => Promise.resolve(), sendKeys: () => Promise.resolve(), submitPrompt: (_node, _pane, prompt) => {
