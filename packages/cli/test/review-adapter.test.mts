@@ -76,6 +76,14 @@ void test("returns a refusal when a thrown value cannot be inspected", () => {
   });
 });
 
+void test("accepts the no-vote mark on a seat and refuses any other weight", () => {
+  for (const [voteWeight, ok] of [[0, true], [1, false]] as const) {
+    const changed = structuredClone(envelope);
+    Object.assign(changed.seats[1]!, { voteWeight });
+    assert.equal(adaptReviewEnvelope(changed, transcripts).ok, ok, String(voteWeight));
+  }
+});
+
 void test("reports blank pool entries before unknown pool names", () => {
   const input = { ...envelope, billing: { ...envelope.billing, chargedPools: ["unknown", ""] } };
   assert.deepEqual(adaptReviewEnvelope(input, transcripts), {

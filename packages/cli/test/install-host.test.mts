@@ -36,6 +36,8 @@ import { plutilStyle } from "./support/plutil-layout.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { withLauncherLock } from "../src/launcher-source.ts";
 import { receiptPath } from "@cairn/contract/install-receipt";
+import { agentDesk } from "./member-install-fixture.mts";
+import { checkSetupHost } from "../src/setup-host-runtime.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
@@ -268,8 +270,8 @@ for (const present of ["claude", "codex"]) void test(`macOS host installs with o
   assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
   assert.equal(progress.some(line => /checking (?:windows services|sidecar process)/u.test(line)), false, progress.join(""));
   fixture.launchctl.control.resolveCli = fixtureCliResolver;
-  // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
-  assert.equal((await runInstall({ ...rerun, restartHerdr: true }, { ...gateway.context, host: { ...gateway.context.host, resolveCli: fixture.launchctl.control.resolveCli } })).status, "written");
+  // Test contract corrected because: an agent CLI added in a folder Herdr already has renders the same definition, so it is no Herdr change (CAI-5889).
+  assert.equal((await runInstall(rerun, { ...gateway.context, host: { ...gateway.context.host, resolveCli: fixture.launchctl.control.resolveCli } })).status, "written");
   assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
 }));
 
@@ -1211,3 +1213,42 @@ async function probeFolderRecords(environment: ConfigEnvironment, platform: Node
   const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
   return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
 }
+
+void test("a host update after adding agy keeps a reordered recorded Herdr and replaces the connector", launchdOnly, async () => sandbox(async (fixture) => {
+  const desk = agentDesk(fixture.root);
+  await desk.install({ claude: "a" });
+  fixture.launchctl.control.proveAntigravity = true;
+  fixture.launchctl.control.resolveCli = desk.resolveCli;
+  const gateway = await gatewayHost(fixture);
+  // --restart-herdr needs the restore handler, which a host has only with the model gateway.
+  const context = { ...gateway.context, host: { ...gateway.context.host, resolveCli: desk.resolveCli,
+    herdrRead: () => Promise.resolve({ type: "agent_list" as const, agents: [] }) } };
+  const first = await runInstall(gateway.request, context);
+  assert.equal(first.status, "written", first.status === "refused" ? first.reason : "");
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const saved = record.services[fixture.service("herdr")]!;
+  const definition = saved.recorded![0]!;
+  const reordered = definition.text.replace("/usr/bin:/bin:", "/bin:/usr/bin:");
+  assert.notEqual(reordered, definition.text);
+  await writeFile(definition.path, reordered, { mode: 0o600 });
+  saved.recorded = [{ path: definition.path, text: reordered }];
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  await desk.install({ claude: "a", agy: "g" });
+  for (const pass of ["first", "second"]) {
+    const [calls, lines] = [fixture.launchctl.calls.length, fixture.output.length];
+    const outcome = await runInstall(rerun, context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const after = (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).services[fixture.service("herdr")]!;
+    const changed = fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap", "kickstart"].includes(call[1]!) && call.join(" ").includes(fixture.service("herdr")));
+    const connector = fixture.launchctl.calls.slice(calls).some(call => call[1] === "bootstrap" && call.join(" ").includes(fixture.service("connector")));
+    assert.equal(connector, pass === "first", pass);
+    assert.deepEqual({ pass, changed, text: await readFile(definition.path, "utf8"), recorded: after.recorded?.[0]?.text, digest: after.appliedDigest,
+      kept: fixture.output.slice(lines).filter(line => line === "Rerun with --restart-herdr to add new agents to Herdr (ends its panes).").length },
+    { pass, changed: [], text: reordered, recorded: reordered, digest: saved.appliedDigest, kept: 1 });
+  }
+  assert.equal((await checkSetupHost({ ...rerun }, { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal)).state, "done-and-ours");
+  assert.notEqual((await checkSetupHost({ ...rerun, restartHerdr: true }, { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal)).state, "done-and-ours");
+  const consented = await runInstall({ ...rerun, restartHerdr: true }, context);
+  assert.equal(consented.status, "written", consented.status === "refused" ? consented.reason : "");
+  assert.match(await readFile(definition.path, "utf8"), /CAIRN_AGY_PATH/u);
+}));

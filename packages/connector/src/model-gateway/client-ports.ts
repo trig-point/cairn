@@ -93,7 +93,7 @@ export class GatewayClientPorts {
       if (balancer !== undefined) {
         this.options.onRefusal?.(balancer, refusal);
       } else {
-        this.options.onDiagnostic?.(`review gateway: stream refused: ${describeRefusal(refusal)}`);
+        this.options.onDiagnostic?.(`yo adapter: stream refused: ${describeRefusal(refusal)}`);
         if (!connection.destroyed && refusal.reason !== "unreadable" && refusal.status === MODEL_RELAY_REFUSALS[refusal.reason]) {
           const { clock } = this.options;
           const closeTimer = clock.setTimeout(() => connection.destroy(), DEFAULT_RELAY_TIMINGS.closeGraceMilliseconds);

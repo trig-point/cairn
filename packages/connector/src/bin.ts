@@ -9,7 +9,7 @@ import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
-import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
+import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
@@ -94,7 +94,7 @@ import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
@@ -562,6 +562,7 @@ export async function buildConnector(
       ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
+    judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
     ...(config.reviewHistory?.subscriptionJudge && {
       subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
     }),
@@ -1098,6 +1099,7 @@ async function runConnector(
     });
     if (!stopAnnounced) {
       try {
+        dropClaudePortWithoutClaude(listenerConfig.modelGateway, listenerConfig.paths.stateRoot, writeDiagnostic);
         await modelGateway?.start(localStarting.signal);
       } catch (error) {
         if (!localStarting.signal.aborted || error !== localStarting.signal.reason) throw error;

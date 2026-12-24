@@ -8,4 +8,6 @@
 - 2026-12-24 | 7.19 | added | bug | Seen while the go-back page was written; waits for its trigger
 - 2026-12-24 | 2.14 | added | bug | The update of the live host stopped while the build was copied
 - 2026-12-24 | 2.15 | added | missed | An open ticket of this project that had no row
+- 2026-12-24 | 3.10 | added | bug | The check failed on the live host, which starts agents under its own folder
+- 2026-12-24 | 2.16 | added | bug | A host deploy with public downloads off ended with a release publication failure
 - 2026-12-24 | 7.20 | added | bug | A stopped-lane notice was dropped while the orchestrator's machine was still connecting

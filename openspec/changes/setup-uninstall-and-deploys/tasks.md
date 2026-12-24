@@ -46,7 +46,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
 - [ ] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
-  - First show which of the two really restarts it.
+  - Built for Macs; waits for the next fleet update to confirm it.
+- [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 
 ## 3. Setup and install say what is wrong
 
@@ -64,6 +65,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Ticked after the check has run on the live host.
 - [x] 3.8 CAI-6760 `cairn setup check` says no agent was started when a start was refused, and shows its progress with `--machine-only`
 - [x] 3.9 CAI-6771 `cairn setup check` says what an agent waits for instead of waiting 9 minutes
+- [x] 3.10 CAI-6863 `cairn setup check` passes on a machine whose connector starts agents under a folder other than the home folder
 
 ## 4. The install pages
 
@@ -197,6 +199,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "2.13", "ticket": "CAI-6844", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -206,6 +209,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "3.7", "ticket": "CAI-6740", "noPr": null, "dependsOn": [], "waitsFor": "The next update of the live host, then the check there.", "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6771", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-6863", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "standard", "gate": "none" },

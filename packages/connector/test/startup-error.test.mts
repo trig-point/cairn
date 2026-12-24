@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -68,6 +68,23 @@ function startupMessage(key: "authoringRoot" | "databasePath", environment: Node
   assert.fail(`corpus.${key} resolved`);
 }
 
+/** `serving` is false when the connector exits first. */
+function launch(context: TestContext, environment: NodeJS.ProcessEnv) {
+  const child = spawn(process.execPath, [executable], { env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  context.after(async () => { child.kill("SIGKILL"); await awaitWithDeadline(closed, "the connector to be killed"); });
+  let output = "";
+  let errors = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => { errors += chunk; });
+  const serving = new Promise<boolean>((resolve) => {
+    child.stdout.on("data", (chunk: string) => { output += chunk; if (output.includes("dialling the sidecar")) resolve(true); });
+    child.once("close", () => resolve(false));
+  });
+  return { child, closed, serving, errors: () => errors };
+}
+
 for (const missing of ["authoringRoot", "databasePath"] as const) {
   const present = missing === "authoringRoot" ? "databasePath" : "authoringRoot";
   void test(`a config missing corpus.${missing} names it and says to rerun the install`, async (context) => {
@@ -101,20 +118,30 @@ void test("the executable exits 1 and tells an old config's owner to rerun the i
 
 void test("the executable starts without a recovery warning when the corpus paths are set", async (context) => {
   const { environment } = await fixture(context, (root) => ({ authoringRoot: join(root, "authoring"), databasePath: join(root, "cairn.db") }));
-  const child = spawn(process.execPath, [executable], { env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  context.after(async () => { child.kill("SIGKILL"); await awaitWithDeadline(closed, "the connector to be killed"); });
-  let output = "";
-  let errors = "";
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => { errors += chunk; });
-  const serving = new Promise<void>((resolve, reject) => {
-    child.stdout.on("data", (chunk: string) => { output += chunk; if (output.includes("dialling the sidecar")) resolve(); });
-    child.once("close", () => reject(new Error(`the connector exited before it served: ${errors}`)));
-  });
-  await awaitWithDeadline(serving, "the connector to start serving");
+  const { child, closed, serving, errors } = launch(context, environment);
+  assert.equal(await awaitWithDeadline(serving, "the connector to start serving"), true, errors());
   child.kill("SIGTERM");
   await awaitWithDeadline(closed, "the connector to exit after SIGTERM");
-  assert.ok(!errors.includes(RECOVERY), errors);
+  assert.ok(!errors().includes(RECOVERY), errors());
+});
+
+void test("the executable removes an old Claude port file before its gateway starts", { skip: process.platform === "win32" ? "POSIX sockets" : false }, async (context) => {
+  for (const gateway of ["none", "one without Claude that fails to start"] as const) {
+    const { root, environment } = await fixture(context, (directory) => ({ authoringRoot: join(directory, "authoring"), databasePath: join(directory, "cairn.db") }));
+    const portFile = join(root, "state", "claude-ingress-port");
+    await mkdir(join(root, "state"), { recursive: true, mode: 0o700 });
+    await writeFile(portFile, "18999\n", { mode: 0o600 });
+    if (gateway !== "none") {
+      const config = configInput(root, { authoringRoot: join(root, "authoring"), databasePath: join(root, "cairn.db") });
+      const modelGateway = { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: join(root, "client-key"), codex: { port: 18455 } };
+      await writeFile(join(root, "config", "cairn", "config.json"), JSON.stringify({ ...config, connector: { ...config.connector, modelGateway } }));
+      // A directory here stops the Codex port's number being saved, so the gateway's start fails.
+      await mkdir(join(root, "state", "codex-ingress-port"));
+    }
+    const { child, closed, serving, errors } = launch(context, environment);
+    assert.equal(await awaitWithDeadline(serving, "the connector to serve or exit"), gateway === "none", errors());
+    child.kill("SIGTERM");
+    await awaitWithDeadline(closed, "the connector to exit");
+    await assert.rejects(access(portFile), { code: "ENOENT" }, `gateway: ${gateway}`);
+  }
 });

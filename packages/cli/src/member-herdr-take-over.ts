@@ -266,7 +266,7 @@ async function replaceHerdr({ plan, config, external, service, restore }: Ready,
     await writeInstallRecord(recordPath, record, context.writeOperations);
   } catch (error) {
     const reason = context.signal?.aborted === true ? "cancelled" : error instanceof Error ? error.message : String(error);
-    return putBack(reason, { context, external, restore, pid: running.pid, recordPath, before, original, resumeIssues });
+    return await putBack(reason, { context, external, restore, pid: running.pid, recordPath, before, original, resumeIssues });
   } finally { await markInstallReceipt(site, "end"); }
   context.print?.("Herdr is now managed by Cairn.");
   // The record already says managed, so a late cancel must not drop the resumes.

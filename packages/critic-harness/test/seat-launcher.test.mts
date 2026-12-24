@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { scoreBucket } from "@cairn/contract/review-panel";
-import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -17,7 +16,6 @@ import { setImmediate as checkpoint } from "node:timers/promises";
 import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
-import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
@@ -46,6 +44,7 @@ import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath,
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
 import { evidenceAroundProbe, signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+import { checkout } from "./fixtures/unpacked-git.mts";
 import { stageQualifiedMuse } from "../src/review-launcher.ts";
 
 // Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
@@ -357,34 +356,6 @@ void test("API approach seats read the repository view through the harness and n
     assert.ok(answer.reason?.includes(absent));
   });
 });
-function unpackedGitObject(directory: string, type: string, data: string | Buffer): string {
-  const object = Buffer.concat([Buffer.from(`${type} ${Buffer.byteLength(data)}\0`), Buffer.from(data)]);
-  const id = createHash("sha1").update(object).digest("hex");
-  const bucket = join(directory, ".git", "objects", id.slice(0, 2));
-  mkdirSync(bucket, { recursive: true });
-  writeFileSync(join(bucket, id.slice(2)), deflateSync(object));
-  return id;
-}
-function unpackedGitTree(directory: string, files: readonly (readonly [string, string | Buffer, string])[]): string {
-  const folders = new Map<string, [string, string | Buffer, string][]>();
-  const rows: [string, string, string][] = [];
-  for (const [name, content, mode] of files) {
-    const [folder, ...rest] = name.split("/");
-    if (rest.length) folders.set(folder!, [...folders.get(folder!) ?? [], [rest.join("/"), content, mode]]);
-    else rows.push([mode, name, unpackedGitObject(directory, "blob", content)]);
-  }
-  for (const [name, inner] of folders) rows.push(["40000", name, unpackedGitTree(directory, inner)]);
-  return unpackedGitObject(directory, "tree", Buffer.concat(rows.map(([mode, name, id]) =>
-    Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]))));
-}
-function checkout(directory: string, files: readonly (readonly [string, string | Buffer, string])[] = [], parent?: string): string {
-  const tree = unpackedGitTree(directory, files);
-  const content = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author Seat <seat@example.invalid> 1 +0000\ncommitter Seat <seat@example.invalid> 1 +0000\n\nSeat fixture\n`;
-  const head = unpackedGitObject(directory, "commit", content);
-  mkdirSync(join(directory, ".git", "refs"), { recursive: true });
-  writeFileSync(join(directory, ".git", "HEAD"), head + "\n");
-  return head;
-}
 void test("approach repository tools see only regular files at the pinned commit", { skip: process.platform === "win32" }, async context => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-approach-view-test-")));
   const repo = join(scratch, "repo");
