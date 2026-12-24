@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ConfigResolutionError, loadCorpusDataPath, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { describeStartupError } from "../src/startup-error.ts";
 import { awaitWithDeadline, CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -131,6 +133,11 @@ void test("the executable removes an old Claude port file before its gateway sta
     const portFile = join(root, "state", "claude-ingress-port");
     await mkdir(join(root, "state"), { recursive: true, mode: 0o700 });
     await writeFile(portFile, "18999\n", { mode: 0o600 });
+    const codexConfig = join(root, "codex.toml");
+    await writeCodexDefault(codexConfig, { port: 1, node: "/node", entry: "/bin.js" });
+    const { recordPath } = resolveHostInstallPaths(environment, NODE_ID);
+    await mkdir(dirname(recordPath), { recursive: true });
+    await writeFile(recordPath, JSON.stringify({ member: { nodeId: NODE_ID }, codexDefaultConfig: codexConfig }));
     if (gateway !== "none") {
       const config = configInput(root, { authoringRoot: join(root, "authoring"), databasePath: join(root, "cairn.db") });
       const modelGateway = { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: join(root, "client-key"), codex: { port: 18455 } };
@@ -143,5 +150,7 @@ void test("the executable removes an old Claude port file before its gateway sta
     child.kill("SIGTERM");
     await awaitWithDeadline(closed, "the connector to exit");
     await assert.rejects(access(portFile), { code: "ENOENT" }, `gateway: ${gateway}`);
+    // No Codex gateway takes the block out; one whose port only fails to open keeps it.
+    assert.equal((await readFile(codexConfig, "utf8")).includes("cairn model gateway"), gateway !== "none", `gateway: ${gateway}`);
   }
 });

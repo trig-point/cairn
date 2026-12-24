@@ -18,6 +18,8 @@ accepts, and what it prints. The install pages link here for details.
 
 Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
 
+On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
+
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
 - For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
@@ -196,6 +198,15 @@ its connector. The gateway machine's member install needs `--model-gateway`, and
 takes it. With that flag the install checks for Docker and runs the declared balancers. A gateway that runs
 only Codex needs no Claude CA. You never type or copy a gateway client key, because each machine
 gets its own from the plane after admission.
+
+On a macOS or Windows member whose fleet shares Codex accounts, the member install also makes
+the gateway the default for a `codex` you start yourself. It adds a block between
+`# >>> cairn model gateway >>>` marks to `config.toml` in your Codex folder (`CODEX_HOME`, else
+`.codex` in your home folder). If that file already picks a model provider or a profile, the
+install leaves it alone and says so. To keep your own sign-in, add `model_provider = "openai"` to
+that file before the install. Once the block is there, change its `model_provider` line to
+`model_provider = "openai"` instead: Codex refuses a file that sets it twice. Start a new conversation afterwards: one you began earlier keeps its
+old sign-in when you resume it. Cairn rewrites its own lines inside the marks. Uninstall removes the block.
 
 Gateway Claude agents don't need a local Claude login. Claude Code may ask you to choose a
 theme, read its security notes, set up the terminal, trust the project folder or approve its

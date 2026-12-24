@@ -7,7 +7,7 @@ import {
   DEFAULT_GEMINI_HOME_RELATIVE_PATH, HERDR_DEFAULT_SESSION_LABEL, loadConfig, resolveDispatchRosterPath,
 } from "@cairn/contract/config";
 import {
-  ClaudeSettingsFiles, claudeSettingsDirectory, LaunchRouteTable, createAgentIdentities, createCodexAppServer, createGeminiAcpClient, createMuseServeClient,
+  ClaudeSettingsFiles, claudeSettingsDirectory, codexDefaultsToCairn, LaunchRouteTable, createAgentIdentities, createCodexAppServer, createGeminiAcpClient, createMuseServeClient,
   geminiSettingsFlags, launchArgsWith, nativeLaunchTarget, powershellPrivacy, prepareWindowsLaneEnvironment,
   registerAgentIdentity, resolveAgentIdentitiesPath, resolveClaudeHome, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, resolveCodexHome, seedClaudeTrust, seedCodexTrust,
   type AgentIdentityPort, type AgentIdentityRecord, type LaunchIdentityRequest, type LaunchRouteOutcome, type ProviderTuple,
@@ -50,7 +50,7 @@ export function directWait<Result>(options: DirectOptions, label: string, operat
 }
 
 function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig>>["connector"]>,
-  kind: DirectStart["kind"], print: DirectOptions["print"]) {
+  kind: DirectStart["kind"], print: DirectOptions["print"], codexBlock: boolean) {
   const { modelGateway } = connector;
   const table = new LaunchRouteTable(modelGateway === undefined ? connector.agentRoutes : undefined);
   if (modelGateway === undefined) return { table, route: table.launchArgs(kind) };
@@ -59,7 +59,8 @@ function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig
   } else if (kind !== "gemini") {
     throw new Error(`Gateway has no ${kind} route.`);
   }
-  return { table, route: { accepted: true as const, flags: [] } };
+  // Cairn's block makes the gateway this Codex's default, so a local login has to be named; a person's own choice stays.
+  return { table, route: { accepted: true as const, flags: kind === "codex" && codexBlock ? ["-c", "model_provider='openai'"] : [] } };
 }
 
 async function resolveExecutable(command: string, configured: string | undefined, environment: NodeJS.ProcessEnv): Promise<string> {
@@ -123,7 +124,7 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
     register: async (record, listed, observedLaunchId, observedPid) => await registerAgentIdentity(path, record, listed, observedLaunchId, observedPid),
     prepareStart: async (command: DirectStart) => {
       const kind = command.kind;
-      const { table, route } = directRoute(connector, kind, print);
+      const { table, route } = directRoute(connector, kind, print, kind === "codex" && await codexDefaultsToCairn(join(codexHome, "config.toml")));
       if (!route.accepted) throw new Error(route.reason);
       const staticClaude = kind === "claude" && route.flags.length > 0;
       const staticSettings = staticClaude ? table.managedSelection("claude")?.settings : undefined;

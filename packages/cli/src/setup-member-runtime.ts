@@ -16,6 +16,7 @@ import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "
 import { resolveMemberRegistryHelper, runMemberInstall, resolveMemberContext } from "./install-member.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { digest, type ServicePlan } from "./host-install-record.ts";
+import { checkMemberCodexDefault } from "./member-codex-default.ts";
 import type { MemberInstallContext, MemberInstallOptions, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { InstallOutcome } from "./install-types.ts";
 import type { SetupCheck, SetupContext } from "./setup-runner.ts";
@@ -232,7 +233,10 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     const admitted = await memberAdmission(plan, context, request, signal, false);
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
-    return checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
+    const registry = checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
+    if (registry.state !== "done-and-ours") return registry;
+    const { environment, platform, nodeProgram, codexPort } = context;
+    return await checkMemberCodexDefault(plan, { environment, platform, nodeProgram, codexPort });
   } catch (error) { signal.throwIfAborted(); return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot check the member install.") }; }
 }
 

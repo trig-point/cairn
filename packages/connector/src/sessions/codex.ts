@@ -71,6 +71,8 @@ export async function listCodexSessions(options: ListCodexSessionsOptions): Prom
           sortDirection: "desc",
           limit,
           useStateDbOnly: true,
+          // Without this, Codex lists only the current provider's conversations.
+          modelProviders: [],
           ...(cursor === undefined ? {} : { cursor }),
         },
         remainingMs: options.remainingMs,

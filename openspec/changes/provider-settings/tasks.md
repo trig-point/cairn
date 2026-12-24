@@ -158,13 +158,13 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 4.27 Later: each lane has a secret of its own for the local gateway ports (CAI-6610)
 
-  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes. The secret has to cover the port that 4.49 keeps open too.
+  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. A Codex started by hand on a member calls the port with no secret (4.29), so it needs one too. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes. The secret has to cover the port that 4.49 keeps open too.
 
-- [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
+- [x] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
 
   The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead, and reads its number from the file of 4.49. Starts after 4.22 and 4.49.
 
-- [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
+- [x] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
 
   Starts after 4.22, which changes the same installer. Covers a Codex that Cairn did not start. Its approach gate of Dec 8, 2026 assumed a key command that CAI-5609 removed since, so it needs a new gate.
 
@@ -322,7 +322,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Reuse the operator action path from 7.2 and the native TeamClaude admin API. Add via dashboard sign-in with agent-browser where qualified. Enable remove and re-login after the owner API can target and verify the exact account. TeamClaude 1.1.33 and later sign one named account in again and refuse a different one (CAI-5013), so 7.4 comes first. Tests: disposable add, exact-target remove and re-login, mismatched login leaves the account intact and a client key cannot manage accounts. Operator check: exercise the qualified actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
 
-- [ ] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
+- [x] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
 
   Only the pin; the old one moves to the list of earlier versions from 7.26. Starts after 7.24, which can replace the container, and 7.27. The quota probe is 7.25. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 7.24 makes no copy.
 
