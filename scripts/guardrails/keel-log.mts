@@ -3,21 +3,29 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
-import { checkKeelLog, keelLogRefusal } from "../../packages/contract/src/keel-log.ts";
+import { checkKeelLog, checkKeelLogAlone, KEEL_LOG_FILE, keelLogRefusal } from "../../packages/contract/src/keel-log.ts";
 import { isMainModule } from "../main-module.mts";
 
-const KEEL_PATH = /^openspec\/changes\/(?!archive\/)[^/]+\/tasks\.md$/u;
+const CHANGE_FOLDER = /^openspec\/changes\/(?!archive\/)[^/]+$/u;
+const KEEL_FILE = "tasks.md";
 
 type Reader = (path: string) => string | null;
 
 function checkKeelLogs(input: { changed: string[]; before: Reader; after: Reader; date: string }): string[] {
-  return input.changed.filter((path) => KEEL_PATH.test(path)).flatMap((path) => {
+  const changed = new Set(input.changed);
+  const folders = new Set([...changed].filter((path) => [KEEL_FILE, KEEL_LOG_FILE].includes(posix.basename(path))).map((path) => posix.dirname(path)));
+  return [...folders].filter((folder) => CHANGE_FOLDER.test(folder)).flatMap((folder) => {
+    const path = posix.join(folder, KEEL_FILE);
+    const log = posix.join(folder, KEEL_LOG_FILE);
+    if (!changed.has(path)) return report(log, checkKeelLogAlone(input.after(log) ?? ""), input.date);
     const document = input.after(path);
     if (document === null) throw new Error(`Missing keel at the PR head: ${path}`);
-    const log = posix.join(posix.dirname(path), "keel-log.md");
-    const result = checkKeelLog({ before: input.before(path), after: document, oldLog: input.before(log), newLog: input.after(log) });
-    return result.status === "passed" ? [] : [`${path}:`, ...keelLogRefusal(result, input.date)];
+    return report(path, checkKeelLog({ before: input.before(path), after: document, oldLog: input.before(log), newLog: input.after(log) }), input.date);
   });
+}
+
+function report(path: string, result: ReturnType<typeof checkKeelLog>, date: string): string[] {
+  return result.status === "passed" ? [] : [`${path}:`, ...keelLogRefusal(result, date)];
 }
 
 export function runKeelLogGuard(options: {

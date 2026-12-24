@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { readKeel } from "@cairn/contract/keel";
-import { checkKeelLog, keelLogRefusal, type KeelLogInput, type KeelLogResult } from "@cairn/contract/keel-log";
+import { checkKeelLog, KEEL_LOG_FILE, keelLogRefusal, type KeelLogInput, type KeelLogResult } from "@cairn/contract/keel-log";
 import { emitCommandRun } from "./command-telemetry.ts";
 
 const EXIT_VALID = 0;
@@ -92,9 +92,9 @@ function gitRunner(environment: NodeJS.ProcessEnv): Git {
 
 async function keelLogInput(source: string, after: string, base: string | undefined, git: Git): Promise<KeelLogInput> {
   const directory = dirname(resolve(source));
-  const newLog = await readFile(join(directory, "keel-log.md"), "utf8").catch((error: NodeJS.ErrnoException) => {
+  const newLog = await readFile(join(directory, KEEL_LOG_FILE), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
-    throw new Error(`cannot read keel-log.md: ${error.message}`, { cause: error });
+    throw new Error(`cannot read ${KEEL_LOG_FILE}: ${error.message}`, { cause: error });
   });
   if (base === undefined) return { before: null, after, oldLog: null, newLog };
   const read = (args: string[], doing: string): Promise<string> =>
@@ -105,9 +105,9 @@ async function keelLogInput(source: string, after: string, base: string | undefi
     });
   const ancestor = (await read(["merge-base", "--end-of-options", base, "HEAD"], `compare with --base ${base}`)).trim();
   const name = basename(source);
-  const present = (await read(["ls-tree", "--name-only", "-z", ancestor, "--", name, "keel-log.md"], "read the base")).split("\0");
+  const present = (await read(["ls-tree", "--name-only", "-z", ancestor, "--", name, KEEL_LOG_FILE], "read the base")).split("\0");
   const show = async (file: string): Promise<string | null> => present.includes(file) ? read(["show", `${ancestor}:./${file}`], "read the base") : null;
-  return { before: await show(name), after, oldLog: await show("keel-log.md"), newLog };
+  return { before: await show(name), after, oldLog: await show(KEEL_LOG_FILE), newLog };
 }
 
 async function readAll(stream: AsyncIterable<string | Buffer>): Promise<string> {

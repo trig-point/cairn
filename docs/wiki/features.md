@@ -183,7 +183,8 @@ line: date, tasks, what, reason and words.
 ```
 
 - Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
-- What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled`.
+- What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
+  stopped).
 - Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
   project's keel), `other`.
 - Headings and prose are fine. A list line in any other form is refused with its line number.
@@ -192,8 +193,8 @@ line: date, tasks, what, reason and words.
 left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
 while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
 An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
-words and moving rows need no line; write `stalled` lines yourself. A pull request gets the same
-check, and is also refused when a keel it changes has an invalid block.
+words and moving rows need no line; write `stalled` lines yourself. The command works in any
+repository, and a repository can run it in its own CI.
 
 ## Checking a repository's map
 

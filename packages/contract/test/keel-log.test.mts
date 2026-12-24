@@ -92,6 +92,19 @@ void test("a refusal prints each line to paste and the reasons once", () => {
     "keel-log.md needs these lines:",
     "- 2026-12-23 | 1.2 | added | <reason> | <words>",
     "- 2026-12-23 | 1.3 | removed | <reason> | <words>",
-    "Reasons: split, operator, bug, review, missed, moved, other",
+    "added: a task new to the plan",
+    "removed: a task taken out of the plan",
+    "Reasons:", "split: one task became several", "operator: the owner asked for it", "bug: a bug called for it", "review: a review found it",
+    "missed: planning overlooked it", "moved: it came from another project's plan", "other: anything else",
   ]);
+  const every = (["out-of-order", "dependency", "renumbered"] as const).map(what => ({ task: "1.1", what }));
+  assert.deepEqual(keelLogRefusal({ status: "missing", missing: every }, "2026-12-23").slice(4, 7),
+    ["renumbered: a task with a new number", "dependency: what a task depends on changed", "out-of-order: a ticked task depends on one not ticked"]);
+});
+
+void test("a pasted line with a placeholder left in is refused", () => {
+  for (const entry of ["- 2026-12-23 | 1.1 | added | bug | <words>", "- 2026-12-23 | 1.1 | added | bug | See <reason>."]) {
+    const result = checkKeelLog({ before: null, after: keel(first), oldLog: null, newLog: entry });
+    assert.equal(result.status, "refused", entry);
+  }
 });
