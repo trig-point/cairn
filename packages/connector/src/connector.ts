@@ -968,7 +968,7 @@ export class FleetConnector {
     judgeDrained: boolean,
   ): Promise<void> {
     const gatewayClosed = this.options.stopReviewGateway === undefined || await budget.run(
-      "review gateway stop", this.options.stopReviewGateway, 500, 1_000,
+      "yo adapter stop", this.options.stopReviewGateway, 500, 1_000,
     );
     const reviewClosed = this.localReviewListener === undefined || await budget.run("review listener close", async () => {
       await (await this.localReviewListener)?.close();

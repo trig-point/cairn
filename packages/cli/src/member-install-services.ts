@@ -15,6 +15,7 @@ import { readHerdrSocket } from "./herdr-socket.ts";
 import { discoverAntigravity } from "./install-antigravity.ts";
 import { AGENT_KINDS, NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 import { memberConnectorService, memberServiceTarget } from "./member-connector-service.ts";
+import { yoAdapterServiceName } from "./member-yo-adapter.ts";
 import type { SetupAgent } from "./setup-agent-types.ts";
 
 /** Retained so reruns recognize an existing snapshot service. */
@@ -64,7 +65,7 @@ export async function planMemberServices(configInput: CairnConfigInput, paths: M
   }
   const herdrPlan = herdrSpec === undefined ? undefined : plans.find((plan) => serviceName(plan.spec.target) === serviceName(herdrSpec.target));
   if (herdrPlan !== undefined && !takeOverHerdr) await checkHerdrPlan(config, context, manager, herdrPlan, record, problems);
-  await checkPreviousMemberServices(manager, record, plans, overwrite, problems, [memberSnapshotServiceName(context)]);
+  await checkPreviousMemberServices(manager, record, plans, overwrite, problems, [memberSnapshotServiceName(context), yoAdapterServiceName(context)]);
   return plans;
 }
 
