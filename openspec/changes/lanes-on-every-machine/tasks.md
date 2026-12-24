@@ -754,7 +754,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.60", "ticket": "CAI-6930", "noPr": null, "dependsOn": ["12.55", "12.57"], "complexity": "judgment", "gate": "none" },
     { "task": "12.61", "ticket": "CAI-6931", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.62", "ticket": "CAI-6932", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.63", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["12.57"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.63", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["12.57"], "waitsFor": "The host log shows a start refused because of another agent's write, on a build that has 12.57.", "complexity": "judgment", "gate": "none" },
     { "task": "12.64", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["12.56"], "complexity": "standard", "gate": "none" }
   ]
 }
