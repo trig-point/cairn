@@ -1,4 +1,4 @@
-export type Billing = "paid" | "gateway budget" | "subscription" | "not recorded";
+type Billing = "paid" | "gateway budget" | "subscription" | "not recorded";
 
 /** One seat's or judge's part of a round; `tokens` is null when the store does not know them. */
 export type TokenRun = Readonly<{
@@ -90,7 +90,9 @@ export function costProposal(tokens: TokenReport, minimumRounds: number): string
       .sort((left, right) => sized(own(right.sums)) - sized(own(left.sums)));
     if (most === undefined) continue;
     const total = own(tokens.total) as TokenSum;
-    return `${String(most.name)} took ${sized(own(most.sums))} of the day's ${total.lowerBound ? "at least " : ""}${sized(total)} ` +
+    const atLeast = (sum: TokenSum) => sum.lowerBound ? "at least " : "";
+    const taken = own(most.sums) as TokenSum;
+    return `${String(most.name)} took ${atLeast(taken)}${sized(taken)} of the day's ${atLeast(total)}${sized(total)} ` +
       `${billing} tokens over ${most.rounds} rounds. Read why it needed ${most.rounds} rounds.`;
   }
   return null;
