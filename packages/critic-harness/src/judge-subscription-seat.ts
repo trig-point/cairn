@@ -7,7 +7,7 @@ import { captureOutput, captureProbe, childFailed, complete, isObject, nativeFil
   resolveNativeCommand, runSeatRound, ScoreRefusal, unavailable, type QualifiedRound, type SubscriptionWork } from "./judge-seat-launch.ts";
 import { JudgeSeatFailure, requireSubscriptionTime } from "./judge-seat-supervisor.ts";
 import { reviewLauncherFingerprint, verifyReviewLauncher } from "./review-launcher.ts";
-import { claudeReviewFloor, claudeSettings, qualifyingLogin, reviewCliQualification, reviewMachinePolicy,
+import { claudeReviewFloor, claudeSettings, permittedClaudePlugins, qualifyingLogin, reviewCliQualification, reviewMachinePolicy,
   type ClaudeGatewayRoute } from "./seat-cli-profile.ts";
 import { verifyCredentialAncestors } from "./seat-credential.ts";
 import { type CliSeatCapture } from "./seat-cli-process.ts";
@@ -61,7 +61,8 @@ function resultText(event: Record<string, unknown>, assistant: boolean): string 
 function requireStart(event: Record<string, unknown>): void {
   if (event.model !== model) throw new ScoreRefusal("wrong model at start");
   for (const list of ["tools", "mcp_servers", "plugins", "skills"] as const) {
-    if (!empty(event[list])) throw new ScoreRefusal(`${list} not empty at start`);
+    const permitted = list === "plugins" ? permittedClaudePlugins(event[list]) : empty(event[list]);
+    if (!permitted) throw new ScoreRefusal(`${list} not empty at start`);
   }
 }
 

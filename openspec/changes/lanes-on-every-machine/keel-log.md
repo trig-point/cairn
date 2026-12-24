@@ -22,3 +22,5 @@
 - 2026-12-24 | 12.54 | added | bug | The test hung at exit in 10 of 40 runs of main on a Mac.
 - 2026-12-24 | 12.55 | added | bug | No attached agent came back after the Herdr restart on the host Mac.
 - 2026-12-24 | 12.6 | dependency | bug | It resumes agents the same way, so it waits for 12.55.
+- 2026-12-24 | 12.56 | added | operator | Four crews needed one reconnect line, and typed by an agent it looks like the operator's.
+- 2026-12-24 | 12.57 | added | bug | A permission switch closed an agent on jetragon and did not start it again.

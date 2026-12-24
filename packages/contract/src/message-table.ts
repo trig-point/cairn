@@ -947,7 +947,7 @@ const fleetHealthReading = {
     route: { kind: "string", pattern: "^[a-z][a-z0-9-]{0,63}$", optional: true },
     source: { kind: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
     state: { kind: "enum", values: ["live", "unavailable", "unknown", "stale", "unsupported", "disabled"] },
-    reason: { kind: "enum", values: ["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline"], optional: true },
+    reason: { kind: "enum", values: ["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline", "no-accounts"], optional: true },
     ageMs: { kind: "integer", min: 0, max: 2_147_483_647 },
     expiresInMs: { kind: "integer", min: 0, max: 2_147_483_647 },
   },
