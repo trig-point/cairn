@@ -48,6 +48,18 @@ export function createGatewayProviderKeys({ open, onDiagnostic, writeSignal = ()
     }
   }
 
+  /** Read only: a key add never changes whether a model name without a prefix uses Gemini keys alone. */
+  async function reportModelPrefix(manage: CliproxyManagement, signal: AbortSignal): Promise<void> {
+    const { CLIPROXY_FORCE_PREFIX_PATH } = await balancerCode();
+    try {
+      const flag = await manage({ method: "GET", path: CLIPROXY_FORCE_PREFIX_PATH }, signal);
+      const value = flag.status === 200 ? flag.body.trim() : "";
+      onDiagnostic(`provider keys: force-model-prefix is ${value === "true" ? "on" : value === "false" ? "off" : "unread"}`);
+    } catch (error) {
+      onDiagnostic(`provider keys: force-model-prefix is unread (${error instanceof Error ? error.name : "unknown"})`);
+    }
+  }
+
   async function add(key: string, signal: AbortSignal): Promise<ProviderKeysResult> {
     let written = false;
     let status: number | undefined;
@@ -76,7 +88,10 @@ export function createGatewayProviderKeys({ open, onDiagnostic, writeSignal = ()
     }
     const after = await list(signal);
     const fingerprint = machineSecretHash(key);
-    if (after.status === "available" && after.fingerprints.includes(fingerprint)) return { status: "added", fingerprint };
+    if (after.status === "available" && after.fingerprints.includes(fingerprint)) {
+      await reportModelPrefix(manage, signal);
+      return { status: "added", fingerprint };
+    }
     if (failure !== undefined) onDiagnostic("provider keys: the write had no clear answer");
     return { status: "unconfirmed" };
   }

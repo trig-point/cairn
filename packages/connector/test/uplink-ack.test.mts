@@ -32,6 +32,7 @@ function connectorOn(
   presence?: FleetConnectorOptions["agentCliPresence"],
   probePresence?: FleetConnectorOptions["probeAgentCliPresence"],
   neverOpened?: FleetConnectorOptions["probeClaudeNeverOpened"],
+  extra: Partial<FleetConnectorOptions> = {},
 ): FleetConnector {
   return new FleetConnector({
     nodeLock: { path: "/fixture/node.lock", release: () => Promise.resolve() },
@@ -65,6 +66,7 @@ function connectorOn(
     ...(directoryListing === undefined ? {} : { directoryListing }),
     ...(daemonClient === undefined ? {} : { daemonClient }),
     ...(fleetSettings === undefined ? {} : { fleetSettings }),
+    ...extra,
   });
 }
 
@@ -94,6 +96,7 @@ const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 const NOT_OFFERED_HERE: readonly string[] = [
   "balancer.accounts",
   "balancer.gatewayEndpoints",
+  "balancer.providerKeys",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
@@ -584,4 +587,26 @@ for (const kind of ["claude", "codex"] as const) void test(`FleetConnector re-pr
     assert.deepEqual(probed, [kind]);
     assert.deepEqual([calls.at(-1), calls.filter(method => method === "pane.send_input").length], ["agent.start", kind === "codex" ? 1 : 0]);
   } finally { await connector.stop(); }
+});
+
+void test("a Gemini key action is offered only over TLS or loopback and with transport debug off", async (context) => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  const providerKeys = { list: () => Promise.reject(new Error("unused")), add: () => Promise.reject(new Error("unused")) };
+  for (const [uplinkUrl, debug, offered] of [
+    ["wss://host.example/connector", "", true], ["ws://127.0.0.1:1/connector", "", true], ["ws://host.example/connector", "", false],
+    ["ws://10.0.0.2:1/connector", "", false], ["wss://host.example/connector", "stream", false],
+  ] as const) {
+    process.env.NODE_DEBUG = debug;
+    const socket = fakeSocket();
+    const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+      undefined, undefined, undefined, { uplinkUrl, providerKeys });
+    try {
+      connector.start();
+      socket.open();
+      const hello = parseConnectorFrame(socket.sent[0] ?? "");
+      assert.ok(hello.type === "connector.hello");
+      assert.equal(hello.capabilities?.includes("balancer.providerKeys") === true, offered, `${uplinkUrl} ${debug}`);
+    } finally { await connector.stop(); }
+  }
 });

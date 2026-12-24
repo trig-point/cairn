@@ -485,6 +485,52 @@ void test("No accounts stays away until the read after a change lists the accoun
   }
 });
 
+void test("a pasted Gemini key is sent once, leaves the field, and the page claims only what the host says", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const key = "AIzaSyCanary-Zq9vKxWm4tRcJd2wXeHs8";
+  const answers: (number | object)[] = [500, 403, { status: "added", fingerprint: "a".repeat(64) }];
+  const sent: string[] = [];
+  let fingerprints: string[] = [];
+  await page.route("**/settings/provider-keys", (route) => {
+    const request = route.request().postDataJSON() as { op: string; key?: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", fingerprints } });
+    sent.push(request.key!);
+    const answer = answers.shift()!;
+    if (typeof answer === "number") return route.fulfill({ status: answer, json: { error: "refused" } });
+    fingerprints = ["a".repeat(64)];
+    return route.fulfill({ json: answer });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountGeminiKeys(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountGeminiKeys(container);
+  }, sharedWebTestServerUrl());
+  await page.getByText("No keys. Paste a Google API key to add one.").waitFor();
+  const field = page.getByLabel("Google API key");
+  assert.equal(await field.getAttribute("type"), "password");
+  assert.equal(await field.getAttribute("autocomplete"), "new-password");
+  await field.fill("short");
+  await page.getByRole("button", { name: "Add key" }).click();
+  await page.getByText("Not a valid key", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "", "a refused value leaves the field");
+  assert.deepEqual(sent, []);
+  for (const told of ["Not confirmed", "Not added", "Added"]) {
+    await field.fill(`  ${key}  `);
+    await page.getByRole("button", { name: "Add key" }).click();
+    await page.getByText(told, { exact: true }).waitFor();
+    assert.equal(await field.inputValue(), "", told);
+  }
+  await page.getByText("a".repeat(64), { exact: true }).waitFor();
+  assert.deepEqual(sent, [key, key, key]);
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});
+
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());

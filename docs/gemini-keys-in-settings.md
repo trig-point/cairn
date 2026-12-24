@@ -1,0 +1,17 @@
+# Gemini keys in Settings
+
+Settings, Providers, has a Gemini keys row. It adds a Google API key to the gateway and lists the keys the gateway holds. Open it signed in through Cloudflare Access, on a gateway set up with Gemini.
+
+## Add a key
+
+Paste the key into Google API key and press Add key. The page reads "Added" once the gateway lists it.
+
+- The list shows each key as a fingerprint, the same one `cairn model-gateway usage gemini` prints. It never shows the key.
+- "Already added" means the gateway holds this key.
+- "Not confirmed" means the list did not show the key yet. Check it before you paste again.
+- "Not added, try again" means the gateway was being changed.
+- "Turn off NODE_DEBUG to add keys" means Node's debug output is on, on the host or the gateway machine.
+
+## When there is no key field
+
+The row says why. "Add it on the gateway machine" means this page cannot send it: run `cairn model-gateway login gemini` there. That command also works at any time.
