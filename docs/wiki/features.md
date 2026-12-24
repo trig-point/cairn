@@ -332,8 +332,9 @@ repository's **Releases** on GitHub.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or
-  **No accounts** while it lists none, and then no Claude or Codex agent is
-  [started on it](../claude-accounts-in-settings.md#before-the-first-account). An unhealthy service has a **Troubleshoot**
+  **No accounts** while it lists none for that provider. Then no agent of that
+  provider (Claude or Codex) is [started on it](../claude-accounts-in-settings.md#before-the-first-account). A missing or old
+  reading stops nothing. An unhealthy service has a **Troubleshoot**
   section with a link to the relevant settings or service page. When the
   inference gateway cannot manage a balancer's keys for some minutes, its row also says **Cannot
   manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has

@@ -12,9 +12,9 @@ const empty = (provider: UsageProvider) => ({ version: 2, provider, status: "ava
 
 function fixture() {
   const clock = { wallMs: Date.parse(observedAt), monotonicMs: 0 };
-  const settings = { nodeId: owner.nodeId, generation: 1, codex: false };
+  const settings = { nodeId: owner.nodeId, generation: 1, codex: false, mode: "managed" as "managed" | "explicit" };
   const usage = new ProviderUsageReadings({ clock: () => clock, admittedGeneration: () => settings.generation,
-    sourceFor: provider => provider === "claude" || settings.codex ? { nodeId: settings.nodeId, mode: "explicit" } : undefined });
+    sourceFor: provider => provider === "claude" || settings.codex ? { nodeId: settings.nodeId, mode: settings.mode } : undefined });
   usage.controlOpened(owner);
   const echo = (pollNonce: string, leg = owner, sent = true) => {
     let result: ProviderUsageEcho | undefined;
@@ -126,11 +126,11 @@ void test("a signed-out account keeps its state while its windows age", () => {
   }
 });
 
-const NO_CLAUDE = "No Claude account on the gateway yet. Add one in Settings, or try again in a minute.";
+const NO_CLAUDE = "No Claude account on the gateway. Add one in Settings.";
 const gatewayRoute = { route: "configured", label: "model gateway" } as const;
 
 void test("only a fresh empty list from the gateway the start would take refuses it", () => {
-  const { usage, clock, echo, receive } = fixture();
+  const { usage, clock, settings, echo, receive } = fixture();
   let route: { route: "none" } | { route: "configured"; label: string } = gatewayRoute;
   let gateway = owner.nodeId;
   const refusal = createGatewayAccountRefusal({ launchRoutesFor: () => ({ claude: route, codex: gatewayRoute }),
@@ -156,6 +156,12 @@ void test("only a fresh empty list from the gateway the start would take refuses
     observedAt, accountState: "sign-in-required", fiveHour: window, weekly: window }] }));
   assert.equal(usage.read().providers.claude.status, "fresh");
   assert.equal(refusal("target", "claude"), undefined, "an account that needs a sign-in is still an account");
+  settings.codex = true;
+  settings.mode = "explicit";
+  const explicit = echo("3")!.codex!.generation;
+  receive("codex", explicit, 1, "3", JSON.stringify(empty("codex")));
+  assert.equal(usage.read().providers.codex.status, "fresh");
+  assert.equal(refusal("target", "codex"), undefined, "an explicit source can be another balancer on that machine");
 });
 
 void test("a reading that began before an account was added no longer counts", () => {

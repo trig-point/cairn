@@ -2750,7 +2750,7 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
   let reads = 0;
   const unavailable: ServerMessage = { type: "error", code: "corpus-unavailable", message: "private diagnostic" };
-  const readFleetHealth = createFleetHealthReader({
+  const readFleetHealth = createFleetHealthReader({ hasNoAccount: () => false,
     hostNodeId: "test-host", corpusNodeId: "test-host",
     corpusReader: {
       list: request => { reads += 1; assert.equal(request.limit, 1); return Promise.resolve(unavailable); },
@@ -2826,7 +2826,7 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
 
 void test("Gemini in a gateway acknowledgment leaves Fleet Health routes unchanged", async () => {
   let balancers: readonly ("claude" | "codex" | "gemini")[] = ["codex", "claude"];
-  const read = createFleetHealthReader({
+  const read = createFleetHealthReader({ hasNoAccount: () => false,
     hostNodeId: "test-host", feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined },
     members: () => [], feedTtlMs: 20_000,
     gateway: () => ({ mode: "gateway", gatewayNodeId: "test-host", relayUrl: "wss://localhost", balancers }),
@@ -2843,7 +2843,7 @@ void test("Fleet Health expires gateway evidence and discards it on leg replacem
   let evidence: ReturnType<Parameters<typeof createFleetHealthReader>[0]["gatewayEvidence"]> = {
     claude: { reachable: true, observedAt: 95 },
   };
-  const read = createFleetHealthReader({
+  const read = createFleetHealthReader({ hasNoAccount: () => false,
     hostNodeId: "test-host", feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined },
     members: () => ["test-member"], feedTtlMs: 20_000, gateway: () => ({ mode: "gateway", gatewayNodeId: "test-gateway", relayUrl: "wss://localhost", balancers: ["claude"] }),
     gatewayEvidence: nodeId => nodeId === "test-member" ? evidence : undefined,
@@ -2917,7 +2917,7 @@ void test("Fleet Health only refreshes feed age on an accepted inventory", async
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
   const hostNodeId = source.nodeId;
   let now = performance.now();
-  const read = createFleetHealthReader({
+  const read = createFleetHealthReader({ hasNoAccount: () => false,
     hostNodeId, feed, members: () => [], feedTtlMs: 20_000,
     gateway: () => ({ mode: "own-logins" }), gatewayEvidence: () => undefined, now: () => now,
   });

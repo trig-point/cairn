@@ -310,7 +310,7 @@ function world(options: Readonly<{
     resumeFor: () => options.resume ?? true,
     ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
-    ...(options.accountRefusalFor === undefined ? {} : { accountRefusalFor: options.accountRefusalFor }),
+    accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),

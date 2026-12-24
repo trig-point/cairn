@@ -19,6 +19,7 @@ import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-servi
 import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
@@ -185,6 +186,12 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
   const corpus = join(root, "profile-corpus");
+  if (profile?.gatewayOnLane) {
+    config.tunnel.relayHostname = "relay.example.com";
+    const cairnState = dirname(resolveFleetStatePath(undefined, { XDG_STATE_HOME: join(root, "state-home") }));
+    await mkdir(cairnState, { recursive: true, mode: 0o700 });
+    await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+  }
   const keys = profile === undefined ? undefined : await generateKeyPair("RS256", { extractable: true });
   const profileConfig = join(root, "corpus.json");
   if (keys !== undefined) {
@@ -276,7 +283,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
-      ...(profile?.gatewayOnLane ? { launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
+      ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -364,7 +371,9 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     const frames: Array<Record<string, unknown>> = [];
     world.control.on("message", (data: RawData) => frames.push(frameOf(data)));
     world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1,
-      providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } } }));
+      providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } },
+      gatewayHealth: { binding: gatewayHealthBinding({ mode: "gateway", gatewayNodeId: LANE_NODE_ID, relayUrl: "wss://relay.example.com", balancers: ["claude"] }),
+        routes: ["claude"], claude: { reachable: true, ageMs: 0 } } }));
     const echo = () => frames.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "1");
     await waitFor(() => echo() !== undefined, "usage grant");
     const { generation } = (echo()!.providerUsage as { grants: { claude: { generation: number } } }).grants.claude;
@@ -379,8 +388,35 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
       workingDirectory: "/repo", parentAgentId: null }));
     const reply = () => browser.messages.find((message) => "requestId" in message && message.requestId === "start" && message.type === "error");
     await waitFor(() => reply() !== undefined, "start refusal");
-    assert.partialDeepStrictEqual(reply(), { message: "No Claude account on the gateway yet. Add one in Settings, or try again in a minute." });
+    assert.partialDeepStrictEqual(reply(), { message: "No Claude account on the gateway. Add one in Settings." });
     assert.deepEqual(world.actionRequests.filter((request) => String(request.action).startsWith("workspace.")), []);
+
+    const health = () => browser.messages.filter((message) => message.type === "fleet.health.snapshot").at(-1);
+    browser.socket.send(JSON.stringify({ type: "fleet.health.get", requestId: "read-health", version: "1" }));
+    await waitFor(() => health() !== undefined, "health reply");
+    assert.partialDeepStrictEqual(health()!.readings.find((row) => row.kind === "inference-gateway" && row.nodeId === LANE_NODE_ID),
+      { route: "claude", state: "unavailable", reason: "no-accounts" });
+
+    const sessionId = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
+    world.control.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{
+      terminal_id: "switch-terminal", agent_status: "working", agent: "claude", name: "switcher", cwd: "/repo",
+      agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId },
+      pane_id: "switch-pane", workspace_id: "switch-workspace", permission_mode: "bypass", observed_launch: { source: "observed" },
+    }] } }));
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    const state = () => browser.messages.filter((message) => message.type === "agent.state").find((message) => message.agentId === "switch-terminal");
+    await waitFor(() => state() !== undefined, "the agent to switch");
+    browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "claim", nodeId: LANE_NODE_ID, sessionId }));
+    const lease = () => browser.messages.find((message) => message.type === "lease.granted");
+    await waitFor(() => lease() !== undefined, "the lease");
+    const writes = () => world.actionRequests.filter((request) => ["pane.input", "pane.keys", "agent.prompt", "agent.start"].includes(request.action));
+    const before = writes().length;
+    browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "switch", nodeId: LANE_NODE_ID, agentId: "switch-terminal",
+      occurrenceId: state()!.occurrenceId, epoch: lease()!.epoch, permissionMode: "default" }));
+    const answer = () => browser.messages.find((message) => "requestId" in message && message.requestId === "switch");
+    await waitFor(() => answer() !== undefined, "switch refusal");
+    assert.partialDeepStrictEqual(answer(), { type: "error", message: "No Claude account on the gateway. Add one in Settings." });
+    assert.equal(writes().length, before);
   });
 
   await grouped.test("operator and admitted machine WebSockets read the same usage states", async (context) => {

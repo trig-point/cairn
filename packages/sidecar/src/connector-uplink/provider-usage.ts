@@ -186,7 +186,9 @@ export class ProviderUsageReadings {
 
   /** True only for a fresh, empty list read from this gateway; any other reading proves nothing. */
   public hasNoAccount(provider: UsageProvider, gatewayNodeId: string | undefined): boolean {
-    if (gatewayNodeId === undefined || this.options.sourceFor(provider)?.nodeId !== gatewayNodeId) return false;
+    // An explicit source can be another balancer on the same machine.
+    const source = this.options.sourceFor(provider);
+    if (gatewayNodeId === undefined || source?.nodeId !== gatewayNodeId || source.mode !== "managed") return false;
     const state = this.read().providers[provider];
     return state.status === "fresh" && state.accounts.length === 0;
   }

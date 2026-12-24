@@ -1710,7 +1710,7 @@ void test("the web form's repeat of an ended start fails with its reason, and th
   hold.beforeStart({});
   hold.finish();
   await pool.recover(() => Promise.resolve(paneGoneProof()));
-  const handler = new SpawnHandler({ reservations: pool, machines: { isConnected: () => true }, port: {} as never,
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, reservations: pool, machines: { isConnected: () => true }, port: {} as never,
     placement: { nodes: () => [nodeId], read: () => "unused" }, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000 });
   const repeat = (browser: boolean) => handler.handleManagedMessage({ type: "agent.spawn.managed", requestId: "repeat", placement,
     name: "lane", kind: "codex", workingDirectory: ".", parentAgentId: null },

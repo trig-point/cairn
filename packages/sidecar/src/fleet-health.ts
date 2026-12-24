@@ -23,7 +23,7 @@ type Sources = Readonly<{
   feedTtlMs: number;
   gateway: () => ConnectorHelloAckFrame["modelGateway"];
   gatewayEvidence: (nodeId: string, gateway: GatewayChoice) => GatewayEvidence;
-  hasNoAccount?: (provider: "claude" | "codex") => boolean;
+  hasNoAccount: (provider: "claude" | "codex") => boolean;
   now?: () => number;
 }>;
 
@@ -56,7 +56,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
       for (const route of routes) {
         if (route === "gemini" && (typeof evidence !== "object" || evidence.gemini === undefined)) continue;
         const reading = gatewayReading(evidence, route, now());
-        const empty = reading.state === "live" && route !== "gemini" && sources.hasNoAccount?.(route) === true;
+        const empty = reading.state === "live" && route !== "gemini" && sources.hasNoAccount(route);
         rows.push({
           kind: "inference-gateway", nodeId, route, source: "connector-probe",
           ...reading, ...(empty ? { state: "unavailable", reason: "no-accounts" } : {}),

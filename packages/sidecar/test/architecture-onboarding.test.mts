@@ -78,7 +78,7 @@ async function world(context: TestContext) {
       files: (_repository, _commit, paths) => Promise.resolve({ kind: "read", files: new Map(paths.flatMap((file): [string, string][] =>
         file !== REPOSITORY_MAP_FILE ? [[file, "run"]] : seen.map === undefined ? [] : [[file, seen.map]])) }),
     } });
-    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: machine.port, reservations: pool,
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: machine.port, reservations: pool,
       startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
       directoryResolver: { resolve: async () => { await seen.gate; return { absolutePath: "/work" }; } },
       placement: { nodes: () => [MACHINE], read: () => ({ leg: machine.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route: seen.routes[0]! }) } });

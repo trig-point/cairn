@@ -464,7 +464,7 @@ export type SpawnHandlerOptions = Readonly<{
   supportsQualifiedGrouping?: (nodeId: string) => boolean;
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
-  accountRefusalFor?: (nodeId: string, kind: string) => string | undefined;
+  accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -1557,7 +1557,7 @@ export class SpawnHandler {
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
     return route?.route === "unusable"
       ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`
-      : this.#accountRefusalFor?.(message.nodeId, message.kind);
+      : this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

@@ -74,7 +74,7 @@ export async function startStageRun(configure?: (harness: SpawnHarness) => void)
   const clock = new SteppedClock();
   const harness = spawnHarness(SPAWN_NODE_ID, { clock: clock.clock, timer: clock.timer });
   configure?.(harness);
-  const handler = new SpawnHandler({
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },

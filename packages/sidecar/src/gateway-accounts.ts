@@ -3,7 +3,7 @@ import { GATEWAY_ROUTE_LABEL, type LaunchRoutes, type UsageProvider } from "@cai
 const names: Record<UsageProvider, string> = { claude: "Claude", codex: "Codex" };
 
 function noAccountMessage(provider: UsageProvider): string {
-  return `No ${names[provider]} account on the gateway yet. Add one in Settings, or try again in a minute.`;
+  return `No ${names[provider]} account on the gateway. Add one in Settings.`;
 }
 
 export function isNoAccountRefusal(message: string): boolean {
