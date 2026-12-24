@@ -311,6 +311,7 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
+    sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
     platform?: NodeJS.Platform;
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
@@ -369,6 +370,7 @@ function actionWorld(
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+    sessionSettings: options.sessionSettings,
     ...options.accounts,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.terminals,
@@ -5337,7 +5339,9 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   const resumeFlags = ["--no-daemon", "resume", sessionId, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"];
   const client = new FakeDaemonClient();
   const diagnostics: string[] = [];
+  const sessionReads: string[] = [];
   const world = actionWorld(client, { diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
+    sessionSettings: target => { sessionReads.push(target.sessionId); return Promise.resolve({ model: "gpt-changed" }); },
     refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
     sessionLister: { find: () => Promise.resolve(true), list: unexpected },
     identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok" as const, records: [{
@@ -5360,6 +5364,7 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   // The unmarked fake launch is refused further on; the point is which check refuses it.
   const reply = replies(world.link)[1];
   assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
+  assert.deepEqual(sessionReads, [], "a pinned session is never read for changed settings");
 });
 
 // The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
@@ -5550,7 +5555,7 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
 
 void test("cancelling a balancer account list aborts the read", async () => {
   let signal: AbortSignal | undefined;
-  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { list: (given) => {
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { write: () => Promise.reject(new Error("unused")), list: (given) => {
     signal = given;
     return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
   } } } });

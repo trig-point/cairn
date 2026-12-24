@@ -3,13 +3,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { AgentParentLinks, DispatchRosterReader, stampAgentReadings } from "@cairn/connector";
 import type { AgentFeedStatusMessage, AgentStateMessage } from "@cairn/contract";
 import { fleetParentRefFromWire, fleetParentRefToWire, type AgentParentLink, type FleetParentRef, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runLaneParentCommand, type LaneParentRuntime } from "../src/lane-parent.ts";
 import { fakePlane, feed, HERE as NODE, THERE as OTHER } from "./fake-lane-plane.mts";
+import { launchCairnBin, REFUSE_SHARED_MODULES } from "./support/installation-home-guard.mts";
 
 const ids = { lane: "11111111-1111-4111-8111-111111111111", first: "22222222-2222-4222-8222-222222222222", second: "33333333-3333-4333-8333-333333333333" };
 
@@ -240,4 +243,26 @@ void test("lane parent answers none or a roster parent only when a saved link co
     await ask(absent.rows([sessionless]), absent.rosterPath),
     await ask(linked.rows([sessioned, orch]), linked.rosterPath),
   ], [unreadable("parent-links-unavailable"), unreadable("parent-links-unavailable"), under("first-orch")]);
+});
+
+void test("cairn lane parent starts without the shared CLI modules and keeps its help", async context => {
+  const home = await mkdtemp(join(tmpdir(), "lane-parent-start-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { ...windowsChildVariables(process.env), HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), HERDR_PANE_ID: "w1:p1" };
+  const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
+  const start = async (...args: string[]) => {
+    const { child, exited } = launchCairnBin(process.execPath, args, environment);
+    context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    return { code: (await exited).code, stdout, stderr };
+  };
+  const asked = await start(...REFUSE_SHARED_MODULES, bin, "lane", "parent");
+  assert.deepEqual([asked.code, asked.stdout], [3, `${JSON.stringify({ status: "unreadable", reason: "plane-unavailable" })}\n`], asked.stderr);
+  assert.match(asked.stderr, /^cairn: lane parent: /mu);
+  const help = await start(bin, "lane", "parent", "--help");
+  assert.equal(help.code, 0, help.stderr);
+  assert.match(help.stdout, /cairn lane parent \[--pane <id>\]/u);
 });
