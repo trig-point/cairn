@@ -129,6 +129,15 @@ void test("only pid-named json files are opened, never the key files beside them
   assert.deepEqual([...new Set(source.opened)], [CAPTURED_FILE]);
 });
 
+void test("sessions by process leave out a file whose process start could not be read", async () => {
+  const other = CAPTURED.pid + 1;
+  const files = { [CAPTURED_FILE]: fileText(), [`${other}.json`]: fileText({ pid: other }) };
+  const source = fakeSource(files);
+  const readProcessStartTimes = () => Promise.resolve(new Map<number, number | "unread">([[CAPTURED.pid, CAPTURED_STARTED_AT_MS], [other, "unread"]]));
+  const reader = new ClaudeSessionStatusReader({ source: { ...source, readProcessStartTimes } });
+  assert.deepEqual([...await reader.sessionsByProcess()], [[CAPTURED.pid, CAPTURED.sessionId]]);
+});
+
 void test("a live Claude agent with no file reads unread", async () => {
   const reader = new ClaudeSessionStatusReader({ source: fakeSource({}) });
   assert.deepEqual(await stampAfterRead(reader, listOf(claudeAgent(CAPTURED.sessionId))), ["unread"]);

@@ -12,6 +12,7 @@ import type {
   ProviderTuple,
   SessionRotation,
 } from "./agent-identities.ts";
+import type { HerdrRun } from "./herdr-run.ts";
 
 /** The newest reading of a terminal's agent process, and the session that terminal listed when it began. */
 export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined }>;
@@ -285,7 +286,12 @@ export type GoneCounts = { since: GoneSince };
 const ATTACHED_GONE_MS = 60_000;
 
 /** What the connector knows about one fresh complete list beyond its agents. */
-export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; counts: GoneCounts; nowMs: number }>;
+export type AttachmentView = Readonly<{
+  panes: readonly ListedPane[];
+  run: Pick<HerdrRun, "closed" | "missing">;
+  counts: GoneCounts;
+  nowMs: number;
+}>;
 
 /**
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
@@ -316,12 +322,14 @@ function attachmentUpdates(
     if (attached === undefined) continue;
     const paneId = view.panes.find((pane) => pane.terminalId === record.lastBoundTerminalId)?.paneId;
     const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
-    if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
+    // The mark of an agent that is not back goes only with a closed pane.
+    const missing = view.run.missing?.has(cairnAgentId) === true;
+    if (!missing && lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
     updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating));
-    if (hasLeft(record, agents, view.panes)) {
+    if (hasLeft(record, agents, view, missing)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
       goneSince.set(cairnAgentId, since);
@@ -368,15 +376,16 @@ function listsAnotherSession(record: AgentIdentityRecord, agents: readonly RawAg
 }
 
 /**
- * Its pane is closed, or its terminal holds no agent of its kind. A pane with a new terminal is
- * neither. A pane moved to another workspace gets a new ID, so the terminal is looked for first.
+ * Its pane was closed, or its terminal holds no agent of its kind. A pane with a new terminal is
+ * neither, nor is one this Herdr run never listed. A moved pane gets a new ID, so the terminal is looked for first.
  */
-function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], panes: readonly ListedPane[]): boolean {
-  const { lastBoundTerminalId, lastBoundPaneId } = record;
+function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], { panes, run }: AttachmentView,
+  missing: boolean): boolean {
+  const { lastBoundTerminalId } = record;
   if (!panes.some((pane) => pane.terminalId === lastBoundTerminalId)) {
-    return !panes.some((pane) => pane.paneId === lastBoundPaneId);
+    return run.closed(record, panes);
   }
-  return !agents.some((agent) => agent.terminal_id === lastBoundTerminalId
+  return !missing && !agents.some((agent) => agent.terminal_id === lastBoundTerminalId
     && supportedAgentKindFor(agent.agent) === record.agentKind);
 }
 
