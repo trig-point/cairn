@@ -1,5 +1,5 @@
 import type { DerivePolicy, DerivedResult, ExternalRef, Observation, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
-import type { NotReportingReason, ProjectStatus } from "@cairn/contract/tracked-work-page";
+import type { ProjectDetail, NotReportingReason, ProjectStatus } from "@cairn/contract/tracked-work-page";
 import { confirmedMembers, type Attention } from "./tracked-work-attention.ts";
 import { keelObservation } from "./tracked-work-keel-notes.ts";
 import { requestKey } from "./tracked-work-keys.ts";
@@ -26,7 +26,7 @@ type Plan = StoredSnapshot<"keel">;
 export type PlanReading = Readonly<{
   snapshot: Plan;
   planned: ReadonlyMap<string, Readonly<{ state: "finished" | "open" | "unknown" }>>;
-  states: ReadonlyMap<string, "done" | "in-flight" | "ready" | "waiting">;
+  states: ReadonlyMap<string, NonNullable<ProjectDetail["keel"]>["tasks"][number]["state"]>;
   /** The tickets another tracked project holds, by uppercase key. */
   tracked: ReadonlyMap<string, Readonly<{ item: TrackedItem; member: Pick<Blocker, "issueRef" | "identifier"> }>>;
   /** Whether a tracked project's last read of its tickets still counts. */
