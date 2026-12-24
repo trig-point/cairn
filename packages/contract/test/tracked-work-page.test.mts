@@ -5,6 +5,7 @@ import { trackedWorkOrchestratorSetSchema } from "../src/generated/validators.ts
 import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
 import {
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
+  READY_DOUBT_TEXT,
   TRACKED_WORK_NOT_REPORTING_REASONS,
   TRACKED_WORK_PAGE_MAX_BYTES,
   TRACKED_WORK_REQUEST_MAX_BYTES,
@@ -616,4 +617,19 @@ void test("CAI-5428: a full rail of named orchestrators and a lane orchestrator 
   assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
   const decoded = decodeTrackedWorkSummary(encoded.value);
   assert.ok(decoded.ok && decoded.value.rail.every((entry) => entry.namedOrchestrator?.state === "running"));
+});
+
+void test("the reasons why a wait cannot be told hold exactly these words", () => {
+  assert.deepEqual(READY_DOUBT_TEXT, {
+    "readiness-not-confirmed": "plan or tickets not up to date",
+    "lanes-not-read": "lanes not read",
+    "machine-list-not-current": "a machine's lane list is not up to date",
+    "last-lane-machine-not-reporting": "its last lane's machine is not reporting",
+    "lane-ticket-not-read": "a lane's ticket was not read",
+    "host-just-started": "Cairn just started",
+    "pull-requests-not-read": "pull requests not read yet",
+    "pull-requests-refused": "pull request read limit reached",
+    "pull-requests-failed": "pull request read failed",
+    "pull-requests-too-old": "pull requests not up to date",
+  });
 });

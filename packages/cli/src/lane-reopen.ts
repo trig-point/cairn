@@ -5,7 +5,7 @@ import { ConfigResolutionError, loadConfig, type CairnConfig } from "@cairn/cont
 import type { AttemptRow, OpenAttempt } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
-import { readLiveHerdrAgents, reopenCommand, type LiveHerdrAgents } from "./lane-recent.ts";
+import { readLiveHerdrAgents, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--keep-open]\n"
@@ -119,8 +119,7 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
   const { parentName, parentNode } = reopenParent(lane);
   return [
     "start", lane.name, "--machine", lane.machine, "--kind", lane.kind, "--cwd", lane.workingDirectory, "--resume", lane.sessionId, "--brief", command.briefPath,
-    ...(lane.model === undefined ? [] : ["--model", lane.model]),
-    ...(lane.effort === undefined ? [] : ["--effort", lane.effort]),
+    ...reopenSettings(lane).flags,
     ...(parentName === undefined ? [] : ["--parent", parentName]),
     ...(parentNode === undefined ? [] : ["--parent-machine", parentNode]),
     ...(command.bypass ? ["--bypass"] : []),
