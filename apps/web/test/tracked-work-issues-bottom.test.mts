@@ -223,6 +223,8 @@ void test("tasks whose ticket was not read or not found have their own lists wit
   const open = text(sections.OtherOpenIssues, { detail: only(unread, missing, after) });
   assert.match(open, /^ Other open issues 3 0 ready · 1 waiting · 1 not read · 1 not found Ready 0 Waiting 1 .*? 1\.3 Title 1\.3 No lane After PER-1 \(not read\) Not read 1 .*? 1\.1 Title 1\.1 PER-1 External Last answer too old Not found 1 .*? 1\.2 Title 1\.2 PER-2 External $/u);
   assert.match(text(sections.BlockedBy, { detail: only(unread, missing, after) }), / 1 task waiting 1\.3 Title 1\.3 After PER-1 \(not read\) $/u);
+  const held = only(row("1.0", "ready"), { ...unread, dependsOn: ["1.0"] }, { ...missing, waitsFor: "a vendor reply" });
+  assert.match(text(sections.BlockedBy, { detail: held }), / 2 tasks waiting 1\.1 Title 1\.1 PER-1 External Not read waits for 1\.0 Last answer too old 1\.2 Title 1\.2 PER-2 External Not found Waits for: a vendor reply $/u);
   assert.deepEqual([unread, missing, row("1.4", "done")].map((task) => hasOtherOpen(only(task))), [true, true, false]);
 });
 

@@ -87,7 +87,7 @@ export type PageInput = Readonly<{
   asks?: readonly PageAsk[];
   /** A connection's stored answers about plan tickets that no tracked project holds. */
   outsideTickets?: (connectionId: string) => OutsideEntries;
-  /** False only when the connection's team list is read and lacks this team key. */
+  /** False when the connection is gone, or its team list is read and lacks this team key. */
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
 }>;
 
@@ -109,7 +109,7 @@ type Categories = ReadonlyMap<string, WorkflowCategory>;
 /** Why a ticket has no state: a confirmed absence, or the reason nothing current is known. */
 type UnreadTicket = Readonly<{ state: "not-found" }> | Readonly<{ state: "not-read"; notRead: KeelNotReadReason }>;
 
-/** For a key `outsideCategories` leaves out. `teamRead` is false only when the connection's team list is read and lacks the key's team. */
+/** For a key `outsideCategories` leaves out. `teamRead` is false when the connection is gone, or its team list is read and lacks the key's team. */
 function unreadTicket(entry: OutsideEntry | undefined, teamRead: boolean, now: number, staleAfterMs: number | null): UnreadTicket {
   const answer = entry?.answer ?? null;
   if (answer?.ticket === null && !tooOld(answer.readAt, now, staleAfterMs)) return { state: "not-found" };

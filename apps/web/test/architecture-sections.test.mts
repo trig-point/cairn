@@ -9,6 +9,7 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { capture, fitMarks, layoutSelect, NO_COPY, openPrograms, PROGRAMS_LEVEL, serveHost, WINDOW } from "./support/architecture-page.mts";
 import { layoutLevel } from "../src/features/architecture/levels.ts";
+import type { MapInput } from "../src/shared/keel-map/keelMap.ts";
 
 let browser: Browser;
 
@@ -514,7 +515,7 @@ void test("every line starts and ends on its own cards' borders and stays inside
  * Four sections across five waves, whose last tasks also wait on the first section's first task. ELK routes some of those
  * long lines below the lowest card, and the map is taller than a wide, short window allows at full zoom.
  */
-const skippingMap = {
+const skippingMap: MapInput = {
   criticalPath: [],
   tasks: [0, 1, 2, 3].flatMap((row) => [1, 2, 3, 4, 5].map((wave) => ({
     task: `r${String(row)}c${String(wave)}`, ticket: null, wave, state: "waiting", section: { id: `s${String(row)}`, label: `S${String(row)}` },
@@ -526,17 +527,44 @@ const skippingMap = {
   }))),
 };
 
+async function openMap(page: Page, map: MapInput): Promise<void> {
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/tracked-work`, { waitUntil: "load" });
+  await page.evaluate(async ([origin, input]) => {
+    const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
+    harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as Parameters<typeof harness.mountMap>[1]);
+  }, [sharedWebTestServerUrl(), JSON.stringify(map)]);
+}
+
+void test("a folded Tracked Work box shows both its not read and its not found count in full, two digits each", async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    type Task = MapInput["tasks"][number];
+    const states: Task["state"][] = Array.from({ length: 275 }, (_, index) => (index < 99 ? "done" : index < 187 ? "not-read" : "not-found"));
+    const section = { id: "1", label: "1. Board" };
+    const first = states.map((state, index): Task => ({ task: `1.${index + 1}`, ticket: null, dependsOn: [], wave: 1, state, section }));
+    await openMap(page, { criticalPath: [], tasks: [...first, { task: "2.1", ticket: null, dependsOn: first.map(({ task }) => task), wave: 2, state: "waiting", section }] });
+    const drawn = page.locator('.react-flow__node[data-id="fold:1:1"] .diagram-chip');
+    await drawn.first().waitFor();
+    const chips = await drawn.evaluateAll((all) => all.map((chip) => {
+      const [bounds, card] = [chip.getBoundingClientRect(), chip.closest(".diagram-card")!.getBoundingClientRect()];
+      return { text: chip.textContent, whole: chip.scrollWidth <= chip.clientWidth && bounds.right <= card.right && bounds.bottom <= card.bottom };
+    }));
+    await capture(page, "tracked-work-map-unread-counts");
+    assert.deepEqual(chips, ["99 of 275 done", "88 not read", "88 not found"].map((text) => ({ text, whole: true })));
+  } finally {
+    await context.close();
+  }
+});
+
 void test("a Tracked Work map line routed beyond the outermost card stays inside a wide, short canvas", async () => {
   const context = await browser.newContext({ viewport: { width: 2400, height: 600 } });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
-    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/tracked-work`, { waitUntil: "load" });
-    await page.evaluate(async ([origin, input]) => {
-      const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
-      harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as Parameters<typeof harness.mountMap>[1]);
-    }, [sharedWebTestServerUrl(), JSON.stringify(skippingMap)]);
+    await openMap(page, skippingMap);
     await page.locator(".react-flow__edge").first().waitFor({ state: "attached" });
     await page.waitForFunction(() => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test(document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "translate(0px, 0px) scale(1)"));
     const lines = await drawnLines(page);

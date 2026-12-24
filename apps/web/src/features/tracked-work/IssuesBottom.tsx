@@ -215,9 +215,11 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
   const label = (ref: PageMember["issueRef"]) => { const name = names(ref); return name.task === null ? name.identifier : `Task ${name.task}`; };
   const laneOf = new Map(assignments.flatMap((entry) => (entry.issueRef ? [[refKey(entry.issueRef), entry.lane.name] as const] : [])));
   const blocked = detail.members === null ? null : blockedMembers(detail.members);
-  const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting") ?? [];
   const done = new Set(detail.keel?.tasks.filter((task) => task.state === "done").map((task) => task.task));
   const openPrerequisites = (task: KeelTask) => task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ");
+  // A task whose ticket is unread or missing is listed only when something else holds it too.
+  const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting"
+    || ((task.state === "not-read" || task.state === "not-found") && (openPrerequisites(task) !== "" || task.waitsFor !== undefined))) ?? [];
   return (
     <div className="tw-section"><Panel>
       <SectionHeading title="Blocked by" />
@@ -260,6 +262,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                 <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
                 <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
                 <NoTicket task={task} />
+                {task.state !== "waiting" && <span className="tw-muted">{MAP_STYLE.states[task.state].label}</span>}
                 {openPrerequisites(task) !== "" && <span className="tw-muted">waits for {openPrerequisites(task)}</span>}
                 <WaitsFor task={task} />
                 <Unread task={task} />

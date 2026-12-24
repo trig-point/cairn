@@ -26,6 +26,9 @@ export const MAP_PRESET = {
   },
 };
 
+/** A folded box that counts both unread and missing tickets needs a second line of chips. */
+const TALL_MAP_PRESET = { ...MAP_PRESET, nodeHeight: 80 };
+
 /** One string per view; the diagram is keyed by it so each view fits its own layout on mount. */
 export const viewKey = (view: KeelMapView): string => JSON.stringify(view);
 
@@ -110,7 +113,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProp
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div className="tracked-map__canvas">
-            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={MAP_PRESET} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
+            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={nodes.some(({ kind, chips }) => kind === "group" && (chips?.length ?? 0) > 2) ? TALL_MAP_PRESET : MAP_PRESET} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
           </div>
         )}
     </div>

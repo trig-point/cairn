@@ -1421,7 +1421,9 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
-      readsTeam: (connectionId, teamKey) => teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
+      // A removed connection reads no team; while the vault has not answered, a connection may still arrive.
+      readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
+        : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
     },
     stop: async () => {
       open = false;

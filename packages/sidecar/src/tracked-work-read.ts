@@ -43,7 +43,7 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
-  /** False only when the connection's team list is read and lacks this team key. */
+  /** False when the connection is gone, or its team list is read and lacks this team key. */
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
 }>;
 

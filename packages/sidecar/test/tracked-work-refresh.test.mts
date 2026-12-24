@@ -2758,9 +2758,13 @@ void test("CAI-5846: a successful remove passes the removed connection exactly o
   const run = await startWith("successful-remove", vault, { schedule: steppedSchedule().schedule, configWork: false, fetchRequest: fakeLinear({ issues: [issue("a")] }).fetchRequest });
   run.access.refreshItem(register(run.access.store()!, projectRef("settings-work")));
   await run.logged(readOf("settings-work"));
-  await run.started.linear!.change(settingsRows, [], () => vault.write(JSON.stringify([])));
+  const readsTeam = () => run.access.readsTeam!("settings-work", "NOBODY");
+  let during: boolean | undefined;
+  await run.started.linear!.change(settingsRows, [], () => { during = readsTeam(); return vault.write(JSON.stringify([])); });
+  const after = readsTeam();
   await run.started.stop();
   assert.deepEqual(run.messages.filter((message) => message.startsWith(unknownRead)).length, 1);
+  assert.deepEqual([during, after], [true, false], "a removed connection reads no team, and until the write ends nobody knows");
 });
 
 void test("CAI-5821: a key replaced while a scheduled poll's read is held never sends the old key after the replace resolves", async () => {

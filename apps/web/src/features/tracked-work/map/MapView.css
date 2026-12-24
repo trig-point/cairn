@@ -146,6 +146,10 @@ main:has(.tracked-map__canvas),
   flex-wrap: nowrap;
 }
 
+.tracked-map .diagram-card[data-kind="group"] .diagram-card-chips {
+  flex-wrap: wrap;
+}
+
 .tracked-map .diagram-chip {
   flex: none;
 }
