@@ -64,6 +64,8 @@ type AttachedMark = Readonly<{
   working?: boolean;
   /** Its terminal listed another session that the record did not follow. */
   otherSession?: true;
+  /** The terminal a restart start was last written for; it is never started in twice. */
+  tried?: string;
 }>;
 
 /** A null mark removes it. */
@@ -608,6 +610,7 @@ function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecor
     cwd: attached.cwd,
     ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
     ...(attached.otherSession === true ? { otherSession: true as const } : {}),
+    ...(isText(attached.tried) ? { tried: attached.tried } : {}),
   } };
 }
 

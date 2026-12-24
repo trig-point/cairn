@@ -1,4 +1,5 @@
 import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
+import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 import { parseProcessIdentity, parseSavedLaunchSettings, type ProcessIdentity, type SavedLaunchSettings } from "./agent-identities.ts";
 import { isAbsolute } from "node:path";
 import { readLocalLine } from "./local-socket.ts";
@@ -22,8 +23,23 @@ export type LocalResumeNotice = "launch-settings-unavailable" | "permission-defa
 
 export const LOCAL_RESUME_BUDGET_MS = 60_000;
 
-export class UnwrittenResumeFenceError extends Error {
-  public constructor() { super("Session resume refused (stale-fence)."); }
+/** A resume the executor answered with a refusal, told apart by its fields, never by its words. */
+export class LocalResumeRefusal extends Error {
+  public readonly code: UplinkRefusalCode;
+  /** Nothing reached the pane, so the same start may be tried again. */
+  public readonly unwritten: boolean;
+  public readonly routeMissing: boolean;
+
+  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false) {
+    super(message);
+    this.code = code;
+    this.unwritten = unwritten;
+    this.routeMissing = routeMissing;
+  }
+}
+
+export class UnwrittenResumeFenceError extends LocalResumeRefusal {
+  public constructor() { super("Session resume refused (stale-fence).", "stale-fence", true); }
 }
 
 export const LOCAL_RESUME_READY = "session.resume.ready";
