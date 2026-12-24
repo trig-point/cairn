@@ -400,7 +400,7 @@ void test("the page and the summary carry the same waits: a count with the oldes
   run.state.fleet = fleetOf([], { "node-off": "offline" });
   run.pass();
   assert.deepEqual(shown(run), {
-    rail: { waiting: 2, longestSince: at(NOW), cannotTell: 1, notConnected: ["node-off machine"] },
+    rail: { waiting: 2, longestSince: at(NOW), cannotTell: 1, notConnected: ["node-off machine"], judged: "yes" },
     tickets: [["CAI-2", "1.2", at(NOW)], ["CAI-1", "1.1", at(NOW + 5 * MINUTE)], ["CAI-3", "1.3", "pull-requests-failed"]],
   });
 });
@@ -410,11 +410,64 @@ void test("a project without lanes shows no wait fields, and one with nothing to
   run.state.fleet = fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" });
   assert.deepEqual(shown(run), { rail: undefined, tickets: undefined });
   run.state.fleet = new Error("feed closed");
-  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }, tickets: [["CAI-1", "1.1", "lanes-not-read"]] });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "yes" }, tickets: [["CAI-1", "1.1", "lanes-not-read"]] });
   run.state.fleet = fleetOf([], { "node-off": "offline" });
   run.membership("board", { "CAI-1": "started" });
   run.pass();
-  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] }, tickets: [] });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: "yes" }, tickets: [] });
+});
+
+void test("a project with nothing counted says whether it was judged, so an old, failed or missing read never looks like no waiting ticket", async (context) => {
+  const doubt = "readiness-not-confirmed";
+  const other = (run: ReturnType<typeof host>) => {
+    run.register("other", false);
+    run.membership("other", { "CAI-2": "unstarted" });
+    run.commit(run.project("other"), { role: "membership" }, failed);
+  };
+  const rows: readonly (readonly [string, string, (run: ReturnType<typeof host>) => void, boolean?])[] = [
+    ["current reads", "yes", () => {}],
+    ["the plan was read before and failed now", doubt, (run) => run.commit(run.project("board"), { role: "keel", ...KEEL_SOURCE }, failed)],
+    ["the tickets were read before and failed now", doubt, (run) => run.commit(run.project("board"), { role: "membership" }, failed)],
+    ["the reads are old", doubt, (run) => run.later(120)],
+    ["another project holds a ready task and its read failed", doubt, (run) => { other(run); run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]); }],
+    ["a task's ticket was never read", doubt, (run) => run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-404" }])],
+    ["a task without a current read waits for an event", "yes", (run) => { other(run); run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2", waitsFor: "A release." }]); }],
+    ["no plan", "no-plan", () => {}, false],
+    ["no plan known, and the project's read failed", doubt, (run) => run.commit(run.project("board"), { role: "project" }, failed), false],
+  ];
+  for (const [name, judged, change, keeled = true] of rows) await context.test(name, (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board", keeled);
+    run.membership("board", { "CAI-1": "started" });
+    if (keeled) run.keel("board", [{ ticket: "CAI-1" }]);
+    change(run);
+    run.pass();
+    const { waits, cannotTell, judged: answered } = run.waits.answer(run.store.item(itemId)!, STALE_MS);
+    assert.deepEqual([waits, cannotTell, answered], [[], [], judged]);
+  });
+  await context.test("a plan never read reaches the page and the summary", (inner) => {
+    const run = host(inner);
+    run.register("board");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.pass();
+    assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: doubt }, tickets: [] });
+  });
+  await context.test("a ready ticket whose wait is not stored yet, new or after its lane left", (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.keel("board", [{ ticket: "CAI-1" }]);
+    run.links("CAI-1");
+    const judged = () => run.waits.answer(run.store.item(itemId)!, STALE_MS).judged;
+    const seen = [judged()];
+    run.state.fleet = fleetOf([LANE]);
+    run.pass();
+    seen.push(judged());
+    run.state.fleet = fleetOf();
+    seen.push(judged());
+    run.pass();
+    assert.deepEqual([...seen, judged()], [doubt, "yes", doubt, "yes"]);
+  });
 });
 
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
@@ -442,10 +495,10 @@ void test("the answer from reads a page has loaded equals the answer from the st
 void test("a counted ticket that left the tracked projects keeps its task and the key the plan names it by", (context) => {
   const run = waiting(context);
   run.membership("board", { "CAI-2": "unstarted" });
-  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }, tickets: [["CAI-1", "1.1", "readiness-not-confirmed"]] });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "readiness-not-confirmed" }, tickets: [["CAI-1", "1.1", "readiness-not-confirmed"]] });
   run.keel("board", [{ ticket: "CAI-2" }]);
   run.commit(run.project("board"), { role: "membership" }, failed);
-  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }, tickets: [["CAI-1", null, "readiness-not-confirmed"]] });
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "readiness-not-confirmed" }, tickets: [["CAI-1", null, "readiness-not-confirmed"]] });
 });
 
 void test("handed-in reads also decide whether the project that holds a plan's ticket is up to date", (context) => {
