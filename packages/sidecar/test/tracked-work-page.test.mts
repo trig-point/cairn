@@ -707,7 +707,7 @@ void test("a project whose open tickets all wait reads Blocked, and one ticket t
 });
 
 void test("a lane at work moves its ticket past an ask, and a lane's question neither moves nor holds it", () => {
-  const boss = { agentId: "boss", name: "boss", node: "m5" };
+  const boss = { agentId: "boss", name: "boss", node: "laptop" };
   const cases: readonly [string, Parameters<typeof statusOf>, ReturnType<typeof statusOf>][] = [
     ["an ask alone", [[waiting], { asks: ["CAI-1"] }], { word: "blocked", reason: "Waiting on you", needYou: 1 }],
     ["an ask with a working lane", [[waiting], { asks: ["CAI-1"], claims: [claim("CAI-1", "working")] }], { word: "in-progress", blocked: 1, needYou: 1 }],
