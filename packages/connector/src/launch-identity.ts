@@ -116,6 +116,7 @@ async function initialLaunchFields(request: LaunchIdentityRequest) {
     ...(request.paneId === undefined ? {} : { launchPaneId: request.paneId }),
     ...(launchTerminalId === undefined ? {} : { launchTerminalId }),
     ...(request.bypass === undefined ? {} : { permissionMode: "bypass" as const }),
+    launchedAtMs: Date.now(),
     // Every start keeps its settings for a later resume; only a known terminal names the launch.
     ...(request.settings === undefined ? {} : { launchSettings: request.settings }),
     ...(request.settings === undefined || launchTerminalId === undefined ? {} : { launchId: randomUUID() }),
@@ -375,6 +376,7 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
   return {
     ...(settings?.model === undefined ? {} : { model: settings.model }),
     ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
+    ...(settings?.effortAuto === true ? { effortAuto: true } : {}),
     ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
     permissionMode: bypass ? "bypass" : "default",
   };
@@ -446,6 +448,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     launchPaneId: request.paneId,
     launchTerminalId,
     launchId: randomUUID(),
+    launchedAtMs: Date.now(),
     ...(resumeSettings === undefined ? {} : {
       launchSettings: resumedLaunchSettings(resumeSettings, request.bypass),
     }),

@@ -626,6 +626,8 @@ export type AgentStartActionPayload = Readonly<{
   /** Absent means the harness default: the connector adds no flag rather than guessing one. */
   model?: string;
   effort?: AgentEffortLevel;
+  /** A permission switch's model and effort are not typed: the session's change and the saved values come first. */
+  settingsAreFallback?: boolean;
   /** The sidecar-minted Cairn agent ID the connector records before it launches (CAI-2034). */
   cairnAgentId?: string;
   /** Absent means default: the connector adds no permission flag. */
@@ -2843,6 +2845,14 @@ function requiredRepositoryKey(payload: Record<string, unknown>): string {
   return key;
 }
 
+function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartActionPayload, "model" | "effort" | "settingsAreFallback"> {
+  return {
+    ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
+    ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
+    ...(payload.settingsAreFallback === true ? { settingsAreFallback: true } : {}),
+  };
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
@@ -2869,8 +2879,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
-    ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
+    ...parseStartSettings(payload),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
