@@ -9,11 +9,12 @@ import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import {
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, LINEAR_WEB_ORIGIN, parseServerMessage,
-  type AskOperation, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type TrackedWorkDirectorRequestMessage,
+  type AskOperation, type DirectorGatewayRequestMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type ProviderEndpointsRequest, type ProviderEndpointsResult, type TrackedWorkDirectorRequestMessage,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
+import { directorGatewayDisposition } from "../src/director-gateway.ts";
 import { directorInboxDisposition } from "../src/director-inbox.ts";
 import { directorStartupAsksDisposition } from "../src/director-startup-asks.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -69,12 +70,24 @@ async function fixture(context: TestContext) {
   const trackedRoutes = createTrackedWorkDispositions({ store: () => tracked, connections: [{ connectionId: "linear" }], policyFor: () => assert.fail("no page is read"),
     refreshItem: () => undefined, refreshInitiative: () => undefined, cancelItem: () => undefined,
   }, { checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }) });
+  const dispatched: ProviderEndpointsRequest[] = [];
+  const recorded: string[] = [];
+  const gateway = { answer: (request: ProviderEndpointsRequest): Promise<ProviderEndpointsResult> =>
+    Promise.resolve(request.op === "list" ? { status: "available", endpoints: [] } : { status: "done" }) };
   const router = new MessageRouter({ nodeIdDefault: host, dispositions: {
     ...controller.createDispositionTable({ kind: "handler", handle: (message, caller) => inbox.handle(message, caller) }),
     "operator.ask.request": asks,
     "director.startup-asks.request": directorStartupAsksDisposition({
       checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
       readAsks: asks.readStartupAskWords, onError: error => { failures.push(error); },
+    }),
+    "director.gateway.request": directorGatewayDisposition({
+      checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
+      dispatch: request => {
+        dispatched.push(request);
+        return gateway.answer(request);
+      },
+      record: line => { recorded.push(line); }, onError: error => { failures.push(error); },
     }),
     ...trackedRoutes,
   } });
@@ -155,7 +168,9 @@ async function fixture(context: TestContext) {
     assert.equal(frame.result.kind, "list");
     return frame.result.asks;
   };
-  return { request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write };
+  const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
+    laneRequest(node, { type: "director.gateway.request", operation });
+  return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write };
 }
 
 void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
@@ -577,4 +592,49 @@ void test("a start-up ask store that cannot be read answers unavailable, never a
   asks.openDatabase()!.prepare("INSERT INTO asks VALUES (?, ?, ?)").run("damaged", -1, JSON.stringify({ startup: {} }));
   assert.deepEqual(await read(), { kind: "error", code: "unavailable" });
   assert.equal(failures.length, 1);
+});
+
+void test("the named director renames and toggles an endpoint and each change is recorded; a lane, another session and a raw remove are refused", { timeout }, async context => {
+  const { endpoints, dispatched, recorded } = await fixture(context);
+  const revision = "r".repeat(43);
+  const target = { name: "local", revision };
+  const answer = async (operation: Parameters<typeof endpoints>[0], node = member) => {
+    const reply = await endpoints(operation, node);
+    if (reply.type !== "director.gateway.result") assert.fail(JSON.stringify(reply));
+    return reply.result;
+  };
+  for (const change of [{ op: "rename", ...target, newName: "spare" }, { op: "off", ...target }, { op: "on", ...target }] as const) {
+    assert.deepEqual(await answer({ ...change, paneId: "pane-director" }), { kind: "answered", reply: JSON.stringify({ status: "done" }) });
+  }
+  assert.deepEqual(dispatched, [{ balancer: "endpoints", op: "rename", ...target, newName: "spare" },
+    { balancer: "endpoints", op: "off", ...target }, { balancer: "endpoints", op: "on", ...target }]);
+  assert.deepEqual(recorded, ['Director null: endpoint rename "local" to "spare": done', 'Director null: endpoint off "local": done',
+    'Director null: endpoint on "local": done']);
+  for (const [node, pane] of [[member, "other"], [host, "orch"]] as const) {
+    assert.deepEqual(await answer({ op: "off", ...target, paneId: `pane-${pane}` }, node), { kind: "error", code: "not-the-director" });
+  }
+  assert.deepEqual(await answer({ op: "off", ...target, revision: "stale", paneId: "pane-director" }), { kind: "error", code: "invalid-change" });
+  const removal = await endpoints({ op: "remove", ...target, paneId: "pane-director" } as Parameters<typeof endpoints>[0]);
+  assert.equal(removal.type === "error" && removal.code, "validation-failed");
+  assert.equal(dispatched.length, 3);
+  assert.equal(recorded.length, 3);
+  assert.deepEqual(await answer({ op: "list" }, host), { kind: "answered", reply: JSON.stringify({ status: "available", endpoints: [] }) });
+});
+
+void test("an endpoint change that fails or is refused is logged with its outcome, and only a valid name is written", { timeout }, async context => {
+  const { endpoints, gateway, recorded, failures, asks, designation } = await fixture(context);
+  asks.openDatabase()!.prepare("DELETE FROM director_designation").run();
+  asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)").run(JSON.stringify({ ...designation, label: "lead" }));
+  const rename = async (newName: string) => {
+    const reply = await endpoints({ op: "rename", name: "local", newName, revision: "r".repeat(43), paneId: "pane-director" });
+    if (reply.type !== "director.gateway.result" || reply.result.kind !== "answered") assert.fail(JSON.stringify(reply));
+    return JSON.parse(reply.result.reply) as ProviderEndpointsResult;
+  };
+  gateway.answer = () => Promise.reject(new Error("lost"));
+  assert.deepEqual(await rename("spare"), { status: "unconfirmed" });
+  assert.equal(failures.length, 1);
+  gateway.answer = () => Promise.resolve({ status: "unavailable", reason: "name-invalid" });
+  await rename(["https:", "", ["models", "example", "test"].join("."), "v1"].join("/"));
+  assert.deepEqual(recorded, ['Director "lead": endpoint rename "local" to "spare": unconfirmed',
+    'Director "lead": endpoint rename "local" to (name not valid): unavailable (name-invalid)']);
 });
