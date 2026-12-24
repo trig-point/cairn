@@ -48,7 +48,7 @@ export async function confirmLanePlacement(request: PlacementRequest, offer: Pla
 }
 
 export function confirmedLaneReusable(request: PlacementRequest, offer: PlacementOffer, reply: SpawnRelayReply): boolean {
-  if (reply.outcome === "refused") return ["machine-not-connected", "input-overloaded", "source-revoked", "parent-not-found", "mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "stale-fence", ...SIGN_IN_START_REFUSALS].includes(reply.code);
+  if (reply.outcome === "refused") return ["machine-not-connected", "input-overloaded", "source-revoked", "parent-not-found", "mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "stale-fence", "codex-sign-in-expired", ...SIGN_IN_START_REFUSALS].includes(reply.code);
   if (reply.outcome !== "placement") return false;
   if (reply.status === "confirm" && validOffer(request, reply.offer)) {
     return reply.offer.nodeId !== offer.nodeId || !sameManagedRoute(reply.offer.route, offer.route);

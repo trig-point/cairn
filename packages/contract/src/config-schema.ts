@@ -361,6 +361,8 @@ const localProviderUsageSchema = zod.strictObject({
   codex: zod.strictObject({
     port: loopbackPortSchema,
     guestPasswordPath: usageCredentialPathSchema,
+    /** A codex-lb dashboard user with the Operator role, for Settings. Its reader can create proxy API keys and write settings. */
+    adminLoginPath: usageCredentialPathSchema.optional(),
   }).optional(),
 });
 
@@ -1187,6 +1189,7 @@ export const externalizedConfigPaths = [
   "connector.providerUsage.claude.keyPath",
   "connector.providerUsage.codex.port",
   "connector.providerUsage.codex.guestPasswordPath",
+  "connector.providerUsage.codex.adminLoginPath",
   "notifications.keywords",
   "sidecar.webBuildDirectory",
   "connector.uplink.keepaliveIntervalMilliseconds",

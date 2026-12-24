@@ -32,6 +32,8 @@ export type ServicePlan = Readonly<{
   herdrChangedFields?: readonly string[];
   /** The real release a service run from the release link starts from; recorded the moment it starts (CAI-5917). */
   startedRelease?: string;
+  /** The release a restored definition started through the link, when the replace failed. */
+  restartedRelease?: () => string | undefined;
   /** What the live definition changed from its record; the replace rewrites it. */
   changed?: readonly string[];
 }>;
@@ -509,10 +511,16 @@ function permitsHerdrRestart(name: string, restartHerdr: boolean | undefined): b
 }
 
 /** Admission, revoke and rollback read the release from here, so it is saved before any later check can throw. */
-async function saveStartedRelease(saved: RecordedService, plan: ServicePlan, record: InstallRecord, path: string, operations: ConfigWriteOperations | undefined): Promise<void> {
-  if (plan.startedRelease === undefined) return;
-  saved.startedRelease = plan.startedRelease;
+async function saveStartedRelease(saved: RecordedService, release: string | undefined, record: InstallRecord, path: string, operations: ConfigWriteOperations | undefined): Promise<void> {
+  if (release === undefined) return;
+  saved.startedRelease = release;
   await writeInstallRecord(path, record, operations);
+}
+
+/** A failed disable never stopped the old process, so it still runs what it ran. */
+function releaseStartedBy(result: ServiceResult, expected: "registered" | "replaced", plan: ServicePlan): string | undefined {
+  if (result.outcome === expected) return plan.startedRelease;
+  return result.outcome === "failed" && result.previousStarted === true && result.step !== "disable" ? plan.restartedRelease?.() : undefined;
 }
 
 export async function applyServicePlan(manager: ServiceManager, plan: ServicePlan, record: InstallRecord, path: string, operations?: ConfigWriteOperations, confirmApplication?: () => Promise<boolean>, progress: ServiceProgress = {},
@@ -549,7 +557,7 @@ export async function applyServicePlan(manager: ServiceManager, plan: ServicePla
   }
   requireReplacementAllowed(result);
   const expected = appliedOutcome(operation);
-  if (result.outcome === expected) await saveStartedRelease(saved, plan, record, path, operations);
+  await saveStartedRelease(saved, releaseStartedBy(result, expected, plan), record, path, operations);
   installPhase(progress, `inspecting ${shortName}`, result.outcome === expected ? "0" : "failed");
   const inspection = await inspectAfterOperation(manager, plan);
   if (result.outcome !== expected) {
