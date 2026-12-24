@@ -232,7 +232,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Needs the operator's yes at that time. Starts after 4.39, 4.44 and 4.47, on a build that has all three. The question names the balancer's two network calls of its own at every start (design decision 7). The Claude and Codex containers keep their IDs and start times. Rollback: take Gemini out of the gateway kinds.
 
-- [ ] 4.46 When Cairn cannot read a balancer, the key status says that a removed machine's key was not checked (CAI-6755)
+- [x] 4.46 When Cairn cannot read a balancer, the key status says that a removed machine's key was not checked (CAI-6755)
 
   Today it says that the key is still there, which led to a wrong decision about 4.43.
 
@@ -398,7 +398,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Without it, accounts that nobody uses show old or missing usage. A value that is already set stays.
 
-- [ ] 7.26 An upgrade leaves a gateway container on an earlier pinned version alone, and its install record still loads (CAI-6744)
+- [x] 7.26 An upgrade leaves a gateway container on an earlier pinned version alone, and its install record still loads (CAI-6744)
 
   Comes before 7.24. Today Cairn knows only the current pin, so after a new pin it refuses the container it made. It gets a list of its earlier versions, and the upgrade prints one line with the 7.24 command.
 

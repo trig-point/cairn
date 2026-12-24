@@ -10,6 +10,7 @@ import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
 import { AskCommand } from "./AskCommand.tsx";
+import { AskStopLane } from "./AskStopLane.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
 
@@ -303,8 +304,11 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
         <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
         <AskCommand ask={ask} changed={changed} panel />
         {ask.status !== "open" && <AskOutcome ask={ask} />}
-        {ask.status === "open" && ask.startup !== undefined && <Link className="underline" to="/agents/on/$nodeId/$agentId"
-          params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>}
+        {ask.status === "open" && ask.startup !== undefined && <div className="flex flex-wrap items-center gap-3">
+          <Link className="underline" to="/agents/on/$nodeId/$agentId"
+            params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>
+          <AskStopLane startup={ask.startup} />
+        </div>}
         {ask.status === "open" && ask.startup === undefined && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
           <AskReply ask={ask} prepared={ask.command && preparedAnswer(ask.command.nodeId, ask.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}
