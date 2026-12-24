@@ -391,7 +391,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [x] 9.6 CAI-6757 On Windows, "Switch to bypass permissions" works for an orchestrator that Cairn did not start itself, instead of "Can't restart this agent"
 - [x] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn (depends on: 9.9)
   - Starts after 9.9, which changes the same restart.
-- [ ] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file (depends on: 9.9)
+- [x] 9.8 CAI-6773 A permission switch refuses, or names, before it stops the agent, what its relaunch would refuse or leave out: the home folder and the person's own settings file (depends on: 9.9)
   - It waited for the next change to the relaunch, and 9.9 was that change.
 - [x] 9.9 CAI-6785 A permission switch that does not finish no longer blocks the starts and switches of its machine: it holds only its own agent, and only while it runs
   - 9.6 made the switch work for the host's own agents, so an update of the host waits for this row.
@@ -494,9 +494,11 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
 - [ ] 12.46 CAI-6825 agent-config: the lane hooks ask Cairn who an agent's parent is now, instead of reading the roster only (depends on: 12.45)
   - Split from 12.45, because it changes another repository.
-- [ ] 12.47 CAI-6836 A lane start on a Mac waits up to 10 seconds for its GitHub shell setup, instead of refusing after 2
+- [x] 12.47 CAI-6836 A lane start on a Mac waits up to 10 seconds for its GitHub shell setup, instead of refusing after 2
 - [ ] 12.48 CAI-6838 After a Herdr restart, an agent that was resumed by hand counts as back, and only its own closed pane takes it off the list
   - Split from 12.39: the connector's part, before its command and tool.
+- [ ] 12.49 CAI-6848 An agent's knowledge-base server on the host loads the search index at the first search, instead of at every start
+  - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
 
 ## Keel
 
@@ -712,7 +714,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.45", "ticket": "CAI-6817", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.46", "ticket": "CAI-6825", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
     { "task": "12.47", "ticket": "CAI-6836", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.48", "ticket": "CAI-6838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.48", "ticket": "CAI-6838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

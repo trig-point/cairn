@@ -115,7 +115,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 ## 6. Keel, roll-up and orchestrator checks
 
 - [x] 6.1 The tracker says when a project's keel is out of date: tickets not in it, tasks without a ticket, and keel and Linear states or dependencies that disagree (CAI-5430) (merged: #2884)
-- [ ] 6.2 One command slots a ticket into its project's keel, links its Linear blockers, and reports success only after the host reads the published commit (CAI-5431)
+- [ ] 6.2 One command slots a ticket into its project's keel, and reports success only after the host reads the published commit (CAI-5431)
   It keeps a `waitsFor` that a row already has.
 - [x] 6.3 OPS (no PR): Show each open ticket's lane and a row state built from live fleet claims, with stale or missing feeds read as unknown (CAI-5427)
   Main covers part of the scope: #2853 for the row-state behaviour. #2860's contribution against the original acceptance is unverified. The open bullets conflicted with #2853's reviewed state rules and were closed.
@@ -193,8 +193,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   What happened is computed, only the reason is written. The fixed list of reasons comes from the audit. Tests: an added task or a changed dependency without a line is refused; a tick passes; an old keel without a log passes until it changes.
 - [ ] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800)
   First the written order: the plan says which ready task comes first, the board shows it as next, and a start that passes over it needs a reason. Then five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
-- [ ] 6.48 A keel is the one owner of its dependencies: a command writes the missing Linear links and lists every contradiction for the crew that owns the project (CAI-6802)
-  It deletes no link and never settles a contradiction. An approach review comes before the build and asks whether 6.6 makes it unnecessary.
+- [ ] 6.48 The board lists only the dependencies on which the plan and Linear really disagree, so the crew that owns the project can settle them (CAI-6802)
+  The plan is the one owner of its dependencies. The approach review of Dec 24, 2026 dropped the command that copies them into Linear, because the plan can be read wherever the order matters. Tests: a dependency only the plan has gives no line; a link only Linear has gives one; the reverse gives the second kind; a finished ticket at either end gives none.
 - [ ] 6.49 The board says when a plan's ticket could not be read or does not exist, instead of showing it as waiting (CAI-6803)
   Part 2 of 6.44: the two states with their reasons, on the map, in the lists and on the command line.
 - [ ] 6.50 agent-config: `/keel` asks for a line estimate for each program when a judgment task names two or more (CAI-6806)
@@ -206,6 +206,10 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 4.2 follows the same rule.
 - [ ] 6.53 The board's Linear reads stay inside their hourly budget: a refused read does not make the next one read everything, and tickets that came from another team are reused (CAI-6843)
   Tests: a refused read, then a good one that reads only what changed; a project whose content could not be read is still read in full; tickets moved from another team are reused; the page shows the newest reason.
+- [ ] 6.54 A project's "Blocked" status and its count of blocked tickets also read the plan's dependencies, not only Linear's links (CAI-6851)
+  Split from 6.48. A ticket that waits only for an earlier task, where only the plan says so, counts as able to move today, and the project reads "In progress". Tests: pairs that differ in one fact; an old read of the plan never gives Blocked.
+- [ ] 6.55 agent-config: the skills write no Linear links between two tasks of a plan on the board, and a canceled blocker no longer refuses a lane start (CAI-6852)
+  Split from 6.48, and the last of the three: until 6.6 runs on every machine, Linear's links are the only check of the order. It ships in trig-point/agent-config.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -340,12 +344,14 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.45", "ticket": "CAI-6797", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.46", "ticket": "CAI-6798", "noPr": null, "dependsOn": ["6.45"], "complexity": "standard", "gate": "none" },
     { "task": "6.47", "ticket": "CAI-6800", "noPr": "SPIKE", "dependsOn": ["6.45"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.48", "ticket": "CAI-6802", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.48", "ticket": "CAI-6802", "noPr": null, "dependsOn": ["6.51"], "complexity": "judgment", "gate": "none" },
     { "task": "6.49", "ticket": "CAI-6803", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
     { "task": "6.50", "ticket": "CAI-6806", "noPr": null, "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.51", "ticket": "CAI-6816", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
     { "task": "6.52", "ticket": "CAI-6819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.53", "ticket": "CAI-6843", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.54", "ticket": "CAI-6851", "noPr": null, "dependsOn": ["6.42"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.55", "ticket": "CAI-6852", "noPr": null, "dependsOn": ["6.6", "6.48", "6.53", "6.54"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
