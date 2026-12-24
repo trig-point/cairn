@@ -21,6 +21,7 @@ import { sameOwnedDefinitions } from "./uninstall-services.ts";
 import { clearTunnelStrays, recordedTunnelLaunchers } from "./tunnel-strays.ts";
 import { installedMember, printMemberRevoke, requestMemberRevoke } from "./member-revoke.ts";
 import { GATEWAY_KEY_NOTICE, previewGateway, removeGateway } from "./uninstall-gateway.ts";
+import { volumeGone } from "./uninstall-docker.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
 import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-bootstrap.ts";
@@ -51,9 +52,20 @@ function afterExitKept(state: StatePlan, kept: KeptPath): boolean {
   return state.afterExit !== undefined && [state.afterExit.tools, state.afterExit.bin].includes(kept.path);
 }
 
-/** The kept lines; the bootstrap folders that go after exit print apart, only when their removal cannot start. */
+/** The kept lines; the bootstrap folders that go after exit print apart, only when their removal cannot start. A file held for a volume prints once the volume's end is known. */
 function printKept(state: StatePlan, context: UninstallContext, afterExit = false): void {
-  for (const kept of state.kept) if (afterExitKept(state, kept) === afterExit) context.print(keptLine(kept, context.platform));
+  for (const kept of state.kept) if (kept.volume === undefined && afterExitKept(state, kept) === afterExit) context.print(keptLine(kept, context.platform));
+}
+
+/** Last, because the receipt can still remove a volume: a file held for one goes with it, or is named as kept. */
+async function settleHeldFiles(plan: UninstallPlan, context: UninstallContext): Promise<void> {
+  const remove = (path: string, folders: readonly string[] = []) => applyState([path], plan.protectedRoots, context.print, folders, plan.retained);
+  for (const kept of plan.state.kept) {
+    if (kept.volume === undefined || await entryAt(kept.path) === undefined) continue;
+    if (!await volumeGone(context.docker, kept.volume)) { context.print(keptLine(kept, context.platform)); continue; }
+    await remove(kept.path);
+    for (const folder of [dirname(kept.path), plan.paths.cairnState]) if ((await readdir(folder)).length > 0) break; else await remove(folder, [folder]);
+  }
 }
 
 async function afterExitNames(state: StatePlan): Promise<string> {
@@ -116,6 +128,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
     for (const key of keys) print(`Would delete GitHub deploy key ${key.title} (id ${String(key.id)}) from ${key.repository}.`);
   }
   printKept(plan.state, context);
+  for (const { path, volume } of plan.state.kept) if (volume !== undefined) print(`Would remove ${path} once Docker volume ${volume} is gone.`);
   for (const { target } of plan.services) print(`Would remove service ${serviceName(target)}.`);
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
@@ -430,6 +443,7 @@ async function finishApplied(plan: UninstallPlan, registryConfirmed: boolean, co
 async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: UninstallContext): Promise<number> {
   plan.left.forEach(context.print);
   printKept(plan.state, context);
+  await settleHeldFiles(plan, context);
   // A rerun must still find the bootstrap's Node while an agent CLI's MCP entry is unaccounted for.
   if (!reportMcp(plan.mcp, context.print)) { printKept(plan.state, context, true); return 1; }
   if (!confirmed) {
@@ -616,6 +630,7 @@ async function idleReplay(initial: UninstallPlan, loaded: LoadedReceipt, context
   initial.left.forEach(context.print);
   printKept(initial.state, context);
   const { code, kept } = await finishReceipt(loaded, initial, context, replay, undefined, lockedReplay);
+  await settleHeldFiles(initial, context);
   // As on the full path, an agent CLI or keychain left unchecked keeps the bootstrap tools for the rerun.
   if (![reportMcp(initial.mcp, context.print), reportHerdrSigning(initial.herdrSigning, context.print)].every(Boolean)) { printKept(initial.state, context, true); return 1; }
   if (initial.state.afterExit !== undefined && !kept) await removeAfterExit(initial, context);
@@ -746,6 +761,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     const { confirmed: registryConfirmed, plan, replay } = applied;
     if (!registryConfirmed) { printKept(plan.state, context, true); return 1; }
     const { code, kept } = applied.receipt ?? await finishReceipt(loaded, plan, context, replay, undefined, lockedReplay);
+    await settleHeldFiles(plan, context);
     if (code === 0) return await finishApplied(plan, registryConfirmed, context);
     if (!kept) await removeAfterExit(plan, context);
     return code;

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { recordReceipt } from "@cairn/contract/install-receipt";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import type { InstallRecord } from "../src/install-shared-types.ts";
+import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
@@ -78,6 +79,64 @@ void test("CAI-3156: with Docker stopped, a gateway host's uninstall keeps the r
   assert.equal(await uninstall(fixture, { docker: fakeDocker(gateway.containers, gateway.volumes, gateway.images) }), 0, fixture.output.join("\n"));
   assert.deepEqual([gateway.containers.size, gateway.volumes.size], [0, 0]);
 }));
+
+const SAVED_LOGINS = "synthetic saved logins\n";
+/** Every Docker command fails as it does while the Docker server is stopped. */
+const stoppedDocker: ModelGatewayDockerAdapter = { hostPath: (path) => Promise.resolve(path), run: () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon. Is the docker daemon running?" }) };
+
+async function savedLoginHost(fixture: Fixture) {
+  const gateway = await gatewayHost(fixture), files = codexLoginPaths(fixture.paths.cairnState);
+  for (const path of Object.values(files)) await put(path, SAVED_LOGINS);
+  return { ...gateway, files, kept: `Kept ${files.saved}: it holds the password for Docker volume codex-lb-data.` };
+}
+
+async function recordCodexLb(fixture: Fixture, saved: string) {
+  for (const item of [{ kind: "docker", object: "volume", name: "codex-lb-data" }, { kind: "file", path: saved }] as const) {
+    await recordReceipt(fixture.context.environment, "darwin", "model-gateway", item, "created");
+  }
+}
+
+for (const [why, arrange] of [
+  ["Docker is stopped", () => stoppedDocker],
+  ["the volume does not carry Cairn's label", (docker: ModelGatewayDockerAdapter): ModelGatewayDockerAdapter => ({ ...docker, run: (argumentsList) =>
+    argumentsList[0] === "volume" && argumentsList[1] === "inspect" ? Promise.resolve({ exitCode: 0, stdout: "\n" }) : docker.run(argumentsList) })],
+] as const) void test(`uninstall that leaves codex-lb's volume because ${why} keeps its saved logins until a rerun finds the volume gone`, async () => sandbox(async (fixture) => {
+  const { files, kept, containers, volumes, images } = await savedLoginHost(fixture);
+  const docker = arrange(fakeDocker(containers, volumes, images));
+  assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), docker }), 1);
+  assert.ok(fixture.output.includes(`Would remove ${files.saved} once Docker volume codex-lb-data is gone.`), fixture.output.join("\n"));
+  for (const run of ["first", "rerun"]) {
+    fixture.output.length = 0;
+    // By the rerun the install record is gone; a receipt may still name the file and the volume.
+    if (run === "rerun") await recordCodexLb(fixture, files.saved);
+    assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+    assert.deepEqual(fixture.output.filter((line) => line.includes(files.saved)), [kept], run);
+    assert.equal(await readFile(files.saved, "utf8"), SAVED_LOGINS);
+    if (process.platform !== "win32") assert.equal((await entryAt(files.saved))!.mode & 0o777, 0o600);
+    assert.deepEqual(await Promise.all([files.operator, files.guest].map(entryAt)), [undefined, undefined]);
+  }
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker: fakeDocker(new Map(), new Set(), new Set()) }), 0, fixture.output.join("\n"));
+  assert.equal(await entryAt(dirname(files.saved)), undefined, fixture.output.join("\n"));
+}));
+
+void test("uninstall removes codex-lb's saved logins after its volume, also when only the receipt names that volume", async () => {
+  for (const recorded of [true, false]) await sandbox(async (fixture) => {
+    const { files, kept, containers, volumes, images } = await savedLoginHost(fixture);
+    if (!recorded) {
+      const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+      delete record.modelGateway;
+      await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+      containers.clear();
+      await recordCodexLb(fixture, files.saved);
+    }
+    assert.equal(await uninstall(fixture, { docker: fakeDocker(containers, volumes, images) }), 0, fixture.output.join("\n"));
+    const order = ["Removed Docker volume codex-lb-data.", `Removed ${files.saved}.`].map((line) => fixture.output.indexOf(line));
+    assert.ok(order[0]! >= 0 && order[0]! < order[1]!, fixture.output.join("\n"));
+    assert.equal(fixture.output.includes(kept), false);
+    assert.equal(await entryAt(dirname(files.saved)), undefined, fixture.output.join("\n"));
+  });
+});
 
 void test("CAI-3159: a record-less rerun with no balancer evidence names an unused balancer volume and image until they are gone", async () => sandbox(async (fixture) => {
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
