@@ -19,3 +19,4 @@
 - 2026-12-24 | 6.12 | stalled | other | Unticked: built, and waits for one run through the installed CLI. The reason is now in waitsFor.
 - 2026-12-24 | 7.7, 8.7 | stalled | other | What each waits for is now in waitsFor.
 - 2026-12-24 | 7.20 | added | bug | A stopped-lane notice was dropped while the orchestrator's machine was still connecting
+- 2026-12-24 | 6.17 | added | bug | An install run stopped because Defender was restarting right after the test machine booted

@@ -31,9 +31,18 @@ function SavedSettings {
   }
   return $state
 }
+$defenderLimit = 45
+# A Defender platform update restarts its service shortly after boot; protection reads off, or the read throws, until it is back.
+function WaitForDefender {
+  for ($waited = 0; $waited -le $defenderLimit; $waited++) {
+    if ($waited) { Start-Sleep -Seconds 1 }
+    try { if ((Get-MpComputerStatus).RealTimeProtectionEnabled -eq $true) { return $true } } catch {}
+  }
+  return $false
+}
 if ($run -notmatch '^\d+-\d+$' -or $mode -notin 'pause','restore') { throw 'Invalid maintenance request' }
 $saved = if (Test-Path -LiteralPath $backup) { (Get-Item -LiteralPath $backup).GetValue($run) }
-if ($mode -eq 'pause' -and (Get-MpComputerStatus).RealTimeProtectionEnabled -ne $true) { throw 'Defender real-time protection must be on before install' }
+if ($mode -eq 'pause' -and !(WaitForDefender)) { throw "Defender real-time protection must be on before install (still off after $defenderLimit s)" }
 if ($null -eq $saved) {
   if ($mode -eq 'restore') { return 'OK: no maintenance settings were saved for this run' }
   $saved = (SavedSettings) | ConvertTo-Json -Compress
@@ -84,7 +93,7 @@ try {
   $prefs = Get-MpPreference
   Check 'Defender catch-up scans disabled (quick/full)' "$quick/$full" "$($prefs.DisableCatchupQuickScan)/$($prefs.DisableCatchupFullScan)"
 } catch { $rows.Add("FAIL: Defender schedule: $($_.Exception.Message)") }
-try { Check 'Defender real-time protection' $true (Get-MpComputerStatus).RealTimeProtectionEnabled }
+try { Check 'Defender real-time protection' $true $(if ($pause) { WaitForDefender } else { (Get-MpComputerStatus).RealTimeProtectionEnabled }) }
 catch { $rows.Add("FAIL: Defender real-time protection: $($_.Exception.Message)") }
 if (!$pause -and !($rows -like 'FAIL:*')) { Remove-ItemProperty -LiteralPath $backup -Name $run }
 return ($rows -join [Environment]::NewLine)
