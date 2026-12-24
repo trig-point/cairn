@@ -139,7 +139,7 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    ```
 
    If Cairn still does not answer, leave it that way. Your data stays intact, both live and in
-   `$backup`; do not delete either. For help, open an issue at https://github.com/trig-point/cairn/issues with the output
+   `$backup`; do not delete either. For help, open an issue in Cairn's GitHub repository with the output
    of these commands, and never attach files from those folders.
 
    This page only ever restores with `--if-unchanged`.
