@@ -14,7 +14,8 @@ and run these in PowerShell:
 Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | Format-Table TaskName,State -AutoSize
 ```
 
-Good is: `ok`, the release you updated to (the alert names it), and every task `Running`. (8420 is
+Good is: `ok`, the release you updated to (the alert names it), and every task `Running`. After an
+alert that says `FAILED`, `REFUSED` or `ROLLED-BACK`, the release you had before is good too. (8420 is
 the sidecar's port unless you changed it.)
 
 If a task is not `Running`, or there is no `ok`, first start each stopped task with
@@ -22,25 +23,28 @@ If a task is not `Running`, or there is no `ok`, first start each stopped task w
 again. If Cairn works now, stop here.
 
 If every task is `Running` but there is no `ok`, and the machine was restarted, look at the sidecar's
-lock file. It can be left over from before the restart:
+lock file. It can be left over from before the restart. (If you set `sidecar.fleet.statePath`, it is that
+file's path with `.lock` at the end.)
 
 ```powershell
 $lock = "$env:USERPROFILE\.local\state\cairn\fleet-revocation.json.lock"
 Get-Content $lock
-Get-Process -Id ([int](Get-Content $lock).Split(' ')[1]) | Format-Table Id,ProcessName -AutoSize
+$holder = [int](Get-Content $lock).Split(' ')[1]
+Get-CimInstance Win32_Process -Filter "ProcessId=$holder" | Format-List ProcessId,CommandLine
 ```
 
-If the ProcessName is anything other than node, the lock file is left over: delete it with
-`Remove-Item -LiteralPath $lock`, wait a minute, and run the three commands again. Leave the file
-alone when the name is node.
+The last line shows the program that holds the lock. If its command line contains `sidecar` or
+`tracked-work`, leave the file alone. If it is another program, or nothing is shown, the lock file is
+left over: delete it with `Remove-Item -LiteralPath $lock`, wait a minute, and run the three commands
+again.
 
-- **All three good: do not go back**, also after an alert that says `FAILED`, `REFUSED` or
+- **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
 - The address answers without sign-in: going back does not help. First check the address that the
-  alert names: `curl.exe -s -o NUL -w "%{http_code}" https://<address>/healthz`. Only `200` means open;
+  alert names: `curl.exe -s -o NUL -w "%{http_code}" <address>/healthz`. Only `200` means open;
   `302` leads to the sign-in page. If it is open, close it now, then fix its Cloudflare Access
   application: `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. The `curl.exe` line must no
   longer print `200`. Members disconnect until you start the task again.
@@ -139,8 +143,8 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    ```
 
    If Cairn still does not answer, leave it that way. Your data stays intact, both live and in
-   `$backup`; do not delete either. For help, open an issue in Cairn's GitHub repository with the output
-   of these commands, and never attach files from those folders.
+   `$backup`; do not delete either. For help, open an issue in Cairn's GitHub repository with the line
+   that the restore printed, and never attach files from those folders.
 
    This page only ever restores with `--if-unchanged`.
 
