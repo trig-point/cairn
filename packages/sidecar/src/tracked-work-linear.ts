@@ -476,8 +476,10 @@ export class LinearDriver implements TrackerDriver {
 
   /** The workspace's address name and every team key, never from the share of the hour kept for follow-up reads. */
   async readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> {
+    // A pass can wait for this read, so a key that never comes must not hold it.
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      const session: Session = { token: await within(AbortSignal.any([signal, timeout]), this.#token()), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
       let workspace: string | undefined;
       const teams = await collectPages(async (after) => {
         const reply = await this.#post(session, TEAM_KEYS_QUERY, { first: MAX_PAGE_SIZE, after });
@@ -488,7 +490,7 @@ export class LinearDriver implements TrackerDriver {
       });
       return { kind: "read", workspace: workspace ?? malformed(), teamKeys: teams.map((team) => text(team.key)) };
     } catch (error) {
-      return { kind: "failed", reason: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error" };
+      return { kind: "failed", reason: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : error === timeout.reason ? "timeout" : "read-error" };
     }
   }
 

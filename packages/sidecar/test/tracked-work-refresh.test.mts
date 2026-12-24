@@ -533,7 +533,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
-  const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined };
+  const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
     outside.asked.push([...keys]);
     await outside.wait;
@@ -545,7 +545,8 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
     return { reads, cost: { requests: 1, points: 1 } };
   };
   const driver: TrackerDriver = {
-    ...options.teams === undefined ? {} : { readTickets, readTeamKeys: async () => {
+    ...options.teams === undefined ? {} : { readTickets, readTeamKeys: async (signal: AbortSignal) => {
+      if (outside.readTeams !== undefined) return outside.readTeams(signal);
       await outside.teamsWait;
       return { kind: "read", workspace: "cairn", teamKeys: options.teams! } as const;
     } },
@@ -1726,6 +1727,26 @@ void test("a plan whose members were never read asks nothing and waits for no te
   run.refresher.refreshAdded(run.itemId);
   await run.refresher.idle();
   assert.deepEqual(run.outside.asked, [["PER-1", "CAI-1"]]);
+  await run.refresher.stop();
+});
+
+void test("a Linear key that never comes ends the pass's wait for the team list, and the next pass still reads the projects", async (context) => {
+  let newest: AbortController | undefined;
+  context.mock.method(AbortSignal, "timeout", () => { newest = new AbortController(); return newest.signal; });
+  // Each read of the key makes its limit just before it asks, so the newest one belongs to it.
+  const keyLimits: (AbortController | undefined)[] = [];
+  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });
+  planOf(run, OUTSIDE_PLAN);
+  const real = new LinearDriver({ connectionId: "linear-work", connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
+    keySource: () => { keyLimits.push(newest); return new Promise(() => {}); }, fetchRequest: () => assert.fail("nothing is sent without a key"), now: () => NOW, quota: new LinearQuota(() => NOW) });
+  run.outside.readTeams = (signal) => real.readTeamKeys(signal);
+  let ended = 0;
+  for (const minutes of [0, 15]) {
+    void run.pass(minutes).then(() => { ended += 1; });
+    await until(() => { keyLimits.splice(0).forEach((limit) => limit?.abort()); return ended === minutes / 15 + 1; }).catch(() => undefined);
+  }
+  const projects = run.store.readObservation(projectRef(), { role: "membership" });
+  assert.deepEqual([ended, "latest" in projects && projects.latest.readAt, run.outside.asked], [2, new Date(NOW.getTime() + 15 * MINUTE).toISOString(), []]);
   await run.refresher.stop();
 });
 
