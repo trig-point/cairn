@@ -22,3 +22,9 @@
 - 2026-12-24 | 7.5 | dependency | missed | The operator sees every Codex account only after 7.35.
 - 2026-12-24 | 7.37 | added | missed | The dashboard's sign-in form asks for a name too once 7.35 adds a second user.
 - 2026-12-24 | 7.35 | dependency | missed | It adds the second user, so 7.37 has to come first.
+- 2026-12-24 | 7.38 | added | operator | He wants one machine off the gateway; starts by hand go through these shims.
+- 2026-12-24 | 7.39 | added | operator | The same wish: the machine has to keep the choice itself.
+- 2026-12-24 | 7.40 | added | operator | The same wish: every start follows the choice.
+- 2026-12-24 | 7.41 | added | operator | The same wish: the host stores and sends the choice.
+- 2026-12-24 | 7.42 | added | operator | The same wish: he sets it in Settings and sees it.
+- 2026-12-24 | 7.43 | added | operator | The same wish, shown on the machine that he means.
