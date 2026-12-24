@@ -172,6 +172,11 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 	assert.match(refused.content[0].text, /^\[pane-proof-needed\] /u);
 	assert.equal(sidecar.connections.length, 0);
 	assert.equal((await shared.call(ADD)).isError, false);
+	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
+	const reading = await host(context, () => startups({kind: "open", asks: [ask]}));
+	const reader = await machine(context, reading.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"}, check);
+	assert.deepEqual(await reader.call(STARTUPS), {text: JSON.stringify([ask]), isError: false});
+	assert.partialDeepStrictEqual(reading.connections[0]?.frames.at(-1), {type: "director.startup-asks.request", paneId: PANE});
 	assert.deepEqual(checked, []);
 	const own = await machine(context, sidecar.port, undefined, check);
 	assert.match((await askHost({action: "add", url: ADDRESS}, {undoable: false}, own.options)).content[0].text, /^Added/u);
@@ -241,6 +246,12 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 		assert.deepEqual(await call(STARTUPS), {text, isError});
 		assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {type: "director.startup-asks.request", paneId: PANE});
 	}
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, lost.port);
+	const answer = await call(STARTUPS);
+	assert.equal(answer.isError, true);
+	assert.match(answer.text, /^\[no-answer\] [^\n]+\.$/u);
+	assert.doesNotMatch(answer.text, /may have been made/u);
 });
 
 void test("only a session started as a lane hides the tools that do not name lanes", async context => {
