@@ -36,7 +36,8 @@ const SentCopiesContext = createContext<SentCopies | null>(null);
 export const SentCopiesProvider = SentCopiesContext.Provider;
 
 const BOX_CLASS = "relative h-32 w-48 max-w-full overflow-hidden border border-border bg-bg-sunk";
-const LIST_CLASS = "m-0 flex list-none flex-wrap gap-2 p-0";
+// At the right, where the message is held, so a wider header or text above does not move a box.
+const LIST_CLASS = "m-0 flex list-none flex-wrap justify-end gap-2 p-0";
 const imageLabel = (count: number, index: number): string => count === 1 ? "Sent image" : `Sent image ${String(index + 1)}`;
 
 // Decoded as it is painted, so a picture that replaces another never leaves a blank frame.
@@ -228,13 +229,16 @@ export function PromptContent({ item }: { item: Extract<TranscriptItem, { kind: 
   );
 }
 
+/** The copies an echo can show: none where the chat shows no pictures. */
+export function useEchoPictures(images: readonly string[] = []): readonly string[] {
+  return useContext(SentImagesContext) === null ? [] : images;
+}
+
 /** A sent prompt's text and pictures before the record holds it, laid out as `PromptContent` lays out the record. */
-export function EchoContent({ text, status, images = [] }: { text: string; status: ReactNode; images?: readonly string[] | undefined }): React.JSX.Element {
-  const pictures = useContext(SentImagesContext) === null ? [] : images;
+export function EchoContent({ text, pictures }: { text: string; pictures: readonly string[] }): React.JSX.Element {
   return (
     <>
       {pictures.length > 0 && text === "" ? null : <p className="m-0 whitespace-pre-wrap break-words text-step-0 text-ink">{text}</p>}
-      {status}
       {pictures.length === 0 ? null : (
         <ul aria-label="Sent images" className={LIST_CLASS}>
           {pictures.map((url, index) => (

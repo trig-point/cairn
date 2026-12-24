@@ -149,6 +149,13 @@ function matchMergedTurn(
   for (const sendId of matched) pairs.set(sendId, item.itemId);
 }
 
+/** Sends match records by text, so the type and size say whether a record's image is this copy. */
+function isCopyOf(url: string, image: Readonly<{ type: string; sizeBytes: number }>): boolean {
+  const data = url.slice(url.indexOf(",") + 1);
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return url.startsWith(`data:image/${image.type};`) && (data.length / 4) * 3 - padding === image.sizeBytes;
+}
+
 /**
  * Each image copy has one owner: the store's echo, then its record here. A merged turn keeps the host's
  * pictures, and so does a box the host has no image for.
@@ -160,7 +167,10 @@ function handOverCopies(tracking: EchoTracking, items: readonly TranscriptItem[]
     if (images === undefined || claimed.indexOf(itemId) !== claimed.lastIndexOf(itemId)) continue;
     const record = items.find((item) => item.itemId === itemId);
     if (record?.kind !== "you" || record.images?.length !== images.length) continue;
-    const kept = images.map((url, index) => record.images?.[index]?.state === "kept" ? url : undefined);
+    const kept = images.map((url, index) => {
+      const image = record.images?.[index];
+      return image?.state === "kept" && isCopyOf(url, image) ? url : undefined;
+    });
     if (kept.some((url) => url !== undefined)) tracking.copies.set(itemId, kept);
   }
 }
