@@ -296,7 +296,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   return {
     gateway: {
-      check: async (request, signal) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal)),
+      check: async (request, signal, unattended) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal, unattended)),
       login: async (request, signal) => {
         const problems: string[] = [];
         const record = await readInstallRecord(resolveHostInstallPaths(context.environment, request.nodeId).recordPath, problems);

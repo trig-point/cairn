@@ -1443,6 +1443,8 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
+  /** A Codex account that needs a new sign-in does not count. */
+  signedInAccountsOnly?: true;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1514,7 +1516,7 @@ async function inspectGatewayAccounts(inputs: GatewayInspectionInputs, adapter: 
   const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
   if (inputs.balancer === "claude") return inspectTeamClaudeGateway(adapter, plan, containerId);
   const deadline = admissionClock.now() + 5_000;
-  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal);
+  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal, inputs.signedInAccountsOnly);
   if (account === "unavailable") return unavailable;
   if (account === "missing") return { state: "absent" };
   const dashboard = await readCodexDashboardSetup(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal);
@@ -2681,10 +2683,11 @@ async function codexLoginReady(inputs: ModelGatewayResourceInputs, dashboardPort
     inputs.print("Dashboard password state could not be checked.");
     return "unverified";
   }
-  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal);
+  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal, inputs.acceptLiveCodexSignIn);
   signal.throwIfAborted();
   if (account === "present") return "ready";
-  inputs.print(account === "missing" ? "No ChatGPT account yet: add one under Accounts at the top." : "codex-lb account state could not be checked.");
+  const missing = inputs.acceptLiveCodexSignIn === true ? "No signed-in ChatGPT account: add one under Accounts at the top." : "No ChatGPT account yet: add one under Accounts at the top.";
+  inputs.print(account === "missing" ? missing : "codex-lb account state could not be checked.");
   return account === "missing" ? "not-ready" : "unverified";
 }
 

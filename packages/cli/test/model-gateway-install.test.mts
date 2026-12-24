@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -175,6 +176,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public sessionReads: unknown[] = [];
   public sessionCalls: string[] = [];
   public passwordSetOnConfirmation = true;
+  /** When set, the account script's own query runs against these rows. */
+  public codexAccountStatuses?: readonly string[];
   public codexPresence: DockerCommandResult | Error = { exitCode: 0, stdout: "1\n" };
   public loginResult: DockerCommandResult | Error = { exitCode: 0, stdout: "" };
   public teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS;
@@ -384,6 +387,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
 
   private runExec(argumentsList: readonly string[]): DockerCommandResult {
     if (argumentsList.includes("python3")) {
+      if (this.codexAccountStatuses !== undefined) return runAccountQuery(argumentsList.at(-1)!, this.codexAccountStatuses);
       if (this.codexPresence instanceof Error) throw this.codexPresence;
       return this.codexPresence;
     }
@@ -3825,13 +3829,49 @@ for (const [label, confirmed, restart, accounts] of [["never confirmed", false, 
   }));
 }
 
+function runAccountQuery(script: string, statuses: readonly string[]): DockerCommandResult {
+  const query = /database\.execute\("([^"]+)"\)/u.exec(script)![1]!;
+  const database = new DatabaseSync(":memory:");
+  try {
+    database.exec("create table accounts (status text not null)");
+    for (const status of statuses) database.prepare("insert into accounts values (?)").run(status);
+    return { exitCode: 0, stdout: `${String(Object.values(database.prepare(query).get()!)[0])}\n` };
+  } finally { database.close(); }
+}
+
+for (const [status, unattended, signedIn] of [["reauth_required", true, false], ["deactivated", true, false],
+  ["paused", true, true], ["rate_limited", true, true], ["reauth_required", false, true]] as const) {
+  void test(`${unattended ? "an unattended" : "an attended"} run reads a ${status} Codex account as ${signedIn ? "signed in" : "not signed in"}`, async (t) => withTemporaryDirectory(async (directory) => {
+    const { adapter, record } = earlierCodex(t, directory, false);
+    adapter.codexAccountStatuses = [status];
+    adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+    const answer = () => Promise.resolve(!unattended);
+    const outcome = await memberRerun(adapter, record, directory, { confirmExistingCodexLogin: answer, confirmCodexLogin: answer,
+      ...(unattended ? { acceptLiveCodexSignIn: true as const } : {}) });
+    assert.equal(outcome === undefined, signedIn, outcome);
+    assert.equal(record.modelGateway?.codexOnboarding?.confirmed === true, signedIn);
+  }));
+}
+
+void test("the unattended first check reads a Codex gateway with only a dead account as absent", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, record } = earlierCodex(t, directory, true);
+  adapter.codexAccountStatuses = ["deactivated"];
+  adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+  const read = async (signedInAccountsOnly?: true) => (await inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer: "codex",
+    signal: new AbortController().signal, dashboardSessionTransport: () => Promise.resolve(adapter.sessionState), ...(signedInAccountsOnly ? { signedInAccountsOnly } : {}) })).state;
+  assert.equal(await read(), "done-and-ours");
+  assert.equal(await read(true), "absent");
+}));
+
 void test("an unattended run saves a Codex sign-in that reads ready without asking", async (t) => withTemporaryDirectory(async (directory) => {
   const { adapter, record } = earlierCodex(t, directory, false);
   adapter.codexPresence = { exitCode: 0, stdout: "1\n" };
   adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
   const refuse = () => Promise.reject(new Error("an unattended run asked for a sign-in"));
-  assert.equal(await memberRerun(adapter, record, directory, { acceptLiveCodexSignIn: true, confirmExistingCodexLogin: refuse, confirmCodexLogin: refuse }), undefined);
-  assert.equal(record.modelGateway?.codexOnboarding?.confirmed, true);
+  let saved: InstallRecord | undefined;
+  const persist = () => { saved = structuredClone(record); return Promise.resolve(); };
+  assert.equal(await memberRerun(adapter, record, directory, { acceptLiveCodexSignIn: true, confirmExistingCodexLogin: refuse, confirmCodexLogin: refuse, persist }), undefined);
+  assert.equal(saved?.modelGateway?.codexOnboarding?.confirmed, true);
 }));
 
 void test("a stopped codex-lb on its owner's image is started whatever pin its record names", async (t) => withTemporaryDirectory(async (directory) => {

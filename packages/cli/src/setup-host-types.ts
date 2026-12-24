@@ -7,7 +7,7 @@ export type HostReachabilityCheck = SetupCheck | Readonly<{ state: "absent"; clo
 
 export interface SetupHostRuntime {
   gateway?: {
-    check(request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
+    check(request: HostInstallRequest, signal: AbortSignal, unattended?: boolean): Promise<SetupCheck>;
     login(request: HostInstallRequest, signal: AbortSignal): Promise<void>;
   };
   check(request: HostInstallRequest, signal: AbortSignal, phases?: InstallPhases): Promise<SetupCheck>;

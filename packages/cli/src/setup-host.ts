@@ -91,9 +91,13 @@ function hostStepParts(options: SetupHostStepOptions) {
 
 function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): SetupStep<SetupAnswers> {
   const { runtime, terminal, applies, request, timing, ceiling } = parts;
+  // The read-back sees only files and services, so it would pass a refused unattended gateway install.
+  const unattendedFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
   return {
     id, applies, ...ceiling,
     check: async (context, signal) => {
+      const failure = unattendedFailures.get(context);
+      if (failure !== undefined) throw failure;
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
       return runtime(context).check(await request(context, signal), signal, phases);
     },
@@ -108,7 +112,14 @@ function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): S
       try {
         if (selected.modelGatewayMachine !== selected.nodeId) await install();
         // Saved answers cannot sign anyone in, so only a live reading of every selected balancer replaces the terminal.
-        else if (handoffs.unattended === true && (await host.gateway?.check(selected, signal))?.state === "done-and-ours") await install(true);
+        else if (handoffs.unattended === true && (await host.gateway?.check(selected, signal, true))?.state === "done-and-ours") {
+          try { await install(true); }
+          catch (error) {
+            const failure = error instanceof Error ? error : new Error("Gateway install did not finish.", { cause: error });
+            unattendedFailures.set(context, failure);
+            throw failure;
+          }
+        }
         else await terminal(handoffs, () => install());
         exit = "0";
       } finally { phases?.end(exit); }
