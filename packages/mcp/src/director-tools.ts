@@ -11,7 +11,6 @@ import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} fr
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
-import {z} from "zod";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -331,12 +330,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
 	const {nodeId, dismiss} = agentRestartsRequestSchema.shape;
+	const noArguments = agentRestartsRequestSchema.pick({});
 	registrar.registerTool("agents_not_back_read", {
 		roles: ROLES,
 		title: "Read the agents that did not come back",
 		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
 			"machine is a machine ID; leave it out to ask every machine.",
-		inputSchema: z.object({machine: nodeId}),
+		inputSchema: noArguments.extend({machine: nodeId}),
 		annotations: {readOnlyHint: true},
 	}, ({machine}) => askNotBack(options, machine));
 	registrar.registerTool("agents_not_back_dismiss", {
@@ -344,7 +344,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Dismiss an agent that did not come back",
 		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
 			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId.",
-		inputSchema: z.object({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
+		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId}) => askNotBack(options, machine, agentId));
 	registrar.registerTool("review_report_read", {
