@@ -24,7 +24,7 @@ import { installedGeminiKeys } from "./gemini-keys.ts";
 import { machineGatewayKeys, type GatewayKeyActions } from "./key-actions.ts";
 import { GatewayStreamPool } from "./gateway-pool.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
-import { gatewayRouteDirectories, GatewayLaunchRoute } from "./launch-route.ts";
+import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import { probeBalancerPort, probeGeminiCatalog, probeRelayStream, type GatewayReach } from "./probe.ts";
 import type { GatewayHealth } from "@cairn/contract/fleet";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
@@ -50,6 +50,13 @@ export type ModelGatewayOptions = Readonly<{
   windowsPrivacy?: WindowsPrivacy;
   onDiagnostic: (message: string) => void;
 }>;
+
+const claudeIngressPortPath = (stateRoot: string): string => join(stateRoot, "claude-ingress-port");
+
+/** Runs before the gateway starts, so a start that fails, or a config with no gateway at all, leaves no old port file. */
+export function dropClaudePortWithoutClaude(config: Readonly<{ claude?: unknown }> | undefined, stateRoot: string, onDiagnostic: (message: string) => void): void {
+  if (config?.claude === undefined) removeClaudePortFile(claudeIngressPortPath(stateRoot), onDiagnostic);
+}
 
 type RecordedCodexDefault = Readonly<{ nodeId: string; installRecordPath?: string | undefined; onDiagnostic: (message: string) => void }>;
 
@@ -111,6 +118,7 @@ export class ModelGateway {
       routeDirectory: directories.connector,
       retireKeyedIn: [directories.profile],
       codexIngressPortPath: join(options.stateRoot, "codex-ingress-port"),
+      ...(config.claude === undefined ? {} : { claudeIngressPortPath: claudeIngressPortPath(options.stateRoot) }),
       ...(config.gemini === undefined ? {} : { geminiIngressPortPath: join(options.stateRoot, "gemini-ingress-port") }),
       ...(this.geminiRestoreGate === undefined ? {} : { geminiRestoreGate: this.geminiRestoreGate }),
       onDiagnostic: options.onDiagnostic,
@@ -148,6 +156,11 @@ export class ModelGateway {
     this.startPorts();
     if (this.clientPorts !== undefined) await this.clientPorts.start(signal);
     if (this.options.config.codex !== undefined) await this.moveCodexDefault((await this.route.openCodexIngress()).port);
+    try {
+      await this.route.openClaudeIngress();
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`model gateway: the Claude port for programs started by hand is unavailable: ${error instanceof Error ? error.message : "unknown"}`);
+    }
     signal?.throwIfAborted();
     const startup = new AbortController();
     this.geminiStartup = startup;

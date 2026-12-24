@@ -16,6 +16,7 @@
       "@cairn/corpus-core/knowledge-path": ["../corpus-core/src/inbox/knowledge-path.ts"],
       "@cairn/contract": ["../contract/src/index.ts"],
       "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/connect-retry": ["../contract/src/connect-retry.ts"],
       "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
       "@cairn/contract/install-receipt": ["../contract/src/install-receipt.ts"],
       "@cairn/contract/protocol": ["../contract/src/protocol.ts"]

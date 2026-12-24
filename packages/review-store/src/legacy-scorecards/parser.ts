@@ -202,6 +202,7 @@ const LEGACY_SEAT_ALIASES: readonly {readonly pattern: RegExp; readonly seat: st
   {pattern: /deepseek v4 flash(?: 0731|.*deepseek-v4-flash-0731)/i, seat: "deepseek-v4-flash-0731"},
   // Historical rows without a model generation continue to use the legacy seat identity.
   {pattern: /deepseek/, seat: "deepseek"},
+  {pattern: /gemini[- ]?4[- ]neon \(agy\)/i, seat: "neon-agy"},
   {pattern: /gemini[- ]?4[- ]carbon/i, seat: "gemini-4-carbon"},
   {pattern: /gemini[- ]?4[- ]argon/i, seat: "gemini-4-argon"},
   {pattern: /gemini[- ]?3\.8[- ]flash/i, seat: "gemini-3.8-flash"},

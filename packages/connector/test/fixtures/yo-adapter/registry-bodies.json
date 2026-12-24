@@ -1,0 +1,25 @@
+{
+  "source": "Historical request bodies for the former five-model roster, from aidb-hub-tauri@4555995a3a60df63c85e1dc35fc00f95de544762 packages/review/src/fixtures/model-registry-oracle.json. The captured DeepSeek model ID was updated to deepseek-v4.1-flash-1017 in agent-config 421e14f. Current Ember-1 request framing is verified in review-gateway/test/review-client.test.mts using the pinned review client and a synthetic loopback upstream.",
+  "bodies": [
+    {
+      "model": "glm-5.3",
+      "body": "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}],\"tools\":[],\"tool_choice\":\"auto\",\"temperature\":0,\"max_tokens\":64000,\"reasoning_effort\":\"high\"}"
+    },
+    {
+      "model": "deepseek-v4.1-flash-1017",
+      "body": "{\"model\":\"deepseek-v4.1-flash-1017\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}],\"tools\":[],\"tool_choice\":\"auto\",\"temperature\":0,\"max_tokens\":64000,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192},\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+    },
+    {
+      "model": "kimi-k3",
+      "body": "{\"model\":\"kimi-k3\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}],\"tools\":[],\"tool_choice\":\"auto\",\"temperature\":1,\"max_tokens\":32000,\"reasoning_effort\":\"low\"}"
+    },
+    {
+      "model": "qwen3.8-2.4t-a95b",
+      "body": "{\"model\":\"qwen3.8-2.4t-a95b\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}],\"tools\":[],\"tool_choice\":\"auto\",\"temperature\":0,\"max_tokens\":32000}"
+    },
+    {
+      "model": "grok-4.7",
+      "body": "{\"model\":\"grok-4.7\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}],\"tools\":[],\"tool_choice\":\"auto\",\"max_tokens\":32000,\"reasoning\":{\"effort\":\"high\"},\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+    }
+  ]
+}
