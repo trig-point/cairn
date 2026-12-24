@@ -140,6 +140,9 @@ export type CodexAppServerCall = Readonly<{
 /** What thread operations and transcript readers need from the supervisor. */
 export type CodexAppServerClient = Pick<CodexAppServer, "call">;
 
+/** What the transcript reader calls, plus the version to name in its counts once a server has started. */
+export type CodexTranscriptServer = CodexAppServerClient & Partial<Pick<CodexAppServer, "codexVersion">>;
+
 /**
  * CODEX_HOME for the child: the config key, then the connector's own environment variable (the
  * pre-13.4 thread code inherited it), then `<home>/.codex`.
@@ -293,6 +296,7 @@ export class CodexAppServer {
   readonly #platform: NodeJS.Platform;
   readonly #stopController = new AbortController();
   #running: RunningChild | undefined;
+  #codexVersion: string | undefined;
   #starting: Promise<AppServerSession> | undefined;
   /** The last child while it is still dying; no replacement starts before its group is gone. */
   #exiting: ExitingChild | undefined;
@@ -313,6 +317,11 @@ export class CodexAppServer {
   /** The running child's process id, for diagnostics and the smoke; undefined while none runs. */
   public get pid(): number | undefined {
     return this.#running?.child.pid;
+  }
+
+  /** The version the last successful handshake reported; undefined before one. */
+  public get codexVersion(): string | undefined {
+    return this.#codexVersion;
   }
 
   /** Sends one JSON-RPC request, starting the child first when none is running. */
@@ -545,8 +554,9 @@ export class CodexAppServer {
       running.session.notify("initialized");
       await this.#probeCapability(step);
       this.#requireStarted(running, remainingMs(), stage);
+      this.#codexVersion = version.join(".");
       options.onDiagnostic(
-        `codex app-server started: pid ${String(running.child.pid)}, codex ${version.join(".")}, CODEX_HOME from ${options.codexHomeSource}`,
+        `codex app-server started: pid ${String(running.child.pid)}, codex ${this.#codexVersion}, CODEX_HOME from ${options.codexHomeSource}`,
       );
       this.#stableTimer = options.timer.setTimeout(() => {
         this.#failures = 0;

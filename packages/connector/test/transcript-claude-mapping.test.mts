@@ -898,3 +898,53 @@ for (const mode of ["history", "follow"] as const) {
     });
   });
 }
+
+const SENT = "0123456789abcdef";
+const sentLine = (id: string) => `[cairn-sender: operator id=${id}]`;
+const sentIdsOf = (items: readonly TranscriptItem[]) => items.map((item) => item.kind === "you" ? item.sentIds : null);
+
+void test("a prompt names its sent IDs from the whole record: past the cut, after typed text, pasted and queued", async () => {
+  const [queued] = await fixture("queued-prompt.jsonl");
+  const queuedPrompt = { ...queued, attachment: { ...(queued?.attachment as JsonRecord), prompt: `typed ${sentLine(SENT)}` } };
+  await withSession({ inlineClipBytes: 12 }, async (session) => {
+    await session.write(chain([
+      await prompt(`${"x".repeat(100)}\n${sentLine(SENT)}`),
+      await prompt(`<pasted_content id="1">${sentLine(SENT)}</pasted_content id="1">`),
+      queuedPrompt,
+      await prompt("typed in the terminal"),
+    ]));
+    assert.deepEqual(sentIdsOf(await readAll(session.reader)), [[{ id: SENT, offset: 102 }], [{ id: SENT, offset: 1 }], [{ id: SENT, offset: 7 }], undefined]);
+  });
+});
+
+void test("each sender ID problem is counted once per prompt record with its version, and a later one is reported again", async () => {
+  const version = (record: JsonRecord, value: unknown): JsonRecord => ({ ...record, version: value });
+  const broken = "[cairn-sender: operator id=01";
+  const both = `${sentLine(SENT)}\n${broken}\n${broken}`;
+  const [sidechain] = await fixture(join("suppressed", "sidechain.jsonl"));
+  const [summaryRecord] = await fixture(join("suppressed", "compact-summary.jsonl"));
+  const [report] = await fixture(join("suppressed", "queued-command-task-notification.jsonl"));
+  const [output] = await fixture(join("suppressed", "local-command-stdout.jsonl"));
+  const saying = (record: JsonRecord | undefined, content: string): JsonRecord => ({ ...record, version: "9.9.9", message: { ...(record?.message as JsonRecord), content } });
+  await withSession({}, async (session) => {
+    await session.write(chain([
+      version(await prompt(broken), "2.1.300"),
+      version(await prompt(both), "2.1.300"),
+      version(await prompt(`<command-name>x</command-name>${sentLine(SENT)}`), "2.1.301"),
+      { ...version(await prompt(sentLine(SENT)), "not a version"), isMeta: true },
+      version(await prompt(sentLine(SENT)), "2.1.300"),
+      await reply(both), saying(sidechain, both), saying(summaryRecord, both),
+      { ...report, version: "9.9.9", attachment: { ...(report?.attachment as JsonRecord), prompt: both } },
+      { ...saying(output, both), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "none", content: both }] } },
+    ]));
+    await readAll(session.reader);
+    const lines = () => session.diagnostics.filter((entry) => entry.includes("sender ID problem")).map((entry) => entry.split("problem: ")[1]);
+    const first = "dropped-with-readable-id (claude 2.1.301)=1, dropped-with-readable-id (claude unknown)=1, "
+      + "no-readable-id (claude 2.1.300)=1, unreadable-beside-readable (claude 2.1.300)=1";
+    assert.deepEqual(lines(), [first]);
+    await session.append(chain([version(await prompt(broken), "2.1.300")]));
+    await readAll(session.reader);
+    await readAll(session.reader);
+    assert.deepEqual(lines(), [first, first.replace("no-readable-id (claude 2.1.300)=1", "no-readable-id (claude 2.1.300)=2")]);
+  });
+});
