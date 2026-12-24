@@ -1,12 +1,12 @@
 import { configSchema } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
-import { probeRelayStream, readPrivateClientKey, systemKeyVerdictProbes } from "@cairn/connector";
+import { probeRelayStream, readClientKey, systemKeyVerdictProbes } from "@cairn/connector";
 import { readProtectedText } from "./admission-files.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { observeGatewayFeed } from "./host-install-readiness.ts";
-import { configuredCodexGatewayImage } from "./gateway-docker-endpoint.ts";
+import { configuredCodexGatewayImage, configuredLocalGateway } from "./gateway-docker-endpoint.ts";
 import { inspectGatewayBalancer, terminalLoginPrompt } from "./model-gateway-install.ts";
 import { checkLocalSetupGateway, checkMemberSetupGateway } from "./setup-gateway.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayRuntime } from "./model-gateway-runtime.ts";
@@ -38,11 +38,10 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
 
 /** Whether every selected gateway accepts this host's client key, which the host's service makes about once a minute. */
 export async function checkHostGatewayKey(context: SetupContext<SetupAnswers>, signal: AbortSignal, probes = systemKeyVerdictProbes): Promise<boolean> {
-  const { configPath } = resolveHostInstallPaths(context.environment, context.answers.nodeId);
-  const text = await readProtectedText(configPath, { platform: context.platform });
-  const gateway = text === undefined ? undefined : configSchema.parse(JSON.parse(text)).connector?.modelGateway;
-  if (gateway?.mode !== "gateway") return false;
-  const reading = await readPrivateClientKey(gateway.clientKeyPath, signal, context.platform);
+  const gateway = configuredLocalGateway(context.environment);
+  if (gateway === undefined) return false;
+  // The connector checks who can read the file. Asking Windows here would start PowerShell at every look.
+  const reading = readClientKey(gateway.clientKeyPath, context.platform);
   if (reading.kind !== "read") return false;
   for (const kind of context.answers.gatewayKinds) {
     signal.throwIfAborted();

@@ -16,17 +16,19 @@ accepts, and what it prints. The install pages link here for details.
 
 ## Gateway sign-in
 
-Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
+On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because the web address comes with that part.
+
+If setup stops with `The gateways have no key yet.`, the host's service has not made the key. What is installed stays. Rerun setup in a few minutes.
+
+Without a browser for Settings, run `cairn model-gateway login` in a terminal on the host. A member that runs the gateway asks for each selected kind's sign-in during its setup. Both ask as described below. Docker must be running on the gateway machine, and the machine must stay awake.
 
 `cairn install --role host` asks for no sign-in. It ends with `Gateways running. Add accounts with: cairn model-gateway login`, or `Gateways installed.` and the same command when it leaves a gateway alone. A stopped gateway is named with the command to start it. For Gemini alone, the command is `cairn model-gateway login gemini`. Run that command in a terminal on the host; it asks as described below. A host that already has accounts keeps them.
 
-On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
-
-- For Claude, TeamClaude starts first and runs without an account. On a host, if you decline its sign-in, setup still finishes Codex and Gemini, and you can add accounts later [in Settings](../../claude-accounts-in-settings.md) or with `cairn model-gateway login`. On a member, setup stops there until you sign in; rerun it to continue. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
+- For Claude, TeamClaude starts first and runs without an account. On a host, if you decline its sign-in, the command still goes on to Codex. On a member, setup stops there until you sign in; rerun it to continue. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
-- For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
-- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
+- For personal Claude sign-in, press Enter at `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. The terminal shows `Sign in:` followed by the address. Open it, sign in, and copy the code. A file opens in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, paste it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
+- For Codex, the codex-lb dashboard opens in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
   1. Sign in with the user name and password in the file it names. Setup made this login.
   2. Open Accounts at the top.
   3. Click Add account and sign in with your ChatGPT account.
@@ -34,11 +36,11 @@ On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign
 
   For a codex-lb that has a password of yours, step 1 asks for that password. For one that Cairn did not create and that has no password yet, the terminal prints a `Bootstrap token:` line, and step 1 asks you to set a password with it. See [Codex accounts in Settings](../../codex-accounts-in-settings.md#what-the-installer-makes) for the files setup makes.
 
-  If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
+  If codex-lb has no ChatGPT account, the terminal says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
 
 You'll see `Gateway sign-in complete.` when it's done. If setup added a kind and left the others running, the last line names what it did not check instead.
 
-If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
+If sign-in does not finish, you see `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
 
 ## Bootstrap downloads
 

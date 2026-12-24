@@ -137,10 +137,5 @@ void test("gateway login stops on a refused or unconfirmed install record write"
     const failure = outcome + ": move at " + recordPath;
     assert.deepEqual(output, outcome === "confirmed-refused" ? [failure, "Retry: cairn model-gateway login"] : [failure]);
     if (outcome === "confirmed-refused") assert.equal(await readFile(recordPath, "utf8"), prior);
-    installerPersists = true;
-    try {
-      await assert.rejects(runModelGatewayLoginCommand(["login"], { environment, platform: process.platform, print: () => assert.fail("setup prints the step reason"),
-        adapter: ABSENT_DOCKER, writeOperations: refusePublication(recordPath, outcome), propagatePublicationFailure: true }), { outcome, message: failure });
-    } finally { installerPersists = false; }
   }
 });

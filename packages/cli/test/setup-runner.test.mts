@@ -106,7 +106,7 @@ await test("setup reports a failed launcher refresh even if another writer repai
   const result = await runSetupSteps([{ ...step(absent, action), check: () => Promise.resolve(++checks === 1 ? absent : done) }], input, quiet);
   assert.deepEqual([result.exitCode, result.check?.state, result.reason], [1, "unknown", "Cannot update the Cairn launcher."]);
 });
-await test("gateway sign-in stops without a read-back on an unconfirmed record write", async (context) => {
+await test("CAI-6940 the gateway step stops without a read-back on an unconfirmed record write", async (context) => {
   const input = await fixture(context);
   const setup = { ...input, answers: {} as SetupAnswers, platform: "darwin" as const };
   const request = { role: "host" as const, nodeId: "host", overwrite: false };
@@ -115,10 +115,10 @@ await test("gateway sign-in stops without a read-back on an unconfirmed record w
     modelGateway: { publicCaPath: join(input.repositoryRoot, "ca.pem"), resources: [{ kind: "volume", name: "fixture-data", created: true }] } });
   const failure = new ConfigPublicationError("unconfirmed", `unconfirmed: move at ${recordPath}`);
   const host = createSetupHostRuntime({ ...setup, docker: ABSENT_DOCKER }, () => undefined, {
-    login: (_arguments, login) => login.propagatePublicationFailure === true ? Promise.reject(failure) : Promise.resolve(1) });
+    gatewayCheck: () => Promise.resolve(absent), install: () => Promise.reject(failure) });
   let checks = 0;
-  const result = await runSetupSteps([{ id: "gateway-sign-in", applies: () => true, check: () => { checks += 1; return Promise.resolve(absent); },
-    action: (_input, _handoffs, signal) => host.gateway!.login(request, signal) }], setup, quiet);
+  const result = await runSetupSteps([{ id: "host-gateway", applies: () => true, check: () => { checks += 1; return Promise.resolve(absent); },
+    action: (_input, _handoffs, signal) => host.gateway!.finish(request, signal) }], setup, quiet);
   assert.deepEqual([result.exitCode, result.reason, checks], [1, failure.message, 1]);
 });
 await test("installer refusals reach setup output without replaying credentials or suggesting a blind retry", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {

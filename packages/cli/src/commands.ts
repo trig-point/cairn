@@ -37,8 +37,6 @@ export async function runModelGatewayLoginCommand(argumentsList: readonly string
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
   writeOperations?: ConfigWriteOperations;
-  /** Setup stops on the typed outcome instead of an exit code. */
-  propagatePublicationFailure?: true;
 }>): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -106,7 +104,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     context.print(retryLine);
     return 1;
   } catch (error) {
-    return await reportLoginFailure(report, error, context.print, retryLine, context.propagatePublicationFailure === true);
+    return await reportLoginFailure(report, error, context.print, retryLine);
   } finally {
     attempt.lock.release();
   }
@@ -125,8 +123,7 @@ function parseGatewayCommand(args: readonly string[]) {
   return { variant, keyChange, report, retryLine: `Retry: cairn model-gateway ${retried}` };
 }
 
-async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
-  if (propagate && error instanceof ConfigPublicationError) throw error;
+async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string): Promise<1> {
   if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
   if (error instanceof GatewayImageUnreadable) { print(error.message); print(retryLine); return 1; }
   // A refused record keeps the prior one, so a retry is safe; an unconfirmed one must be checked first.

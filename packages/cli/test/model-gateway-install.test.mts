@@ -3911,17 +3911,15 @@ function runAccountQuery(script: string, statuses: readonly string[]): DockerCom
   } finally { database.close(); }
 }
 
-for (const [status, unattended, signedIn] of [["reauth_required", true, false], ["deactivated", true, false],
-  ["paused", true, true], ["rate_limited", true, true], ["reauth_required", false, true]] as const) {
-  void test(`${unattended ? "an unattended" : "an attended"} run reads a ${status} Codex account as ${signedIn ? "signed in" : "not signed in"}`, async (t) => withTemporaryDirectory(async (directory) => {
+for (const answered of [true, false]) {
+  void test(`CAI-6940 a Codex account that needs a new sign-in counts only when the person ${answered ? "confirms" : "does not confirm"}`, async (t) => withTemporaryDirectory(async (directory) => {
     const { adapter, record } = earlierCodex(t, directory, false);
-    adapter.codexAccountStatuses = [status];
+    adapter.codexAccountStatuses = ["reauth_required"];
     adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
-    const answer = () => Promise.resolve(!unattended);
-    const outcome = await memberRerun(adapter, record, directory, { confirmExistingCodexLogin: answer, confirmCodexLogin: answer,
-      ...(unattended ? { acceptLiveCodexSignIn: true as const } : {}) });
-    assert.equal(outcome === undefined, signedIn, outcome);
-    assert.equal(record.modelGateway?.codexOnboarding?.confirmed === true, signedIn);
+    const answer = () => Promise.resolve(answered);
+    const outcome = await memberRerun(adapter, record, directory, { confirmExistingCodexLogin: answer, confirmCodexLogin: answer });
+    assert.equal(outcome === undefined, answered, outcome);
+    assert.equal(record.modelGateway?.codexOnboarding?.confirmed === true, answered);
   }));
 }
 
@@ -4128,25 +4126,22 @@ void test("saved codex-lb logins that are malformed or open to others are refuse
   });
 });
 
-void test("the unattended first check reads a Codex gateway with only a dead account as absent", async (t) => withTemporaryDirectory(async (directory) => {
-  const { adapter, record } = earlierCodex(t, directory, true);
-  adapter.codexAccountStatuses = ["deactivated"];
-  adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
-  const read = async (signedInAccountsOnly?: true) => (await inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer: "codex",
-    signal: new AbortController().signal, dashboardSessionTransport: () => Promise.resolve(adapter.sessionState), ...(signedInAccountsOnly ? { signedInAccountsOnly } : {}) })).state;
-  assert.equal(await read(), "done-and-ours");
-  assert.equal(await read(true), "absent");
-}));
-
-void test("an unattended run saves a Codex sign-in that reads ready without asking", async (t) => withTemporaryDirectory(async (directory) => {
-  const { adapter, record } = earlierCodex(t, directory, false);
-  adapter.codexPresence = { exitCode: 0, stdout: "1\n" };
-  adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
-  const refuse = () => Promise.reject(new Error("an unattended run asked for a sign-in"));
-  let saved: InstallRecord | undefined;
-  const persist = () => { saved = structuredClone(record); return Promise.resolve(); };
-  assert.equal(await memberRerun(adapter, record, directory, { acceptLiveCodexSignIn: true, confirmExistingCodexLogin: refuse, confirmCodexLogin: refuse, persist }), undefined);
-  assert.equal(saved?.modelGateway?.codexOnboarding?.confirmed, true);
+void test("CAI-6940 a host's gateway is ready without an account, and a member's is not", async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  const record = emptyRecord();
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  adapter.accountConfig = JSON.stringify({ accounts: [] });
+  adapter.codexPresence = { exitCode: 0, stdout: "0\n" };
+  const read = async (balancer: "claude" | "codex", withoutAccounts?: true) => (await inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer, signal: new AbortController().signal,
+    dashboardSessionTransport: () => adapter.sessionState instanceof Error ? Promise.reject(adapter.sessionState) : Promise.resolve(adapter.sessionState), ...(withoutAccounts === undefined ? {} : { withoutAccounts }) })).state;
+  adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false };
+  assert.deepEqual([await read("claude", true), await read("codex", true), await read("claude"), await read("codex")], ["done-and-ours", "done-and-ours", "absent", "absent"]);
+  adapter.healthInspectOutput = "true|starting";
+  adapter.sessionState = new Error("not listening");
+  assert.deepEqual([await read("claude", true), await read("codex", true)], ["absent", "absent"]);
+  adapter.healthInspectOutput = undefined;
+  await rm(teamClaudeCaPath(directory));
+  assert.equal(await read("claude", true), "absent");
 }));
 
 void test("a stopped codex-lb on its owner's image is started whatever pin its record names", async (t) => withTemporaryDirectory(async (directory) => {
@@ -5233,15 +5228,12 @@ for (const [status, reason] of [
 }));
 
 async function hostInstallQuestions(parent: TestContext): Promise<void> {
-  for (const { label, runtime, lastLine } of [
-    { label: "a plain host install asks nothing about accounts", runtime: {}, lastLine: "Gateways running. Add accounts with: cairn model-gateway login" },
-    { label: "a host install that setup starts still asks", runtime: { askForSignIn: true }, lastLine: "Retry: cairn model-gateway login" },
-  ] as const) await parent.test(`CAI-6886 ${label}`, async (testContext) => {
+  await parent.test("CAI-6886 a host install asks nothing about accounts", async (testContext) => {
     const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-gateway-callers-"));
     testContext.after(() => rm(root, { recursive: true, force: true }));
     const adapter = new FakeDockerAdapter();
     adapter.accountFileExists = false;
-    const output: string[] = [], questions: string[] = [];
+    const output: string[] = [];
     const fixture = await prepareHostFixture({ platform: fixtureInstallPlatform, repositoryRoot: join(root, "release"), runningNodeVersion: "v22.23.4", docker: adapter,
       environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
       host: { deferLauncher: true, modelRelayDigest: () => "a".repeat(64), tunnelStrays: () => Promise.resolve({ outcomes: [], reported: [] }) } });
@@ -5249,10 +5241,8 @@ async function hostInstallQuestions(parent: TestContext): Promise<void> {
     const outcome = await runInstall({ role: "host", nodeId: "host", overwrite: true, browserOrigin: ["https://browser", "example", "test"].join("."),
       uplinkHostname: ["uplink", "example", "test"].join("."), reviewResearchHost: "host", modelGateway: true, modelGatewayMachine: "host", modelGatewayKinds: ["claude"],
       relayHostname: ["relay", "example", "test"].join(".") }, { ...fixture.context, print: (line) => { output.push(line); },
-      modelGatewayRuntime: { ...runtime, portProblem: () => Promise.resolve(undefined), createPrivateDirectories: recordingPrivateDirectories([]),
-        loginPrompt: (question) => { questions.push(question); return Promise.resolve("no"); } } });
-    const asks = "askForSignIn" in runtime;
-    assert.deepEqual([outcome.status, questions.includes("Start TeamClaude login? [Y/n] ")], [asks ? "refused" : "written", asks], outcome.status === "refused" ? outcome.reason : "");
-    assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running, questions.length > 0], [lastLine, true, asks]);
+      modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined), createPrivateDirectories: recordingPrivateDirectories([]) } });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running], ["Gateways running. Add accounts with: cairn model-gateway login", true]);
   });
 }

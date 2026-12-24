@@ -279,7 +279,6 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   const isLocal = (request: HostInstallRequest) => request.modelGatewayMachine === request.nodeId;
   const command = setupCommandName(context.platform, context.deferLauncher);
-  const readGateway = (request: HostInstallRequest, signal: AbortSignal) => installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
   const keyAccepted = (signal: AbortSignal) => (operations.keyCheck ?? checkHostGatewayKey)(context, signal);
   const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
       signal.throwIfAborted();
@@ -287,28 +286,29 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
         ...(isLocal(request) ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       signal.throwIfAborted();
-      if (outcome.status !== "written") throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
+      if (outcome.status !== "written") throw setupInstallFailure(outcome, command);
+  };
+  const gateway: NonNullable<SetupHostRuntime["gateway"]> = {
+    check: async (request, signal, withoutKey) => {
+      const reading = await installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+      if (reading.state !== "done-and-ours" || withoutKey === true || !isLocal(request)) return reading;
+      return { state: await keyAccepted(signal) ? "done-and-ours" : "absent" };
+    },
+    finish: async (request, signal) => {
+      for (let installed = false; ; installed = true) {
+        const reading = await gateway.check(request, signal, true);
+        if (reading.state === "done-and-ours") break;
+        if ("reason" in reading) throw new SetupStepFailed(reading.reason);
+        if (installed) throw new SetupStepFailed(`A gateway is not running. Start it, then rerun ${command}.`);
+        await install(request, () => undefined, signal);
+      }
+      const clock = operations.clock ?? admissionClock;
+      const made = await installWait({ ...installContext, signal }, "waiting for the gateway key", clock, () => waitForGatewayKey(clock, signal, keyAccepted), (ready) => ready);
+      if (!made) throw new SetupStepFailed(`The gateways have no key yet. Rerun ${command} in a few minutes.`);
+    },
   };
   return {
-    gateway: {
-      check: async (request, signal) => {
-        const reading = await readGateway(request, signal);
-        if (reading.state !== "done-and-ours" || !isLocal(request)) return reading;
-        return { state: await keyAccepted(signal) ? "done-and-ours" : "absent" };
-      },
-      finish: async (request, signal) => {
-        let reading = await readGateway(request, signal);
-        if (reading.state === "absent") {
-          await install(request, () => undefined, signal);
-          reading = await readGateway(request, signal);
-        }
-        if (reading.state !== "done-and-ours") throw new SetupStepFailed("reason" in reading ? reading.reason : `A gateway is not running. Start it, then rerun ${command}.`);
-        const clock = operations.clock ?? admissionClock;
-        if (!await installWait({ ...installContext, signal }, "waiting for the gateway key", clock, () => waitForGatewayKey(clock, signal, keyAccepted), (made) => made)) {
-          throw new SetupStepFailed(`The gateways have no key yet. Rerun ${command} in a few minutes.`);
-        }
-      },
-    },
+    gateway,
     check: (request, signal, phases) => checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
       () => (operations.hostCheck ?? checkSetupHost)(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }) }, signal)), context, request.nodeId),
     checkConfig: (request, signal) => installWait({ ...installContext, signal }, "checking host configuration", admissionClock, () => checkSetupHostConfig(request, { ...installContext, ...commandOptions(signal) }, signal)),

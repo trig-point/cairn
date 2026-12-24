@@ -27,7 +27,7 @@ If a member runs the gateway, the host's run waits partway through for that memb
 
 ## After `Setup complete.`
 
-On your phone or computer, open the HTTPS address you entered at **Browser hostname?**. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
+On your phone or computer, open the HTTPS address you entered at **Browser hostname?**. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. If the host runs the gateway, open Settings and [add an account](install/reference.md#gateway-sign-in) first. Select a running agent or start one on your Mac from the agent list.
 
 ## More
 

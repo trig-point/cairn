@@ -45,10 +45,10 @@ After downloading and verifying the archive, it prints the Cairn commit it insta
 
 1. The Windows OpenSSH Client. If it's missing, setup says `Install Windows OpenSSH Client`. Add it from Optional features in Settings, and setup goes on once it sees it.
 2. Docker, only if this machine runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. If Docker runs inside WSL, setup adds the WSL task it needs itself.
-3. The host install. If this machine runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a Notepad file the same way.
-4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+3. The host install. If this machine runs the gateway, setup starts it here and asks for no account.
+4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If this machine runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
-Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. Once every member has joined, run the [final check](final-check.md).
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this machine runs the gateway, the last line says where to [add accounts](reference.md#gateway-sign-in). Once every member has joined, run the [final check](final-check.md).
 
 At the end, setup prints the join address once: `On each member, run the install script with --join <uplink hostname>`, using the uplink hostname you chose for [Cloudflare](cloudflare.md). If the model gateway is on a member, setup prints this before waiting for that member. Once the installer finishes successfully, open a new PowerShell window to use `cairn`.
 

@@ -84,6 +84,7 @@ The line above the list says what happened. "Not confirmed" means the list did n
 Press Add account below the list, or Sign in again on a row. The second shows only on an account that needs a sign-in. Open the link, enter the code and sign in to ChatGPT with the account you mean. The page says when it ends.
 
 - Adding an account that is already listed refreshes it, and the line reads "Not confirmed".
+- To add an account from a terminal instead, run `cairn model-gateway login` on the gateway machine and follow [its Codex steps](wiki/install/reference.md#gateway-sign-in). They need a browser on that machine.
 - Sign in again with another account says "Wrong account" and changes nothing.
 - A new code replaces the older one. There is no cancel: after you close the panel, the code still works until it expires.
 
