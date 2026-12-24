@@ -70,6 +70,7 @@ export const DEFAULT_INSTALL_WEBHOOK_PORT = 8426;
 export const TEAMCLAUDE_HOST_PORT = 3456;
 export const CODEX_LB_HOST_PORT = 2455;
 export const CLIPROXYAPI_HOST_PORT = 8317;
+export const CLIPROXY_AUTH_DIR = "/data/auth";
 export const CODEX_LB_OAUTH_HOST_PORT = 1455;
 /** A client's loopback listeners sit apart from the balancers' own ports, so one machine can hold both. */
 export const DEFAULT_GATEWAY_CLIENT_PORTS: Readonly<Record<ModelBalancerId, number>> = { claude: 13456, codex: 12455, gemini: 18317 };

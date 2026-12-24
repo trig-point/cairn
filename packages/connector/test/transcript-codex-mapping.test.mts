@@ -102,7 +102,7 @@ type Listing = (threadId: string, bound: ListingBound) => Promise<boolean>;
 function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true)) {
   const diagnostics: string[] = [];
   const reader = new CodexTranscriptReader({
-    server: { call: thread.call },
+    server: { call: thread.call, codexVersion: "0.159.0" },
     threadListed,
     onDiagnostic: (message) => diagnostics.push(message),
     now: () => 0,
@@ -707,4 +707,20 @@ void test("property: applying the same follow pages any number of times yields t
     assert.deepEqual(applyPages(repeated), once, "a duplicated page changes nothing");
     assert.deepEqual(once, expectedFinal(generated, finalSnapshot));
   }), { numRuns: 200 });
+});
+
+void test("a Codex prompt names its sent IDs, and polling it again does not count its problem again", async () => {
+  const sent = "[cairn-sender: operator id=0123456789abcdef]";
+  const broken = "[cairn-sender: operator id=01";
+  const thread = new FakeThread([messageEntry("userMessage", "one", `typed ${sent}\nhello`), messageEntry("userMessage", "two", broken), messageEntry("agentMessage", "three", broken)]);
+  const { reader, diagnostics } = readerOver(thread);
+  const first = await reader.read(request());
+  assert.deepEqual(items(first).map((item) => item.kind === "you" ? item.sentIds : null), [null, undefined, [{ id: "0123456789abcdef", offset: 7 }]]);
+  await reader.read(request({ direction: "after", cursor: first.cursor }));
+  await reader.read(request());
+  const counted = (count: number) => `codex transcript ${THREAD_ID}: prompt records with a sender ID problem: no-readable-id (codex, version of the reader 0.159.0)=${String(count)}`;
+  assert.deepEqual(diagnostics, [counted(1)]);
+  thread.entries.push(messageEntry("userMessage", "four", broken));
+  await reader.read(request());
+  assert.deepEqual(diagnostics, [counted(1), counted(2)]);
 });

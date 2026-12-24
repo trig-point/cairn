@@ -147,7 +147,7 @@ void test("a call with a Claude background session's environment is refused by n
 		const {call} = await machine(context, sidecar.port, environment);
 		const answer = await call(ADD);
 		assert.equal(answer.isError, true);
-		assert.match(answer.text, /^\[background-session\] [^\n]+ through Cairn\.$/u);
+		assert.equal(answer.text, "[background-session] This session has a Claude background session's environment; start or resume it through Cairn.");
 	}
 	assert.equal(sidecar.connections.length, 0);
 	for (const blank of ["", " "]) {
@@ -294,7 +294,7 @@ void test("the start line names the role, every registered tool and the tools th
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [extra, role, hidden] of [[{}, "none", "none"], [{CAIRN_AGENT_KIND: "lane"}, '"lane"', DIRECTOR_TOOLS.join(", ")]] as const) {
+	for (const [extra, role, hidden] of [[{}, "none", "none"], [{CAIRN_AGENT_KIND: ""}, "none", "none"], [{CAIRN_AGENT_KIND: "lane"}, '"lane"', DIRECTOR_TOOLS.join(", ")]] as const) {
 		const transport = new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "pipe"});
 		const startLine = new Promise<string>(resolve => {
 			let logged = "";
