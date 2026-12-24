@@ -11,6 +11,7 @@ import {
   MAX_MEMBER_PULL_REQUESTS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   type FreeLanes,
+  type KeelNotReadReason,
   type PageMember,
   type NotReportingMachine,
   type ProjectDetail,
@@ -34,8 +35,8 @@ import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
-import { outsideCategories, unreadTicket, type OutsideEntries, type UnreadTicket } from "./tracked-work-outside-tickets.ts";
-import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { outsideCategories, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
+import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -105,6 +106,21 @@ type KeelTickets = Readonly<{ place: (identifier: string) => TicketPlace; namedE
 /** A plan's tickets outside this project, by uppercase key. */
 type PlacedTickets = Readonly<{ tracked: ReadonlyMap<string, TicketHolder>; outside: ReadonlySet<string> }>;
 type Categories = ReadonlyMap<string, WorkflowCategory>;
+/** Why a ticket has no state: a confirmed absence, or the reason nothing current is known. */
+type UnreadTicket = Readonly<{ state: "not-found" }> | Readonly<{ state: "not-read"; notRead: KeelNotReadReason }>;
+
+/** For a key `outsideCategories` leaves out. `teamRead` is false only when the connection's team list is read and lacks the key's team. */
+function unreadTicket(entry: OutsideEntry | undefined, teamRead: boolean, now: number, staleAfterMs: number | null): UnreadTicket {
+  const answer = entry?.answer ?? null;
+  if (answer?.ticket === null && !tooOld(answer.readAt, now, staleAfterMs)) return { state: "not-found" };
+  const notRead = (reason: KeelNotReadReason) => ({ state: "not-read", notRead: reason }) as const;
+  if (!teamRead) return notRead("no-connection");
+  const failure = entry?.failure ?? null;
+  // A single read's own request cap is not Linear's hourly limit.
+  if (failure !== null) return notRead(failure.reason !== "request-budget" && OPEN_LINKS_REFUSALS.has(failure.reason) ? "hourly-limit" : "failed");
+  return notRead(answer === null ? "never-read" : "too-old");
+}
+
 /** What Linear said about a connection's outside tickets; `unread` and `urlOf` take an uppercase key. */
 type OutsideAnswers = Readonly<{ categories: Categories; unread: (key: string) => UnreadTicket; urlOf: (key: string) => string | undefined }>;
 const NO_ANSWERS: OutsideAnswers = { categories: new Map(), unread: () => ({ state: "not-read", notRead: "never-read" }), urlOf: () => undefined };
