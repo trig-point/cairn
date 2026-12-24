@@ -3198,6 +3198,22 @@ void test("taking Gemini out removes its container, volume and record entries an
   assert.equal(output.includes("Left Docker container cliproxyapi unchanged."), false);
 }));
 
+void test("taking Gemini out names the endpoints it deletes, also with the container stopped", async () => {
+  for (const [names, line] of [[["local", "lab"], "Endpoints and their keys are deleted too: local, lab."],
+    [["not a name"], "Any endpoints and their keys are deleted too."]] as const) {
+    await withTemporaryDirectory(async (directory) => {
+      const { docker, state, output, run } = await geminiGateway(directory);
+      const config = JSON.parse(state.config) as { "api-keys": Record<string, unknown> };
+      config["api-keys"]["openai-compatibility"] = names.map((name) => ({ name }));
+      state.config = JSON.stringify(config);
+      docker.containers.get("cliproxyapi")!.running = false;
+      assert.equal(await run(["claude", "codex"]), undefined);
+      const warned = output.indexOf(line);
+      assert.ok(warned >= 0 && warned < output.indexOf("Removed Docker container cliproxyapi."), output.join("\n"));
+    });
+  }
+});
+
 void test("a rerun finishes a Gemini removal stopped at any step", async () => {
   const stopOn = (adapter: ModelGatewayDockerAdapter, matches: (args: readonly string[]) => boolean): ModelGatewayDockerAdapter =>
     Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
