@@ -30,10 +30,13 @@ void test("a balancer that cannot manage keys says so on its live row, with the 
     ]), readings);
     const row = (route: string) => page.locator("li", { hasText: `test-host · ${route}` });
     assert.match(await row("claude").innerText(), /Reachable/u);
-    await row("claude").getByRole("button", { name: "Cannot manage keys" }).tap();
+    const claudeReason = row("claude").getByRole("button", { name: "Cannot manage keys" });
+    await claudeReason.tap();
     await page.getByRole("dialog", { name: "Reason" }).getByText("Key store unreadable").waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: "Reason" }).waitFor({ state: "detached" });
+    // The popover gives the focus back in a timer after it has left the page; that would close a reason opened before it.
+    await claudeReason.and(page.locator(":focus")).waitFor();
     await row("codex").getByRole("button", { name: "Key left: a-machine-taken-out-of-the-fleet · No key: a-machine-just-added" }).press("Enter");
     await page.getByRole("dialog", { name: "Reason" }).getByText("Unexpected container").waitFor();
     await page.keyboard.press("Escape");

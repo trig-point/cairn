@@ -41,7 +41,10 @@ export function statusText(status: ProjectStatus, staleness?: RailEntry["stalene
     case "not-read-yet": return { word: "Not read yet", tone: "tone-ink-2", detail: null };
     case "missing": return { word: "Missing", tone: "tone-needs-human", detail: status.reason };
     case "done": return { word: "Done", tone: "tone-ok", detail: null };
-    case "blocked": return { word: "Blocked", tone: "tone-needs-human", detail: status.reason, ...note };
+    case "blocked": {
+      const machines = status.notConnected === undefined ? null : `${status.notConnected.join(", ")} not connected`;
+      return { word: "Blocked", tone: "tone-needs-human", detail: [status.reason, needYouText(status.needYou ?? 0), machines].filter((part) => part !== null).join(" · "), ...note };
+    }
     case "in-progress": {
       const counts = [
         status.blocked > 0 ? `${status.blocked} blocked` : null,
@@ -64,7 +67,7 @@ const NOT_REPORTING_TEXT = {
   "offline": "Offline. Start the machine or its Cairn connector.",
   "never-connected": "Never connected. Finish setup on this machine.",
   "connector-too-old": "Cairn is too old here to report lanes. Update Cairn on this machine.",
-  "roster-not-sent": "Has not sent its lane list. If this lasts, update Cairn on this machine.",
+  "roster-not-sent": "Has not sent its lane list. If this lasts, check Herdr and Cairn there.",
   "roster-stale": "Lane list is out of date. Check the machine's connection.",
   "host-not-set-up": "This host has no connector set up.",
 } as const satisfies Readonly<Record<NotReportingReason, string>>;

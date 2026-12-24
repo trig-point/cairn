@@ -119,7 +119,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 
 - [ ] 7.1 CAI-6481 OPS (no PR): Measure the host deploy's start-only canary on a macOS or Linux host, as the second data point for CANARY_CEILING_MS
 - [x] 7.2 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
-- [ ] 7.3 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
+- [x] 7.3 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
 - [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
 - [x] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
@@ -132,7 +132,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.13 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
 - [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
 - [x] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
-- [ ] 7.16 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
+- [x] 7.16 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
 - [x] 7.17 CAI-6380 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
 - [ ] 7.18 CAI-6427 On `windows-latest`, find who holds the folder of the connector's concurrent Corepack test when its removal fails with `EBUSY`
   - The case already waits for its child processes, so they are not the holder.
