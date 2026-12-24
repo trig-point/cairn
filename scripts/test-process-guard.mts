@@ -13,6 +13,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, win32 } from "node:path";
+import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 import { inheritedModuleCachePath } from "../packages/host-service/src/windows-child-environment.ts";
@@ -147,7 +148,7 @@ export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirecto
 
 type Launch = (...launchArguments: unknown[]) => unknown;
 type Launchers = { ChildProcess: { prototype: { spawn: Launch } }; spawnSync: Launch; execFileSync: Launch; execSync: Launch };
-type RecordStart = (program: string) => void;
+type RecordStart = (program: string, seconds?: number) => void;
 export type StartAllowances = { readonly [file: string]: { readonly count: number; readonly reason: string } };
 
 const didStart = (value: unknown): boolean => ((value as { pid?: number } | null)?.pid ?? 0) > 0;
@@ -167,12 +168,14 @@ const ranOutOfTime = (error: unknown): boolean => (error as NodeJS.ErrnoExceptio
  * Wraps a synchronous launcher. With a shell, the program started is the shell, not the first argument. Timed-out starts
  * are not counted: slow runners cause them, and the product reruns those probes.
  */
-export function countingSync(real: Launch, record: RecordStart, shellByDefault = false): Launch {
+export function countingSync(real: Launch, record: RecordStart, shellByDefault = false, now: () => number = () => process.uptime()): Launch {
   return function counted(this: unknown, ...launchArguments) {
+    // The start is known to count only once the program has ended.
+    const startedAt = now();
     const started = () => {
       const options = launchArguments.slice(1).find((value) => typeof value === "object" && value !== null && !Array.isArray(value)) as { shell?: unknown } | undefined;
       const shell = options?.shell || shellByDefault;
-      record(typeof shell === "string" ? shell : shell ? "cmd.exe" : String(launchArguments[0]));
+      record(typeof shell === "string" ? shell : shell ? "cmd.exe" : String(launchArguments[0]), startedAt);
     };
     let result: unknown;
     try { result = real.apply(this, launchArguments); }
@@ -209,18 +212,43 @@ export function staleStartAllowances(allowances: StartAllowances, exists: (file:
 
 const STACK_FRAMES = 40;
 
-/** One start as the log holds it: the program, seconds into the test process, and the callers, nearest first. */
-export function describeStart(program: string, stack: string, root: string, seconds: number): string {
+// Outside the checkout a path can hold the account's name; only its last part is kept.
+const OUTSIDE_FOLDERS = /(?<=^|\(|^async )(?:file:|[A-Za-z]:|[\\/]).*[\\/]/u;
+
+/** One start as the log holds it: program, seconds into the test process, the test case, and the callers, nearest first. */
+export function describeStart(program: string, stack: string, root: string, seconds: number, testCase: string): string {
   const prefixes = [`${pathToFileURL(root).href.replace(/\/$/u, "")}/`, join(root, "/")];
   const callers = stack.split("\n").map((frame) => frame.trim()).filter((frame) => frame.startsWith("at ") && !/node:|test-process-guard\.mts/u.test(frame))
-    .map((frame) => prefixes.reduce((text, prefix) => text.replaceAll(prefix, ""), frame.slice(3)).replaceAll("\\", "/"));
-  return `${program}\t${seconds.toFixed(1)}s\t${callers.join(" < ")}`;
+    .map((frame) => prefixes.reduce((text, prefix) => text.replaceAll(prefix, ""), frame.slice(3)).replace(OUTSIDE_FOLDERS, "").replaceAll("\\", "/"));
+  return `${program}\t${seconds.toFixed(1)}s\t${testCase.replace(/\s+/gu, " ")}\t${callers.join(" < ")}`;
+}
+
+export function appendStart(path: string, program: string, root: string, seconds: number, testCase: string): void {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = STACK_FRAMES;
+  const stack = new Error().stack ?? "";
+  Error.stackTraceLimit = limit;
+  appendFileSync(path, `${describeStart(program, stack, root, seconds, testCase)}\n`);
+}
+
+type CaseHook = (hook: (context: { name: string; fullName?: string }) => void) => void;
+
+/**
+ * Follows node:test's cases through its hooks. A start through a shared PowerShell helper has only the helper's frames,
+ * so the running case is what says who asked.
+ */
+export function caseTracker(before: CaseHook, after: (hook: () => void) => void): () => string {
+  const running: string[] = [];
+  let last: string | undefined;
+  before((context) => { running.push(context.fullName ?? context.name); });
+  after(() => { last = running.pop(); });
+  return () => running.at(-1) ?? (last === undefined ? "outside a case" : `after ${last}`);
 }
 
 function listStarts(lines: readonly string[]): string {
   return lines.map((line, position) => {
-    const [, seconds, callers] = line.split("\t");
-    return `\n  ${position + 1}. ${seconds ?? "?"} ${callers || "no caller recorded"}`;
+    const [, seconds, testCase, callers] = line.split("\t");
+    return `\n  ${position + 1}. ${seconds ?? "?"} [${testCase ?? "no case recorded"}] ${callers || "no caller recorded"}`;
   }).join("");
 }
 
@@ -255,13 +283,9 @@ function countStarts(directory: string): string {
   const path = inherited?.startsWith(owned) ? inherited.slice(owned.length) : join(directory, `starts-${process.pid}-${randomUUID()}.log`);
   process.env[STARTS_VARIABLE] = owned + path;
   appendFileSync(path, "");
-  const record: RecordStart = (program) => {
+  const record: RecordStart = (program, seconds = process.uptime()) => {
     if (!isPowerShell(program)) return;
-    const limit = Error.stackTraceLimit;
-    Error.stackTraceLimit = STACK_FRAMES;
-    const stack = new Error().stack ?? "";
-    Error.stackTraceLimit = limit;
-    try { appendFileSync(path, `${describeStart(program, stack, root, process.uptime())}\n`); } catch (error) {
+    try { appendStart(path, program, root, seconds, runningCase()); } catch (error) {
       process.stderr.write(`Cairn test guard: a powershell.exe start could not be recorded: ${String(error)}\n`);
       process.exitCode = 1;
     }
@@ -291,11 +315,14 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const owner = process.argv[1] ?? "the node --test runner";
 const counted = Symbol.for("cairn.test-process-guard.starts");
 const shared = globalThis as { [counted]?: true };
+let runningCase = (): string => "outside a case";
 const startsLog = process.platform === "win32" && !shared[counted] ? countStarts(directory) : undefined;
 shared[counted] = true;
 // The "node --test" process itself also has a test file in argv; only the process that runs the file is judged.
 const judged = startsLog !== undefined && isMainThread && TEST_FILE.test(owner) && (process.env.NODE_TEST_CONTEXT?.startsWith("child") === true || !process.execArgv.includes("--test"))
   ? startsKey(root, owner) : undefined;
+
+if (judged !== undefined) runningCase = caseTracker(beforeEach, afterEach);
 
 function reportStarts(path: string, file: string): void {
   const filtered = process.execArgv.some((argument) => TEST_FILTERS.some((filter) => argument.startsWith(filter)));
