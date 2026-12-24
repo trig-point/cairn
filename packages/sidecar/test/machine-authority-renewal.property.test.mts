@@ -1,5 +1,5 @@
 /**
- * Without unresolved writes or takeovers, only transfer and expiry raise the fence.
+ * Without unresolved writes, no lease event raises the fence.
  *
  * The oracle is a model written from that law alone: it knows who holds each session and when each
  * hold lapses, and counts. It never reads the authority or the lease store to decide a count. The
@@ -63,7 +63,7 @@ type ModelHold = { owner: Owner; lapsesAt: number };
 
 /** Who holds each session, as the law sees it, and how many raises the law allows so far. */
 class LawModel {
-  public raises = 0;
+  public changes = 0;
   public now = 0;
   private readonly holds = new Map<Session, ModelHold>();
 
@@ -95,7 +95,7 @@ class LawModel {
     if (destination === undefined || destination.owner === owner) {
       this.holds.set(to, { owner, lapsesAt: this.now + TTL_MS });
     }
-    this.raises += 1;
+    this.changes += 1;
   }
 
   public disconnect(owner: Owner): void {
@@ -109,7 +109,7 @@ class LawModel {
     for (const [session, hold] of [...this.holds]) {
       if (hold.lapsesAt <= this.now) {
         this.holds.delete(session);
-        this.raises += 1;
+        this.changes += 1;
       }
     }
   }
@@ -186,13 +186,13 @@ function runTrace(steps: readonly Step[]): TraceTally {
   });
   return {
     observed: authority.inspect(NODE_ID).fence - startingFence,
-    expected: model.raises,
+    expected: 0,
     renewals,
-    changes: model.raises,
+    changes: model.changes,
   };
 }
 
-void test("without writes in flight, generated releases and renewals keep the fence while transfers and expiries raise it", () => {
+void test("without writes in flight, generated releases, renewals, transfers and expiries keep the fence", () => {
   let renewalsSeen = 0;
   let changesSeen = 0;
   fc.assert(
@@ -204,7 +204,7 @@ void test("without writes in flight, generated releases and renewals keep the fe
     }),
     { numRuns: 300 },
   );
-  // A sample with no renewals, or no raises, would satisfy the law by never testing one side of it.
+  // A sample with no renewals, or no transfers or expiries, would satisfy the law by never testing one side of it.
   assert.equal(renewalsSeen > 0, true, "the sample renewed at least one hold");
   assert.equal(changesSeen > 0, true, "the sample transferred or expired at least one holder");
 });

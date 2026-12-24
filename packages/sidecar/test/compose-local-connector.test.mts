@@ -1468,7 +1468,8 @@ void test("load-timer recovery clears the slot after an operator releases a laun
       const config = { ...base, sidecar: { ...base.sidecar, authToken: token,
         fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
           machines: [{ ...world.remoteRow, role: "director" as const, crew: "ops" }] } } };
-      const composed = await composeSidecar(world, config, { allowManagementRoles: true });
+      const composed = await composeSidecar(world, config, { allowManagementRoles: true,
+        onDiagnostic: (message) => world.diagnostics.push(message) });
       sidecar = composed;
       connector = localActionConnector(world, roster, undefined, [], undefined, undefined, undefined, undefined, {}, (text, send) => {
         const frame = parseConnectorFrame(text);
@@ -1505,6 +1506,7 @@ void test("load-timer recovery clears the slot after an operator releases a laun
       context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
       await waitForCondition(() => launches.read(launch.id)?.held === 0, "load-timer recovery to clear the held slot");
       assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 0 });
+      assert.match(world.diagnostics.map(String).join("\n"), /fence raised to \d+ on unresolved-limit sub-reason=launch-recovery/u);
     } finally {
       database?.close();
       try { await browser?.close(); } finally {

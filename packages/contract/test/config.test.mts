@@ -420,6 +420,28 @@ void test("the Codex judge setting stands alone on a member and never on the dat
     ["Subscription judging requires a separate executor"]);
 });
 
+void test("a config sets at most one of the three review judges", () => {
+  const input = validConfigInput();
+  const root = tmpdir();
+  const pooled = { command: join(root, "claude"), registryPath: join(root, "models.env") };
+  const judges = { subscriptionJudge: { ...pooled, profile: join(root, "judge") }, codexJudge: pooled, claudeJudge: pooled };
+  const messages = (reviewHistory: object) =>
+    configSchema.safeParse({ ...input, reviewHistory }).error?.issues.map(({ message }) => message) ?? [];
+  assert.deepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: pooled }), []);
+  assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, command: "claude" } }), []);
+  assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, registryPath: "registry" } }), []);
+  assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), claudeJudge: pooled }),
+    ["Subscription judging requires a separate executor"]);
+  for (const names of [["subscriptionJudge", "claudeJudge"], ["codexJudge", "claudeJudge"],
+    ["subscriptionJudge", "codexJudge", "claudeJudge"]] as const) {
+    const reviewHistory = { dataHostNodeId: "review-data-host", ...Object.fromEntries(names.map(name => [name, judges[name]])) };
+    const rule = `Set only one of ${names.map(name => `reviewHistory.${name}`).join(" and ")}`;
+    assert.deepEqual(messages(reviewHistory), [rule]);
+    assert.throws(() => configModule.parseExistingConfig(JSON.stringify({ ...input, reviewHistory }), "judge-fixture.json"),
+      (error: Error) => error.message.includes(`(${rule})`), rule);
+  }
+});
+
 void test("review database preflight verifies one readable canonical filename", async () => {
   const input = validConfigInput();
   await withConfigFile(input, async (configPath) => {

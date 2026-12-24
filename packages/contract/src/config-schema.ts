@@ -444,15 +444,15 @@ export const webhookSettingsSchema = zod.object({
 }).strict();
 
 function validateReviewJudges(judges: { subscriptionJudge?: { account?: string | undefined; organization?: string | undefined } | undefined;
-  codexJudge?: unknown }, isDataHost: boolean,
+  codexJudge?: unknown; claudeJudge?: unknown }, isDataHost: boolean,
   context: zod.RefinementCtx): void {
-  const set = (["subscriptionJudge", "codexJudge"] as const).filter((key) => judges[key] !== undefined);
+  const set = (["subscriptionJudge", "codexJudge", "claudeJudge"] as const).filter((key) => judges[key] !== undefined);
   for (const key of isDataHost ? set : []) {
     context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
   }
   if (set.length > 1) {
-    const rule = "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge";
-    context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"], message: rule, params: { rule } });
+    const rule = `Set only one of ${set.map((key) => `reviewHistory.${key}`).join(" and ")}`;
+    context.addIssue({ code: "custom", path: ["reviewHistory", set[1]!], message: rule, params: { rule } });
   }
   if (judges.subscriptionJudge?.organization !== undefined && judges.subscriptionJudge.account === undefined) {
     const rule = "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account";
@@ -949,6 +949,10 @@ export const configSchemaForHome = (home?: string) => zod
         organization: zod.string().trim().toLowerCase().pipe(zod.uuid()).optional(),
       }).optional(),
       codexJudge: zod.strictObject({
+        command: zod.string().refine(isAbsoluteLocalFilePath),
+        registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+      }).optional(),
+      claudeJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
       }).optional(),

@@ -60,7 +60,10 @@ void test("only an Access operator on the exact origin reaches the accounts acti
   assert.equal(await call({}, "POST", paste("made-up")), 403);
   assert.equal(await call({ origin }, "POST", paste("Zq9 vKx")), 400);
   assert.doesNotMatch(JSON.stringify([replies, logged]), /Zq9|vKx/u);
-  assert.equal(await call({ origin }, "POST", JSON.stringify({ balancer: "claude", op: "remove", handle: "a".repeat(43) })), 400);
+  for (const op of ["remove", "rename"] as const) {
+    const change = JSON.stringify({ balancer: "claude", op, handle: "a".repeat(43), ...(op === "rename" ? { label: "Spare" } : {}) });
+    assert.equal(await call({ origin, authorization: "Bearer host-token" }, "POST", change), 403, op);
+  }
   assert.deepEqual(reached, []);
   assert.equal(await call({ origin }), 200);
   assert.deepEqual(reached, [JSON.parse(body)]);

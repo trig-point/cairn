@@ -375,7 +375,7 @@ void test("only an unknown write counts toward the unresolved limit", async () =
     maxPendingActions: 1,
     now: () => 0,
     schedule: inertSchedule,
-    onUnresolvedLimit: (nodeId) => { flushes.push(nodeId); },
+    onUnresolvedLimit: (nodeId, limit) => { flushes.push(`${nodeId} ${limit}`); },
   });
   dispatcher.controlAdmitted(leg, ["pane.input"]);
   const pending = dispatcher.dispatch(leg.nodeId, "pane.input", { paneId: "pane-a", text: "input" }, {
@@ -388,7 +388,7 @@ void test("only an unknown write counts toward the unresolved limit", async () =
     type: "connector.action.reply", requestId: write.requestId, action: "pane.input", outcome: "unknown",
   });
   assert.equal((await pending).outcome, "unknown");
-  assert.deepEqual(flushes, [leg.nodeId]);
+  assert.deepEqual(flushes, [`${leg.nodeId} count-limit`]);
 });
 
 for (const outcome of ["ok", "refused", "unsupported", "no reply"] as const) {
@@ -1095,4 +1095,42 @@ void test("an observe.open with an expected terminal id fails at once on a conne
     },
     "observation withheld",
   );
+});
+
+void test("a write unanswered for a minute reaches the age limit, and a start refused late is logged", async () => {
+  let now = 0;
+  const flushes: string[] = [];
+  const lines: string[] = [];
+  const leg = { nodeId: CREDENTIAL.nodeId, credentialGeneration: 1 };
+  const dispatcher = new UplinkActionDispatcher({
+    resolveControlLeg: () => leg,
+    trySend: () => ({ sent: true }),
+    initialTransitAllowanceMs: 0,
+    maxPendingActions: 4,
+    now: () => now,
+    schedule: inertSchedule,
+    onDiagnostic: (message) => lines.push(message),
+    onUnresolvedLimit: (_nodeId, limit) => { flushes.push(limit); },
+  });
+  dispatcher.controlAdmitted(leg, ["pane.input", "agent.start"]);
+  const input = dispatcher.dispatch(leg.nodeId, "pane.input", { paneId: "pane-a", text: "input" }, {
+    deadline: Deadline.after(120_000, () => now), fence: 3, daemonGeneration: 7, mutation: true,
+  });
+  const [write] = dispatcher.unresolvedMutations(leg.nodeId);
+  assert.ok(write);
+  now = 60_000;
+  dispatcher.replyReceived(leg, { type: "connector.action.reply", requestId: write.requestId, action: "pane.input", outcome: "unknown" });
+  await input;
+  assert.deepEqual(flushes, ["age-limit"]);
+
+  const start = dispatcher.dispatch(leg.nodeId, "agent.start",
+    { paneId: "pane-b", kind: "claude", name: "late", args: [], workingDirectory: "/work" },
+    { deadline: Deadline.after(100, () => now), fence: 3, daemonGeneration: 7, mutation: true });
+  const sent = dispatcher.unresolvedMutations(leg.nodeId).find((entry) => entry.action === "agent.start");
+  assert.ok(sent);
+  now += 101;
+  dispatcher.replyReceived(leg, { type: "connector.action.reply", requestId: sent.requestId, action: "agent.start",
+    outcome: "refused", reason: { code: "stale-fence" } });
+  await start;
+  assert.match(lines.join("\n"), new RegExp(`agent\\.start refused late: stale-fence request=${sent.requestId}`, "u"));
 });
