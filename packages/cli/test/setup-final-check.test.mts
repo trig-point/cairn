@@ -1,7 +1,7 @@
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -14,8 +14,9 @@ import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runSetupCheck } from "../src/setup-check.ts";
 import { setupPartsPath } from "../src/setup-parts.ts";
-import { writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
-import { protectedAccessEntries, type NativeAccessEntry, type NativeFileReading } from "@cairn/host-service";
+import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
+import { inspectNativeFile, protectedAccessEntries, runWindowsServiceTool, type NativeAccessEntry, type NativeFileReading } from "@cairn/host-service";
 import { receiptSite, recordNewFolders } from "../src/install-receipt-writes.ts";
 
 await test("probe directory check retains the missing-home reason", async () => {
@@ -255,3 +256,73 @@ await test("CAI-6740 setup after an install finds the folder made and records it
   await ensureSetupProbeDirectory(machine, line => warned.push(line));
   assert.deepEqual(warned.map(line => line.split(":")[0]), ["Setup check folder left as it is", "Setup check folder not made"], warned.join("\n"));
 });
+
+/** An installed host config, with the connector's own spawn root when one is given. */
+async function installedMachine(testContext: TestContext, spawnRoot?: (home: string) => string) {
+  const home = await realpath(await privateTempDirectory(join(tmpdir(), "setup-probe-root-")));
+  testContext.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
+  const config = buildHostInstallConfig({ nodeId: "host", browserOrigin: `https://${recorded.dns.name}`, uplinkHostname: new URL(recorded.testInputs.uplinkUrl).hostname,
+    tunnelName: "test", reviewResearchHostNodeId: "host", environment, repositoryRoot: home, nodeProgram: process.execPath, connectorLabel: "test-connector" });
+  const root = spawnRoot?.(home);
+  const connector = config.connector!;
+  const path = resolveHostInstallPaths(environment, "host").configPath;
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(path, JSON.stringify(root === undefined ? config : { ...config, connector: { ...connector, paths: { ...connector.paths, spawnRoot: root } } }), { mode: 0o600 });
+  const warned: string[] = [];
+  const machine = { environment, platform: process.platform, repositoryRoot: home };
+  const install = () => ensureSetupProbeDirectory(machine, line => warned.push(line));
+  return { home, root, warned, install, machine, configPath: path };
+}
+
+await test("the setup check folder is made under the connector's spawn root when the config sets one", TEST, async context => {
+  const set = await installedMachine(context, home => join(home, "agents"));
+  await mkdir(set.root!, { mode: 0o700 });
+  await set.install();
+  assert.ok((await stat(join(set.root!, ".cairn", "setup-check"))).isDirectory(), set.warned.join("\n"));
+  await assert.rejects(stat(join(set.home, ".cairn", "setup-check")), { code: "ENOENT" });
+  const unset = await installedMachine(context);
+  await unset.install();
+  assert.ok((await stat(join(unset.home, ".cairn", "setup-check"))).isDirectory(), unset.warned.join("\n"));
+  assert.deepEqual([set.warned, unset.warned], [[], []]);
+});
+
+await test("a configured spawn root that is missing is one warning and is not made", TEST, async context => {
+  const machine = await installedMachine(context, home => join(home, "gone"));
+  await machine.install();
+  assert.deepEqual(machine.warned, [`Setup check folder left as it is: connector.paths.spawnRoot is not a folder: ${machine.root!}`]);
+  await assert.rejects(stat(machine.root!), { code: "ENOENT" });
+});
+
+await test("an unreadable config leaves setup's folder step on the home folder", TEST, async context => {
+  const world = await installedMachine(context);
+  await writeFile(world.configPath, "{");
+  const step = setupProbeDirectoryStep();
+  const given = { ...world.machine, answers: {} as SetupAnswers };
+  const signal = new AbortController().signal;
+  assert.deepEqual(await step.check(given, signal), { state: "absent" });
+  await step.action(given, {} as never, signal);
+  assert.ok((await stat(join(world.home, ".cairn", "setup-check"))).isDirectory());
+});
+
+await test("under a spawn root with inherited wide access the made folders are private, and an older .cairn keeps its rules",
+  { ...TEST, skip: process.platform !== "win32" }, async context => withWindowsFixturePowerShell(async () => {
+    const icacls = async (...given: string[]) => { const run = await runWindowsServiceTool("icacls.exe", given); assert.equal(run.exitCode, 0, run.stdout); return run.stdout; };
+    const rules = (folders: string[]) => Promise.all(folders.map(folder => icacls(folder)));
+    const isPrivate = async (path: string) => { const read = await inspectNativeFile(path, "directory"); return read.kind === "read" && read.private; };
+    for (const older of [false, true]) {
+      const world = await installedMachine(context, home => join(home, "agents"));
+      const shared = join(world.root!, ".cairn");
+      await mkdir(world.root!);
+      // What a second drive hands down: Authenticated Users may change and Users may read.
+      await icacls(world.root!, "/grant", "*S-1-5-11:(OI)(CI)M", "*S-1-5-32-545:(OI)(CI)RX");
+      if (older) await mkdir(shared);
+      const kept = older ? [world.root!, shared] : [world.root!];
+      const before = await rules(kept);
+      await world.install();
+      await world.install();
+      assert.deepEqual(world.warned, []);
+      assert.deepEqual([await isPrivate(join(shared, "setup-check")), await isPrivate(shared)], [true, !older]);
+      assert.deepEqual(await rules(kept), before);
+    }
+  }));

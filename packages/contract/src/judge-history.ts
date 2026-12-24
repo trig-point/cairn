@@ -45,10 +45,13 @@ export const judgeTerminalReceipt = legacyReceipt.pipe(z.discriminatedUnion("sta
   z.object({ ok: z.literal(true), status: z.enum(["failed", "skipped"]), ...terminalSuccess }),
 ]));
 
-const subscriptionIdentity = z.strictObject({
-  role: z.literal("JUDGE_SONNET"), model: z.enum(["claude-sonnet-5-5", "claude-sonnet-5-6"]), effort: z.literal("high"),
-  pool: z.literal("claude-cap"), judgeVersion: id, rulesetVersion: z.literal("validity-rules:v2"),
-});
+const judgeVersions = { judgeVersion: id, rulesetVersion: z.literal("validity-rules:v2") };
+const subscriptionIdentity = z.discriminatedUnion("role", [
+  z.strictObject({ role: z.literal("JUDGE_SONNET"), model: z.enum(["claude-sonnet-5-5", "claude-sonnet-5-6"]),
+    effort: z.literal("high"), pool: z.literal("claude-cap"), ...judgeVersions }),
+  z.strictObject({ role: z.literal("JUDGE_CODEX"), model: z.literal("gpt-6.2-sol"),
+    effort: z.literal("high"), pool: z.literal("codex-cap"), ...judgeVersions }),
+]);
 const subscriptionGrant = z.strictObject({ ...claimed.shape, ...subscription, identity: subscriptionIdentity });
 export const subscriptionClaimReply = z.discriminatedUnion("status", [
   subscriptionGrant,
@@ -119,7 +122,9 @@ const failure = z.strictObject({ ...transition, code: z.enum([
   "revision_unavailable", "evidence_failed", "budget_exhausted", "transport_failed", "invalid_scorer_output", "persistence_failed",
 ]), message: terminalMessage });
 const skip = z.strictObject({ ...transition, message: terminalMessage });
-const claimArguments = z.strictObject({ roundKey, judgeRunId: id, details: z.union([legacyClaimDetails, z.strictObject({ skip: z.literal(false), ...subscription, account: label.optional() })]) });
+const claimArguments = z.strictObject({ roundKey, judgeRunId: id, details: z.union([legacyClaimDetails, z.strictObject({ skip: z.literal(false), ...subscription, account: label.optional(),
+  /** Absent means the Sonnet judge, so its claim keeps the digest it has always had. */
+  judge: z.literal("JUDGE_CODEX").optional() })]) });
 
 export const judgeWriteRequest = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("judge.claim"), operationId: id, arguments: claimArguments }),
