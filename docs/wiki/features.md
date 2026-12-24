@@ -73,7 +73,7 @@ reply goes back to the agent's pane.
   `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
   groups orchestrators under it. `sidecar.directorCopyCrews` lists the crews the director directs. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects, when no orchestrator can take it. A project with no named orchestrator counts when
+  for their projects: a day after the crew was told, or at once when no orchestrator can take it. A project with no named orchestrator counts when
   its plan is in the same repository as a listed orchestrator's project. Without the setting, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
 
