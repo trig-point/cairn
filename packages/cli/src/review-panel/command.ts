@@ -165,7 +165,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   if (seat.kind === "neon") return launchNeonReviewSeat(context);
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
-    return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,
+    return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, expectedLauncher,
       ...(login.claudeRoute && { claudeRoute: login.claudeRoute }),
       ...(login.codexRoute && { codexRoute: login.codexRoute }),
       ...(operatorRules !== undefined && { operatorRules }),

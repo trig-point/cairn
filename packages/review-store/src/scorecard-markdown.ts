@@ -24,6 +24,7 @@ interface CostGroup {
 const costModeOrder: readonly (ReviewMode | null)[] = ["agentic-repo", "diff-only", null];
 const panelSeatLabels = new Map([
   ["codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)"],
+  ["codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)"],
   ["gemini-4-carbon", "Gemini 4 Carbon"],
   ["neon-agy", "Gemini 4 Neon (agy)"],
   ["glm-gw", "GLM-5.3 (gateway)"],

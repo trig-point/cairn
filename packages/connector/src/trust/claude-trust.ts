@@ -51,10 +51,21 @@ export async function seedClaudeTrust(
   } catch {
     return "failed";
   }
-  if (isInsideRoot(trustKey, options.homeDirectory)) return "not-applicable";
+  if (isHomeOrAbove(trustKey, options.homeDirectory)) return "not-applicable";
   if (!isInsideRoot(spawnRoot, trustKey)) return "outside-spawn-root";
   const settingsDirectory = options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH);
   return await seedTrustEntry(claudeStatePath(options.configDirectory, options.homeDirectory), trustKey, settingsDirectory, options);
+}
+
+function isHomeOrAbove(trustKey: string, homeDirectory: string): boolean {
+  return isInsideRoot(trustKey, homeDirectory);
+}
+
+/** Whether seeding would find this folder to be home or above, which refuses a Claude start. */
+export async function claudeRefusesHomeFolder(
+  workingDirectory: string, spawnRoot: string | undefined, homeDirectory: string,
+): Promise<boolean> {
+  return spawnRoot !== undefined && isHomeOrAbove(await resolveTrustKey(workingDirectory), homeDirectory);
 }
 
 /** Claude shows its first-start screens until it records this; a file that cannot be read proves nothing. */
@@ -84,7 +95,7 @@ export async function seedPinnedClaudeTrust(
     ]);
     if (!isInsideRoot(spawnRoot, cwd)) return "outside-spawn-root";
     const { trustKey } = await resolvePinnedClaudeTrustKey(cwd);
-    if (isInsideRoot(trustKey, home)) return "not-applicable";
+    if (isHomeOrAbove(trustKey, home)) return "not-applicable";
     if (!isInsideRoot(spawnRoot, trustKey)) return "outside-spawn-root";
     return await seedTrustEntry(options.configurationPath, trustKey, options.settingsDirectory, options);
   } catch {

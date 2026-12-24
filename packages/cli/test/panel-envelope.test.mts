@@ -112,3 +112,19 @@ void test("an observer seat cannot give the panel a reviewed majority", () => {
   assert.equal(envelope.seats[2]?.outcome.status, "reviewed");
   assert.deepEqual(envelope.seats.map(seat => seat.voteWeight), [undefined, undefined, 0]);
 });
+
+void test("Terra neither passes a round without Sol nor raises what a round without Terra needs", () => {
+  const selectedSeatIds = ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra", "sonnet", "conventions"];
+  const input = {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
+    selectedSeatIds, expectedSeats: selectedSeatIds.length,
+    billing: { detected: "personal", requested: "personal", overridden: false, useGateway: false, chargedPools: ["codex-cap", "claude-cap"], warnings: [] },
+  } as const;
+  const status = (...reviewed: string[]) => buildPanelEnvelope(selectedSeatIds.map((id): PanelSeatResult => ({
+    seat: reviewPanelRoster.find(seat => seat.id === id)!,
+    startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false,
+    outcome: reviewed.includes(id) ? { status: "reviewed", text: "VERDICT: SHIP", usage: null } : { status: "unavailable", reason: "CLI unavailable" },
+  })), input).panelStatus;
+  assert.equal(status("codex-gpt-6.1-terra", "sonnet"), "failed");
+  assert.equal(status("codex-gpt-6.2-sol", "sonnet"), "passed");
+});
