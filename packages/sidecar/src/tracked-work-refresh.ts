@@ -21,7 +21,7 @@ import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
-import { KeelNotices, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
+import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
@@ -549,6 +549,7 @@ export class TrackedWorkRefresher {
   async #sendNotices(): Promise<void> {
     const round = this.#notices?.pass();
     if (round === undefined) return;
+    const judged: KeelNoticeInput[] = [];
     for (const { itemId } of this.#store.listItems()) {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted) return;
@@ -557,11 +558,14 @@ export class TrackedWorkRefresher {
       const driver = item === undefined ? undefined : this.#driverOf(item.projectRef.connectionId);
       if (item === undefined || policy === undefined || driver === undefined) continue;
       try {
-        this.#notices?.evaluate({ item, evidence: loadItemEvidence(this.#store, item), evaluatedAt: this.#now().getTime(), policy, refreshIntervalMs: driver.refreshIntervalMs }, round);
+        const input = { item, evidence: loadItemEvidence(this.#store, item), evaluatedAt: this.#now().getTime(), policy, refreshIntervalMs: driver.refreshIntervalMs };
+        judged.push(input);
+        this.#notices?.evaluate(input, round);
       } catch (error) {
         this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    this.#notices?.tellUnreadable(judged, round);
   }
 
   /** Derives the item from its stored rows and keeps the reads a repeat could answer, each with the time its wait ends. */
