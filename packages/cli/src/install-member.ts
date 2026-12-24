@@ -297,7 +297,6 @@ async function withMemberInstallLock<Result>(context: ResolvedMemberContext, pat
       if (folderRefusal !== undefined) return { status: "refused", reason: folderRefusal };
     }
     await chmod(paths.lockPath, 0o600);
-    await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     return await apply(ownerships, lock.lock);
   }
   finally { lock.lock.release(); }
@@ -486,6 +485,8 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const restoreHerdr = memberHerdrRestore(plan, config, context);
   const gated = await passGate(manager, problems, services, legacy, consent, settleFleetMode, restoreHerdr !== undefined);
   if (gated !== undefined) return gated;
+  // An interrupted Herdr restore is put back only once the Herdr question is past, and before prepare reads its config.
+  await recoverMemberHerdrConfig(plan.paths, context.platform, context.writeOperations);
   const oldNames = legacy.map((service) => service.name);
   // After service planning, so the port check owns the connector by the same rule.
   await checkMemberGatewayPorts(context, plan, config);
