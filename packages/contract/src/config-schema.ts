@@ -716,6 +716,15 @@ export const configSchemaForHome = (home?: string) => zod
         ),
         // Missing fields default to false for legacy configs; new installs write true unless --no-allow-bypass is given.
         allowBypass: zod.boolean().default(false),
+        // Written by an install to turn on starting agents again after a Herdr restart; absent is off.
+        restartResume: zod
+          .object({
+            executable: zod.string().min(1),
+            configPath: zod.string().min(1),
+            installConfigDirectory: zod.string().min(1),
+          })
+          .strict()
+          .optional(),
         uplink: zod
           .object({
             url: zod.string().url(),

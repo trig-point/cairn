@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
 import { setTimeout as pause } from "node:timers/promises";
 import { setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 
+import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, occurrenceLeaseKey } from "@cairn/sidecar";
-import type { ToolClock } from "./herdr-signing/mac-tools.ts";
+import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent } from "./lane-start.ts";
 
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
@@ -34,6 +36,7 @@ type Runtime = Readonly<{
   nonce?: () => string;
   inputWaitSignal?: () => AbortSignal;
   promptStallClock?: ToolClock;
+  blockedClock?: ToolClock;
 }>;
 
 function sameTarget(message: ServerMessage, target: Target): boolean {
@@ -262,6 +265,51 @@ async function captureFailedPromptScreen(plane: PlaneConnection, target: Target,
   return undefined;
 }
 
+// The daemon's blocked reaches the plane as one of these three, by what the sidecar's screen read made of it.
+function waitsOnScreen(message: AgentStateMessage): boolean {
+  return message.state === "blocked" || message.state === "question" || message.unknownReason === "screen-unparsed";
+}
+
+// Counts only while the check knows the agent it must close and can still see it waiting.
+function watchForBlock(plane: PlaneConnection, machine: string, name: string, spawnId: () => string | undefined,
+  clock: ToolClock): { signal: AbortSignal; stop: () => void } {
+  const blocked = new AbortController();
+  const stopped = new AbortController();
+  let timer: unknown;
+  let agentId: string | undefined;
+  let waits = false;
+  const disarm = (): void => { if (timer !== undefined) clock.clear(timer); timer = undefined; };
+  void plane.waitFor((message) => {
+    if (message.type === "agent.spawned" && message.requestId === spawnId() && message.nodeId === machine && message.name === name) agentId = message.agentId;
+    else if (message.type === "agent.state" && message.nodeId === machine && message.name === name) waits = waitsOnScreen(message);
+    // A lost feed drops the machine's agents; the sidecar publishes them again when it returns.
+    else if (message.type === "agent.feed.status" && message.nodeId === machine && message.status === "feed-unavailable") waits = false;
+    else if (message.type === "agent.gone" && message.agentId === agentId) waits = false;
+    else return undefined;
+    if (agentId !== undefined && waits) timer ??= clock.set(() => blocked.abort(), INPUT_READING_WAIT_MILLISECONDS);
+    else disarm();
+    return undefined;
+    // It only ever rejects: on stop, or on a lost connection, which the running stage reports itself.
+  }, stopped.signal).catch((error: unknown) => { disarm(); return error; });
+  return { signal: blocked.signal, stop: () => { disarm(); stopped.abort(); } };
+}
+
+function blockedReason(kind: PlaneAgentCheckInput["kind"], evidence: readonly ServerMessage[]): string {
+  const screen = evidence.findLast((message) => message.type === "pane.recent");
+  const reset = kind === "claude" && screen?.type === "pane.recent" ? limitResetTime(stripVTControlCharacters(screen.text)) : undefined;
+  return reset === undefined ? "the agent waits for an answer on its screen"
+    : `Claude Code has reached its usage limit; it resets ${reset}`;
+}
+
+async function gatherFailure(plane: PlaneConnection, target: Target, stage: Stage, kind: PlaneAgentCheckInput["kind"],
+  blocked: boolean, reason: string, evidence: ServerMessage[]): Promise<{ reason: string; screenReadReason: string | undefined }> {
+  evidence.push(...readingsOf(plane, target, evidence));
+  if (stage === "prompt") evidence.push(...plane.history().filter(message => "requestId" in message && message.requestId === "setup-check-prompt"));
+  const screenReadReason = stage === "prompt" || blocked ? await captureFailedPromptScreen(plane, target, evidence) : undefined;
+  const found = blocked ? blockedReason(kind, evidence) : reason;
+  return { reason: stage === "prompt" ? `${found}; do not resend.` : found, screenReadReason };
+}
+
 export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: NodeJS.ProcessEnv = process.env,
   runtime: Runtime): Promise<PlaneAgentCheckResult> {
   let stage: Stage = "start";
@@ -282,18 +330,21 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   const marker = `CAIRN_CHECK_${nonce}`;
   const signal = runtime.signal ?? AbortSignal.timeout(300_000);
   const setStage = (value: Stage): void => { stage = value; };
+  let block: ReturnType<typeof watchForBlock> | undefined;
   try {
     signal.throwIfAborted();
     if (!input.machine.trim() || !["claude", "codex"].includes(input.kind) || !input.workingDirectory.trim()) throw new Error("Machine, kind and working directory are required.");
     const endpoint = await runtime.loadEndpoint(environment);
     plane = await (runtime.openPlane ?? openPlaneConnection)(endpoint, signal);
     const connection = plane;
+    block = watchForBlock(connection, input.machine, name, () => spawnRequestId, runtime.blockedClock ?? SYSTEM_TOOL_CLOCK);
+    const waiting = AbortSignal.any([signal, block.signal]);
     const shared: PlaneConnection = { ...connection, close: () => undefined, send: (message) => {
       if (message.type === "agent.spawn") { spawned = true; spawnRequestId = message.requestId; cleanup = "unconfirmed"; }
       if (message.type === "session.prompt" && message.requestId.startsWith("lane-start-brief")) briefSubmission = { fromIndex: connection.history().length, sessionId: message.sessionId };
       connection.send(message);
     } };
-    await startSetupPlaneAgent(shared, { ...input, name }, signal, runtime.inputWaitSignal, runtime.promptStallClock);
+    await startSetupPlaneAgent(shared, { ...input, name }, waiting, runtime.inputWaitSignal, runtime.promptStallClock);
     const state = connection.history().findLast((message): message is AgentStateMessage => message.type === "agent.state"
       && message.nodeId === input.machine && message.name === name && message.sessionId !== null);
     const start = connection.history().findLast((message) => message.type === "agent.spawned" && message.requestId === spawnRequestId && message.nodeId === input.machine && message.name === name);
@@ -301,31 +352,28 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     target = targetOf({ ...state, nodeId: input.machine });
     evidence.push(start, state);
     stage = "brief";
-    await readBriefReply(connection, target, input.kind, briefSubmission, signal, runtime, evidence);
+    await readBriefReply(connection, target, input.kind, briefSubmission, waiting, runtime, evidence);
     stage = "prompt";
     const unknownAt = unknownReadingIndex(connection, input.machine, target.occurrenceId);
     if (unknownAt !== undefined) {
       await waitForKnownInput(connection, input.machine, target.occurrenceId, unknownAt + 1,
-        AbortSignal.any([signal, (runtime.inputWaitSignal ?? (() => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS)))()]));
+        AbortSignal.any([waiting, (runtime.inputWaitSignal ?? (() => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS)))()]));
     }
-    if (!await promptSetupPlaneAgent(connection, target, `Reply with exactly ${marker}. Do not use tools.`, signal)) throw new Error("Prompt was not confirmed");
+    if (!await promptSetupPlaneAgent(connection, target, `Reply with exactly ${marker}. Do not use tools.`, waiting)) throw new Error("Prompt was not confirmed");
     stage = "reply";
-    if (!await readSetupPlaneAgent(connection, target, signal).catch(() => false)) throw new Error("Cannot read the agent's terminal.");
-    await readReply(connection, target, input.kind, marker, signal,
+    if (!await readSetupPlaneAgent(connection, target, waiting).catch(() => false)) throw new Error("Cannot read the agent's terminal.");
+    await readReply(connection, target, input.kind, marker, waiting,
       runtime.pause ?? ((waitSignal) => pause(500, undefined, { signal: waitSignal })), evidence);
+    block.stop();
     await killAndObserve(connection, target, kill, signal, setStage, evidence, noteCleanup);
     cleanup = "gone";
   } catch (error) { reason = error instanceof Error ? error.message : "Plane check failed."; }
   finally {
+    block?.stop();
+    const blocked = reason !== undefined && block?.signal.aborted === true;
     if (plane !== undefined) target ??= spawnedTarget(plane, spawnRequestId, input, name);
     if (plane !== undefined && target !== undefined && reason !== undefined) {
-      evidence.push(...readingsOf(plane, target, evidence));
-      if (stage === "prompt") {
-        const replies = plane.history().filter(message => "requestId" in message && message.requestId === "setup-check-prompt");
-        evidence.push(...replies);
-        reason += "; do not resend.";
-        screenReadReason = await captureFailedPromptScreen(plane, target, evidence);
-      }
+      ({ reason, screenReadReason } = await gatherFailure(plane, target, stage, input.kind, blocked, reason, evidence));
     }
     const refusal = refusedStart(plane, spawnRequestId, evidence);
     // The sidecar's line leads with what to do, so it replaces the wrapped one.

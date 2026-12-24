@@ -35,6 +35,7 @@ import type {
   DaemonAdmissionValidator,
   DaemonAdmissionVerdict,
 } from "../daemon/index.ts";
+import { commandMenuHighlights } from "../claude-command-menu.ts";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DaemonAgentStatus } from "../feed/types.ts";
 import type { AuthorityCaller } from "../connector-uplink/machine-authority.ts";
@@ -1630,10 +1631,30 @@ export function recognizeEmptyPrompt(
   return agentKind === "muse" && isMuseEmptyPrompt(rows);
 }
 
+function isClaudeDraftRow(row: PromptRow | undefined, draft: string): boolean {
+  return row !== undefined && (row.text === `${CHEVRON_PROMPT_GLYPH} ${draft}`
+    || row.text === `${CHEVRON_PROMPT_GLYPH}\u00a0${draft}`) && !isClaudeSuggestionRow(row.raw);
+}
+
+/** A typed slash command opens a menu under the box, where the mode footer stood. */
+function isClaudeCommandMenuDraft(rows: readonly PromptRow[], draft: string): boolean {
+  if (!draft.startsWith("/")) return false;
+  const draftIndex = rows.findIndex((row, index) => isClaudeDraftRow(row, draft)
+    && parseClaudeRuleBorder(rows[index + 1]?.text ?? "", false) !== undefined);
+  const upperBorder = parseClaudeRuleBorder(rows[draftIndex - 1]?.text ?? "", true);
+  const lowerBorder = parseClaudeRuleBorder(rows[draftIndex + 1]?.text ?? "", false);
+  if (draftIndex < 0 || upperBorder === undefined || lowerBorder === undefined
+    || upperBorder.ruleCharacter !== lowerBorder.ruleCharacter
+    || upperBorder.renderedWidth !== lowerBorder.renderedWidth) {
+    return false;
+  }
+  const menu = rows.slice(draftIndex + 2).map(({ raw }) => stripAnsi(raw));
+  return !menu.some((plain) => CLAUDE_RULE_RUN_PATTERN.test(plain)) && commandMenuHighlights(menu, draft);
+}
+
 export function recognizeClaudeDraft(paneText: string, draft: string): boolean {
-  return isClaudePrompt(promptRows(paneText), row => (row?.text === `${CHEVRON_PROMPT_GLYPH} ${draft}`
-    || row?.text === `${CHEVRON_PROMPT_GLYPH}\u00a0${draft}`)
-    && !isClaudeSuggestionRow(row.raw));
+  const rows = promptRows(paneText);
+  return isClaudePrompt(rows, row => isClaudeDraftRow(row, draft)) || isClaudeCommandMenuDraft(rows, draft);
 }
 
 export function recognizeGeminiDraft(paneText: string, draft: string): boolean {

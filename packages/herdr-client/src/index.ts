@@ -22,6 +22,7 @@ export {
   parseHerdrAgentAndPaneListResponses,
   parseHerdrAgentListResponse,
   parseHerdrFeedEvent,
+  type ListedPane,
 } from "./events.ts";
 export {
   HerdrSocketFeedSource,
