@@ -47,6 +47,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
+import { isNoAccountRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -463,6 +464,7 @@ export type SpawnHandlerOptions = Readonly<{
   supportsQualifiedGrouping?: (nodeId: string) => boolean;
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
+  accountRefusalFor?: (nodeId: string, kind: string) => string | undefined;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -657,6 +659,7 @@ export class SpawnHandler {
   readonly #parentRoster: (() => readonly SpawnParentRecord[]) | undefined;
   readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
+  readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -703,6 +706,7 @@ export class SpawnHandler {
     this.#parentRoster = options.parentRoster;
     this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
     this.#launchRouteFor = options.launchRouteFor;
+    this.#accountRefusalFor = options.accountRefusalFor;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
@@ -1012,7 +1016,8 @@ export class SpawnHandler {
     const ready = checked.filter(candidate => typeof candidate !== "string" && "candidate" in candidate);
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
-      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate && candidate.fieldPath === "parentAgentId")
+      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
+        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message)))
       : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
@@ -1522,6 +1527,10 @@ export class SpawnHandler {
           `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`,
         ),
       };
+    }
+    const accountRefusal = this.#accountRefusalFor?.(message.nodeId, message.kind);
+    if (accountRefusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", accountRefusal) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {

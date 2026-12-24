@@ -1073,3 +1073,36 @@ void test("a bypass spawn on a machine that allows it asks the connector for byp
   assert.equal(response.type === "agent.spawned" ? response.permissionMode : undefined, "bypass");
   assert.equal(port.startOptions[0]?.permissionMode, "bypass");
 });
+
+void test("a start the gateway has no account for is refused before any pane exists", async () => {
+  const port = new FakeSpawnPort();
+  const message = "No Codex account on the gateway yet. Add one in Settings, or try again in a minute.";
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port,
+    accountRefusalFor: () => message,
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    allowedKinds: ["codex"], startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [] });
+  assert.deepEqual(await handler.handleClientMessage(SPAWN_MESSAGE), {
+    type: "error", requestId: SPAWN_MESSAGE.requestId, code: "validation-failed", message, dispatch: "not dispatched",
+  });
+  assert.deepEqual(port.calls, []);
+});
+
+void test("an automatic lane start says why no machine takes it when the gateway has no account", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const message = "No Codex account on the gateway yet. Add one in Settings, or try again in a minute.";
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 1 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const port = new FakeSpawnPort();
+  const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route: { label: "model gateway", revision: "a".repeat(64) } };
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool, accountRefusalFor: () => message,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    placement: { nodes: () => [nodeId], read: () => reading },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+  });
+  try {
+    const placement = { mode: "automatic", version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".", placement },
+      { ownerId: "operator", admissionOwner: "operator" }), { type: "agent.spawn.placement", status: "reusable", message });
+    assert.deepEqual(port.calls, []);
+  } finally { pool.close(); }
+});

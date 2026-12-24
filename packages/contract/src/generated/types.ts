@@ -15,7 +15,7 @@ export type FleetHealthSnapshotMessage = {
     route?: string | undefined;
     source: string;
     state: "live" | "unavailable" | "unknown" | "stale" | "unsupported" | "disabled";
-    reason?: "feed-unavailable" | "probe-failed" | "probe-timeout" | "no-reading" | "expired" | "upgrade-needed" | "not-configured" | "member-offline" | undefined;
+    reason?: "feed-unavailable" | "probe-failed" | "probe-timeout" | "no-reading" | "expired" | "upgrade-needed" | "not-configured" | "member-offline" | "no-accounts" | undefined;
     ageMs: number;
     expiresInMs: number;
   }>;

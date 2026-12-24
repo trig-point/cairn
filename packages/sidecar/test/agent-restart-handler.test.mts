@@ -280,6 +280,7 @@ function world(options: Readonly<{
   resume?: boolean;
   geminiRouteFor?: RestartHandlerOptions["geminiRouteFor"];
   omitGeminiRoute?: boolean;
+  accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
   launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
@@ -309,6 +310,7 @@ function world(options: Readonly<{
     resumeFor: () => options.resume ?? true,
     ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
+    ...(options.accountRefusalFor === undefined ? {} : { accountRefusalFor: options.accountRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
@@ -1674,4 +1676,16 @@ void test("a lane whose relaunch stays unconfirmed and whose pane is gone no lon
   assert.equal(resultOf(await pending).outcome, "start-unconfirmed");
   listed([]);
   assert.equal(slots(), 0);
+});
+
+void test("a permission switch the gateway has no account for leaves the running agent alone, in both directions", async () => {
+  for (const [permission_mode, permissionMode] of [["default", "bypass"], ["bypass", "default"]] as const) {
+    const target = world({ snapshot: agent({ agent_status: "working", permission_mode }), accountRefusalFor: () => "no account" });
+    let answer: ServerMessage | undefined;
+    void target.handler.handle(restartMessage({ permissionMode }), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+    await until(() => answer !== undefined, "the refusal");
+    const response = errorOf(answer!);
+    assert.deepEqual([response.code, response.message], ["spawn-failed", "no account"]);
+    assert.deepEqual(target.port.calls, []);
+  }
 });

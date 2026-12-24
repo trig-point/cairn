@@ -2897,6 +2897,21 @@ void test("drain closes idle connections with 1012, keeps a busy one open until 
   }
 });
 
+void test("Fleet Health says a reachable gateway has no account, and only then", async () => {
+  let reachable = true;
+  const read = createFleetHealthReader({
+    hostNodeId: "test-host", feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined },
+    members: () => [], feedTtlMs: 20_000, now: () => 100,
+    gateway: () => ({ mode: "gateway", gatewayNodeId: "test-gateway", relayUrl: "wss://localhost", balancers: ["claude", "codex"] }),
+    gatewayEvidence: () => ({ claude: { reachable, observedAt: 100 }, codex: { reachable, observedAt: 100 } }),
+    hasNoAccount: provider => provider === "claude",
+  });
+  const states = async () => (await read()).filter(row => row.kind === "inference-gateway").map(row => [row.route, row.state, row.reason]);
+  assert.deepEqual(await states(), [["claude", "unavailable", "no-accounts"], ["codex", "live", undefined]]);
+  reachable = false;
+  assert.deepEqual(await states(), [["claude", "unavailable", "probe-failed"], ["codex", "unavailable", "probe-failed"]]);
+});
+
 void test("Fleet Health only refreshes feed age on an accepted inventory", async () => {
   const source = new ScriptedFeedSource();
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });

@@ -12,7 +12,7 @@ import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -124,7 +124,7 @@ after(async () => {
 });
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
     holdFence?: (legId: string, fence: number) => boolean;
@@ -160,6 +160,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   await daemon.ready();
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
+  if (profile?.gatewayOnLane) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: LANE_NODE_ID };
   if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
@@ -275,6 +276,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
+      ...(profile?.gatewayOnLane ? { launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -354,6 +356,30 @@ void test("a host naming a gateway machine secures the model-gateway folder unde
   assert.equal((await fs.stat(gatewayFolder(world.stateHome))).isDirectory(), true, "the injected state home holds the secured folder");
   await assert.rejects(fs.stat(gatewayFolder(processStateHome)), { code: "ENOENT" }, "the process state home is left untouched");
 });
+
+void test("a composed host refuses a Claude start while its gateway lists no account", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, { usage: true, gatewayOnLane: true });
+  const frames: Array<Record<string, unknown>> = [];
+  world.control.on("message", (data: RawData) => frames.push(frameOf(data)));
+  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1,
+    providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } } }));
+  const echo = () => frames.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "1");
+  await waitFor(() => echo() !== undefined, "usage grant");
+  const { generation } = (echo()!.providerUsage as { grants: { claude: { generation: number } } }).grants.claude;
+  world.control.send(JSON.stringify({ type: PROVIDER_USAGE_FRAME, provider: "claude", generation, revision: 1, pollNonce: "1",
+    body: JSON.stringify({ version: PROVIDER_USAGE_VERSION, provider: "claude", status: "available", observedAt: new Date().toISOString(), accounts: [] }) }));
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const usage = () => browser.messages.filter((message) => message.type === "usage.snapshot").at(-1);
+  browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION }));
+  await waitFor(() => usage() !== undefined, "usage reply");
+  assert.partialDeepStrictEqual(decodeUsageSnapshot(usage()!.snapshot), { providers: { claude: { status: "fresh", accounts: [] } } });
+  browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
+    workingDirectory: "/repo", parentAgentId: null }));
+  const reply = () => browser.messages.find((message) => "requestId" in message && message.requestId === "start" && message.type === "error");
+  await waitFor(() => reply() !== undefined, "start refusal");
+  assert.partialDeepStrictEqual(reply(), { message: "No Claude account on the gateway yet. Add one in Settings, or try again in a minute." });
+  assert.deepEqual(world.actionRequests.filter((request) => String(request.action).startsWith("workspace.")), []);
+}));
 
 void test("operator and admitted machine WebSockets read the same usage states", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });

@@ -3,6 +3,7 @@ import test from "node:test";
 import fc from "fast-check";
 import { parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME, type ProviderUsageEcho, type UsageProvider } from "@cairn/contract/fleet";
 import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts";
+import { createGatewayAccountRefusal } from "../src/gateway-accounts.ts";
 
 const observedAt = "2026-11-22T09:20:00.000Z";
 const owner = { id: "first", nodeId: "owner", credentialGeneration: 1 };
@@ -123,4 +124,50 @@ void test("a signed-out account keeps its state while its windows age", () => {
     assert.ok(view.status === "fresh");
     assert.deepEqual([view.accounts[0]?.accountState, view.accounts[0]?.fiveHour], ["sign-in-required", { ...window, stale }]);
   }
+});
+
+const NO_CLAUDE = "No Claude account on the gateway yet. Add one in Settings, or try again in a minute.";
+const gatewayRoute = { route: "configured", label: "model gateway" } as const;
+
+void test("only a fresh empty list from the gateway the start would take refuses it", () => {
+  const { usage, clock, echo, receive } = fixture();
+  let route: { route: "none" } | { route: "configured"; label: string } = gatewayRoute;
+  let gateway = owner.nodeId;
+  const refusal = createGatewayAccountRefusal({ launchRoutesFor: () => ({ claude: route, codex: gatewayRoute }),
+    hasNoAccount: provider => usage.hasNoAccount(provider, gateway) });
+  assert.equal(refusal("target", "claude"), undefined, "nothing read yet");
+  assert.equal(refusal("target", "codex"), undefined, "no usage source is configured");
+  const grant = echo("1")!.claude!.generation;
+  receive("claude", grant, 1, "1", JSON.stringify(empty("claude")));
+  assert.equal(refusal("target", "claude"), NO_CLAUDE);
+  route = { route: "none" };
+  assert.equal(refusal("target", "claude"), undefined, "own login");
+  route = { route: "configured", label: "my provider" };
+  assert.equal(refusal("target", "claude"), undefined, "a route the operator configured");
+  route = gatewayRoute;
+  gateway = "other-gateway";
+  assert.equal(refusal("target", "claude"), undefined, "the reading is another gateway's");
+  gateway = owner.nodeId;
+  clock.monotonicMs = 180_000;
+  assert.equal(refusal("target", "claude"), undefined, "stale");
+  echo("2");
+  const window = { status: "unavailable" };
+  receive("claude", grant, 2, "2", JSON.stringify({ ...empty("claude"), accounts: [{ displayLabel: null, provider: "claude",
+    observedAt, accountState: "sign-in-required", fiveHour: window, weekly: window }] }));
+  assert.equal(usage.read().providers.claude.status, "fresh");
+  assert.equal(refusal("target", "claude"), undefined, "an account that needs a sign-in is still an account");
+});
+
+void test("a reading that began before an account was added no longer counts", () => {
+  const { usage, echo, receive, read } = fixture();
+  const grant = echo("1")!.claude!.generation;
+  receive("claude", grant, 1, "1", JSON.stringify(empty("claude")));
+  echo("2");
+  usage.discard("claude");
+  assert.equal(usage.hasNoAccount("claude", owner.nodeId), false);
+  receive("claude", grant, 2, "2", JSON.stringify(empty("claude")));
+  assert.equal(usage.hasNoAccount("claude", owner.nodeId), false, "the poll in flight was sent before the add");
+  const next = echo("3")!.claude!.generation;
+  receive("claude", next, 1, "3", JSON.stringify(empty("claude")));
+  assert.equal(read().claude.status, "fresh", "a later poll is taken again");
 });

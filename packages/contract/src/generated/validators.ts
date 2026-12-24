@@ -17,7 +17,7 @@ export const fleetHealthSnapshotSchema = zod.object({
     "route": zod.string().regex(new RegExp("^[a-z][a-z0-9-]{0,63}$", "u")).optional(),
     "source": zod.string().regex(new RegExp("^[a-z][a-z0-9-]{0,63}$", "u")),
     "state": zod.enum(["live", "unavailable", "unknown", "stale", "unsupported", "disabled"]),
-    "reason": zod.enum(["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline"]).optional(),
+    "reason": zod.enum(["feed-unavailable", "probe-failed", "probe-timeout", "no-reading", "expired", "upgrade-needed", "not-configured", "member-offline", "no-accounts"]).optional(),
     "ageMs": zod.number().int().min(0).max(2147483647),
     "expiresInMs": zod.number().int().min(0).max(2147483647),
   }).strip()).min(1),
