@@ -580,7 +580,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "createSetupCliResolver: a parameter reaches windowsAgentPowerShell"
+      "reason": "createSetupCliResolver: a parameter reaches captureLoggedToolProcess"
     },
     "packages/cli/src/setup-command-runner.ts#createSetupCommandRunner": {
       "value": [
@@ -886,7 +886,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "preflightToolInstall: a parameter reaches checkToolUser"
+      "reason": "preflightToolInstall: a parameter reaches existingToolDirectory"
     },
     "packages/cli/src/setup-tool-platform.ts#exposeToolDirectory": {
       "value": [
@@ -2900,7 +2900,7 @@
     },
     "packages/cli/src/setup-command-runner.ts": {
       "count": 15,
-      "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runTool; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver; runTool in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runTool (2)"
+      "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
       "count": 55,
@@ -2971,8 +2971,8 @@
       "reason": "createSetupHandoffs in runStep; runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
     },
     "packages/cli/src/setup-tool-install.ts": {
-      "count": 14,
-      "reason": "checkToolUser in installFiles; checkToolUser in preflightToolInstall; existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in checkToolUser (2); runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
+      "count": 10,
+      "reason": "existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
     },
     "packages/cli/src/setup-tool-platform.ts": {
       "count": 7,
@@ -3356,7 +3356,7 @@
     },
     "scripts/bootstrap-tools.mts": {
       "count": 18,
-      "reason": "a PowerShell string in provisionTools; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in provisionTools; systemPowerShell in refreshWindowsPath (2); validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
+      "reason": "a PowerShell string in windows; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in refreshWindowsPath (2); systemPowerShell in windows; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
     },
     "scripts/check-powershell-choke-point.mts": {
       "count": 110,

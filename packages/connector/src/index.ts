@@ -277,7 +277,7 @@ export { LaunchRouteTable } from "./launch-routes.ts";
 export { launchArgsWith } from "./model-gateway/index.ts";
 export { buildLaunchFlags, geminiSettingsFlags, type LaunchRouteOutcome } from "./actions/launch-flags.ts";
 export { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
-export { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+export { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 export { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 export { nativeLaunchTarget } from "./managed-pane-launch.ts";
 export { prepareWindowsLaneEnvironment } from "./windows-lane-environment.ts";
