@@ -78,18 +78,33 @@ export async function withUsageDeadline<Result>(
 
 type UsageReply = Readonly<{ status: number | undefined; headers: IncomingHttpHeaders }> & (
   | Readonly<{ ok: true; body: unknown }>
-  | Readonly<{ ok: false; reason: "read-failed" | "too-large" | "invalid-inventory" }>
+  | Readonly<{ ok: false; reason: "read-failed" | "too-large" | "invalid-inventory"; code?: string | undefined }>
 );
 
 type UsageRequest = Readonly<{
   port: number; path: string; headers: Record<string, string>; body?: string; maxBytes: number; signal: AbortSignal;
+  method?: "PUT" | "DELETE";
+  /** The `error.code` values to keep from a refusal; nothing else of its body is kept. */
+  errorCodes?: readonly string[];
 }>;
 
+const MAX_ERROR_BYTES = 4096;
+
+function errorCode(body: Buffer, codes: readonly string[]): string | undefined {
+  try {
+    const code = record(record(JSON.parse(body.toString("utf8")) as unknown)?.error)?.code;
+    return typeof code === "string" && codes.includes(code) ? code : undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
 /** One loopback request. Only a complete 200 reply holding UTF-8 JSON is `ok`; redirects are not followed. */
-export async function requestUsageJson({ port, path, headers, body, maxBytes, signal }: UsageRequest): Promise<UsageReply> {
+export async function requestUsageJson({ port, path, headers, body, maxBytes, signal, method, errorCodes }: UsageRequest): Promise<UsageReply> {
   return await new Promise<UsageReply>((resolve) => {
     const outgoing = request({
-      host: "127.0.0.1", port, path, method: body === undefined ? "GET" : "POST", agent: false, signal,
+      host: "127.0.0.1", port, path, method: method ?? (body === undefined ? "GET" : "POST"), agent: false, signal,
       headers: { "accept-encoding": "identity", ...headers },
     }, (response) => {
       const head = { status: response.statusCode, headers: response.headers };
@@ -98,6 +113,17 @@ export async function requestUsageJson({ port, path, headers, body, maxBytes, si
         response.destroy();
       };
       response.on("error", () => fail("read-failed"));
+      if (response.statusCode !== 200 && errorCodes !== undefined) {
+        const parts: Buffer[] = [];
+        let length = 0;
+        response.on("data", (chunk: Buffer) => {
+          length += chunk.length;
+          if (length > MAX_ERROR_BYTES) fail("read-failed");
+          else parts.push(chunk);
+        });
+        response.once("end", () => resolve({ ...head, ok: false, reason: "read-failed", code: errorCode(Buffer.concat(parts), errorCodes) }));
+        return;
+      }
       if (response.statusCode !== 200 || (response.headers["content-encoding"] ?? "identity") !== "identity") {
         return fail("read-failed");
       }

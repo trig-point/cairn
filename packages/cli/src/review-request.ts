@@ -9,6 +9,7 @@ import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { waitForHistory } from "./review-busy.ts";
 
 type ConfigError = { readonly kind: "config-error"; readonly reason: Exclude<ConfigFailure, "missing"> };
 type RequestReply = LocalReviewHistoryResult | ConfigError;
@@ -288,7 +289,7 @@ export async function runInstalledReviewRequest(args: readonly string[]): Promis
         if ("kind" in local) {
           return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
         }
-        return installWait(wait, "Waiting for review history", admissionClock, () => requestLocalReviewHistory(local, operation));
+        return waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation), progress);
       },
       judge: async request => {
         const local = await paths();

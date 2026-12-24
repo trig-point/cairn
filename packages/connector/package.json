@@ -8,6 +8,10 @@
       "types": "./dist/local-review-history.d.ts",
       "import": "./dist/local-review-history.js"
     },
+    "./dispatch-roster": {
+      "types": "./dist/dispatch-roster.d.ts",
+      "import": "./dist/dispatch-roster.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"

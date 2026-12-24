@@ -296,7 +296,7 @@ async function recordedHerdr(recordedPath: (path: string) => string) {
   const plan = async (herdrProgram = "/opt/herdr/herdr", restartHerdr = false) => {
     const problems: string[] = [];
     const plans = await planMemberServices(input, member.paths, { ...member.context, nodeProgram: fixtureNodeProgram, resolveCli: fixtureCliResolver,
-      servicePrefix: "cairn.", manager }, manager, record, herdrProgram, false, problems, undefined, restartHerdr);
+      servicePrefix: "cairn.", manager }, manager, record, herdrProgram, false, problems, undefined, false, restartHerdr);
     assert.deepEqual(problems, []);
     return plans.find(candidate => isHerdrService(serviceName(candidate.spec.target)))!;
   };

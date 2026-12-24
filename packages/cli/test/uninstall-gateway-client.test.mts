@@ -445,8 +445,21 @@ void test("uninstall and interrupted receipt replay preserve adopted ownership",
   }
 });
 
-void test("adopted member uninstall and its rerun leave the standalone publisher running", { skip: process.platform === "win32" }, async testContext => {
+void test("adopted member uninstall and its rerun leave the standalone publisher running", { skip: process.platform === "win32" },
+  testContext => assertStandalonePublisherKept(testContext, false));
+void test("CAI-4909: uninstall after a take-over keeps the adopted member's standalone publisher", { skip: process.platform === "win32" },
+  testContext => assertStandalonePublisherKept(testContext, true));
+
+async function assertStandalonePublisherKept(testContext: TestContext, takenOver: boolean): Promise<void> {
   const fixture = await adoptedMember(testContext);
+  if (takenOver) {
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    delete record.member!.externalHerdr;
+    await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+    // This fixture's old Herdr borrows the producer's label, so its job goes too.
+    await rm(fixture.plistPath);
+    fixture.launchctl.loaded.delete(fixture.label);
+  }
   const paths = resolveHostInstallPaths(fixture.context.environment, "");
   const label = LEGACY_SNAPSHOT_PRODUCER_LABEL;
   const plist = join(fixture.context.agentsDirectory!, label + ".plist");
@@ -579,7 +592,7 @@ void test("adopted member uninstall and its rerun leave the standalone publisher
   fixture.output.length = 0;
   assert.equal(await runUninstallCommand([], context), 1, fixture.output.join("\n"));
   assert.ok(!fixture.output.some(line => line.includes(label) || line.includes(paths.publisherConfigPath)), fixture.output.join("\n"));
-});
+}
 
 void test("adopted uninstall refuses missing receipts and conflicting labels before cleanup", { skip: process.platform === "win32" }, async (testContext) => {
   const fixture = await adoptedMember(testContext);

@@ -72,7 +72,7 @@ export async function planMemberConfig(request: MemberInstallRequest, context: R
     : context.platform === "linux" ? withSystemdSupervisor(built, `${context.servicePrefix}connector`) : built;
   if (external !== undefined && saved.existing !== undefined) {
     if (request.session !== undefined && request.session !== saved.existing.daemon.session
-      || request.herdr !== undefined && await resolveDarwinExecutable(request.herdr) !== external.programPath) problems.push("External Herdr settings cannot change.");
+      || request.takeOverHerdr !== true && request.herdr !== undefined && await resolveDarwinExecutable(request.herdr) !== external.programPath) problems.push("External Herdr settings cannot change.");
     desired.daemon = { ...desired.daemon, ...saved.existing.daemon };
     desired.connector!.daemon.clientSocketUrl = saved.existing.connector!.daemon.clientSocketUrl;
   }

@@ -164,7 +164,7 @@ void test("the default registration observer dispatches argv and wraps a Windows
       assert.equal(lookup.program, launch.program);
       assert.equal(launch.program, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
       assert.deepEqual(launch.args.slice(0, -1), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
-      assert.equal(launch.script, "if (!(Test-Path -LiteralPath 'C:\\tools\\codex.cmd' -PathType Leaf)) { exit 127 }\n& 'C:\\tools\\codex.cmd' 'mcp' 'list' '--json'; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE");
+      assert.equal(launch.script, "$env:PSModulePath = \"$PSHOME\\Modules;$env:PSModulePath\"; if (!(Test-Path -LiteralPath 'C:\\tools\\codex.cmd' -PathType Leaf)) { exit 127 }\n& 'C:\\tools\\codex.cmd' 'mcp' 'list' '--json'; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE");
     }
   }
 });

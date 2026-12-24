@@ -12,7 +12,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { admissionClock, probeAdmission, checkAdmission, type AdmissionResult, type AdmissionProbeInputs } from "./admission-probe.ts";
 import { canonicalMemberUplink, planMemberConfig, preflightMemberPrograms, type MemberConfigPlan } from "./member-install-config.ts";
 import { antigravityRecordMatches } from "./install-antigravity.ts";
-import { memberServiceTarget, planMemberServices } from "./member-install-services.ts";
+import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { resolveMemberRegistryHelper, runMemberInstall, resolveMemberContext } from "./install-member.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { digest, type ServicePlan } from "./host-install-record.ts";
@@ -26,7 +26,7 @@ import { checkSetupGateway, type SetupDockerContext } from "./setup-gateway-runt
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
-import { createSetupCommandRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
+import { createSetupCommandRunner, uncancelledRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
 import { runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 export interface SetupMemberRuntime {
@@ -218,6 +218,7 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     if (plan.record.member === undefined) return conflict();
     if (admissionOnly) return await memberAdmission(plan, context, request, signal, true);
     const external = plan.record.member.externalHerdr;
+    if (request.takeOverHerdr === true && external !== undefined) return { state: "absent" };
     const herdr = await preflightMemberPrograms(external === undefined ? request : { ...request, herdr: external.programPath }, context, problems);
     if (herdr === undefined || problems.length > 0) return unknown();
     const text = effectiveMemberConfigText(plan.config, plan.paths.configPath);
@@ -225,9 +226,9 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
       if ((await context.manager.inspect(memberServiceTarget(context, name))).status === "unreadable") return unknown();
     }
     const reading = { uncertain: false };
-    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading, request.restartHerdr === true);
+    const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading, false, request.restartHerdr === true);
     if (reading.uncertain) return unknown();
-    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem)));
+    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem) || problem === INTERRUPTED_TAKE_OVER));
     const admitted = await memberAdmission(plan, context, request, signal, false);
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
@@ -251,7 +252,7 @@ export function createSetupMemberRuntime(context: SetupDockerContext, interactiv
   const suppliedFor = (signal: AbortSignal): MemberInstallContext => {
     const tool = { ...context, signal, architecture: process.arch };
     const runTool = createSetupCommandRunner(tool);
-    return { ...supplied, member: { ...supplied.member, signal, runTool,
+    return { ...supplied, member: { ...supplied.member, signal, runTool, recoveryTool: uncancelledRunner(tool),
       windows: { tokenRunner: runTool }, keyRunner: args => runTool("ssh-keygen", args),
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };

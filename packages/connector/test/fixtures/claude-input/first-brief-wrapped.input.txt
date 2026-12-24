@@ -1,0 +1,2 @@
+[cairn-sender: other-orchestrator name=example-orchestrator-for-the-capture-lane-of-the-windows-machine machine=example-workstation-in-the-back-office-running-native-windows-el id=0123456789abcdef0123456789abcdef]
+Read C:/tmp/brief.md and start.
