@@ -2669,7 +2669,7 @@ async function provisionCodexLogins(inputs: ModelGatewayResourceInputs, plan: Mo
   const { receipt } = inputs;
   return installWait({ ...inputs, signal }, "setting up codex-lb logins", clock, async () => {
     const passwordSet = await waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal) === "configured";
-    const codexSignIn = await ensureCodexLogins({ adapter: inputs.adapter, containerId, stateDirectory: inputs.stateDirectory, platform: inputs.platform,
+    const codexSignIn = await ensureCodexLogins({ adapter: inputs.adapter, containerId, stateDirectory: inputs.stateDirectory,
       passwordSet, clock, signal, print: inputs.print, writeOperations: inputs.writeOperations,
       makeFolderPrivate: () => createCaDirectory(inputs, plan.publicCaPath),
       recordFile: async (path) => { if (receipt !== undefined) await recordInstallWrite(receipt, { kind: "file", path }, "created"); } });

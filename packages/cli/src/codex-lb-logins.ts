@@ -112,10 +112,11 @@ function makeLogins(): SavedLogins {
   return { admin: { username: "admin", password: password() }, operator: { username: "cairn-settings", password: password() }, guest: { password: password() } };
 }
 
-async function readPrivateJson(path: string, platform: NodeJS.Platform): Promise<unknown> {
+async function readPrivateJson(path: string): Promise<unknown> {
   const entry = await lstat(path);
-  // On Windows the folder, made private before this read, decides who can open the file.
-  const open = platform !== "win32" && ((entry.mode & 0o077) !== 0 || entry.uid !== process.getuid?.());
+  const user = process.getuid?.();
+  // Windows has no user ID or mode to compare: there the folder, made private before this file was written, decides who can open it.
+  const open = user !== undefined && ((entry.mode & 0o077) !== 0 || entry.uid !== user);
   if (!entry.isFile() || open) throw new CodexLoginsProblem(`${path} is not private to this user.`);
   try { return JSON.parse(await readFile(path, "utf8")) as unknown; }
   catch (cause) { throw new CodexLoginsProblem(`${path} cannot be read.`, { cause: (cause as NodeJS.ErrnoException).code }); }
@@ -125,16 +126,16 @@ function requireText(path: string, fields: readonly unknown[]): void {
   if (!fields.every((field) => typeof field === "string" && field !== "")) throw new CodexLoginsProblem(`${path} cannot be read.`);
 }
 
-async function readSavedLogins(path: string, platform: NodeJS.Platform): Promise<SavedLogins | undefined> {
+async function readSavedLogins(path: string): Promise<SavedLogins | undefined> {
   if (!existsSync(path)) return undefined;
-  const saved = await readPrivateJson(path, platform) as Partial<SavedLogins> | null;
+  const saved = await readPrivateJson(path) as Partial<SavedLogins> | null;
   requireText(path, [saved?.admin?.username, saved?.admin?.password, saved?.operator?.username, saved?.operator?.password, saved?.guest?.password]);
   return saved as SavedLogins;
 }
 
-async function readOperatorLogin(path: string, platform: NodeJS.Platform): Promise<UserLogin | undefined> {
+async function readOperatorLogin(path: string): Promise<UserLogin | undefined> {
   if (!existsSync(path)) return undefined;
-  const login = await readPrivateJson(path, platform) as Partial<UserLogin> | null;
+  const login = await readPrivateJson(path) as Partial<UserLogin> | null;
   requireText(path, [login?.username, login?.password]);
   return login as UserLogin;
 }
@@ -158,7 +159,6 @@ type CodexLoginInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   containerId: string;
   stateDirectory: string;
-  platform: NodeJS.Platform;
   /** Whether codex-lb already has a password. */
   passwordSet: boolean;
   clock: AdmissionClock;
@@ -183,13 +183,13 @@ export async function ensureCodexLogins(inputs: CodexLoginInputs): Promise<Codex
     await inputs.recordFile(path);
     await writeConfigFileAtomically(path, `${JSON.stringify(login)}\n`, { replaceExisting: true }, inputs.writeOperations);
   };
-  const found = await readSavedLogins(paths.saved, inputs.platform);
+  const found = await readSavedLogins(paths.saved);
   // Without a password, this is a different codex-lb from the one these files were written for.
   if (!inputs.passwordSet) for (const path of [paths.operator, paths.guest]) await rm(path, { force: true });
   const saved = found ?? makeLogins();
   if (found === undefined) await save(paths.saved, saved);
   const attempt = async () => {
-    const reply = await askCodexLb(inputs, { ...saved, check: await readOperatorLogin(paths.operator, inputs.platform), missing: missing() });
+    const reply = await askCodexLb(inputs, { ...saved, check: await readOperatorLogin(paths.operator), missing: missing() });
     for (const who of missing()) if (reply[who] === "ok") await save(paths[who], saved[who]);
     return reply;
   };
@@ -209,13 +209,13 @@ const refusedFile = (path: string): string => `codex-lb refused the password in 
 
 /** Logins made earlier: a person may have changed a password since, so only an answer from codex-lb says which file still works. */
 async function tryFinishedLogins(inputs: CodexLoginInputs, paths: CodexLoginPaths): Promise<CodexSignIn | undefined> {
-  const check = await readOperatorLogin(paths.operator, inputs.platform);
+  const check = await readOperatorLogin(paths.operator);
   if (check === undefined) return undefined;
   const { operator } = await askCodexLb(inputs, { check, missing: [] });
   if (operator === "ok") return { file: paths.operator, tried: "Operator" };
   if (operator === undefined) return { file: paths.operator };
   inputs.print(refusedFile(paths.operator));
-  const saved = await readSavedLogins(paths.saved, inputs.platform);
+  const saved = await readSavedLogins(paths.saved);
   if (saved === undefined) return undefined;
   const { admin } = await askCodexLb(inputs, { admin: saved.admin, missing: [] });
   if (admin === "refused") return undefined;
