@@ -327,8 +327,8 @@ void test("an open link asks for each answer it lacks, once, and keeps its text 
       };
       const container = document.createElement("div");
       const machine = { nodeId: "node-a", known: true };
-      const Probe = (): unknown => {
-        const view = harness.useLinkedDocument(entry.promotesTo, true, machine);
+      const Probe = ({ path }: { path: string | null }): unknown => {
+        const view = harness.useLinkedDocument(path, true, machine);
         return view?.kind === "shown" ? view.body : view?.text;
       };
       const seen: string[] = [];
@@ -343,13 +343,17 @@ void test("an open link asks for each answer it lacks, once, and keeps its text 
         inboxStore.receive({ type: "corpus.inbox.listing", requestId: inboxId, entries: [entry] });
       };
       const root = harness.createRoot(container);
-      step(() => root.render(harness.createElement(harness.CorpusProvider, { value: transport },
-        harness.createElement(harness.CorpusInboxProvider, { value: inbox }, harness.createElement(Probe, {})))));
+      const open = (path: string | null) => (): void => root.render(harness.createElement(harness.CorpusProvider, { value: transport },
+        harness.createElement(harness.CorpusInboxProvider, { value: inbox }, harness.createElement(Probe, { path }))));
+      step(open(entry.promotesTo));
       step(notFound);
       step(listed);
       step(() => store.invalidate());
       step(notFound);
       step(listed);
+      step(open(null));
+      step(open(entry.promotesTo));
+      step(notFound);
       return seen;
     }, { origin: sharedWebTestServerUrl(), entry: waitingEntry(waitingPath) });
     assert.deepEqual(steps, [
@@ -359,6 +363,9 @@ void test("an open link asks for each answer it lacks, once, and keeps its text 
       "read: Text that waits.",
       "inbox: Text that waits.",
       ": Text that waits.",
+      ": ",
+      "read: Text that waits.",
+      "inbox: Text that waits.",
     ]);
   } finally {
     await browser.close();
