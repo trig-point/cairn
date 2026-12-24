@@ -24,6 +24,8 @@ export type ClaudeSessionFile = Readonly<{
   statusUpdatedAt: number;
   /** Milliseconds since 1970 on every platform; `procStart` is ticks since boot on Linux. */
   startedAt?: number;
+  /** Set where the process's start time could not be compared with the file's. */
+  startUnread?: true;
 }>;
 
 type ProcessStartTimes = ReadonlyMap<number, number | "unread">;
@@ -142,6 +144,17 @@ export class ClaudeSessionStatusReader {
     return { event: "agent.list", agents: event.agents.map((snapshot) => this.#stamped(snapshot)) };
   }
 
+  /** The session of each live process whose file, ID and start time check out; empty where that cannot be read. */
+  public async sessionsByProcess(): Promise<ReadonlyMap<number, string>> {
+    try {
+      const live = await this.#sessionFilesWithStatus(await this.#readFiles()) ?? [];
+      return new Map(live.flatMap((file) => file.startUnread === true ? [] : [[file.pid, file.sessionId] as const]));
+    } catch (error: unknown) {
+      this.#options.onDiagnostic?.(`Claude sessions could not be read by process: ${String(error)}`);
+      return new Map();
+    }
+  }
+
   /** The read in progress, if any; resolves once its readings are in place. */
   public async settled(): Promise<void> {
     await this.#inFlight;
@@ -220,7 +233,7 @@ export class ClaudeSessionStatusReader {
   ): Promise<void> {
     const startTicks = await readLinuxStartTicks(file.pid);
     if (startTicks === "unread") {
-      live.push({ ...file, status: "unread" });
+      live.push({ ...file, status: "unread", startUnread: true });
     } else if (startTicks === file.procStart) {
       live.push(file);
     } else if (startTicks !== undefined) {
@@ -262,7 +275,7 @@ export class ClaudeSessionStatusReader {
       const tableStart = startedAtByPid.get(file.pid);
       if (tableStart === "unread") {
         // A second file claiming this session cannot settle which process owns it.
-        live.push({ ...file, status: "unread" });
+        live.push({ ...file, status: "unread", startUnread: true });
         continue;
       }
       if (tableStart === undefined) {
