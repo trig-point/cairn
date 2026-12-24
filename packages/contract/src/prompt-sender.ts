@@ -40,9 +40,7 @@ function sanitizeToken(raw: string): string {
 }
 
 function roleToken(sender: PromptSender): string {
-  if (sender.kind === "director") return sender.relation === "your" ? "your-director" : "other-director";
-  if (sender.kind === "orchestrator") return sender.relation === "your" ? "your-orchestrator" : "other-orchestrator";
-  return sender.kind;
+  return sender.relation === undefined ? sender.kind : `${sender.relation}-${sender.kind}`;
 }
 
 /** True when the first word starts with "/"; a first word with another "/" is a pasted path, not a command (CAI-6001). */
@@ -123,6 +121,12 @@ export function findSentIds(text: string): Readonly<{ ids: readonly SentId[]; un
     else if (!offsets.has(id) && offsets.size < MAX_SENT_IDS) offsets.set(id, marker.index);
   }
   return { ids: [...offsets].map(([id, offset]) => ({ id, offset })), unreadable };
+}
+
+/** A first prompt as its author wrote it, for a conversation's title. */
+export function withoutSenderLine(prompt: string): string {
+  const leading = parsePromptSenderHeaders(prompt)?.leading;
+  return leading === undefined ? prompt : leading.imagePrefix + prompt.slice(leading.end);
 }
 
 const visitKey = (agent: Pick<FleetResolvableAgent, "nodeId" | "agentId">) => `${agent.nodeId}\u0000${agent.agentId}`;
