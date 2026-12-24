@@ -1071,6 +1071,8 @@ void test("an error or an expired deadline after the first bytes leaves the requ
 
 void test("a Windows pipe path ignores writeWithConnect and writes after connect", async () => {
   const frames: string[] = [];
+  let opened = 0;
+  const openedAtAdmission: number[] = [];
   const client = new HerdrDaemonClient({
     nodeId: "node-local",
     stateFeedUrl: `unix:///${encodeURIComponent("/./pipe/cairn-first-line")}`,
@@ -1078,6 +1080,7 @@ void test("a Windows pipe path ignores writeWithConnect and writes after connect
     maxReplyFrameBytes: 4_096,
     clock: FROZEN_MONOTONIC_CLOCK,
     socketFactory: () => {
+      opened += 1;
       const socket = new FakeDaemonSocket((request, active) => {
         frames.push(request.method);
         if (!respondToPing(request, active)) respond(active, request.id, { type: "ok" });
@@ -1087,6 +1090,11 @@ void test("a Windows pipe path ignores writeWithConnect and writes after connect
     },
   });
   client.setFeedGeneration(1);
-  await client.request("node-local", "pane.send_text", { pane_id: "pane-t", text: "a" }, "ok", { writeWithConnect: true });
+  await client.request("node-local", "pane.send_text", { pane_id: "pane-t", text: "a" }, "ok", {
+    writeWithConnect: true,
+    admission: { admit: () => { openedAtAdmission.push(opened); return { kind: "ok" }; } },
+  });
   assert.deepEqual(frames, ["ping", "pane.send_text"]);
+  // The default mode opens its socket before admission: the ping's and this call's.
+  assert.deepEqual(openedAtAdmission, [2]);
 });
