@@ -20,18 +20,32 @@ export function usesLogin(seat: Readonly<{ kind: string }>): boolean {
   return usesClaude(seat) || usesCodex(seat);
 }
 
-export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[]): SeatLogin {
-  if (!seats.some(usesLogin)) return { kind: "own" };
+/** The one read of this machine's config that a round makes. */
+export type ReviewConfig = Readonly<{ connector?: CairnConfig["connector"]; unreadable?: string }>;
+
+export function readReviewConfig(): ReviewConfig {
   try {
-    const { connector } = loadConfigSync();
-    return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector } : { kind: "own" };
+    return { connector: loadConfigSync().connector };
   } catch (error: unknown) {
-    if (error instanceof ConfigResolutionError && error.failure === "missing") return { kind: "own" };
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return {};
     // Field paths only: a parser's own message can quote the file, which can hold a key.
     const fields = error instanceof ConfigResolutionError ? error.issues.map(issue => issue.path).join(", ") : "";
     const failure = error instanceof ConfigResolutionError ? error.failure : undefined;
-    return { kind: "unreadable", reason: `The Cairn config could not be read (${failure ?? "unreadable"}${fields && `: ${fields}`})` };
+    return { unreadable: `The Cairn config could not be read (${failure ?? "unreadable"}${fields && `: ${fields}`})` };
   }
+}
+
+/** How many panels may run at once: 1 without the setting, and 1 with a line when the config cannot be read. */
+export function reviewPanelSlots(config: ReviewConfig): number {
+  if (config.unreadable !== undefined) process.stderr.write(`${config.unreadable}; one review panel runs at a time\n`);
+  return config.connector?.reviewPanelSlots ?? 1;
+}
+
+export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[], config?: ReviewConfig): SeatLogin {
+  if (!seats.some(usesLogin)) return { kind: "own" };
+  const { connector, unreadable } = config ?? readReviewConfig();
+  if (unreadable !== undefined) return { kind: "unreadable", reason: unreadable };
+  return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector } : { kind: "own" };
 }
 
 export type SeatLoginRoute = Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute }>;
