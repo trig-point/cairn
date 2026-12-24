@@ -8,6 +8,8 @@ import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-his
 import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
+import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
 import {withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
@@ -24,7 +26,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "account_usage_read", "gateway_keys_read", "startup_asks_read", "review_report_read"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -35,6 +37,7 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
+const ready = (project?: string) => ({name: "tracked_work_ready_read", arguments: project === undefined ? {} : {project}});
 const report = (date: string, data?: boolean) => ({name: "review_report_read", arguments: {date, ...(data === undefined ? {} : {data})}});
 type StoreResult = Awaited<ReturnType<Parameters<typeof startLocalReviewHistoryListener>[2]>>;
 const stored = (value: unknown, isError?: boolean): StoreResult => ({outcome: "tool-result",
@@ -71,7 +74,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | ReturnType<typeof report>) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | ReturnType<typeof ready> | ReturnType<typeof report>) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -266,6 +269,73 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 	assert.doesNotMatch(answer.text, /may have been made/u);
 });
 
+const issue = (identifier: string) => ({issueRef: {connectionId: "linear", externalId: `internal-${identifier}`}, identifier, task: null});
+/** The board as the host sends it: the first project has waits, the second only doubt, the third is empty, and the last was never read. */
+const board = (project: string | null, lanes = true) => {
+	const {rail, selection, ...page} = trackedWorkSamplePage(project);
+	const waits = [{waiting: 2, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"]}, {waiting: 0, longestSince: null, cannotTell: 2, notConnected: []}];
+	const detail = selection.kind === "project" ? selection.detail : assert.fail(selection.kind);
+	return {type: "tracked-work.summary.snapshot", version: "1", summary: JSON.stringify(trackedWorkSummarySchema.parse({...page,
+		rail: rail.map((entry, index) => ({...entry, ...(lanes ? {readyWaits: waits[index] ?? {waiting: 0, longestSince: null, cannotTell: 0, notConnected: []}} : {})})),
+		selection: {kind: "project", detail: {...detail, members: detail.members, completed: null, pullRequests: null, notes: [], keelNotes: {notInKeel: 0}, readyTickets: [
+			{...issue("CAI-5412"), since: "2026-12-22T12:00:00.000Z"}, {...issue("CAI-9"), since: "2026-12-23T12:00:00.000Z"}, {...issue("CAI-5410"), reason: "lanes-not-read"}]}}}))};
+};
+const hostBoard = (frame: Record<string, unknown>) => board((JSON.parse(String(frame.request)) as {project: string | null}).project);
+
+void test("the ready tickets read counts every project in one read, and one that cannot be judged never reads as nothing waiting", async context => {
+	const sidecar = await host(context, hostBoard);
+	const {call} = await machine(context, sidecar.port, {});
+	const answer = await call(ready());
+	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
+		{project: "Sample tracker", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
+		{project: "Sample review-service", waits: ["Cannot tell if waiting: 2 tickets"]},
+		{project: "Sample installer", waits: ["No ready ticket seen waiting"]},
+		{project: "Sample antigravity", waits: ["No ready ticket seen waiting"]},
+		{project: "Sample project muse", waits: ["Cannot tell: project not read yet"]},
+	]});
+	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
+	const bare = await host(context, () => board(null, false));
+	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
+	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: lanes were never set up"]);
+});
+
+void test("a named project gives its ready tickets in the host's order, those that cannot be judged apart, and no internal id", async context => {
+	const sidecar = await host(context, hostBoard);
+	const {call} = await machine(context, sidecar.port, {});
+	const answer = await call(ready("sample TRACKER"));
+	assert.partialDeepStrictEqual(JSON.parse(answer.text), {projects: [{project: "Sample tracker",
+		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
+		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]});
+	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
+});
+
+void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const refused = (code: string) => ({type: "error", code, message: "detail"});
+	const tooLarge = (frame: Record<string, unknown>) => {
+		const reply = hostBoard(frame);
+		return {...reply, summary: JSON.stringify({...JSON.parse(reply.summary) as object, selection: {kind: "too-large", itemId: "tracker"}})};
+	};
+	for (const [code, reply, options] of [
+		["host-unreachable", hostBoard, {startingConnections: Number.POSITIVE_INFINITY}],
+		["no-answer", hostBoard, {closeOnRequest: 1011}],
+		["too-many-reads", () => refused("too-soon"), {}],
+		["unavailable", () => refused("internal"), {}],
+		["refused", () => refused("unauthorized"), {}],
+		["invalid-reply", () => ({type: "tracked-work.summary.snapshot", version: "1", summary: "{}"}), {}],
+		["too-many-reads", (frame: Record<string, unknown>) => String(frame.request).includes("tracker") ? refused("too-soon") : hostBoard(frame), {}],
+		["project-too-large", tooLarge, {}],
+	] as [string, Parameters<typeof fakeSidecar>[0], FakeOptions][]) {
+		const sidecar = await host(context, reply, options);
+		const answer = await (await machine(context, sidecar.port, {})).call(ready("Sample tracker"));
+		assert.equal(answer.isError, true, code);
+		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+	}
+	const sidecar = await host(context, hostBoard);
+	assert.deepEqual(await (await machine(context, sidecar.port, {})).call(ready("nobody")), {isError: true,
+		text: '[unknown-project] No tracked project has that name. Projects: ["Sample tracker","Sample review-service","Sample installer","Sample antigravity","Sample project muse"]'});
+});
+
 void test("only a session started as a lane hides the tools that do not name lanes", async context => {
 	for (const kind of ["lane", "orchestrator", "director", "Lane", "", undefined]) {
 		const server = new McpServer({name: "role-test", version: "1"});
@@ -317,18 +387,18 @@ void test("an agent session lists the director tools, and the publisher child an
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 6], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, 7], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 6 ? DIRECTOR_TOOLS : []);
+		assert.deepEqual(marked, offered === 7 ? DIRECTOR_TOOLS : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
-		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
-		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === 6 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 7 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 7 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === 7 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "review_report_read")?.annotations?.readOnlyHint, offered === 7 ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });
