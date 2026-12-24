@@ -982,14 +982,14 @@ export class TrackedWorkRefresher {
   async #askOutsideTickets(connectionId: string, driver: TrackerDriver & OutsideTicketReader, signal: AbortSignal): Promise<void> {
     const teamKeys = this.#teamKeys;
     if (teamKeys === undefined) return;
-    // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
-    if (teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
-    if (signal.aborted) return;
     const { named, outside } = plannedTickets(this.#keelItems(this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId)));
     const stored = this.#store.outsideTickets(connectionId);
     const startedAt = this.#now().toISOString();
-    const due = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)))
-      .filter((key) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-"))));
+    const wanted = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
+    // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
+    if (wanted.length > 0 && teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
+    if (signal.aborted) return;
+    const due = wanted.filter((key) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-"))));
     const { reads, cost }: OutsideReads = due.length === 0 ? { reads: new Map(), cost: NO_COST } : await driver.readTickets(due, signal);
     if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
     const next = withOutsideReads(stored, named, reads, startedAt);

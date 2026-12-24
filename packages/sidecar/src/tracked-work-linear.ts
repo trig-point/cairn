@@ -171,6 +171,21 @@ const isAuthenticationError = (error: Fields) => fields(error.extensions ?? {}).
 /** The type Linear's own SDK maps to Forbidden. */
 const isForbidden = (error: Fields) => fields(error.extensions ?? {}).type === "forbidden";
 
+type BatchReplies = Map<string, Fields | typeof MISSING | ReadFailure>;
+
+/** The work's result, or the signal's abort when that comes first. The work itself keeps running. */
+async function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value> {
+  const cut = Promise.withResolvers<never>();
+  const onAbort = () => cut.reject(signal.reason);
+  if (signal.aborted) onAbort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([work, cut.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** The project or initiative a read started from is confirmed gone; a project read then makes both project and membership absent. */
 class RootMissing extends Error {}
 
@@ -496,24 +511,31 @@ export class LinearDriver implements TrackerDriver {
   async readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
     const reads = new Map<string, OutsideReads["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const limit = AbortSignal.any([signal, timeout]);
     const failed = (error: unknown) => ({ kind: "failed", reason: signal.aborted ? "aborted" : timeout.aborted ? "timeout" : error instanceof ReadFailure ? error.reason : "read-error" }) as const;
-    let session: Session | undefined;
+    let session: Session;
+    try {
+      session = { token: await within(limit, this.#token()), signal: limit, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+    } catch (error) {
+      return { reads: new Map(keys.map((key) => [key, failed(error)])), cost: costOf(undefined) };
+    }
     for (let start = 0; start < keys.length; start += DETAIL_BATCH) {
       const batch = keys.slice(start, start + DETAIL_BATCH);
+      const replies: BatchReplies = new Map();
       try {
-        session ??= { token: await this.#token(), signal: AbortSignal.any([signal, timeout]), requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
-        for (const [key, reply] of await this.#batch(session, TICKET_BATCH_SHAPE, batch, {})) {
-          try {
-            if (reply instanceof ReadFailure) throw reply;
-            const state = reply === MISSING || reply.trashed === true ? null : fields(reply.state);
-            reads.set(key, { kind: "answered", ticket: reply === MISSING || state === null ? null
-              : { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) } });
-          } catch (error) {
-            reads.set(key, failed(error));
-          }
-        }
+        await this.#batch(session, TICKET_BATCH_SHAPE, batch, {}, replies);
       } catch (error) {
         for (const key of batch) reads.set(key, failed(error));
+      }
+      for (const [key, reply] of replies) {
+        try {
+          if (reply instanceof ReadFailure) throw reply;
+          const state = reply === MISSING || reply.trashed === true ? null : fields(reply.state);
+          reads.set(key, { kind: "answered", ticket: reply === MISSING || state === null ? null
+            : { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) } });
+        } catch (error) {
+          reads.set(key, failed(error));
+        }
       }
     }
     return { reads, cost: costOf(session) };
@@ -837,9 +859,8 @@ export class LinearDriver implements TrackerDriver {
     return blockers;
   }
 
-  /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. */
-  async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields): Promise<Map<string, Fields | typeof MISSING | ReadFailure>> {
-    const results = new Map<string, Fields | typeof MISSING | ReadFailure>();
+  /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. `results` keeps the replies that came before a throw. */
+  async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields, results: BatchReplies = new Map()): Promise<BatchReplies> {
     const reply = await this.#post(session, batchQuery(shape, batch.length), { ...Object.fromEntries(batch.map((id, index) => [`id${index}`, id])), ...variables });
     if (reply.errors.length === 0 || batch.length === 1) {
       batch.forEach((id, index) => results.set(id, single(reply, `issue${index}`, "Issue")));

@@ -533,7 +533,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
-  const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined };
+  const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
     outside.asked.push([...keys]);
     await outside.wait;
@@ -545,7 +545,10 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
     return { reads, cost: { requests: 1, points: 1 } };
   };
   const driver: TrackerDriver = {
-    ...options.teams === undefined ? {} : { readTickets, readTeamKeys: () => Promise.resolve({ kind: "read", workspace: "cairn", teamKeys: options.teams! } as const) },
+    ...options.teams === undefined ? {} : { readTickets, readTeamKeys: async () => {
+      await outside.teamsWait;
+      return { kind: "read", workspace: "cairn", teamKeys: options.teams! } as const;
+    } },
     refreshIntervalMs: intervalMs,
     readMembership: async (projectId) => {
       await membership.wait;
@@ -1700,14 +1703,23 @@ void test("a refused or failed outside read keeps the last answer over a restart
   await next.pass(45);
   await next.pass(60);
   assert.deepEqual(next.outside.asked, [["PER-0"], ["PER-1"]], "only the refused key is due at once");
+  next.outside.tickets.set("PER-0", { reason: "unreachable" });
+  await next.pass(90);
+  await next.pass(120);
+  assert.deepEqual(next.outside.asked.slice(2), [["PER-1", "PER-0"], ["PER-0", "PER-1"]], "with both due, the failed one is asked first");
   await next.refresher.stop();
 });
 
-void test("a plan whose members were never read asks nothing, and a project just added has its plan's outside tickets asked without a pass", async () => {
+void test("a plan whose members were never read asks nothing and waits for no team list, and a project just added has its plan's outside tickets asked without a pass", async () => {
   const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });
   planOf(run, OUTSIDE_PLAN);
   run.membership.fail = true;
-  await run.pass(0);
+  const teams = Promise.withResolvers<void>();
+  run.outside.teamsWait = teams.promise;
+  let ended = false;
+  const first = run.pass(0).then(() => { ended = true; });
+  await until(() => ended).finally(teams.resolve);
+  await first;
   assert.ok("confirmed" in run.store.readObservation(projectRef(), { role: "keel", ...KEEL_SOURCE }), "the plan itself is read");
   assert.deepEqual(run.outside.asked, []);
   run.membership.fail = false;

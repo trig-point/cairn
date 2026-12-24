@@ -888,6 +888,7 @@ void test("a Linear that never answers ends the whole plan ticket read after one
   const timeouts = context.mock.method(AbortSignal, "timeout", () => limit.signal);
   const sent = Promise.withResolvers<void>();
   const fetchRequest = (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    if (init.signal!.aborted) return reject(new Error("cut"));
     init.signal!.addEventListener("abort", () => reject(new Error("cut")));
     sent.resolve();
   });
@@ -899,6 +900,33 @@ void test("a Linear that never answers ends the whole plan ticket read after one
   const { reads, cost } = await reading;
   assert.deepEqual([cost.requests, reads.size, new Set([...reads.values()].map((read) => read.kind === "failed" && read.reason))], [1, 30, new Set(["timeout"])]);
   assert.deepEqual(new Set(timeouts.mock.calls.map((call) => call.arguments[0] as unknown)), new Set([REQUEST_TIMEOUT_MS]));
+});
+
+void test("a time limit in the middle of a batch's one-by-one retry keeps the answers Linear already gave", async (context) => {
+  const limit = new AbortController();
+  context.mock.method(AbortSignal, "timeout", () => limit.signal);
+  const answer = planTickets({ "PER-2": planTicket("PER-2"), "PER-3": planTicket("PER-3") });
+  // Request 1 asks for all three and fails on PER-1. Requests 2 and 3 ask for PER-1 and PER-2, and the limit ends the read there.
+  const { tickets, calls } = linear({ issues: [], respond: (call, count) => { if (count === 3) queueMicrotask(() => limit.abort()); return answer(call); } });
+  const { reads } = await tickets(["PER-1", "PER-2", "PER-3"]);
+  assert.deepEqual([calls.length, [...reads.values()].map((read) => read.kind === "failed" ? read.reason : read.ticket?.key ?? null)], [3, [null, "PER-2", "timeout"]]);
+});
+
+void test("a plan ticket read opens its key once inside the time limit, and a key that fails or never comes fails every ticket", async (context) => {
+  const limit = new AbortController();
+  context.mock.method(AbortSignal, "timeout", () => limit.signal);
+  const now = () => new Date("2026-12-05T12:00:00.000Z");
+  const keys = Array.from({ length: 30 }, (_, index) => `PER-${index}`);
+  let opened = 0;
+  const readWith = (key: Promise<Readonly<{ kind: "failed"; reason: "credential-store-unavailable" }>>) => new LinearDriver({ connectionId: "linear-work",
+    connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 }, now, quota: new LinearQuota(now),
+    keySource: () => { opened += 1; return key; }, fetchRequest: () => assert.fail("nothing is sent") }).readTickets(keys, new AbortController().signal);
+  const reasons = async (reading: ReturnType<typeof readWith>) => [...new Set([...(await reading).reads.values()].map((read) => read.kind === "failed" && read.reason))];
+  assert.deepEqual([await reasons(readWith(Promise.resolve({ kind: "failed", reason: "credential-store-unavailable" }))), opened], [["credential-store-unavailable"], 1]);
+  const cut = reasons(readWith(new Promise(() => {})));
+  limit.abort();
+  const turns = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve)); return "still waiting"; };
+  assert.deepEqual([await Promise.race([cut, turns()]), opened], [["timeout"], 2]);
 });
 
 void test("with one follow-up read left in the hour a ticket read sends nothing, and the follow-up still runs", async () => {
