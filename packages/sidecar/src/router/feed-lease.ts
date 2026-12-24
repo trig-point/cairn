@@ -149,7 +149,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   spawnHandler?: SpawnHandler;
   readSpawnProfile?: ReadSpawnProfile;
   killHandler?: SessionKillHandler;
-  startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease">>) | undefined;
+  startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
   checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number) => Promise<"live" | "missing" | "unknown">;
   answerHandler?: QuestionAnswerHandler;
@@ -1900,6 +1900,10 @@ export class FeedLeaseRouterController {
     context.send({ type: "agent.spawn.stuck.listed", requestId, nodeId, starts: this.listStuckStarts(nodeId) });
   }
 
+  private unreleasableStart(nodeId: string, startAttemptId: string): string {
+    return this.startRelease?.startEnded?.(nodeId, startAttemptId) === true ? "Start already ended" : "Reservation unavailable";
+  }
+
   private async releaseStartReservation(message: AgentSpawnReleaseMessage, context: RouterHandlerContext): Promise<void> {
     const { requestId, nodeId, startAttemptId, confirmed, confirmationToken } = message;
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
@@ -1919,7 +1923,7 @@ export class FeedLeaseRouterController {
     const reservation = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)
       || JSON.stringify(launch) !== JSON.stringify(this.startRelease?.launchForRelease?.(nodeId, startAttemptId))) {
-      context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
+      context.send({ type: "error", requestId, code: "internal", message: this.unreleasableStart(nodeId, startAttemptId) });
       return;
     }
     if (pane === "live") {

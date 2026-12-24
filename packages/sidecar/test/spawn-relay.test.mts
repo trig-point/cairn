@@ -712,7 +712,7 @@ void test("ordinary ticketed starts reserve an attempt without a capacity policy
   const beforeReplay = world.dispatcher.actions.length;
   const replay = await relay.relay("source", ticketed, signal);
   assert.partialDeepStrictEqual(replay, { outcome: "refused", code: "spawn-failed" });
-  assert.match("message" in replay ? replay.message ?? "" : "", /Start already (completed|pending)/u);
+  assert.match("message" in replay ? replay.message ?? "" : "", /agent\.start refused.*\(dispatch unconfirmed\)$/su);
   assert.deepEqual(await relay.relay("source", frame, signal), replay);
   assert.partialDeepStrictEqual(await relay.relay("source", { ...frame, firstPrompt: "different brief" }, signal), {
     outcome: "refused", message: "Start ID already used (not dispatched)",

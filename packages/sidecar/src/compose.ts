@@ -2601,8 +2601,10 @@ function composedSpawnHandler(options: Readonly<{
   return {
     handler,
     // The pass reads its rows one at a time, so a fence wait on each would stall the rest.
-    recover: async () => await options.reservations?.recover((row) =>
-      remotePort.recoverAttempt(row.request.nodeId, row.id, true, undefined, { waitForFenceAcknowledgement: false })),
+    recover: async () => await options.reservations?.recover(async (row) => {
+      const proof = await remotePort.recoverAttempt(row.request.nodeId, row.id, true, undefined, { waitForFenceAcknowledgement: false });
+      return proof === undefined ? undefined : await remotePort.checkPaneGone(row, proof);
+    }),
   };
 }
 
