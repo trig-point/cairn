@@ -141,7 +141,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [x] 6.19 agent-config: the orchestrator project pass stops sending the 'split wave N' line, which asks crews to add fake dependency links (CAI-5780) (merged: agent-config #490)
 - [x] 6.20 agent-config: the orchestrator skill posts an operator ask about one ticket with `cairn ask post --ticket <KEY>` (CAI-5792) (merged: agent-config #510)
 - [x] 6.21 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620) (merged: agent-config #679, #687)
-- [ ] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
+- [x] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
   Split after the approach review of Dec 23, 2026: 6.38 reads, 6.39 remembers and judges, this task shows. The ticket says "Ready, no lane" with the time it was first seen so; the project's row says how many and the longest wait; `cairn tracked-work show` prints the same. Tickets that cannot be judged stand apart from none, and a machine that is switched off is named beside the count. Tests: the line and its time; the count; "cannot tell" is not none; the command and the page agree; a started ticket is not counted.
 - [ ] 6.23 Specify how work without a Linear ticket starts, ships and is recorded through a Markdown file (CAI-4714)
   After Web V1: until then, tracked work requires a Linear ticket. A reviewed design exists in the closed pull request #544; no build tasks are planned from it.
@@ -177,7 +177,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Not every Linear team moves a ticket to started when its pull request opens, so such work would count as forgotten. It uses the reader and budgets of started tickets, and asks for a ready ticket's links every half hour. Tests: a ready ticket's open pull request is read, a waiting one's is not; one hour with 13 projects stays inside the shares; a refused read is not "none".
 - [x] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788) (merged: #609)
   The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
-- [ ] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
+- [x] 6.40 The director reads the ready tickets that nobody works on with an MCP tool (CAI-6789)
   Read only, for the director only, over the answer of 6.22. Tests: another role does not see it; an unreachable host is an error, not an empty list.
 - [x] 6.41 agent-config: the command that starts an orchestrator takes its crew from the Tracked work board instead of a fixed table (CAI-6792) (merged: agent-config #722)
   It accepts an orchestrator's or a project's name and takes all of that orchestrator's projects. Without a name it lists the projects, those without a running orchestrator first. It stops with one line when the orchestrator runs elsewhere, when the name is not on the board and when the board cannot be read. It names no orchestrator itself. Done when one real run reports the right projects, handoff and first ready ticket.
@@ -193,20 +193,20 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   What happened is computed, only the reason is written. The fixed list of reasons comes from the audit. Tests: an added task or a changed dependency without a line is refused; a tick passes; an old keel without a log passes until it changes.
 - [ ] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800)
   First the written order: the plan says which ready task comes first, the board shows it as next, and a start that passes over it needs a reason. Then five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
-- [ ] 6.48 The board lists only the dependencies on which the plan and Linear really disagree, so the crew that owns the project can settle them (CAI-6802)
+- [x] 6.48 The board lists only the dependencies on which the plan and Linear really disagree, so the crew that owns the project can settle them (CAI-6802)
   The plan is the one owner of its dependencies. The approach review of Dec 24, 2026 dropped the command that copies them into Linear, because the plan can be read wherever the order matters. Tests: a dependency only the plan has gives no line; a link only Linear has gives one; the reverse gives the second kind; a finished ticket at either end gives none.
 - [ ] 6.49 The board says when a plan's ticket could not be read or does not exist, instead of showing it as waiting (CAI-6803)
   Part 2 of 6.44: the two states with their reasons, on the map, in the lists and on the command line.
 - [ ] 6.50 agent-config: `/keel` asks for a line estimate for each program when a judgment task names two or more (CAI-6806)
   A question to the author, never a refusal. Text only, in both copies of the skill.
   6.11 to 6.21, 6.24, 6.27, 6.41 and 6.50 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
-- [ ] 6.51 Cairn answers whether a lane may start on a ticket, read fresh from the plan and Linear (CAI-6816)
+- [x] 6.51 Cairn answers whether a lane may start on a ticket, read fresh from the plan and Linear (CAI-6816)
   `cairn tracked-work may-start KEY`: ready, already started, waits for a named task or event, not in the plan, or not read. It never answers from the stored copy, which is up to an hour old. The host half of 6.6.
 - [ ] 6.52 A notice about a tracked project of a crew the director does not direct never goes to the director (CAI-6819)
   The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 4.2 follows the same rule.
-- [ ] 6.53 The board's Linear reads stay inside their hourly budget: a refused read does not make the next one read everything, and tickets that came from another team are reused (CAI-6843)
+- [x] 6.53 The board's Linear reads stay inside their hourly budget: a refused read does not make the next one read everything, and tickets that came from another team are reused (CAI-6843)
   Tests: a refused read, then a good one that reads only what changed; a project whose content could not be read is still read in full; tickets moved from another team are reused; the page shows the newest reason.
-- [ ] 6.54 A project's "Blocked" status and its count of blocked tickets also read the plan's dependencies, not only Linear's links (CAI-6851)
+- [x] 6.54 A project's "Blocked" status and its count of blocked tickets also read the plan's dependencies, not only Linear's links (CAI-6851)
   Split from 6.48. A ticket that waits only for an earlier task, where only the plan says so, counts as able to move today, and the project reads "In progress". Tests: pairs that differ in one fact; an old read of the plan never gives Blocked.
 - [ ] 6.55 agent-config: the skills write no Linear links between two tasks of a plan on the board, and a canceled blocker no longer refuses a lane start (CAI-6852)
   Split from 6.48, and the last of the three: until 6.6 runs on every machine, Linear's links are the only check of the order. It ships in trig-point/agent-config.

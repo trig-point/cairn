@@ -119,7 +119,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
 - [x] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811) (merged: #566)
   Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
-- [ ] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
+- [x] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
   The sixth bug with one cause, so a rewrite and not another special case. The approach review of Dec 23, 2026 approved it and split it: 5.23 reads and names the ids, 5.24 proves that every agent program keeps them, this task lets the browser make the id of its own send and deletes the comparison.
 - [x] 5.23 Read the id of every sent message from the agent's whole record, name it to the operator's page, and count records whose id cannot be read (CAI-6820) (merged: #578)
   Nothing on the page changes. Today only the strict first line of the shown text is read.
