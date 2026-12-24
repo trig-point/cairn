@@ -8,7 +8,7 @@ import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPo
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { KeelNoticeRow, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** Projects with a notice queued or being written at once; the rest wait for a later pass. */
