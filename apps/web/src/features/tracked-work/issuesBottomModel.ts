@@ -95,7 +95,7 @@ export function ticketNames(detail: ProjectDetail): (ref: ExternalRef) => { task
   return (ref) => ({ task: tasks.get(refKey(ref)) ?? null, identifier: identifiers.get(refKey(ref)) ?? ref.externalId });
 }
 
-/** Open tickets with at least one open blocker, in member order; the project's blocked count counts these. */
+/** Open tickets with an open blocker or an open earlier task, in member order; the project's blocked count counts these. */
 export function blockedMembers(members: readonly PageMember[]): PageMember[] {
-  return members.filter((member) => member.category !== "completed" && member.category !== "canceled" && member.blockedBy.length > 0);
+  return members.filter((member) => member.category !== "completed" && member.category !== "canceled" && (member.blockedBy.length > 0 || member.earlierTasks !== undefined));
 }

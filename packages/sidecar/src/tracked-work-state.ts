@@ -7,6 +7,7 @@ import {
   type EvidenceRole,
   type ExternalRef,
   type KeelSource,
+  type Observation,
   type RefreshRequest,
   type ScopeFor,
   type StoredSnapshot,
@@ -172,6 +173,10 @@ function evidenceNotes(
   }
   return notes;
 }
+
+/** The last read of a project's tickets succeeded and is within the stale limit. */
+export const isCurrentRead = (read: Observation<"membership"> | undefined, now: number, staleAfterMs: number | null): boolean =>
+  read !== undefined && "latest" in read && read.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(read.latest.readAt) <= staleAfterMs);
 
 export function newestConfirmed<Role extends EvidenceRole>(rows: readonly StoredObservation<Role>[]): ConfirmedResult<Role> | null {
   let best: ConfirmedResult<Role> | null = null;

@@ -748,6 +748,68 @@ void test("the Blocked reason names you first, then the ticket at the end of the
   for (const [name, input, expected] of cases) assert.equal(reasonOf(...input), expected, name);
 });
 
+type PlanRow = readonly [task: string, ticket: string | null, dependsOn?: readonly string[], more?: Partial<StoredSnapshot<"keel">["tasks"][number]>];
+const planOf = (...rows: readonly PlanRow[]) => [row(keelScope, { ...KEEL_SNAPSHOT, tasks: rows.map(([task, ticket, dependsOn = [], more]) =>
+  ({ ...KEEL_SNAPSHOT.tasks[0]!, task, title: `Task ${task}`, ticket, checked: false, dependsOn: [...dependsOn], ...more })) })];
+const EVENT = { waitsFor: "a vendor reply" };
+/** The plan was read ten minutes before the tickets, and the stale limit is five. */
+const oldPlan = (plan: ReturnType<typeof planOf>): StatusSetup => ({
+  policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }), plan: plan.map((read) => ({ ...read, confirmed: { ...read.confirmed!, readAt: iso(-10) } })),
+});
+
+void test("a ticket that waits only for an earlier task of the plan is held, unless it is started, the plan is old or something can move", () => {
+  const [first, second, free] = [member("CAI-1", "todo"), member("CAI-2", "todo"), member("CAI-3", "todo")];
+  const rows: readonly PlanRow[] = [["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-2", ["1.1"]]];
+  const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
+    ["only the plan says so", [[first, second], { plan: planOf(...rows) }], "Waits for: a vendor reply"],
+    ["a ready ticket beside them", [[first, second, free], { plan: planOf(...rows) }], "in-progress"],
+    ["an old read of the plan", [[first, second], oldPlan(planOf(...rows))], "in-progress"],
+    ["the first held by a link", [[waiting, second], { plan: planOf(...rows) }], "Waits for CAI-50"],
+    ["the same with an old read of the plan", [[waiting, second], oldPlan(planOf(...rows))], "in-progress"],
+    ["a started ticket behind an open task", [[first, member("CAI-2", "doing")], { plan: planOf(...rows) }], "in-progress"],
+    ["a ready task without a ticket", [[first, second], { plan: planOf(...rows, ["1.3", null]) }], "in-progress"],
+    ["one that waits too", [[first, second], { plan: planOf(...rows, ["1.3", null, ["1.2"]]) }], "Waits for: a vendor reply"],
+    ["links alone, with an old plan", [[waiting], oldPlan(planOf(["1.1", "CAI-1"]))], "Waits for CAI-50"],
+    ["a ready task without a ticket in an old plan", [[waiting], oldPlan(planOf(["1.1", "CAI-1"], ["1.2", null]))], "in-progress"],
+  ];
+  for (const [name, input, expected] of cases) assert.equal(reasonOf(...input), expected, name);
+});
+
+void test("a chain of links and plan tasks is followed to its end, and an earlier task in an unknown state holds nothing", () => {
+  const second = member("CAI-2", "todo");
+  const behind = (ticket: string | null, others: StatusSetup["others"] = []): Parameters<typeof statusOf> => [[second], { plan: planOf(["1.1", ticket, [], EVENT], ["1.2", "CAI-2", ["1.1"]]), others }];
+  const readAt = (minutes: number, state: string) => { const held = projectHolding("second", [member("CAI-70", state)], "later"); const at = { readAt: iso(minutes) };
+    return { ...held, evidence: { ...held.evidence, membership: held.evidence.membership.map((read) => ({ ...read, latest: { ...read.latest, ...at }, confirmed: { ...read.confirmed!, ...at } })) } }; };
+  const circle = (team: string, title: string): Parameters<typeof statusOf> => [[member(`${team}-1`, "todo", [blockedBy(`${team}-2`)]), member(`${team}-2`, "todo")],
+    { plan: planOf(["1.1", `${team}-1`], ["1.2", null, ["1.1"], { title }], ["1.3", `${team}-2`, ["1.2"]]) }];
+  const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
+    ["a plan task, then a link", [[waiting, second], { plan: planOf(["1.1", "CAI-1"], ["1.2", "CAI-2", ["1.1"]]) }], "Waits for CAI-50"],
+    ["a task without a ticket that waits for an event", behind(null), "Waits for: a vendor reply"],
+    ["through a finished task", [[member("CAI-1", "todo"), member("CAI-90", "done"), second], { plan: planOf(["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-90", ["1.1"]], ["1.3", "CAI-2", ["1.2"]]) }], "Waits for: a vendor reply"],
+    ["a ticket another project holds", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later")]), "Waits for CAI-70"],
+    ["one that a newer read elsewhere shows closed", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later"), readAt(1, "done")]), "in-progress"],
+    ["one that another project's old read shows open", [[second], { ...behind("CAI-70", [readAt(-10, "todo")])[1], policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }) }], "in-progress"],
+    ["a ticket nobody has read", behind("CAI-70"), "in-progress"],
+    ["a circle of links and tasks", circle("CAI", "Ship it"), "Waits for CAI-1"],
+    ["one whose first is a task without a ticket", circle("WEB", "Ship it"), "Waits for task 1.2 (Ship it)"],
+    ["the same with a long title", circle("WEB", "x".repeat(1000)), `Waits for task 1.2 (${"x".repeat(200)})`],
+  ];
+  for (const [name, input, expected] of cases) assert.equal(reasonOf(...input), expected, name);
+});
+
+void test("the number of blocked tickets counts each open ticket once, for an open link or a confirmed earlier task, and the rows name the same tickets", () => {
+  const members = [waiting, member("CAI-2", "todo", [blockedBy("CAI-50")]), member("CAI-3", "todo"), member("CAI-4", "doing"), member("CAI-5", "todo")];
+  const plan = planOf(["1.1", "CAI-1"], ["1.2", "CAI-2", ["1.1"]], ["1.3", null, ["1.1"]], ["1.4", "CAI-3", ["1.1", "1.3"]], ["1.5", "CAI-4", ["1.1"]], ["1.6", "CAI-6"], ["1.7", "CAI-5", ["1.6"]]);
+  const held = (keel: typeof plan, setup: StatusSetup = {}) => {
+    const status = statusOf(members, { ...setup, plan: keel });
+    const rows = detail(buildTrackedWorkPage({ ...crossInput([{ item: keeled, evidence: { ...evidence(members), keel } }]), ...setup, items: [{ item: keeled, evidence: { ...evidence(members), keel } }] })).members!;
+    return [status.word === "in-progress" ? status.blocked : status.word, rows.filter(({ blockedBy: links, earlierTasks }) => links.length > 0 || earlierTasks !== undefined).map(({ identifier, earlierTasks }) => [identifier, earlierTasks])];
+  };
+  const { plan: old, ...stale } = oldPlan(plan);
+  assert.deepEqual(held(plan), [3, [["CAI-1", undefined], ["CAI-2", [{ task: "1.1", ticket: "CAI-1" }]], ["CAI-3", [{ task: "1.1", ticket: "CAI-1" }, { task: "1.3" }]]]]);
+  assert.deepEqual(held(old as typeof plan, stale), [2, [["CAI-1", undefined], ["CAI-2", undefined]]], "an old plan counts nothing");
+});
+
 void test("a switched-off machine is named in a Blocked status, and a machine that may hide a lane prevents it", () => {
   const blocked = { word: "blocked", reason: "Waits for CAI-50" } as const;
   const moving = { word: "in-progress", blocked: 1, needYou: 0 } as const;

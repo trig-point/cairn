@@ -1605,8 +1605,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       leg.capabilities = [...leg.capabilities, "bulk-move.hold"];
     }
     if (frame.managedStartAttempts === true) leg.capabilities = [...leg.capabilities, "agent.start.attempt"];
-    if (frame.agentParentSet === true) leg.capabilities = [...leg.capabilities, "agent.parent.set"];
-    if (frame.agentTicketSet === true) leg.capabilities = [...leg.capabilities, "agent.ticket.set"];
+    const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"]] as const;
+    leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {
       leg.capabilities = [...leg.capabilities, "corpus.approval.read", "corpus.approval.save"];
