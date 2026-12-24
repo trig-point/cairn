@@ -957,24 +957,31 @@ const hostAnswering = (page: Page, text: string) => page.evaluate((data) => {
   let geometry = { width: 40, height: 24 };
   let epoch = 0;
   let sequence = 0;
+  const answerOne = (message: (typeof sent)[number]) => {
+    const { type, requestId, operatorTerminalId, nodeId, paneId, sessionId } = message;
+    // An operator terminal is named by its ID, an agent's pane by its pane, and two replies ask for more.
+    const agent = operatorTerminalId === undefined;
+    const pane = agent ? { paneId } : { operatorTerminalId };
+    const answer = { requestId, ...pane };
+    if (type === "pane.attach") queueMicrotask(() => {
+      geometry = (message.geometry ?? geometry) as typeof geometry;
+      epoch += 1;
+      sequence = 1;
+      emit({ ...answer, type: "pane.attached", sequence, ...(agent ? { sessionId, epoch } : {}) });
+      emit({ ...answer, type: "pane.snapshot", epoch, sequence, truncated: false, full: true, epochReason: "resubscribe", geometry, data });
+    });
+    if (type === "pane.resize") queueMicrotask(() => {
+      geometry = message.geometry as typeof geometry;
+      window.terminalAskedRows = geometry.height;
+      emit({ ...answer, type: "pane.resized", outcome: "applied", geometry, ...(agent ? { nodeId } : {}) });
+      sequence += 1;
+      emit({ type: "pane.output", ...pane, epoch, sequence, full: true, epochReason: "resize", geometry, data });
+    });
+  };
+  // An agent page can send its first attach and size before this host is there.
+  sent.forEach(answerOne);
   sent.push = (...messages) => {
-    for (const message of messages) {
-      const { type, requestId } = message;
-      const answer = { requestId, operatorTerminalId: "one" };
-      if (type === "pane.attach") queueMicrotask(() => {
-        epoch += 1;
-        sequence = 1;
-        emit({ ...answer, type: "pane.attached", sequence });
-        emit({ ...answer, type: "pane.snapshot", epoch, sequence, truncated: false, full: true, epochReason: "resubscribe", geometry, data });
-      });
-      if (type === "pane.resize") queueMicrotask(() => {
-        geometry = message.geometry as typeof geometry;
-        window.terminalAskedRows = geometry.height;
-        emit({ ...answer, type: "pane.resized", outcome: "applied", geometry });
-        sequence += 1;
-        emit({ type: "pane.output", operatorTerminalId: "one", epoch, sequence, full: true, epochReason: "resize", geometry, data });
-      });
-    }
+    messages.forEach(answerOne);
     return record(...messages);
   };
 }, Buffer.from(text).toString("base64"));
@@ -986,19 +993,12 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
   const { width, height } = screen;
   const page = await mountTerminalPage(undefined, { path, touch: true, viewport: { width, height } });
   const agent = path !== "/terminals/one";
-  if (agent) {
-    await page.getByRole("tab", { name: "Terminal" }).click();
-    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
-    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
-      epochReason: "resubscribe", geometry, data: Buffer.from(KEY_BAR_LINES).toString("base64") });
-    await page.getByText("last-line").first().waitFor();
-  } else {
-    await hostAnswering(page, KEY_BAR_LINES);
-    await page.evaluate((row) => window.terminalPage.list(row), ROW);
-    // The page takes its own size, maybe twice, and each can attach again; a key is taken once that is over.
-    await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
-      && document.querySelector('[data-terminal-state="attached"]') !== null);
-  }
+  await hostAnswering(page, KEY_BAR_LINES);
+  if (agent) await page.getByRole("tab", { name: "Terminal" }).click();
+  else await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  // The page takes its own size, maybe twice, and each can attach again; a key is taken once that is over.
+  await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
+    && document.querySelector('[data-terminal-state="attached"]') !== null);
   await page.locator(".xterm-helper-textarea").focus();
   // An agent takes no blank paste; the first return below would be counted after it.
   if (agent) {

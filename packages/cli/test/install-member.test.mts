@@ -934,6 +934,7 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   raw.connector!.reviewGateway = { role: "client", relayUrl: "wss://127.0.0.1", listenPort: 43187 };
   raw.machine = { capacity: { maxConcurrentTasks: 7 } };
   raw.connector!.reviewSeatsUsePool = true;
+  raw.connector!.reviewPanelSlots = 4;
   raw.connector!.codexGatewayImage = `sha256:${"c".repeat(64)}`;
   await writeFile(fixture.paths.configPath, JSON.stringify(raw));
   await runMemberInstall(rerun, fixture.context);
@@ -944,6 +945,7 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   assert.deepEqual(next.connector?.reviewGateway, raw.connector!.reviewGateway);
   assert.deepEqual(next.machine, raw.machine);
   assert.equal(next.connector?.reviewSeatsUsePool, true);
+  assert.equal(next.connector?.reviewPanelSlots, 4);
   assert.equal(next.connector?.codexGatewayImage, raw.connector!.codexGatewayImage);
 }));
 

@@ -133,6 +133,8 @@ export const scorecardInput = z.strictObject({
   to: text.optional(),
 });
 
+export const reportInput = z.strictObject({ date: z.iso.date().describe("Eastern calendar day, YYYY-MM-DD.") });
+
 export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
   const { from, to } = filters;
   if (from !== undefined && !isISO8601DateTime(from)) return "from must be an ISO-8601 timestamp";
