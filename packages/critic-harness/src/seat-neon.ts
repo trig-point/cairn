@@ -123,8 +123,8 @@ function neonPrompt(input: NeonReviewSeatInput, folder: string, omitted: readonl
 
 async function repositoryRefusal(repo: string, git: (args: string[]) => Promise<string>): Promise<string | undefined> {
   let entries: string;
-  // Configured values, so a rewrite such as a Cairn lane's GitHub proxy stays out of it.
-  try { entries = await git(["config", "--local", "--includes", "--null", "--get-regexp", String.raw`^remote\..*\.(push)?url$`]); }
+  // Configured values, so no rewrite applies. Not "--local", which skips config.worktree; this Git reads no global or system file.
+  try { entries = await git(["config", "--includes", "--null", "--get-regexp", String.raw`^remote\..*\.(push)?url$`]); }
   catch (error) { return `The checkout has no readable remote (${(error as Error).name})`; }
   for (const entry of entries.split("\0").filter(Boolean)) {
     const [name = "", address = ""] = entry.split("\n");
