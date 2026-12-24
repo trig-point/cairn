@@ -3,9 +3,9 @@ import test from "node:test";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, type ConnectionPolicy } from "../src/tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, readyTickets, type ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
-import type { ItemEvidence } from "../src/tracked-work-state.ts";
+import { refKey, type ItemEvidence } from "../src/tracked-work-state.ts";
 import type { StoredObservation } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
@@ -267,6 +267,17 @@ void test("CAI-6187: the first holder in rail order wins on every scope with a s
     }
   }
   assert.deepEqual(pickedSummary(crossInput(input.items, "later")).members?.map(({ identifier }) => identifier), ["CAI-1"]);
+});
+
+void test("the ready tickets are the ones the page calls ready, whichever project holds them and whatever order the projects come in", () => {
+  const plan = (dependsOn: readonly string[], ticket: string, task: string) => ({ ...KEEL_SNAPSHOT.tasks[0]!, task, ticket, checked: false, dependsOn: [...dependsOn] });
+  const tasks = [plan([], "CAI-1", "1.1"), plan(["1.1"], "CAI-2", "1.2"), plan(["1.2"], "CAI-3", "1.3"), plan([], "CAI-4", "1.4"), plan([], "CAI-5", "1.5"), plan([], "CAI-6", "1.6")];
+  const referring = { item: keeled, evidence: withKeel([member("CAI-2", "todo"), member("CAI-3", "todo"), member("CAI-4", "doing")], [row(keelScope, { ...KEEL_SNAPSHOT, tasks })]) };
+  // Two projects hold CAI-1, and only the first in rail order has read it as done.
+  const items = [projectHolding("later", [member("CAI-1", "todo")], "later"), projectHolding("owner", [member("CAI-1", "done"), member("CAI-5", "todo")]), referring];
+  const shown = detail(buildTrackedWorkPage(crossInput(items))).keel!.tasks.flatMap(({ ticket, state }) => state === "ready" ? [ticket?.identifier] : []);
+  assert.deepEqual(shown, ["CAI-2", "CAI-5"]);
+  assert.deepEqual([...readyTickets(items)].sort(), shown.map((id) => refKey(ref(id))));
 });
 
 void test("CAI-6187: one key on two distinct issues remains external and cannot unblock a dependent", () => {
