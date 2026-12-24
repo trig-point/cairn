@@ -73,15 +73,15 @@ function laneOn(issueRef: ExternalRef, { fleet, issueOf }: ReadyWaitsInput): Wai
 
 function laneDoubt(issueRef: ExternalRef, row: ReadyWaitRow | undefined, { fleet, issueOf, keyOf, now, startedAt }: ReadyWaitsInput): LaneDoubt | null {
   if (fleet === undefined || fleet.stamping.size === 0) return "lanes-not-read";
-  const last = row?.cover?.kind === "lane" ? fleet.notReporting.get(row.cover.node) : undefined;
-  if (last !== undefined) return "last-lane-machine-not-reporting";
+  const last = row?.cover?.kind === "lane" ? row.cover : undefined;
+  if (last !== undefined && fleet.notReporting.has(last.node)) return "last-lane-machine-not-reporting";
   if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return "machine-list-not-current";
   if (now - startedAt < KEEL_NOTICE_STARTUP_GRACE_MS && notConnected(fleet).length > 0) return "host-just-started";
   const key = keyOf(issueRef)?.toUpperCase();
-  const unread = fleet.roster.some(({ nodeId, message: { ticket, role, cairnAgentIdStatus } }) => fleet.stamping.has(nodeId) && (ticket?.status === "known"
+  const unread = fleet.roster.some(({ nodeId, message: { name, ticket } }) => fleet.stamping.has(nodeId) && (ticket?.status === "known"
     ? ticket.key.toUpperCase() === key && issueOf(ticket.key) === undefined
-    // A failed ticket read and a lane started without a ticket look the same here, so both leave doubt.
-    : role === "lane" && cairnAgentIdStatus === "bound"));
+    // Review and design lanes never name a ticket, so only this ticket's last lane leaves doubt without one.
+    : nodeId === last?.node && name === last.name));
   return unread ? "lane-ticket-not-read" : null;
 }
 

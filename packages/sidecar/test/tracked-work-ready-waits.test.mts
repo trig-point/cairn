@@ -83,8 +83,9 @@ function fleetOf(roster: readonly AttributedAgentStateMessage[] = [], silent: Re
 }
 
 /** A project whose plan has one ready ticket, CAI-1, first seen with nobody on it at NOW. */
-function waiting(context: TestContext) {
+function waiting(context: TestContext, fleet = fleetOf()) {
   const run = host(context);
+  run.state.fleet = fleet;
   const itemId = run.register("board");
   run.membership("board", { "CAI-1": "unstarted" });
   run.keel("board", [{ ticket: "CAI-1" }]);
@@ -96,6 +97,9 @@ function waiting(context: TestContext) {
 
 const WAITS_SINCE_NOW = { waits: [["id-CAI-1", at(NOW)]], cannotTell: [], switchedOff: [] };
 const LANE = agent({ id: "lane-a", ticket: "CAI-1" });
+const NO_TICKET = agent({ id: "lane-b", role: "lane" });
+/** A review or design lane: bound to its Cairn agent ID, started without a ticket. */
+const UNTICKETED = { ...NO_TICKET, message: { ...NO_TICKET.message, cairnAgentIdStatus: "bound" } } as AttributedAgentStateMessage;
 
 void test("a restart and new task numbers keep the time a ready ticket was first seen with nobody on it", (context) => {
   const run = waiting(context);
@@ -177,6 +181,23 @@ void test("a lane ends the wait, and a new time starts only when its machine and
   assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 6 * MINUTE)]]);
 });
 
+void test("a running lane that names no ticket gives no doubt: the wait of a ready ticket beside it starts and is reported", (context) => {
+  waiting(context, fleetOf([UNTICKETED]));
+});
+
+void test("no wait starts while the lane that last covered the ticket is still listed without its ticket", (context) => {
+  const run = waiting(context);
+  run.state.fleet = fleetOf([LANE]);
+  run.pass();
+  run.later(6);
+  run.state.fleet = fleetOf([agent({ id: "lane-a", role: "lane" }), UNTICKETED]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), { waits: [], cannotTell: [["id-CAI-1", "lane-ticket-not-read"]], switchedOff: [] });
+  run.state.fleet = fleetOf([UNTICKETED]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId), { waits: [["id-CAI-1", at(NOW + 6 * MINUTE)]], cannotTell: [], switchedOff: [] });
+});
+
 void test("an open pull request ends the wait, and a new time starts once it is merged", (context) => {
   const run = waiting(context);
   run.links("CAI-1", [PR]);
@@ -191,14 +212,12 @@ void test("an open pull request ends the wait, and a new time starts once it is 
 
 void test("each reason the lanes or the pull requests cannot be judged is named, and none of them moves the time", async (context) => {
   const lane = (reading: FleetReading | Error) => (run: ReturnType<typeof waiting>) => { run.state.fleet = reading; };
-  const unread = agent({ id: "lane-b", role: "lane" });
-  const bound = { ...unread, message: { ...unread.message, cairnAgentIdStatus: "bound" } } as AttributedAgentStateMessage;
   const rows: readonly (readonly [string, string, (run: ReturnType<typeof waiting>) => void])[] = [
     ["the lanes were not read", "lanes-not-read", lane(new Error("no feed"))],
     ["no machine names its lanes' tickets", "lanes-not-read", lane(fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" }))],
     ["a machine sent no list", "machine-list-not-current", lane(fleetOf([], { other: "roster-not-sent" }))],
     ["a machine sent an old list", "machine-list-not-current", lane(fleetOf([], { other: "roster-stale" }))],
-    ["a lane's ticket was not read", "lane-ticket-not-read", lane(fleetOf([bound]))],
+    ["a lane's ticket key names two issues", "lane-ticket-not-read", (run) => { run.register("twin", false); run.membership("twin", { "cai-1": "unstarted" }); run.state.fleet = fleetOf([LANE]); }],
     ["the links were refused", "pull-requests-refused", (run) => run.commit(issue("CAI-1"), { role: "open-links" }, { outcome: "failed", failure: "request-budget" })],
     ["the links failed", "pull-requests-failed", (run) => run.commit(issue("CAI-1"), { role: "open-links" }, failed)],
     ["the pull request was not read", "pull-requests-not-read", (run) => run.links("CAI-1", [PR])],
