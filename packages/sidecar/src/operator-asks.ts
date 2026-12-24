@@ -41,7 +41,10 @@ const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answe
 const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machine, postHash: storedAskSchema.shape.postHash });
 type StoredAnswer = ReturnType<typeof storedAnswerSchema.parse>;
 type AnswerOperation = Extract<AskOperation, { action: "post-answer" | "get-answer" | "open-answer" | "list-answers" }>;
-type DirectorOperation = Extract<AskOperation, { action: "get-director" | "set-director" }>;
+type DirectorOperation = Extract<AskOperation, { action: "get-director" | "set-director" | "set-directed" }>;
+/** `configured` seeds a store that has no list; `tracked` names the orchestrators of the tracked projects. */
+export type DirectedPorts = Readonly<{ configured?: readonly string[] | undefined; tracked?: () => readonly string[] }>;
+const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
 export type AskTarget = NonNullable<StoredAsk["target"]>;
@@ -95,6 +98,7 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, unread INTEGER NOT NULL, record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS directed_crews (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");
     migrateReviewClaims(db);
@@ -146,6 +150,22 @@ function writeDesignation(db: DatabaseSync, selected: Omit<DirectorDesignation, 
     ? db.prepare("INSERT INTO director_designation VALUES (1, ?) ON CONFLICT DO NOTHING").run(record)
     : db.prepare("UPDATE director_designation SET record = ? WHERE id = 1 AND json_extract(record, '$.updatedAt') = ?").run(record, expected);
   return write.changes === 0 ? undefined : designation;
+}
+
+function readDirected(db: DatabaseSync, configured: readonly string[] = []): string[] {
+  const select = db.prepare("SELECT record FROM directed_crews WHERE id = 1");
+  let row = select.get();
+  if (row === undefined) {
+    db.prepare("INSERT INTO directed_crews VALUES (1, ?) ON CONFLICT DO NOTHING").run(JSON.stringify(configured));
+    row = select.get();
+  }
+  return directedSchema.parse(JSON.parse(String(row?.record)));
+}
+
+function writeDirected(db: DatabaseSync, crews: readonly string[], crew: string, directed: boolean): string[] {
+  const next = crews.filter(name => name !== crew).concat(directed ? [crew] : []);
+  db.prepare("UPDATE directed_crews SET record = ? WHERE id = 1").run(JSON.stringify(next));
+  return next;
 }
 
 const readAsk = (record: SQLOutputValue | undefined) => storedAskSchema.parse(JSON.parse(String(record)));
@@ -291,6 +311,7 @@ type AskDisposition = AskHandler & {
   openDatabase: () => DatabaseSync | undefined;
   openOutputs: () => DatabaseSync | undefined;
   readDirectorDesignation: () => DirectorDesignation | null;
+  readDirectedCrews: () => string[];
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
   openStartupAsks(): StartupAsk[];
   /** Oldest first. Undefined once closed, which is not an empty list. */
@@ -304,7 +325,7 @@ type AskDisposition = AskHandler & {
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
 
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
-  knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`): AskDisposition {
+  knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {}): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -409,7 +430,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
     if (closed || !isLiveOperator(context) || delivery === undefined) return fail("unauthorized", "Director designation unavailable");
     const canSet = canSetDirector(context);
-    if (operation.action === "set-director" && !canSet) return fail("unauthorized", "Operator sign-in (Access) required");
+    if (operation.action !== "get-director" && !canSet) return fail("unauthorized", "Operator sign-in (Access) required");
 
     const database = store();
     let designation = readDesignation(database);
@@ -421,17 +442,20 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       if (saved === undefined) return fail("validation-failed", "Director changed, reload");
       designation = saved;
     }
+    let directed = readDirected(database, crews.configured);
+    if (operation.action === "set-directed") directed = writeDirected(database, directed, operation.crew, operation.directed);
+    const tracked = [...(crews.tracked?.() ?? [])];
 
     const state = delivery.directorState(designation);
     let candidates: DirectorSnapshot["candidates"] | undefined;
     const snapshot = (allowed: boolean, version: number): DirectorSnapshot => ({
-      kind: "director", designation,
+      kind: "director", designation, directed, tracked,
       state: state === "Pane unavailable" && version < DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN ? "Live" : state,
       canSet: allowed, candidates: allowed ? candidates ??= delivery.directorCandidates() : [],
     });
     subscribers.add(context);
     context.send({ type: "operator.ask.result", requestId, result: snapshot(canSet, context.version) });
-    if (operation.action === "set-director") {
+    if (operation.action !== "get-director") {
       for (const subscriber of subscribers) {
         if (subscriber !== context && isLiveOperator(subscriber)) {
           subscriber.send({ type: "operator.ask.result", result: snapshot(canSetDirector(subscriber), subscriber.version) });
@@ -522,9 +546,9 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (!closed) changeStartupAsk(store(), id, () => ({ body }));
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
-    if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
+    if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
     const machine = context.laneNodeId;
     context.send(answerReply(request.requestId, store, operation, { operator: isLiveOperator(context), machine, owner: context.laneAskOwner, origin, delivery,

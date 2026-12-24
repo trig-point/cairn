@@ -547,6 +547,10 @@ export type OperatorAskRequestMessage = {
   } | {
     action: "get-director";
   } | {
+    action: "set-directed";
+    crew: string;
+    directed: boolean;
+  } | {
     action: "set-director";
     ref: {
       kind: "cairn" | "session";
@@ -701,6 +705,8 @@ export type OperatorAskResultMessage = {
       label: string | null;
       updatedAt: string;
     } | null;
+    directed: Array<string>;
+    tracked: Array<string>;
     state: "Live" | "Gone" | "Machine unavailable" | "Not set" | "Pane unavailable";
     canSet: boolean;
     candidates: Array<{
@@ -936,6 +942,8 @@ export type TrackedWorkDirectorRequestMessage = {
     action: "set-orchestrator";
     itemId: string;
     name: string | null;
+  } | {
+    action: "directed-crews";
   });
 };
 
@@ -956,6 +964,9 @@ export type TrackedWorkDirectorResultMessage = {
   } | {
     kind: "orchestrator-cleared";
     itemId: string;
+  } | {
+    kind: "directed-crews";
+    crews: Array<string>;
   } | {
     kind: "error";
     code: "pane-not-found" | "not-the-director" | "no-director-named" | "not-signed-in-as-lane" | "invalid-project-address" | "workspace-not-connected" | "invalid-name" | "project-not-found" | "busy" | "unavailable";

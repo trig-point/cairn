@@ -259,7 +259,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[] }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -504,6 +504,10 @@ export function createTrackedWorkDispositions(
       const director = options.checkDirector?.(context, paneId);
       if (director === undefined) return refuseDirector("unavailable");
       if ("refused" in director) return refuseDirector(director.refused);
+      if (operation.action === "directed-crews") {
+        const crews = options.directedCrews?.();
+        return crews === undefined ? refuseDirector("unavailable") : { kind: "directed-crews", crews };
+      }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");
       return operation.action === "add" ? directorAdd(store, access, operation.url, director) : directorSetOrchestrator(store, operation, director);

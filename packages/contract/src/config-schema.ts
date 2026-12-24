@@ -482,7 +482,7 @@ export const configSchemaForHome = (home?: string) => zod
         helloTimeoutMilliseconds: timerDelayMillisecondsSchema,
         allowedOrigins: zod.array(zod.string().url()).min(1),
         authToken: nullableSecretConfigValueSchema,
-        // The crews the director directs: it gets copies of replies to their questions and notices about their tracked projects.
+        // Read once, when the host has no stored list yet. The asks page changes the stored list after that.
         directorCopyCrews: zod.array(zod.string()
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
