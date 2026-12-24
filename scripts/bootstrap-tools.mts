@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createAgentCliResolver, runResolvedAgentCli, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, withWindowsAgentPath } from "../packages/host-service/src/agent-cli-lookup.ts";
+import { createAgentCliResolver, runResolvedAgentCli, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, withWindowsAgentPath, type LoginShellOutput, type LoginShellStep } from "../packages/host-service/src/agent-cli-lookup.ts";
 import { createDockerBackendSelector } from "../packages/host-service/src/docker-backend.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface, type ReadLineOptions } from "node:readline/promises";
@@ -34,6 +34,8 @@ type Runtime = Readonly<{
   environment: ReceiptEnvironment & Readonly<{ CAIRN_BOOTSTRAP_ROOT_FOUND?: string; CAIRN_BOOTSTRAP_TOOLS_FOUND?: string; SystemRoot?: string }>;
   run: Run;
   say: (text: string) => void;
+  /** The POSIX login-shell lookup runs outside `run`, so it needs the interrupt and the timing log itself. */
+  signal: AbortSignal; log: (line: string) => void;
 }>;
 function firstLine(output: string): string { return output.trim().split(/\r?\n/u)[0] ?? ""; }
 
@@ -75,6 +77,19 @@ async function recordBootstrapFolders(site: { environment: NodeJS.ProcessEnv; pl
   await recordBootstrapWrite(site, { kind: "folder", path: tools }, await foundBefore(environment.CAIRN_BOOTSTRAP_TOOLS_FOUND, tools));
 }
 
+function timedLoginShell(signal: AbortSignal, write: (line: string) => void): LoginShellStep {
+  return async (shell, args, run) => {
+    // After an interrupt the next lookup must read like every other cancelled command.
+    if (signal.aborted) throw new Error(`${shell} was cancelled.`);
+    let output: LoginShellOutput | undefined;
+    await timedRun(async () => {
+      output = await run();
+      return { code: output.exitCode ?? 1, output: "" };
+    }, write)(shell, [...args]);
+    return output!;
+  };
+}
+
 /** Returns the GitHub CLI path the private release download uses, or undefined for a public download. */
 export async function provisionTools(runtime: Runtime): Promise<string | undefined> {
   if (runtime.platform === "win32") await refreshWindowsPath(runtime, process.env.PATH ?? "");
@@ -82,11 +97,11 @@ export async function provisionTools(runtime: Runtime): Promise<string | undefin
   const environment = runtime.platform === "win32" ? { ...runtime.environment, PATH: process.env.PATH } : runtime.environment;
   requirePrerequisites(await missingPrerequisites({ ...runtime, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
     gateway: runtime.selection.nodeId === runtime.selection.modelGatewayMachine },
-    resolveAgentCli: createAgentCliResolver(platform, async (program, args, lookupEnvironment) => {
+    resolveAgentCli: createAgentCliResolver(platform, { loginShell: timedLoginShell(runtime.signal, runtime.log), windows: async (program, args, lookupEnvironment) => {
       // The lookup script names bare powershell.exe, which this runner would otherwise find through PATH.
       const result = await runtime.run(program === "powershell.exe" ? systemPowerShell() : program, [...args], false, platform === "win32" ? WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS : LOCAL_TOOL_HANG_CEILING_MS, undefined, lookupEnvironment, "stdout");
       return { exitCode: result.code, stdout: result.output, stderr: "" };
-    }, environment),
+    } }, environment, "login", undefined, runtime.signal),
     runAgent: (lookup, args, timeout) => runResolvedAgentCli(lookup, args, platform,
       (program, argv, runEnvironment) => runtime.run(program, [...argv], false, timeout, undefined, runEnvironment)),
     visualCppPresent: () => runtime.environment.SystemRoot !== undefined && isAbsolute(runtime.environment.SystemRoot)
@@ -436,7 +451,7 @@ export function terminalQuestions(signal: AbortSignal, streams: ReadLineOptions 
   return { prompt, signal: AbortSignal.any([signal, interrupted.signal]), close: () => { terminal.close(); } };
 }
 
-async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments>, signal: AbortSignal, tools: string, run: Run, say: (line: string) => void, entry: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<{ gh?: string; setupRole?: SetupSelection["role"] }> {
+async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments>, signal: AbortSignal, tools: string, run: Run, say: (line: string) => void, log: (line: string) => void, entry: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<{ gh?: string; setupRole?: SetupSelection["role"] }> {
   if (options.launcherOnly !== undefined) return {};
   const environment = process.env;
   const site = { environment, platform: process.platform, tools };
@@ -462,7 +477,7 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
     await saveSetupSelection(selection, environment, process.platform);
   } catch { say("Cannot save answers for the next run."); }
   const gh = await provisionTools({ selection, platform: process.platform, arch: process.arch, tools, node: process.execPath, environment, ...options.downloads === undefined ? {} : { downloads: options.downloads },
-    run, interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && process.stderr.isTTY === true, say });
+    signal, log, run, interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && process.stderr.isTTY === true, say });
   return { setupRole: selection.role, ...(gh === undefined ? {} : { gh }) };
 }
 
@@ -493,7 +508,7 @@ async function main(): Promise<void> {
     const run = timedRun(resolved, log);
     const tools = process.platform === "win32"
       ? join(requireEnvironment("LOCALAPPDATA"), "Cairn", "tools") : join(homedir(), ".local", "share", "cairn", "tools");
-    const prepared = await bootstrapTools(options, controller.signal, tools, run, say, entry);
+    const prepared = await bootstrapTools(options, controller.signal, tools, run, say, log, entry);
     const { gh } = prepared;
     if (process.platform === "darwin" && options.launcherOnly === undefined) {
       const lookup = await run("/usr/bin/which", ["git"]);
