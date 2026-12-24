@@ -9,7 +9,7 @@ import {
   type OwnerRoute,
 } from "./credential-owner-files.ts";
 import { readFleetCredential, withFleetCredentialDirectory } from "./fleet-credential-source.ts";
-import { credentialRouteVariables, directoryStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, type CredentialKind } from "./seat-credential.ts";
+import { credentialRouteVariables, directoryStamp, HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, PANEL_HANDOFF_LIFETIME_MS, type CredentialKind } from "./seat-credential.ts";
 
 const shutdownSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const windows = process.platform === "win32";
@@ -287,7 +287,7 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
     if (signals.stopping()) throw new Error("Credential owner stopped before launch");
     ownerStep = "publish credentials";
     publishOwnerCredentials(pending, fleet, () => {
-      expiry ??= setTimeout(cleanup, HANDOFF_LIFETIME_MS).unref();
+      expiry ??= setTimeout(cleanup, stateRoot === undefined ? PANEL_HANDOFF_LIFETIME_MS : JUDGE_HANDOFF_LIFETIME_MS).unref();
     });
     const env = windows ? windowsConsumerEnvironment(tokens, childEnv) : childEnv;
     ownerStep = "run consumer";

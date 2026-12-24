@@ -66,6 +66,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ask.output",
   "operator.ruling.request",
   "director.inbox.request",
+  "director.startup-asks.request",
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.
   "terminal.keys",

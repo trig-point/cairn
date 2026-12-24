@@ -135,6 +135,14 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
     sawWait.resolve(state.kind);
     return state;
   });
+  const lookup = waiter.lookup.bind(waiter);
+  const polledLate = Promise.withResolvers<void>();
+  let late = false;
+  let latePolls = 0;
+  context.mock.method(waiter, "lookup", (...parameters: Parameters<typeof lookup>) => {
+    if (late && ++latePolls === 2) polledLate.resolve();
+    return lookup(...parameters);
+  });
   const output: string[] = [];
   const retry: string[] = [];
   const runId = "approach-first";
@@ -144,6 +152,11 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   let waiterState: string;
   try {
     waiterState = await Promise.race([sawWait.promise, second.then(exit => assert.fail(`Retry stopped before admission: ${exit}`))]);
+    // Longer than a run's own time, as when the first caller waited for a slot.
+    const realNow = performance.now.bind(performance);
+    context.mock.method(performance, "now", () => realNow() + 40 * 60_000);
+    late = true;
+    await Promise.race([polledLate.promise, second.then(exit => assert.fail(`Retry gave up on the first caller: ${exit}`))]);
   } finally { release.resolve(); }
   assert.deepEqual(await Promise.all([first, second]), [0, 0]);
   assert.equal(waiterState, "wait");
@@ -1201,7 +1214,8 @@ function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => 
 type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
-type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch };
+type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch;
+  opened?: (admission: ReviewAdmission, directory: string) => Promise<void> };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1247,6 +1261,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   let listLaunches = 0;
   const openAdmission = async () => {
     const admission = await ReviewAdmission.open(directory, fixtureHost());
+    await disturbance.opened?.(admission, directory);
     const launch = admission.launch.bind(admission);
     admission.launch = (id, signal, action, role, seat) => {
       if (role === "seat" && disturbance.seatLaunch) return disturbance.seatLaunch(launch)(id, signal, action, role, seat);
@@ -1324,6 +1339,114 @@ void test("a spent time budget that stops a round is named in the result and on 
   // The round's own budget is the default 20 minutes; every other timer stays real.
   context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 1_200_000 ? budget.signal : timeout(ms));
   await assertBothStopped(context, () => budget.abort(new DOMException("fixture", "TimeoutError")), "Review budget expired");
+});
+
+/** Holds the only slot, so the round under test queues; `waited` runs once it is queued. */
+async function holdSlot(context: TestContext, admission: ReviewAdmission, directory: string,
+  waited: (release: () => Promise<void>) => Promise<void>, now: () => number) {
+  const holder = await ReviewAdmission.open(directory, fixtureHost(now));
+  context.after(() => holder.close());
+  await holder.reserve("holder", "unknown", new AbortController().signal);
+  const grant = admission.grant.bind(admission);
+  context.mock.method(admission, "grant", async (...parameters: Parameters<typeof grant>) => {
+    const waiting = grant(...parameters);
+    await waited(() => holder.finish("holder", true));
+    return waiting;
+  });
+}
+
+void test("a round that waited longer than its seats' limit still gives them their full time", posix, async context => {
+  const budgets: AbortController[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (ms: number) => {
+    if (ms !== 1_200_000) return timeout(ms);
+    const budget = new AbortController();
+    budgets.push(budget);
+    return budget.signal;
+  });
+  const round = await gatewayRound(context, emptyList, undefined, undefined, {
+    opened: (admission, directory) => holdSlot(context, admission, directory, async release => {
+      // Every budget that started before the slot is now spent.
+      for (const budget of budgets) budget.abort(new DOMException("fixture", "TimeoutError"));
+      await release();
+    }, () => 100),
+  });
+  assert.equal(round.stopReason, undefined, round.stderr);
+  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), ["glm-5.3", "qwen3.8-2.4t-a95b"]);
+});
+
+void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
+  const { args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  let now = 100;
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const blocked = await ReviewAdmission.open(directory, fixtureHost(() => now));
+  await holdSlot(context, blocked, directory, async release => {
+    now += 60 * 60_000;
+    await release();
+  }, () => now);
+  assert.equal(await runReviewPanelCommand(args("starved-round"), () => assert.fail("A seat ran"),
+    { openAdmission: () => Promise.resolve(blocked) }), 2);
+  assert.match(stderr.join(""), /^cairn review-panel: No review slot came free in 60 minutes; no seat was started$/mu);
+  assert.doesNotMatch(stderr.join(""), /Review budget expired/u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "starved-round")), false);
+  const output: string[] = [];
+  await runReviewPanelCommand(args("starved-round"), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.equal(output.length, 1, stderr.join(""));
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "starved-round")), true);
+});
+
+void test("a second caller that takes over gives up 60 minutes after its own start", posix, async context => {
+  const { args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const holder = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => holder.close());
+  await holder.reserve("holder", "unknown", new AbortController().signal);
+  let firstNow = 100;
+  let secondNow = 100;
+  const first = await ReviewAdmission.open(directory, fixtureHost(() => firstNow));
+  // A takeover that outlives its limit gets the slot after some polls, so it fails here instead of hanging.
+  let polls: number | undefined;
+  const second = await ReviewAdmission.open(directory, fixtureHost(() => {
+    if (polls !== undefined && ++polls === 20) void holder.finish("holder", true);
+    return secondNow;
+  }));
+  const firstQueued = Promise.withResolvers<void>();
+  const firstGrant = first.grant.bind(first);
+  context.mock.method(first, "grant", (...parameters: Parameters<typeof firstGrant>) => {
+    const waiting = firstGrant(...parameters);
+    firstQueued.resolve();
+    return waiting;
+  });
+  const secondSaw = Promise.withResolvers<void>();
+  const admit = second.admit.bind(second);
+  context.mock.method(second, "admit", (...parameters: Parameters<typeof admit>) => {
+    const state = admit(...parameters);
+    secondSaw.resolve();
+    return state;
+  });
+  const secondGrant = second.grant.bind(second);
+  context.mock.method(second, "grant", (...parameters: Parameters<typeof secondGrant>) => {
+    const waiting = secondGrant(...parameters);
+    // Two more minutes pass, for a caller that had already waited 59.
+    secondNow += 2 * 60_000;
+    polls = 0;
+    return waiting;
+  });
+  const run = (admission: ReviewAdmission) => runReviewPanelCommand(args("taken-over"), () => assert.fail("A seat ran"),
+    { openAdmission: () => Promise.resolve(admission) });
+  const firstExit = run(first);
+  await firstQueued.promise;
+  const secondExit = run(second);
+  await secondSaw.promise;
+  const realNow = performance.now.bind(performance);
+  context.mock.method(performance, "now", () => realNow() + 59 * 60_000);
+  firstNow += 60 * 60_000;
+  assert.deepEqual(await Promise.all([firstExit, secondExit]), [2, 2]);
+  assert.equal(stderr.filter(line => line === "cairn review-panel: No review slot came free in 60 minutes; no seat was started\n").length, 2, stderr.join(""));
 });
 
 void test("a refused seat launch is named on its seat and as the stop of the others", posix, async context => {
