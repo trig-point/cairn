@@ -268,9 +268,10 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.98 The seat launcher's tests stay well under their time limit on the macOS job (CAI-6872, #685 merged, bf8e10251)
 - [ ] 10.99 OPS (no PR): the Codex judge scores a real review round on the M1 (CAI-6890)
   - After 10.29 and 10.97. The director sees the switch before it is made.
-- [ ] 10.100 agent-config: a full review builds its search index only when the disk has room, and the index no longer makes the checkout count as changed (CAI-6896)
+- [x] 10.100 agent-config: a full review builds its search index only when the disk has room, and the index no longer makes the checkout count as changed (CAI-6896, agent-config #755 merged, a6fb811cf)
 - [ ] 10.101 agent-config: the search index of a review checkout stays at a size that fits a review, and goes away with the checkout (CAI-6899)
 - [ ] 10.102 The Claude review judge can run on the gateway's shared accounts, not only on the machine's own login (CAI-6901)
+- [ ] 10.103 The review judge's setting also names the Claude organization, and the judge refuses another one (CAI-6909)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -430,7 +431,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.61", "ticket": "CAI-6658", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.62", "ticket": "CAI-6659", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.63", "ticket": "CAI-6661", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.64", "ticket": "CAI-6662", "noPr": "OPS", "dependsOn": ["10.65", "10.66"], "waitsFor": "The operator's sign-in on the host Mac, with the account approved for that work.", "complexity": "standard", "gate": "none"},
+    {"task": "10.64", "ticket": "CAI-6662", "noPr": "OPS", "dependsOn": ["10.65", "10.66"], "complexity": "standard", "gate": "none"},
     {"task": "10.65", "ticket": "CAI-6666", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.66", "ticket": "CAI-6667", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.67", "ticket": "CAI-6671", "noPr": null, "dependsOn": [], "waitsFor": "Judge rounds are lost to a short connection drop on three days of one week, or a merge waits for one.", "complexity": "judgment", "gate": "none"},
@@ -468,7 +469,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.99", "ticket": "CAI-6890", "noPr": "OPS", "dependsOn": ["10.29", "10.97"], "waitsFor": "The M1 runs a release that contains the Codex judge.", "complexity": "judgment", "gate": "none"},
     {"task": "10.100", "ticket": "CAI-6896", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.101", "ticket": "CAI-6899", "noPr": null, "dependsOn": ["10.100"], "complexity": "standard", "gate": "none"},
-    {"task": "10.102", "ticket": "CAI-6901", "noPr": null, "dependsOn": ["10.29"], "complexity": "judgment", "gate": "none"}
+    {"task": "10.102", "ticket": "CAI-6901", "noPr": null, "dependsOn": ["10.29"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.103", "ticket": "CAI-6909", "noPr": null, "dependsOn": ["10.66"], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
