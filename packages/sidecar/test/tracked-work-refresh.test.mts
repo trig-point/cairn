@@ -874,6 +874,9 @@ function spendLinear(quota: LinearQuota, requests: number): void {
   }
 }
 
+/** Ready tickets are asked every half hour, so the sweeps between pay for the started ones alone. */
+const sweepRequests = (minute: number, all: number, started: number): number => minute % 30 === 0 ? all : started;
+
 void test("thirteen projects of one owner keep their check status for an hour on at most sixty points, however their Linear answers arrive", async () => {
   const github = statusGithub();
   const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status, linkedKeel: KEEL_SOURCE });
@@ -895,8 +898,7 @@ void test("thirteen projects of one owner keep their check status for an hour on
   for (let minute = 2; minute < 60; minute += 2) {
     // Every link sweep finds one new pull request, in another project each time.
     if (minute % 6 === 0) run.members[minute / 6]!.prs.push(cairnPr(100 + minute));
-    // Ready tickets are asked every half hour, so the other sweeps pay for the thirteen started ones alone.
-    if (minute % 6 === 0) spendLinear(run.quota, minute % 30 === 0 ? requests : items.length);
+    if (minute % 6 === 0) spendLinear(run.quota, sweepRequests(minute, requests, items.length));
     run.fireDue(minute);
     if (minute % 6 === 0) await until(() => arrivals.length === items.length);
     for (const arrive of arrivals.splice(0)) {
