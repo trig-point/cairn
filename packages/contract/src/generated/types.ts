@@ -2809,7 +2809,7 @@ export type AgentRestartResultMessage = {
   agentId: string;
   occurrenceId: string;
   permissionMode: "default" | "bypass";
-  outcome: "restarted" | "unsent-text" | "same-mode" | "no-conversation" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "exit-not-entered" | "in-progress" | "wrap-up-timeout" | "stop-timeout" | "start-failed" | "start-unconfirmed";
+  outcome: "restarted" | "unsent-text" | "same-mode" | "no-conversation" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "home-folder" | "exit-not-entered" | "in-progress" | "wrap-up-timeout" | "stop-timeout" | "start-failed" | "start-unconfirmed";
   sessionId?: string | undefined;
   startCode?: string | undefined;
   droppedFlags?: Array<string> | undefined;

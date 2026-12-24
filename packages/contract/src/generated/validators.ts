@@ -3127,7 +3127,7 @@ export const agentRestartResultSchema = zod.object({
   "agentId": zod.string().min(1),
   "occurrenceId": zod.string().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
-  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
+  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
   "sessionId": zod.string().min(1).optional(),
   "startCode": zod.string().min(1).optional(),
   "droppedFlags": zod.array(zod.string().regex(new RegExp("^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$", "u"))).optional(),

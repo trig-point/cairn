@@ -524,6 +524,29 @@ void test("a managed standalone start makes no grouping read and has no parent",
   } finally { hooks.onRelay = relayHook; }
 }));
 
+void test("a repeated standalone start prints the same grouping text as the first for delivery unconfirmed", () => withSharedPowerShell(async () => {
+  const { args, hooks, facts, lastPlacement, placementOffer, callCli } = managedStarts();
+  const relayHook = hooks.onRelay;
+  const receipt = { nodeId: facts.nodeId, agentId: facts.agentId, paneId: facts.paneId, occurrenceId: facts.occurrenceId,
+    sessionId: null, name: "repeated-cai-4200", parentAgentId: null };
+  hooks.onRelay = () => {
+    const { placement } = lastPlacement();
+    hooks.reply = placement.confirmation === undefined
+      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
+      : { ...facts, outcome: "delivery-unconfirmed" };
+  };
+  try {
+    const command = args.map(value => value === "worker" ? "repeated" : value);
+    const standalone = ["--managed", "--ticket", "CAI-4200", "--standalone"];
+    const first = await callCli(standalone, command);
+    hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", result: receipt }; };
+    const repeat = await callCli(standalone, command);
+    const startedLine = (stdout: string) => stdout.split("\n").find(line => line.startsWith("started "));
+    assert.equal(startedLine(first.stdout), "started repeated-cai-4200 on member in w1:p1 standalone; brief delivery unconfirmed", first.stderr);
+    assert.equal(startedLine(repeat.stdout), startedLine(first.stdout), repeat.stderr);
+  } finally { hooks.onRelay = relayHook; }
+}));
+
 void test("lane canary prints one JSON receipt without creating a journal or roster", context => withSharedPowerShell(async () => {
   const fixture = await startLaneStartFixture();
   try {

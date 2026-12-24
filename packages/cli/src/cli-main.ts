@@ -30,6 +30,7 @@ import { SETTINGS_USAGE, runSettingsCommand } from "./settings.ts";
 import { parseGatewayKinds } from "./gateway-kind-selection.ts";
 import { INSTALL_OPTIONS } from "./install-command.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
+import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
@@ -91,8 +92,10 @@ const USAGE = [
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
+  "  cairn model-gateway update [--yes]",
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
+  "  cairn model-gateway endpoint add|change|key|on|off|remove|list",
   "  cairn review-request < request.json",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
@@ -289,6 +292,24 @@ async function runModelGatewayUsageCli(argumentList: readonly string[], adapter:
   });
 }
 
+async function runModelGatewayEndpointCli(argumentList: readonly string[], adapter: ReturnType<typeof createConfiguredGatewayDockerAdapter>, signal: AbortSignal): Promise<number> {
+  const { runEndpointCommand } = await import("./cliproxy-endpoint-command.ts");
+  return runEndpointCommand(argumentList, { environment: process.env, adapter, signal, print: line => { process.stdout.write(`${line}\n`); } });
+}
+
+async function runModelGatewayCli(argumentList: readonly string[], signal: AbortSignal): Promise<number> {
+  const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
+  if (argumentList[1] === "endpoint") return runModelGatewayEndpointCli(argumentList.slice(2), adapter, signal);
+  if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, signal);
+  const print = (line: string) => { process.stdout.write(`${line}\n`); };
+  if (argumentList[1] === "update") return runModelGatewayUpdateCommand(argumentList.slice(1), { environment: process.env, platform: process.platform, adapter, print });
+  return runModelGatewayLoginCommand(argumentList.slice(1), {
+    environment: process.env, platform: process.platform, adapter, print,
+    dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
+    warn: (line) => { process.stderr.write(`${line}\n`); },
+  });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -317,16 +338,7 @@ async function runCli(): Promise<number> {
       });
     }
     case "review-panel": return reviewPanel(argumentList.slice(1));
-    case "model-gateway": {
-      const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
-      if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, commandContext.signal);
-      return runModelGatewayLoginCommand(argumentList.slice(1), {
-        environment: process.env, platform: process.platform, adapter,
-        dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
-        print: (line) => { process.stdout.write(`${line}\n`); },
-        warn: (line) => { process.stderr.write(`${line}\n`); },
-      });
-    }
+    case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
       print: line => { process.stdout.write(`${line}\n`); },

@@ -68,10 +68,10 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Tests: the same test waits for the browser's own resize event before it moves the focus.
 - [ ] 3.19 CAI-6768 OPS (no PR): Herdr answers some requests 100 to 250 ms late, so typing stutters; report it to Herdr
   Reported on Dec 23. It stays open until Herdr answers.
-- [ ] 3.20 CAI-6814 SPIKE (no PR): does one held Herdr control connection remove the typing stutter in a plain terminal
-  Yes on macOS. Windows is measured before 3.21 merges.
-- [ ] 3.21 CAI-6829 Typing in a plain terminal no longer stutters: Cairn holds one Herdr stream while the web terminal has focus
-  Tests: a held stream carries the input; a break in the middle of a word doubles no key; a refused stream falls back; an agent pane never gets one.
+- [x] 3.20 CAI-6814 SPIKE (no PR): does one held Herdr control connection remove the typing stutter in a plain terminal
+  Yes on macOS, but a smaller way does the same (3.21). On Windows the pause is rare, and it stays as it is.
+- [ ] 3.21 CAI-6829 Typing in a plain terminal on a Mac no longer stutters: Cairn's typed line reaches Herdr together with the connection
+  Tests: a real local socket gets exactly one line; a Herdr that is gone reads as not sent; when the write is not possible, today's way sends it once; an error after the write reads as unconfirmed.
 
 ## Keel
 

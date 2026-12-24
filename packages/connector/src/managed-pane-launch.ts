@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, mkdtempSync, readdirSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { herdrAgentKindFor } from "@cairn/contract";
 import type { MarkedAgentKind, RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { GeminiChildEnvironment } from "./gemini-launch-env.ts";
@@ -64,6 +64,63 @@ function npmCodexBinary(wrapper: string): string | undefined {
     root = dirname(dirname(wrapper));
   }
   return join(root, "vendor", target, "bin", platform === "win32" ? "codex.exe" : "codex");
+}
+
+// agent-config's installer writes these exact texts: two quoted absolute paths, or claude's copy without a gateway marker.
+const QUOTED_PATH = String.raw`'/(?:[^'\n]|'"'"')*`;
+const quotedShim = (kind: "claude" | "codex") =>
+  new RegExp(String.raw`^#!/bin/sh\nexec ${QUOTED_PATH}' ${QUOTED_PATH}/${kind}-launch-shim\.mts' "\$@"\n$`, "u");
+const UNQUOTED_CLAUDE_SHIM = '#!/bin/sh\nexec node "$(dirname "$0")/claude-launch-shim.mts" "$@"\n';
+
+async function isLaunchShim(kind: "claude" | "codex", path: string): Promise<boolean> {
+  // A native CLI is far larger than any shim, so it is not read.
+  if ((await stat(path)).size > 4096) return false;
+  const text = await readFile(path, "utf8");
+  return quotedShim(kind).test(text) || (kind === "claude" && text === UNQUOTED_CLAUDE_SHIM);
+}
+
+async function isExecutableFile(path: string): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) return false;
+    await access(path, constants.X_OK);
+    return true;
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+}
+
+/** What agent-config's claude-launch-shim.mts removes before its gateway start; a start that steps past it removes the same. */
+export const CLAUDE_SHIM_REMOVES: readonly string[] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+  "TC_ACCT", "TEAMCLAUDE_LAUNCHED_ACCOUNT_PIN", "NODE_TLS_REJECT_UNAUTHORIZED"];
+
+export function unsetStep(names: readonly string[]): string {
+  return `unset ${names.join(" ")} || exit 1`;
+}
+
+type ProbedProgram = Readonly<{ kind: string; path?: string; shellPath?: string }>;
+
+/** The same reading, naming the program that follows when `step` is set and the pane resolved to a launch shim. */
+export async function readingPastLaunchShim<Reading extends ProbedProgram | undefined>(
+  kind: "claude" | "codex", reading: Reading, step: boolean | undefined): Promise<Reading> {
+  if (!step || reading?.kind !== "file" || !reading.path) return reading;
+  const path = await programPastLaunchShim(kind, reading.path, reading.shellPath ?? "");
+  return path === undefined ? reading : { ...reading, path };
+}
+
+/** The program the same PATH would give without the shim's folder, or undefined when `path` is not a shim or nothing follows. */
+async function programPastLaunchShim(kind: "claude" | "codex", path: string, shellPath: string): Promise<string | undefined> {
+  if (!await isLaunchShim(kind, path)) return undefined;
+  const folders = shellPath.split(delimiter).map(folder => isAbsolute(folder) ? resolve(folder) : "");
+  const own = folders.indexOf(dirname(path));
+  if (own < 0) return undefined;
+  // A nested shell lists the shim's folder again.
+  for (const folder of folders.slice(own + 1)) {
+    if (folder === "" || folder === folders[own]) continue;
+    const candidate = join(folder, kind);
+    if (await isExecutableFile(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 async function windowsNpmCodexTarget(path: string, executable: string, file: FileHandle): Promise<string | undefined> {
@@ -178,7 +235,7 @@ export async function prepareManagedLauncher(...[kind, executable, paneId, args,
       '/bin/rm -f "$0" 2>/dev/null || exit 1',
       body(marker, markerEnvironment),
       ...(childEnv === undefined ? [] : [
-        `unset ${childEnv.unset.join(" ")} || exit 1`,
+        unsetStep(childEnv.unset),
         ...Object.entries(childEnv.set).map(([name, value]) => `export ${name}=${shellArguments([value])} || exit 1`),
         `exec ${shellArguments([marker.link, ...args])}`,
       ]),

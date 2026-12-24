@@ -90,7 +90,7 @@ import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-pr
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
 import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
-import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
@@ -367,12 +367,21 @@ export async function buildConnector(
     stateFeedUrl: config.daemon.stateFeedUrl,
     callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
+    onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
   });
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const claudeSessionStatus = claudeSessionStatusReaderFor({
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    platform: process.platform,
+    processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
+    processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+    heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
+    onDiagnostic,
+  });
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
@@ -405,7 +414,7 @@ export async function buildConnector(
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
   const claudeSettingsFiles = new ClaudeSettingsFiles({
-    routeDirectory: resolve(connectorConfig.paths.stateRoot, "claude-settings"),
+    routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
   });
   claudeSettingsFiles.recover();
@@ -774,19 +783,15 @@ export async function buildConnector(
       transcript: connectorConfig.transcript,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
+      spawnRoot: connectorConfig.paths.spawnRoot,
+      agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
+      claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
     }),
-    ...claudeSessionStatusOption(claudeSessionStatusReaderFor({
-      claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      platform: process.platform,
-      processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
-      processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-      heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
-      onDiagnostic,
-    })),
+    ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
     agentIdentities: createAgentIdentities({
       path: resolveAgentIdentitiesPath(dispatchRosterPath),

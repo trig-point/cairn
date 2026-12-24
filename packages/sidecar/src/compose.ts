@@ -367,7 +367,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
 type PaneReaders = ReturnType<typeof createPaneReaders>;
 
 // A machine with no connector section has no connector to restart an agent, so it reads neither.
-function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void): PaneReaders | undefined {
+function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void,
+  claudeProcesses: ClaudeSessionStatusReader | undefined): PaneReaders | undefined {
   const connector = config.connector;
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
@@ -380,7 +381,10 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     transcript: connector.transcript,
     stateRoot: connector.paths.stateRoot,
     nodeId,
+    spawnRoot: connector.paths.spawnRoot,
+    agentRoutes: connector.agentRoutes,
     claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
@@ -417,7 +421,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
   });
   const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
   const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
-  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics);
+  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus);
   const paneReaders = readers === undefined ? {} : { paneReaders: readers };
   const activeRuns = new ActiveRunReader({
     directory: activeRunDirectory(process.env, homedir()),
@@ -1712,7 +1716,7 @@ async function composeStartedSidecar(
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: () => readFleet(consumer, stampsTickets, machineNameFor), tracked: () => trackedWork.access };
