@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { reviewPanelRoster, type CodexGatewayRoute } from "@cairn/critic-harness";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
@@ -12,7 +12,7 @@ import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
-import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
+import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
 /** What the spawn form shows for a CLI the gateway serves. */
@@ -91,6 +91,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   /** Stores the Codex ingress port, so a Codex lane that outlives a connector restart keeps its route. */
   codexIngressPortPath?: string;
   geminiIngressPortPath?: string;
+  /** Names the port of the one Claude listener kept open for programs started by hand. */
+  claudeIngressPortPath?: string;
   geminiRestoreGate?: HerdrRestoreGate;
   platform?: NodeJS.Platform;
   /** Required on Windows, where owner-only is an ACL rather than a mode. */
@@ -119,6 +121,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private readonly reopening: Promise<void>[] = [];
   private codexIngress: Promise<LaneIngress> | undefined;
   private geminiIngress: Promise<LaneIngress> | undefined;
+  private claudeIngress: Promise<LaneIngress> | undefined;
   private geminiPort: number | undefined;
 
   public constructor(options: GatewayLaunchRouteOptions) {
@@ -289,11 +292,21 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public openCodexIngress(): Promise<LaneIngress> {
     const upstreamPort = this.gatewayOptions.ports.codex;
     if (upstreamPort === undefined) return Promise.reject(new Error("no Codex gateway port"));
-    this.codexIngress ??= this.listenForCodex(upstreamPort).catch((error: unknown) => {
+    this.codexIngress ??= this.listenRemembered("Codex", { upstreamPort, protocol: "codex", readKey: this.ingressKey },
+      this.gatewayOptions.codexIngressPortPath).catch((error: unknown) => {
       this.codexIngress = undefined;
       throw error;
     });
     return this.codexIngress;
+  }
+
+  /** Only the connector's gateway start opens this: a lane or a review round gets a port of its own. */
+  public async openClaudeIngress(): Promise<void> {
+    const upstreamPort = this.gatewayOptions.ports.claude;
+    const portPath = this.gatewayOptions.claudeIngressPortPath;
+    if (upstreamPort === undefined || portPath === undefined) return;
+    this.claudeIngress ??= this.listenRemembered("Claude", { upstreamPort, protocol: "connect", readKey: this.ingressKey }, portPath);
+    await this.claudeIngress;
   }
 
   public async openReviewCodexRoute(kind: string): Promise<
@@ -362,23 +375,24 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
   }
 
-  private async listenForCodex(upstreamPort: number): Promise<LaneIngress> {
-    const portPath = this.gatewayOptions.codexIngressPortPath;
+  /** A saved number is reused, so a program that outlived a connector restart keeps its route. */
+  private async listenRemembered(
+    name: "Claude" | "Codex" | "Gemini", options: Omit<LaneIngressOptions, "port">, portPath: string | undefined,
+  ): Promise<LaneIngress> {
     const remembered = portPath === undefined ? undefined : rememberedPort(portPath);
-    const options = { upstreamPort, protocol: "codex", readKey: this.ingressKey } as const;
     let ingress: LaneIngress;
     try {
       ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
     } catch (error: unknown) {
       if (remembered === undefined) throw error;
-      this.gatewayOptions.onDiagnostic?.("model gateway: the Codex ingress port of a running lane could not be reopened");
+      this.gatewayOptions.onDiagnostic?.(`${name} ingress could not reopen its saved port (${errorCode(error)})`);
       ingress = await openLaneIngress(options);
     }
-    if (portPath !== undefined && ingress.port !== remembered) {
-      mkdirSync(dirname(portPath), { recursive: true });
-      writeFileSync(portPath, `${String(ingress.port)}\n`);
-    }
-    return ingress;
+    if (portPath === undefined || ingress.port === remembered) return ingress;
+    const saved = writeFileDurably(portPath, `${String(ingress.port)}\n`, 0o600);
+    if (saved.written) return ingress;
+    ingress.close();
+    throw new Error(`The ${name} ingress port file could not be written: ${saved.error}`);
   }
 
   public get geminiBaseUrl(): string | undefined {
@@ -389,7 +403,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const upstreamPort = this.gatewayOptions.ports.gemini;
     const portPath = this.gatewayOptions.geminiIngressPortPath;
     if (upstreamPort === undefined || portPath === undefined || signal?.aborted) return;
-    this.geminiIngress ??= this.listenForGemini(upstreamPort, portPath);
+    this.geminiIngress ??= this.listenRemembered("Gemini", { protocol: "gemini", upstreamPort, readKey: this.ingressKey }, portPath);
     const opening = this.geminiIngress;
     try {
       const ingress = await opening;
@@ -408,35 +422,12 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     }
   }
 
-  private async listenForGemini(upstreamPort: number, portPath: string): Promise<LaneIngress> {
-    const remembered = rememberedPort(portPath);
-    const options = { protocol: "gemini", upstreamPort, readKey: this.ingressKey } as const;
-    let ingress: LaneIngress;
-    try {
-      ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
-    } catch (error: unknown) {
-      if (remembered === undefined) throw error;
-      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
-      this.gatewayOptions.onDiagnostic?.(`Gemini ingress could not reopen its saved port (${code})`);
-      ingress = await openLaneIngress(options);
-    }
-    if (ingress.port === remembered) return ingress;
-    try {
-      mkdirSync(dirname(portPath), { recursive: true });
-      writeFileSync(portPath, `${ingress.port}\n`);
-      return ingress;
-    } catch (error) {
-      ingress.close();
-      throw error;
-    }
-  }
-
   /** Claude settings files and remembered ports stay for the next start. */
   public override stop(): void {
     super.stop();
-    const opening = this.codexIngress;
+    for (const opening of [this.codexIngress, this.claudeIngress]) void opening?.then((ingress) => ingress.close(), () => undefined);
     this.codexIngress = undefined;
-    void opening?.then((ingress) => ingress.close(), () => undefined);
+    this.claudeIngress = undefined;
     const geminiOpening = this.geminiIngress;
     this.geminiIngress = undefined;
     this.geminiPort = undefined;
@@ -503,8 +494,12 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 }
 
+function errorCode(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+}
+
 function listenerRefusal(error: unknown): string {
-  const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+  const code = errorCode(error);
   return `The pool listener could not open (${code})`;
 }
 
@@ -528,10 +523,13 @@ function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefine
   }
 }
 
+/** Trusted as the launch shim reads it: a regular file this user owns, holding one port number. */
 function rememberedPort(path: string): number | undefined {
   try {
-    const port = Number(readFileSync(path, "utf8").trim());
-    return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : undefined;
+    const file = lstatSync(path);
+    if (!file.isFile() || (process.getuid !== undefined && file.uid !== process.getuid())) return undefined;
+    const port = Number(/^([1-9]\d{0,4})\r?\n?$/u.exec(readFileSync(path, "utf8"))?.[1]);
+    return port <= 65_535 ? port : undefined;
   } catch {
     return undefined;
   }

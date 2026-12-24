@@ -78,6 +78,7 @@ export class ModelGateway {
       routeDirectory: directories.connector,
       retireKeyedIn: [directories.profile],
       codexIngressPortPath: join(options.stateRoot, "codex-ingress-port"),
+      ...(config.claude === undefined ? {} : { claudeIngressPortPath: join(options.stateRoot, "claude-ingress-port") }),
       ...(config.gemini === undefined ? {} : { geminiIngressPortPath: join(options.stateRoot, "gemini-ingress-port") }),
       ...(this.geminiRestoreGate === undefined ? {} : { geminiRestoreGate: this.geminiRestoreGate }),
       onDiagnostic: options.onDiagnostic,
@@ -115,6 +116,11 @@ export class ModelGateway {
     this.startPorts();
     if (this.clientPorts !== undefined) await this.clientPorts.start(signal);
     if (this.options.config.codex !== undefined) await this.route.openCodexIngress();
+    try {
+      await this.route.openClaudeIngress();
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`model gateway: the Claude port for programs started by hand is unavailable: ${error instanceof Error ? error.message : "unknown"}`);
+    }
     signal?.throwIfAborted();
     const startup = new AbortController();
     this.geminiStartup = startup;
