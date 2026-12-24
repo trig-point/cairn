@@ -1734,4 +1734,6 @@ void test("a switch that could not start the agent raises one ask with the resum
   restarted.post({ ...failed, occurrenceId: "occurrence-2", requestId: "switch-3" });
   assert.deepEqual([second.length, open().length, second.includes(String(first)), open()[0] === second[0], stored().filter((ask) => ask.status === "open").length, errors],
     [1, 1, false, false, 1, []]);
+  // The earlier failures stay in the history, each as an entry of its own.
+  assert.deepEqual(stored().map((ask) => ask.status).sort(), ["open", "withdrawn", "withdrawn"]);
 });
