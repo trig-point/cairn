@@ -161,7 +161,7 @@ void test("expiry while preparing a connector frame leaves its effect unsent", a
   const database = new DatabaseSync(":memory:");
   context.after(() => database.close());
   const moves = new BulkMoveStore(database);
-  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, terminalId: "terminal", sessionId: SESSION_ID }, () => true);
+  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, sessionId: SESSION_ID }, () => true);
   admission?.stopped();
   const effect = admission?.effect("relaunch");
   assert.ok(admission !== undefined && effect !== undefined);
@@ -187,7 +187,7 @@ void test("a restart action whose budget expires during admission sends nothing"
   const database = new DatabaseSync(":memory:");
   context.after(() => database.close());
   const moves = new BulkMoveStore(database);
-  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, terminalId: "terminal", sessionId: SESSION_ID }, () => {
+  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, sessionId: SESSION_ID }, () => {
     now = 5_000;
     return true;
   });

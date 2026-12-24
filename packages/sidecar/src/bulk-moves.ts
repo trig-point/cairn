@@ -166,7 +166,7 @@ export class BulkMoves {
   }
 
   public restartAdmission(leases: Pick<LeaseRegistry, "releasedOnDeparture">) {
-    return { admitRestart: (nodeId: string, target: { paneId: string; terminalId: string; sessionId: string }, caller: AuthorityCaller) => {
+    return { admitRestart: (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
       const { leg, acknowledgedFence } = this.authority.controlReadiness(nodeId);
       const { remoteGeneration } = this.authority.inspect(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;

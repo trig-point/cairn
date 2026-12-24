@@ -1377,8 +1377,8 @@ const REPLACED: RestartStep = { kind: "done", replacement: { agentId: TERMINAL, 
 type Admission = NonNullable<ReturnType<NonNullable<RestartHandlerOptions["admitRestart"]>>>;
 type Ending = Readonly<{
   name: string;
-  /** What the reply must be: a named outcome with the session, or an error code. */
-  expected: Readonly<{ outcome: string; startCode?: string }> | Readonly<{ error: string }>;
+  /** What the reply must be: a named outcome, which names the session unless no exit was entered, or an error code. */
+  expected: Readonly<{ outcome: string; startCode?: string; session?: "none" }> | Readonly<{ error: string }>;
   arrange?: (target: ReturnType<typeof world>, control: { connected: boolean; signedIn: boolean }) => void;
   admission?: (admission: Admission) => Admission;
   /** The error the switch must report as a diagnostic. */
@@ -1426,6 +1426,12 @@ const ENDINGS: readonly Ending[] = [
     } },
   { name: "an error thrown before Enter", expected: { error: "internal" }, drive: () => Promise.resolve(),
     throws: "type failed", arrange: (target) => { target.port.sendText = () => Promise.reject(new Error("type failed")); } },
+  // An unanswered prompt ends the switch at once, so the limit that follows it finds nothing to end.
+  ...([["done", { outcome: "wrap-up-timeout", session: "none" }], ["unknown", { error: "spawn-failed" }]] as const).map(([kind, expected]): Ending => ({
+    name: `a wrap-up limit after a prompt answered ${kind}`, expected,
+    arrange: (target) => { target.feed.apply(agent({ agent_status: "working" })); target.port.promptStep = { kind }; },
+    drive: async (target) => { await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt"); target.timers.fireAll(); },
+  })),
 ];
 
 void test("after every ending of a switch, the machine accepts other starts and another switch", async (context) => {
@@ -1455,7 +1461,7 @@ void test("after every ending of a switch, the machine accepts other starts and 
       } else {
         const result = resultOf(response);
         assert.deepEqual([result.outcome, result.startCode, result.sessionId],
-          [ending.expected.outcome, ending.expected.startCode, SESSION_ID]);
+          [ending.expected.outcome, ending.expected.startCode, ending.expected.session === "none" ? undefined : SESSION_ID]);
       }
 
       assert.deepEqual(diagnostics.map((error) => (error as Error).message), ending.throws === undefined ? [] : [ending.throws]);
@@ -1465,7 +1471,8 @@ void test("after every ending of a switch, the machine accepts other starts and 
         "a resume of the conversation");
       assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "workspace.create" }), undefined, "a workspace create");
       Object.assign(control, { connected: true, signedIn: true });
-      Object.assign(target.port, { sendText, processExited, start, readScreen, screen: EMPTY_BOX, enterStep: { kind: "done" } });
+      Object.assign(target.port, { sendText, processExited, start, readScreen, screen: EMPTY_BOX, enterStep: { kind: "done" }, promptStep: { kind: "done" } });
+      target.feed.apply(agent());
       const typed = () => target.port.calls.filter((call) => call.write === "type").length;
       const typedBefore = typed();
       let reply: ServerMessage | undefined;
@@ -1524,8 +1531,24 @@ void test("a running switch holds its own pane and conversation and nothing else
   const resume = (sessionId: string) => managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE, resumeSessionId: sessionId });
   assert.equal(resume(SESSION_ID), "source-held", "a resume of the switched conversation");
   assert.equal(resume(SECOND_SESSION), undefined, "a resume of another conversation");
+  // The same conversation resumed by hand in a second pane has its own row and its own switch.
+  target.feed.apply(agent({ terminal_id: SECOND_TERMINAL, pane_id: SECOND_PANE, name: "second-lane" }));
+  target.port.screen = EMPTY_BOX;
+  const writes = () => target.port.calls.filter((call) => call.write !== "read").length;
+  const switchSecond = () => target.handler.handle(restartMessage({ agentId: SECOND_TERMINAL }), OPERATOR, "operator", operatorCurrent);
+  const writesBefore = writes();
+  let reply: ServerMessage | undefined;
+  const refused = switchSecond().then((message) => { reply = message; });
+  await until(() => reply !== undefined || writes() > writesBefore, "the second switch of the conversation answering or writing");
+  assert.equal(reply && errorOf(reply).code, "spawn-failed", "a second switch of the conversation");
+  await refused;
+  assert.equal(writes(), writesBefore);
   target.timers.fireAll();
   await pending;
+  const admitted = switchSecond();
+  await until(() => writes() > writesBefore, "the second switch of the conversation is admitted");
+  target.timers.fireAll();
+  await admitted;
   assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined);
   assert.equal(resume(SESSION_ID), undefined);
 });

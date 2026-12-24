@@ -88,7 +88,7 @@ void test("a running switch sends each write once, and an ended switch's write s
     const current = second.effect("escape")!;
     assert.equal(escape.admit(), false);
     first.finish();
-    assert.equal(store.restarts.holds("source", target.paneId), true, "the older switch releases only itself");
+    assert.equal(store.restarts.holds("source", target.paneId, undefined), true, "the older switch releases only itself");
     assert.equal(current.admit(), true);
     second.finish();
     assert.equal(store.restarts.running("source"), false);
@@ -104,7 +104,7 @@ void test("only the departing lease can authorize its exact relaunch", (context)
   context.after(() => database.close());
   context.after(authority.observeLeases(leases));
   const nodeId = "source";
-  const target = { paneId: "workspace:p1", terminalId: "original", sessionId: "d87b3a9d-68f7-4c52-a8e8-9f895cbaff23" };
+  const target = { paneId: "workspace:p1", sessionId: "d87b3a9d-68f7-4c52-a8e8-9f895cbaff23" };
   const sessionKey = { nodeId, sessionId: target.sessionId };
   const caller = { sessionKey, ownerId: "operator", epoch: 1 };
   const leg = {};

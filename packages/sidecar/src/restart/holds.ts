@@ -44,15 +44,14 @@ export class RestartHolds {
     return this.#nodes.has(nodeId);
   }
 
-  public holds(nodeId: string, paneId: string): boolean {
-    return this.#nodes.get(nodeId)?.has(paneId) === true;
+  /** A second agent on the conversation would corrupt it, so the session is held as the pane is. */
+  public holds(nodeId: string, paneId: string | undefined, sessionId: string | undefined): boolean {
+    return [...this.#nodes.get(nodeId) ?? []].some(([pane, running]) => pane === paneId || running.sessionId === sessionId);
   }
 
-  /** A second agent on the conversation would corrupt it, so the session is held as the pane is. */
   public refusesStart(nodeId: string, paneId: string | undefined, resumeSessionId: string | undefined,
     effect: RestartEffect | undefined): boolean {
-    const held = [...this.#nodes.get(nodeId) ?? []].some(([pane, running]) => pane === paneId || running.sessionId === resumeSessionId);
-    return held && !this.permits(nodeId, "agent.start", paneId, effect);
+    return this.holds(nodeId, paneId, resumeSessionId) && !this.permits(nodeId, "agent.start", paneId, effect);
   }
 
   public permits(nodeId: string, action: string, paneId: string | undefined, effect: RestartEffect | undefined): boolean {
@@ -66,7 +65,7 @@ export class RestartHolds {
     allows(phase: RestartPhase, dispatching?: boolean): boolean;
   }): RestartAdmission | undefined {
     const { paneId, sessionId } = target;
-    if (this.holds(nodeId, paneId)) return undefined;
+    if (this.holds(nodeId, paneId, sessionId)) return undefined;
     const running: RunningSwitch = { sessionId, canWrite };
     const panes = this.#nodes.get(nodeId) ?? new Map<string, RunningSwitch>();
     this.#nodes.set(nodeId, panes.set(paneId, running));

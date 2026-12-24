@@ -89,7 +89,7 @@ export type AgentInputOrder = <Result>(
 ) => Promise<Result>;
 
 export type RestartHandlerOptions = Readonly<{
-  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; terminalId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
+  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
@@ -293,7 +293,7 @@ export class AgentRestartHandler {
     let admission: RestartAdmission | undefined;
     try {
       admission = this.#options.admitRestart?.(message.nodeId, {
-        paneId: target.record.paneId, terminalId: message.agentId, sessionId: target.sessionId,
+        paneId: target.record.paneId, sessionId: target.sessionId,
       }, target.caller);
     } catch {
       return errorMessage(message.requestId, "spawn-failed", "Source admission unavailable");
