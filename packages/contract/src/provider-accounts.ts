@@ -21,7 +21,7 @@ const account = z.strictObject({
 });
 const reason = z.enum([
   "not-configured", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
-  "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb",
+  "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb", "not-teamclaude",
   "name-hidden", "unknown-account", "busy", "write-refused",
   "sign-in-not-needed", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",
 ]);
@@ -34,7 +34,8 @@ const attemptId = z.string().regex(/^[A-Za-z0-9_-]{22}$/u);
 
 const balancer = z.literal("codex");
 export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
-  z.strictObject({ balancer, op: z.literal("list") }),
+  // TeamClaude's accounts can only be listed so far.
+  z.strictObject({ balancer: z.enum(["claude", "codex"]), op: z.literal("list") }),
   z.strictObject({ balancer, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
   z.strictObject({ balancer, op: z.literal("remove"), handle }),
   z.strictObject({ balancer, op: z.literal("add") }),

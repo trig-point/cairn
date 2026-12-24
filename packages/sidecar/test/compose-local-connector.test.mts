@@ -547,7 +547,7 @@ function localConnector(
   providerAccounts?: ReturnType<typeof createCodexLbAccounts>,
 ): FleetConnector {
   return new FleetConnector({
-    ...(providerAccounts === undefined ? {} : { providerAccounts }),
+    ...(providerAccounts === undefined ? {} : { providerAccounts: { codex: providerAccounts } }),
     uplinkUrl: uplinkUrlFor(uplinkPort),
     credential: { nodeId, secret },
     daemon: {
