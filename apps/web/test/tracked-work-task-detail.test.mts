@@ -188,3 +188,9 @@ void test("CAI-6286: the opened task shows its row's state word and checks link 
     assert.deepEqual([board.replace(/<[^>]+>/gu, ""), /href="([^"]*)"/u.exec(board)?.[1], view.lane], [word, checks, "lane-y · Idle"], word);
   }
 });
+
+void test("the panel of a ready task says the same wait as its row", () => {
+  const { task } = detail.keel?.tasks.find(({ state }) => state === "ready") ?? assert.fail("no ready task");
+  const readyTickets = [{ issueRef: { connectionId: "linear", externalId: "id-1" }, identifier: "CAI-1", task, since: "2026-12-24T12:00:00.000Z" }];
+  assert.equal(taskDetail({ ...detail, readyTickets }, { kind: "task", task })?.lane, "Ready, no lane, seen since Dec 24, 7:00 AM ET");
+});

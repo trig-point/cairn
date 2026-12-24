@@ -1,5 +1,5 @@
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
+import { readyTicketText, type PageMember, type ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 
@@ -45,6 +45,12 @@ const spoken = (word: string) => {
   const spaced = word.replaceAll("-", " ");
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
+
+/** The Issues row's words for a ready task, so the panel says the same; null for any other task. */
+function readyText({ readyTickets }: ProjectDetail, { task, state }: KeelTask): string | null {
+  const ready = state === "ready" ? readyTickets?.find((ticket) => ticket.task === task) : undefined;
+  return ready === undefined ? null : readyTicketText(ready, formatEastern);
+}
 
 /** Lanes on the task itself win over lanes on its ticket; with neither, a task with no proven ticket stays Unknown. */
 function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumber: string | null, lanesSetUp: boolean): string {
@@ -104,7 +110,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     state: spoken(task.state),
     waitsFor: task.waitsFor ?? null,
     complexity: task.complexity,
-    lane: elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp),
+    lane: readyText(detail, task) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp)),
     rows: rowsOpening(detail, { kind: "task", task: task.task }),
     prerequisites: task.dependsOn,
     blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),

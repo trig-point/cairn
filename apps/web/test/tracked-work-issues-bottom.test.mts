@@ -220,3 +220,16 @@ void test("CAI-6174: a task with no ticket reads No ticket in every Issues list,
   assert.match(text(sections.CompletedIssues, { detail: only(task("1.1", "done", null), task("1.2", "done")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
   assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", null), task("1.2", "waiting")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
 });
+
+void test("a ready row says since when nobody has been on its ticket, or why that is not known, and an unlisted one reads No lane", () => {
+  const worst = selected(webV1WorstCasePage);
+  const [waiting, unclear, other] = worst.keel!.tasks.filter((task) => task.state === "ready").map(({ task }) => task);
+  const ref = { issueRef: { connectionId: "linear", externalId: "id-1" }, identifier: "CAI-1" };
+  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, readyTickets: [
+    { ...ref, task: waiting!, since: "2026-12-24T12:00:00.000Z" }, { ...ref, task: unclear!, reason: "lanes-not-read" }] } }));
+  const row = (task: string) => markup.split("<li>").find((item) => item.includes(`<code>${task}</code>`))?.replace(/<[^>]+>/gu, " ") ?? "";
+  assert.match(row(waiting!), /Ready, no lane, seen since Dec 24, 7:00 AM ET/u);
+  assert.match(row(unclear!), /Cannot tell if waiting: lanes not read/u);
+  assert.match(row(other!), /No lane/u);
+  assert.doesNotMatch(row(other!), /Ready, no lane|Cannot tell/u);
+});

@@ -1,0 +1,31 @@
+import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
+import type { ProjectDetail, RailEntry, ReadyTicket } from "@cairn/contract/tracked-work-page";
+import type { FleetReading } from "./tracked-work-owners.ts";
+import type { ReadyWaitsAnswer } from "./tracked-work-ready-waits.ts";
+import { refKey } from "./tracked-work-state.ts";
+
+type Member = Pick<Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>, "issueRef" | "identifier">;
+
+/** Lanes were never set up when the fleet was read and its only machine, if any, is a host without a connector. */
+export const lanesNeverSetUp = (fleet: FleetReading | undefined): boolean =>
+  fleet !== undefined && fleet.stamping.size === 0 && [...fleet.notReporting.values()].every(({ reason }) => reason === "host-not-set-up");
+
+export function readyWaitsCount(answer: ReadyWaitsAnswer | undefined): Pick<RailEntry, "readyWaits"> {
+  if (answer === undefined) return {};
+  const { waits, cannotTell, switchedOff } = answer;
+  return { readyWaits: { waiting: waits.length, longestSince: waits[0]?.since ?? null, cannotTell: cannotTell.length,
+    switchedOff: waits.length + cannotTell.length === 0 ? [] : [...switchedOff] } };
+}
+
+/** The answer's tickets in its own order, each with its key and its task in the plan on the page. */
+export function readyTicketRows(answer: ReadyWaitsAnswer | undefined, keel: ProjectDetail["keel"], members: readonly Member[]): Pick<ProjectDetail, "readyTickets"> {
+  if (answer === undefined) return {};
+  const keys = new Map(members.map(({ issueRef, identifier }) => [refKey(issueRef), identifier]));
+  const tasks = new Map((keel?.tasks ?? []).flatMap(({ task, ticket }) => (ticket ? [[ticket.identifier.toUpperCase(), task] as const] : [])));
+  const named = (issueRef: ExternalRef): Pick<ReadyTicket, "issueRef" | "identifier" | "task"> => {
+    const identifier = keys.get(refKey(issueRef)) ?? issueRef.externalId;
+    return { issueRef, identifier, task: tasks.get(identifier.toUpperCase()) ?? null };
+  };
+  return { readyTickets: [...answer.waits.map(({ issueRef, since }) => ({ ...named(issueRef), since })),
+    ...answer.cannotTell.map(({ issueRef, reason }) => ({ ...named(issueRef), reason }))] };
+}

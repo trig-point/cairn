@@ -24,6 +24,8 @@ import type { TicketAsk } from "./operator-asks.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
 import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
+import { lanesNeverSetUp } from "./tracked-work-ready-view.ts";
+import type { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -43,6 +45,8 @@ export type TrackedWorkAccess = Readonly<{
   mergeReader?: boolean;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
+  /** Absent on a host that never watches lanes. */
+  readyWaits?: Pick<ReadyWaits, "answer"> | undefined;
 }>;
 
 /**
@@ -362,6 +366,8 @@ export function createTrackedWorkDispositions(
         linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+        readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
+          : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs)])),
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },
       };

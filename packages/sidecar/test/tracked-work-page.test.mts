@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
-import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
+import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
@@ -468,6 +468,12 @@ void test("a confirmed draft PR counts as work for the keel warning", () => {
 void test("CAI-6173: with lane data unknown, a started task keeps the open-prerequisite warning and drops no-lane-or-pr", () => {
   assert.deepEqual(warningOf([member("CAI-1", "todo"), member("CAI-2", "doing")], [], false), ["in-flight", { reason: "open-prerequisite", tasks: ["1.1"] }]);
   assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [], false), ["in-flight", undefined]);
+});
+
+void test("a connected machine without a current list of lanes keeps a started task from claiming that it has no lane", () => {
+  const warned = (reason: NotReportingReason) => detail(buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel([member("CAI-1", "done"), member("CAI-2", "doing")]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, notReporting: [{ machine: "mini", reason }] })).keel?.tasks.find(({ task }) => task === "1.2")?.warning;
+  assert.deepEqual([warned("roster-stale"), warned("roster-not-sent"), warned("offline")], [undefined, undefined, { reason: "no-lane-or-pr" }]);
 });
 
 void test("CAI-6173: a prerequisite whose ticket state cannot be read is not named as open", () => {

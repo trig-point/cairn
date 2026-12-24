@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import type { PageMember, ProjectDetail, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { readyTicketText, type PageMember, type ProjectDetail, type ReadyTicket, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 
 import { Panel } from "../../shared/components/Panel.tsx";
 import { formatEastern } from "../../shared/easternTime.ts";
@@ -86,8 +86,15 @@ function TaskTicket({ task, onOpenProjectTicket }: { task: KeelTask } & Pick<Iss
   return ticket === null ? null : <OtherProjectTicket ticket={ticket} onOpenProjectTicket={onOpenProjectTicket} />;
 }
 
-function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stages }: {
+/** A task's lane text: how long its ready ticket waits, why that is not known, or that no lane is on it. */
+function NoLane({ task, ready }: { task: KeelTask; ready: ReadyTicket | undefined }): React.JSX.Element | null {
+  if (ready !== undefined) return <span className="tw-muted">{readyTicketText(ready, formatEastern)}</span>;
+  return ticketElsewhere(task)?.where === "tracked" ? null : <span className="tw-muted">No lane</span>;
+}
+
+function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stages, readyOf }: {
   groups: readonly TaskGroup[]; onOpenTask: IssuesSectionProps["onOpenTask"]; onOpenProjectTicket: OpenProjectTicket | undefined; lane: boolean; askOf?: AskOf<KeelTask>; stages?: ReadonlyMap<string, PageMember["stage"]>;
+  readyOf?: ReadonlyMap<string | null, ReadyTicket>;
 }) {
   return groups.map((group) => (
     <Fold key={group.label} summary={group.label} count={group.tasks.length}>
@@ -98,7 +105,7 @@ function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stag
             <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
             <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
             <NoTicket task={task} />
-            {lane && ticketElsewhere(task)?.where !== "tracked" && <span className="tw-muted">No lane</span>}
+            {(lane || readyOf?.has(task.task)) && <NoLane task={task} ready={readyOf?.get(task.task)} />}
             <Stage stage={stages?.get(task.task)} />
             <AskChip askId={askOf?.(task)} />
             <WaitsFor task={task} />
@@ -138,6 +145,7 @@ export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSe
   const memberAsk: AskOf<PageMember> = (member) => askOn(detail.asks, member)?.askId;
   const taskMembers = new Map(detail.taskMapping.map(({ task, issueRef }) => [task, members.get(refKey(issueRef)) ?? null]));
   const taskAsk: AskOf<KeelTask> = (task) => askOn(detail.asks, taskMembers.get(task.task) ?? null)?.askId;
+  const readyOf = new Map((detail.readyTickets ?? []).map((ticket) => [ticket.task, ticket]));
   const parts = [
     ...(detail.keel === null ? ["No keel"] : [...(inFlight.length > 0 ? [`${taskCount(inFlight)} in flight`] : []), `${taskCount(ready)} ready`, `${taskCount(waiting)} waiting`]),
     ...(detail.members === null ? [NOT_READ] : openUnassigned.length > 0 ? [`${openUnassigned.length} outside`] : []),
@@ -147,7 +155,7 @@ export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSe
     <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + openUnassigned.length} extra={parts.join(" · ")}>
       {detail.keel !== null && <>
         {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} /></Fold>}
-        <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
+        <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} readyOf={readyOf} /></Fold>
         <Fold summary="Waiting" count={taskCount(waiting)}><TaskGroups groups={waiting} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} /></Fold>
       </>}
       {openUnassigned.length > 0 && (detail.keel === null ? outside : <Fold summary="Outside the keel" count={openUnassigned.length}>{outside}</Fold>)}

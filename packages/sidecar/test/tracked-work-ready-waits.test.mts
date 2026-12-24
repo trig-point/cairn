@@ -6,10 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, WorkflowCategory } from "@cairn/contract/tracked-work";
-import type { NotReportingReason } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkPage, decodeTrackedWorkSummary, type NotReportingReason } from "@cairn/contract/tracked-work-page";
 import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
 import { TrackerDriverRegistry, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
@@ -361,4 +362,57 @@ void test("lists of lanes that arrive together or repeat are one pass, a short l
   await refresher.stop();
   await listed(fleetOf([LANE]));
   assert.equal(judged, 2);
+});
+
+/** What the page and the summary say about the one project's ready tickets, after checking that both say the same. */
+function shown(run: ReturnType<typeof host>) {
+  const routes = createTrackedWorkDispositions({
+    store: () => run.store, connections: [{ connectionId: "linear" }], refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readyWaits: run.waits,
+    policyFor: () => ({ derive: { refreshIntervalMs: { project: MINUTE, membership: MINUTE }, reviewStates: new Map() }, staleAfterMs: STALE_MS }),
+  }, { now: () => run.state.now, fleet: () => { if (run.state.fleet instanceof Error) throw run.state.fleet; return run.state.fleet; } });
+  const [page, summary] = (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
+    const route = routes[type];
+    assert.ok(route.kind === "handler");
+    let fields: object | undefined;
+    const send = (reply: { type: string; page?: string; summary?: string }) => {
+      const decoded = reply.page === undefined ? decodeTrackedWorkSummary(reply.summary ?? "") : decodeTrackedWorkPage(reply.page);
+      assert.ok(decoded.ok && decoded.value.selection.kind === "project", reply.type);
+      const { readyTickets } = decoded.value.selection.detail;
+      fields = { rail: decoded.value.rail[0]?.readyWaits, tickets: readyTickets?.map((ticket) => [ticket.identifier, ticket.task, "since" in ticket ? ticket.since : ticket.reason]) };
+    };
+    void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) } as never, { operatorAuthenticated: true, send } as never);
+    return fields;
+  });
+  assert.deepEqual(page, summary);
+  return page;
+}
+
+void test("the page and the summary carry the same waits: a count with the oldest time, the tickets that cannot be judged apart, and no started ticket", (context) => {
+  const run = host(context);
+  run.register("board");
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "unstarted", "CAI-4": "started" });
+  run.keel("board", ["CAI-1", "CAI-2", "CAI-3", "CAI-4"].map((ticket) => ({ ticket })));
+  run.links("CAI-2");
+  run.pass();
+  run.later(5);
+  run.links("CAI-1");
+  run.commit(issue("CAI-3"), { role: "open-links" }, failed);
+  run.state.fleet = fleetOf([], { "node-off": "offline" });
+  run.pass();
+  assert.deepEqual(shown(run), {
+    rail: { waiting: 2, longestSince: at(NOW), cannotTell: 1, switchedOff: ["node-off machine"] },
+    tickets: [["CAI-2", "1.2", at(NOW)], ["CAI-1", "1.1", at(NOW + 5 * MINUTE)], ["CAI-3", "1.3", "pull-requests-failed"]],
+  });
+});
+
+void test("a project without lanes shows no wait fields, and one with nothing to report names no machine", (context) => {
+  const run = waiting(context);
+  run.state.fleet = fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" });
+  assert.deepEqual(shown(run), { rail: undefined, tickets: undefined });
+  run.state.fleet = new Error("feed closed");
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, switchedOff: [] }, tickets: [["CAI-1", "1.1", "lanes-not-read"]] });
+  run.state.fleet = fleetOf([], { "node-off": "offline" });
+  run.membership("board", { "CAI-1": "started" });
+  run.pass();
+  assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, switchedOff: [] }, tickets: [] });
 });
