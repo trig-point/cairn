@@ -1093,7 +1093,7 @@ async function verifyPreparationCancellation(context: TestContext, target: "prep
   const script = `const fs = require("node:fs");
     const marker = ${JSON.stringify(path)};
     process.on("SIGTERM", () => { fs.writeFileSync(marker, "terminated"); process.exit(0); });
-    require("node:net").createServer().listen(0, "127.0.0.1", () => fs.writeFileSync(marker, "ready"));`;
+    require("node:net").createServer().listen(0, "127.0.0.1", () => { fs.writeFileSync(marker + ".new", "ready"); fs.renameSync(marker + ".new", marker); });`;
   const args = ["-e", script];
   const unverifiedDrain = () => assert.fail("Preparation drain unverified");
   const gate: SeatProcessGate = start => Promise.resolve(start(value => { pid = value; }));
