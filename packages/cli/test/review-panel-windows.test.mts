@@ -54,8 +54,8 @@ void test("Windows panel defaults to the CLI seats and any direct seat that is n
     return options.seats.map(seat => seat.id);
   };
   const neon = pausedSeatIds.includes("gemini-4-neon") ? [] : ["gemini-4-neon"];
-  assert.deepEqual(parse(), ["codex-gpt-6.2-sol", ...neon, "sonnet", "conventions"]);
-  assert.deepEqual(parse("--exclude", "sonnet"), ["codex-gpt-6.2-sol", ...neon, "conventions"]);
+  assert.deepEqual(parse(), ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra", ...neon, "sonnet", "conventions"]);
+  assert.deepEqual(parse("--exclude", "sonnet"), ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra", ...neon, "conventions"]);
   assert.deepEqual(parse("--include", "musewonder-1.0"), ["musewonder-1.0"]);
 });
 

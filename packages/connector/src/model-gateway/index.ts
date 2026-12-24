@@ -1,6 +1,7 @@
 import { isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type ManagedRoutes } from "@cairn/contract/fleet";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { homedir } from "node:os";
 import { resolveClaudeHome } from "../transcript/claude/mapping.ts";
@@ -12,7 +13,7 @@ import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import type { LaunchRouteTable } from "../launch-routes.ts";
 import { describeRefusal } from "./bridge.ts";
-import { repairCodexDefaultPort } from "./codex-default.ts";
+import { repairCodexDefault } from "./codex-default.ts";
 import { isMissingFileError } from "../trust/shared.ts";
 import { BalancerKeyAdmin, type BalancerKeyAdminOptions } from "./balancer-keys.ts";
 import { GatewayClientPorts, type ClientPortsOptions } from "./client-ports.ts";
@@ -117,21 +118,23 @@ export class ModelGateway {
     signal?.throwIfAborted();
     this.startPorts();
     if (this.clientPorts !== undefined) await this.clientPorts.start(signal);
-    if (this.options.config.codex !== undefined) await this.repairCodexDefault((await this.route.openCodexIngress()).port);
+    if (this.options.config.codex !== undefined) await this.moveCodexDefault((await this.route.openCodexIngress()).port);
     signal?.throwIfAborted();
     const startup = new AbortController();
     this.geminiStartup = startup;
     return { geminiReady: this.startGemini(signal === undefined ? startup.signal : AbortSignal.any([signal, startup.signal])) };
   }
 
-  /** Keeps a member install's block on the live port; only that member's own record names the file. */
-  private async repairCodexDefault(port: number): Promise<void> {
+  /** Keeps a member install's block on this port and release; only that member's own record names the file. */
+  private async moveCodexDefault(port: number): Promise<void> {
     const { installRecordPath, nodeId, onDiagnostic } = this.options;
     try {
       const path = installRecordPath ?? resolveHostInstallPaths({ ...process.env, HOME: process.env.HOME ?? homedir() }, nodeId).recordPath;
       const record = JSON.parse(await readFile(path, "utf8")) as { member?: { nodeId?: unknown }; codexDefaultConfig?: unknown };
       if (record.member?.nodeId !== nodeId || typeof record.codexDefaultConfig !== "string") return;
-      const repaired = await repairCodexDefaultPort(record.codexDefaultConfig, port);
+      // Whatever moved the connector service to this release, the block follows it.
+      const entry = fileURLToPath(new URL("../../../cli/dist/bin.js", import.meta.url));
+      const repaired = await repairCodexDefault(record.codexDefaultConfig, { port, node: process.execPath, entry });
       if (typeof repaired === "object") onDiagnostic(`model gateway: Codex's gateway block was not repaired, ${repaired.skipped}`);
     } catch (error: unknown) {
       if (!isMissingFileError(error)) onDiagnostic(`model gateway: Codex's gateway block could not be checked: ${error instanceof Error ? error.message : String(error)}`);

@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "smol-toml";
 import { checkCodexGateway } from "../src/model-gateway/codex-gateway-check.ts";
-import { codexProviderSettings, editCodexDefault, repairCodexDefaultPort, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
+import { codexProviderSettings, editCodexDefault, repairCodexDefault, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 
-const value = { port: 4545, node: "/opt/node/bin/node", launcher: "/srv/o'neil/bin/cairn.mjs" };
+const value = { port: 4545, node: "/opt/node/bin/node", entry: "/srv/o'neil/release/bin.js" };
 const posix = { skip: process.platform === "win32" };
 
 function text(source: string, next: typeof value | "remove" = value): string {
@@ -34,7 +34,7 @@ void test("the block sits above the first table and leaves every other byte", ()
     assert.equal(parsed.model_provider, "cairn-gateway");
     assert.equal(parsed.model_providers?.["cairn-gateway"]?.base_url, "http://127.0.0.1:4545/backend-api/codex");
     assert.deepEqual({ ...parsed.model_providers?.["cairn-gateway"]?.auth },
-      { command: value.node, args: [value.launcher, "codex-gateway-check", "4545"] });
+      { command: value.node, args: [value.entry, "codex-gateway-check", "4545"] });
     assert.equal(text(written, "remove"), source, "removal restores the file");
     assert.equal(text(written), written, "a second pass changes nothing");
   }
@@ -73,11 +73,11 @@ void test("writing keeps the file's mode, creates a private one and refuses a li
 }));
 
 void test("a port repair moves only an existing block", async () => scratch(async (path) => {
-  assert.equal(await repairCodexDefaultPort(path, 7), "unchanged");
+  assert.equal(await repairCodexDefault(path, { ...value, port: 7 }), "unchanged");
   await writeFile(path, "model = 'a'\n");
-  assert.equal(await repairCodexDefaultPort(path, 7), "unchanged");
+  assert.equal(await repairCodexDefault(path, { ...value, port: 7 }), "unchanged");
   await writeCodexDefault(path, value);
-  assert.equal(await repairCodexDefaultPort(path, 7), "written");
+  assert.equal(await repairCodexDefault(path, { ...value, port: 7 }), "written");
   assert.equal(await readFile(path, "utf8"), text("model = 'a'\n", { ...value, port: 7 }));
 }));
 
@@ -96,7 +96,8 @@ void test("the check prints only for a gateway that answers, and names it otherw
   const run = async () => {
     let printed = "";
     let failed = "";
-    const code = await checkCodexGateway(port, { print: (line) => { printed += line; }, fail: (line) => { failed += line; } });
+    const code = await checkCodexGateway(port, { print: (line) => { printed += line; }, fail: (line) => { failed += line; } },
+      new AbortController().signal);
     return { code, printed, failed };
   };
   try {

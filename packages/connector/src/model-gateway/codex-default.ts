@@ -25,13 +25,14 @@ export function codexProviderSettings(port: number): readonly Setting[] {
   ];
 }
 
-export type CodexDefault = Readonly<{ port: number; node: string; launcher: string }>;
+/** `entry` is the installing release's own CLI: it exists during a first install and knows the check command. */
+export type CodexDefault = Readonly<{ port: number; node: string; entry: string }>;
 
 /** The block also runs a key-free check, so a down gateway is named. */
-function blockLines({ port, node, launcher }: CodexDefault): readonly string[] {
+function blockLines({ port, node, entry }: CodexDefault): readonly string[] {
   return [...codexProviderSettings(port),
     [AUTH_KEYS[0]!, JSON.stringify(node)] as const,
-    [AUTH_KEYS[1]!, JSON.stringify([launcher, "codex-gateway-check", String(port)])] as const,
+    [AUTH_KEYS[1]!, JSON.stringify([entry, "codex-gateway-check", String(port)])] as const,
   ].map(([key, value]) => `${key}=${value}`);
 }
 
@@ -126,17 +127,7 @@ export async function writeCodexDefault(path: string, value: CodexDefault | unde
   return await rewrite(path, (source) => editCodexDefault(source, value));
 }
 
-/** Points an existing block at the port the connector listens on; a file without one is left alone. */
-export async function repairCodexDefaultPort(path: string, port: number): Promise<CodexDefaultWrite> {
-  return await rewrite(path, (source) => {
-    const start = source.indexOf(BEGIN);
-    const end = source.indexOf(END);
-    if (start < 0 || end < start) return { text: source };
-    const block = source.slice(start, end);
-    const old = new RegExp(`${PROVIDER.replaceAll(".", "\\.")}\\.base_url='http://127\\.0\\.0\\.1:(\\d+)/`, "u").exec(block)?.[1];
-    if (old === undefined) return { text: source };
-    const moved = block.replace(`127.0.0.1:${old}/`, `127.0.0.1:${String(port)}/`)
-      .replace(`,"codex-gateway-check","${old}"]`, `,"codex-gateway-check","${String(port)}"]`);
-    return { text: `${source.slice(0, start)}${moved}${source.slice(end)}` };
-  });
+/** Points an existing block at this port and release; a file without one is left alone. */
+export async function repairCodexDefault(path: string, value: CodexDefault): Promise<CodexDefaultWrite> {
+  return await rewrite(path, (source) => source.includes(BEGIN) ? editCodexDefault(source, value) : { text: source });
 }

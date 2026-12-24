@@ -234,8 +234,8 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     const checked = await checkMemberServices(plan, context, services, text);
     const registry = checked.state === "done-and-ours" ? await checkMemberModelRegistry(plan) : checked;
     if (registry.state !== "done-and-ours") return registry;
-    const { environment, platform, nodeProgram } = context;
-    return { state: await memberCodexDefaultCurrent(plan, { environment, platform, nodeProgram }) ? "done-and-ours" : "absent" };
+    const { environment, platform, nodeProgram, codexPort } = context;
+    return { state: await memberCodexDefaultCurrent(plan, { environment, platform, nodeProgram, codexPort }) ? "done-and-ours" : "absent" };
   } catch (error) { signal.throwIfAborted(); return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot check the member install.") }; }
 }
 

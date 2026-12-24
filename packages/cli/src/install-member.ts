@@ -61,15 +61,15 @@ export async function resolveMemberRegistryHelper(home: string, inspect: (path: 
   }
 }
 
-type RegistryInstallContext = Pick<ResolvedMemberContext, "environment" | "platform" | "warn" | "print" |
+type RegistryInstallContext = Pick<ResolvedMemberContext, "codexPort" | "environment" | "platform" | "warn" | "print" |
   "progress" | "phases" | "signal" | "clock" | "runTool" | "nodeProgram" | "guidedSetup" | "writeOperations">;
 
 async function applyMemberModelRegistry(plan: MemberConfigPlan, context: RegistryInstallContext): Promise<InstallOutcome> {
   const { paths, record, nodeId } = plan;
-  const { environment, platform, warn, print, progress, phases, signal, clock, runTool, nodeProgram, guidedSetup, writeOperations } = context;
+  const { environment, platform, warn, print, progress, phases, signal, clock, runTool, nodeProgram, guidedSetup, writeOperations, codexPort } = context;
   // Codex's gateway default goes with every successful end of this step, the early ones too.
   const finished = async (modelRegistry: "installed" | "skipped"): Promise<InstallOutcome> => {
-    const reason = await applyMemberCodexDefault(plan, { environment, platform, print, progress, phases, signal, clock, nodeProgram, writeOperations });
+    const reason = await applyMemberCodexDefault(plan, { codexPort, environment, platform, print, progress, phases, signal, clock, nodeProgram, writeOperations });
     return reason === undefined ? { status: "written", configPath: paths.configPath, role: "member", nodeId, modelRegistry } : { status: "refused", reason };
   };
   if (guidedSetup === true && record.modelRegistry === "installed") return await finished("installed");

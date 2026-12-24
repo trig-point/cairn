@@ -6,6 +6,7 @@ import { createConnection, createServer, type AddressInfo, type Socket } from "n
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
@@ -442,11 +443,11 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
   }
 });
 
-void test("the connector moves this member's Codex block to its live port at start, and no other member's", posixOnly, async (context) => {
+void test("the connector moves this member's Codex block to its live port and release at start, and no other member's", posixOnly, async (context) => {
   const paths = scratch(context);
   const config = join(paths.root, "codex.toml");
   const record = join(paths.root, "install-record.json");
-  await writeCodexDefault(config, { port: 1, node: "/node", launcher: "/cairn.mjs" });
+  await writeCodexDefault(config, { port: 1, node: "/node", entry: "/releases/older/packages/cli/dist/bin.js" });
   const start = async (recordedNode: string) => {
     writeFileSync(record, JSON.stringify({ member: { nodeId: recordedNode }, codexDefaultConfig: config }));
     const gateway = new ModelGateway({
@@ -463,7 +464,10 @@ void test("the connector moves this member's Codex block to its live port at sta
   await start("other-node");
   assert.match(readFileSync(config, "utf8"), /127\.0\.0\.1:1\//u);
   const port = await start("test-node");
-  assert.ok(readFileSync(config, "utf8").includes(`127.0.0.1:${String(port)}/`));
+  const moved = readFileSync(config, "utf8");
+  assert.ok(moved.includes(`127.0.0.1:${String(port)}/`));
+  const entry = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
+  assert.ok(moved.includes(JSON.stringify([entry, "codex-gateway-check", String(port)])), moved);
 });
 
 async function recordingUpstream(context: TestContext): Promise<Readonly<{ port: number; heads: string[] }>> {

@@ -100,7 +100,7 @@ export async function memberFixture(platform: NodeJS.Platform = process.platform
     print: (line) => output.push(line), warn: (line) => warnings.push(line),
     member: { manager: launchctl.manager, keyRunner, resolveCli: fixtureCliResolver, nodeProgram: fixtureNodeProgram, clock,
       herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }),
-      preflight: () => Promise.resolve(control.preflight),
+      preflight: () => Promise.resolve(control.preflight), codexPort: () => Promise.resolve(45_999),
       admission: () => Promise.resolve(control.admission), socket: () => { throw new Error("fixture has no host socket"); },
     },
   };

@@ -200,8 +200,9 @@ On a macOS or Windows member whose fleet shares Codex accounts, the member insta
 the gateway the default for a `codex` you start yourself. It adds a block between
 `# >>> cairn model gateway >>>` marks to `config.toml` in your Codex folder (`CODEX_HOME`, else
 `.codex` in your home folder). If that file already picks a model provider or a profile, the
-install leaves it alone and says so. Start a new conversation afterwards: one you began earlier
-keeps its old sign-in when you resume it. Uninstall removes the block.
+install leaves it alone and says so. To keep your own sign-in, add `model_provider = "openai"` to
+that file before the install. Start a new conversation afterwards: one you began earlier keeps its
+old sign-in when you resume it. Uninstall removes the block.
 
 Gateway Claude agents don't need a local Claude login. Claude Code may ask you to choose a
 theme, read its security notes, set up the terminal, trust the project folder or approve its
