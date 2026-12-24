@@ -492,10 +492,10 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   await inputs.persist();
 }
 
-/** Only its entry records an earlier pin, so that stays, without the gone container's ID, until a replacement is recorded. */
+/** Only its entry records an earlier pin, so that stays until a replacement is recorded. It says which version, never that a container is Cairn's. */
 function rememberedPin(entry: ModelGatewayResourceRecord): ModelGatewayResourceRecord[] {
   if (entry.kind !== "container" || !MODEL_BALANCER_IDS.some((kind) => earlierGatewayPinLine(kind, entry.image) !== undefined)) return [];
-  const remembered = { ...entry };
+  const remembered = { ...entry, created: false };
   delete remembered.containerId;
   return [remembered];
 }

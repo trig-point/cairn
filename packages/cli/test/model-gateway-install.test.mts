@@ -11,6 +11,7 @@ import { runInNewContext } from "node:vm";
 import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
+import { removeGateway } from "../src/uninstall-gateway.ts";
 import { isGatewayPartlyCheckedLine, validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.ts";
 import { SteppedAdmissionClock, memberFixture, memberRequest } from "./member-install-fixture.mts";
@@ -3836,4 +3837,26 @@ void test("an added kind is not refused over the port of a kept, stopped balance
   server.running = false;
   assert.equal(await checkModelGatewayResources({ adapter, record, balancers: ["claude", "codex"], stateDirectory: directory,
     portProblem: (kind) => Promise.resolve(kind === "claude" ? "in use" : undefined) }), undefined);
+}));
+
+void test("a container a person starts after a failed recreation is theirs", async (t) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, server, record } = earlierTeamClaude(t, directory);
+  adapter.containers.clear();
+  adapter.caFileExists = true;
+  const run = adapter.run.bind(adapter);
+  let createFails = true;
+  adapter.run = (argumentsList, outputMode) => createFails && argumentsList[0] === "run" && !argumentsList.includes("--rm")
+    ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, outputMode);
+  assert.match(await install(adapter, directory, record, []) ?? "", /could not create container/u);
+  createFails = false;
+  const own = { ...server, containerId: fakeContainerId("teamclaude", 5) };
+  adapter.containers.set("teamclaude", own);
+  const uninstall = () => removeGateway(structuredClone(record.modelGateway), adapter, () => undefined, []);
+  await uninstall();
+  assert.equal(adapter.containers.get("teamclaude")?.containerId, own.containerId);
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  await uninstall();
+  assert.equal(adapter.containers.get("teamclaude")?.containerId, own.containerId);
+  const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container" && entry.name === "teamclaude");
+  assert.deepEqual(saved?.kind === "container" && [saved.image, saved.created], [pin.reference, false]);
 }));
