@@ -27,6 +27,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
@@ -1680,6 +1681,11 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       "operator.ruling.request": rulings,
+      "director.startup-asks.request": directorStartupAsksDisposition({
+        checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
+        readAsks: asks.readStartupAskWords,
+        onError: error => diagnostics(error),
+      }),
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
         const localHost = context.setupHostCurrent?.() === true;
         const browserOperator = isLiveOperator(context) && consumer.availability().has(nodeId);
