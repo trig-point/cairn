@@ -20,7 +20,7 @@ function gateway(entries: Entry[]) {
   const puts: string[] = [];
   const faults = { beforeWrite: undefined as (() => void) | undefined, lose: false };
   const etag = () => `"${createHash("sha256").update(JSON.stringify(config)).digest("hex")}"`;
-  const manage: CliproxyManagement = async (request) => {
+  const answer = (request: Parameters<CliproxyManagement>[0]) => {
     if (request.method === "GET") {
       const body = request.path === "/config/routing/force-model-prefix" ? config.forced : { "openai-compatibility": config.openai };
       return { status: 200, etag: etag(), body: JSON.stringify(body) };
@@ -32,8 +32,9 @@ function gateway(entries: Entry[]) {
     if (faults.lose) throw new Error(CLIPROXY_HELPER_FAILURE);
     return { status: 200, etag: etag(), body: '{"status":"ok"}' };
   };
+  const manage: CliproxyManagement = (request) => new Promise((resolve) => { resolve(answer(request)); });
   const messages: string[] = [];
-  const port = createGatewayEndpoints({ open: async () => manage, onDiagnostic: (message) => { messages.push(message); } });
+  const port = createGatewayEndpoints({ open: () => Promise.resolve(manage), onDiagnostic: (message) => { messages.push(message); } });
   const list = async () => {
     const result = await port.list(signal);
     assert.equal(result.status, "available");
@@ -101,7 +102,7 @@ void test("a gateway without the Gemini balancer is not configured, and nothing 
     image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, containerId: "a".repeat(64), volume: "cliproxyapi-data",
   }] } }));
   const ran: unknown[] = [];
-  const open = installedGeminiManagement(async (args) => { ran.push(args); return { exitCode: 1, stdout: "" }; }, record);
+  const open = installedGeminiManagement((args) => { ran.push(args); return Promise.resolve({ exitCode: 1, stdout: "" }); }, record);
   const port = createGatewayEndpoints({ open, onDiagnostic: () => undefined });
   assert.deepEqual(await port.list(signal), { status: "unavailable", reason: "not-configured" });
   assert.deepEqual(ran, []);
