@@ -268,7 +268,7 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/local-review-history.test.mts": {
-    "count": 23,
+    "count": 24,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/model-gateway-lazy.test.mts": {

@@ -172,7 +172,7 @@ export function createReviewHistoryHost(
       };
       const run = () => (dispatch ?? store.dispatchReviewHistoryTool)(operation, {
         readRound: (roundKey) => read((reader) => reader.readRound(roundKey)),
-        queryRounds: (filters, now) => read((reader) => reader.queryRounds(filters, now)),
+        queryRounds: (filters, now, onCutOff) => read((reader) => reader.queryRounds(filters, now, onCutOff)),
         queryDispositions: (filters, now) => read((reader) => reader.queryDispositions(filters, now)),
         queryDispositionFamilyLabels: () => read((reader) => reader.queryDispositionFamilyLabels()),
         queryRecurrence: (filters, now) => read((reader) => reader.queryRecurrence(filters, now)),
