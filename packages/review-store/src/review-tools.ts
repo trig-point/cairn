@@ -28,6 +28,14 @@ function toolResult(value: unknown, isError = false): ReviewHistoryResult {
   } };
 }
 
+// The mark sits outside `content`, which callers parse as the rows alone.
+function queryResult(store: ReviewToolStore, filters: Parameters<ReviewToolStore["queryRounds"]>[0], now: string): ReviewHistoryResult {
+  let cutOff = false;
+  const reply = toolResult(store.queryRounds(filters, now, () => { cutOff = true; }));
+  if (cutOff && reply.outcome === "tool-result") reply.result._meta = { moreRoundsMatch: true };
+  return reply;
+}
+
 function toolError(code: string, message: string): ReviewHistoryResult {
   return toolResult({ code, message }, true);
 }
@@ -98,7 +106,7 @@ export function dispatchReviewHistoryTool(
       case "review_query":
         return withInput(queryInput, input, (filters) => {
           const dateError = reviewDateError(filters);
-          return dateError === undefined ? toolResult(store.queryRounds(filters, now)) : toolError("BAD_INPUT", dateError);
+          return dateError === undefined ? queryResult(store, filters, now) : toolError("BAD_INPUT", dateError);
         });
       case "review_disposition_query":
         return withInput(dispositionQueryInput, input, (filters) => toolResult(store.queryDispositions(filters, now)));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -556,7 +556,7 @@ void test("reclaims a dead reservation and retains an unresolved launch", posix,
   await admission.reserve("after-reclaim", "unknown", signal);
   await admission.launch("after-reclaim", signal, () => {});
   identity = "another-successor";
-  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /ownership unknown/u);
+  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /^Error: Review held by run after-reclaim \(process \d+\); restart this machine to clear it$/u);
 });
 
 void test("retains calibration exclusivity through stop and recovery", posix, async context => {
@@ -755,9 +755,9 @@ void test("an unaccounted run stops new starts and leaves a panel under way", po
   await admission.reserve("granted", "seats-two", signal);
   database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
   await launch("under-way");
-  await assert.rejects(launch("granted"), /Review ownership unknown/u);
+  await assert.rejects(launch("granted"), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   admission.enqueue("new", "seats-three");
-  await assert.rejects(admission.grant("new", signal), /Review ownership unknown/u);
+  await assert.rejects(admission.grant("new", signal), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
 });
 
@@ -1730,6 +1730,16 @@ void test("a seat launch that cannot be recorded stops the round", posix, async 
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 
+void test("a launch refused by a held machine stops the round with the holding run", posix, async context => {
+  const held = "Review held by run approach-1234 (process 4242); restart this machine to clear it";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
+      () => action(() => { throw new Error(held); }), role, seat),
+  });
+  const stop = `Launch refused for seat qwen3.8-gw: ${held}`;
+  assertStopped(round, stop, { "qwen3.8-gw": stop });
+});
+
 void test("a seat that stalls for the idle limit is retried and the round goes on", posix, async context => {
   let launches = 0;
   let asked = 0;
@@ -1802,4 +1812,51 @@ void test("a seat outside the gateway starts while the model list is unanswered"
     release();
   } }, "qwen3.8,sonnet");
   assert.equal(startedWhileHeld, true);
+});
+
+void test("a checkout made with CRLF line endings is clean until its content changes", async context => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-crlf-")));
+  const names = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
+  const prior = names.map(name => [name, process.env[name]] as const);
+  for (const name of names) process.env[name] = scratch;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const source = join(scratch, "source");
+  mkdirSync(source);
+  gitIn(source, ["init", "-q"]);
+  writeFileSync(join(source, "notes.txt"), "first\nsecond\n");
+  gitIn(source, ["add", "notes.txt"]);
+  gitIn(source, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
+  writeFileSync(join(scratch, ".gitconfig"), "[core]\n\tautocrlf = true\n");
+  const repo = join(scratch, "checkout");
+  gitIn(scratch, ["-c", "core.autocrlf=true", "clone", "-q", source, repo]);
+  const file = join(repo, "notes.txt");
+  assert.equal(readFileSync(file, "utf8"), "first\r\nsecond\r\n");
+  // A file time unlike the index's makes Git compare the content.
+  const touch = () => utimesSync(file, new Date(0), new Date(0));
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  const prompt = join(scratch, "focus.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const directory = await admissionFixture(context);
+  const messages: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
+  const review = async (id: string) => {
+    messages.length = 0;
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "origin",
+      "--target-branch", gitIn(repo, ["branch", "--show-current"]).trim(), "--expected-head", head, "--include", "qwen3.8"],
+    line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    return output[0] === undefined ? messages.join("") : (JSON.parse(output[0]) as PanelEnvelope).headSha;
+  };
+  const refused = "cairn review-panel: Expected a clean review checkout\n";
+  touch();
+  assert.equal(await review("crlf-clean"), head);
+  writeFileSync(file, "first\r\nchanged\r\n");
+  touch();
+  assert.equal(await review("crlf-changed"), refused);
+  writeFileSync(file, "first\r\nsecond\r\n");
+  writeFileSync(join(repo, "extra.txt"), "untracked\r\n");
+  assert.equal(await review("crlf-untracked"), refused);
 });

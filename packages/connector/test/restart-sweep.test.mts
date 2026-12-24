@@ -17,7 +17,9 @@ import {
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
+import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
+import { fakeSource } from "./fake-claude-session-source.mts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
@@ -25,6 +27,8 @@ import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts"
 
 const FOLDER = "/work/one";
 const FIRST_SEEN = "2026-12-23T12:00:00.000Z";
+const PROCESS_STARTED = "Thu Dec 24 08:00:00 2026";
+const PROCESS_STARTED_AGAIN = "Thu Dec 24 09:00:00 2026";
 const idOf = (index: number) => `7b0e3c1a-4d5f-4a6b-8c7d-${String(index).padStart(12, "0")}`;
 const sessionOf = (index: number) => `2186538d-088b-422f-986e-${String(index).padStart(12, "0")}`;
 const tupleOf = (index: number) => ({ agent: "claude", source: "herdr:claude", kind: "id", value: sessionOf(index) });
@@ -86,10 +90,12 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     now: 0, ready: true, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
+    sessionFiles: {} as Record<string, string>,
     wallClock: FIRST_SEEN,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
+  const sessions = new ClaudeSessionStatusReader({ source: fakeSource(state.sessionFiles, new Map([[20, Date.parse(`${PROCESS_STARTED_AGAIN} UTC`)]])) });
   const sweep = new RestartSweep({
     gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), check),
     herdrSession: "default",
@@ -106,6 +112,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     },
     processInfo: (paneId) => Promise.resolve(state.processes.get(paneId) ?? SHELL),
     processTable: () => Promise.resolve(table()),
+    claudeSessions: () => sessions.sessionsByProcess(),
     checkProfile: () => Promise.resolve(),
     folderExists: () => Promise.resolve(true),
     allowBypass: true,
@@ -118,7 +125,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   // As the connector does: the run is shown the stored records before the list reaches the sweep.
   const send = (panes: readonly ListedPane[], agents: readonly RawAgentSnapshot[] = [], generation = 1) => {
     const store = cache.current();
-    run.observe(generation, panes, agents, store.kind === "ok" ? store.records : undefined);
+    run.observe(generation, panes, store.kind === "ok" ? store.records : undefined, agents);
     sweep.listed({ generation, panes, agents });
   };
   const list = async (panes: readonly ListedPane[], agents: readonly RawAgentSnapshot[] = [], generation = 1) => {
@@ -582,7 +589,130 @@ void test("a connection that changes while a pane is read raises no error", asyn
   assert.deepEqual(made.state.lines.filter((line) => line.includes("failed")), []);
 });
 
-const listed = async (made: Rig, dismiss?: string) => {
+const rebind = async (made: Rig) => await rewriteIdentityHints(made.path,
+  [{ cairnAgentId: idOf(1), lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" }]);
+const listed = (made: Rig) => made.sweep.entries().map((entry) => [entry.cairnAgentId, entry.reason]);
+
+/** What the binder does to the marks for one list, `at` a time on its clock. */
+async function unmarked(made: Rig, panes: readonly ListedPane[], counts: { since: ReadonlyMap<string, number> }, at: number) {
+  const view = { panes, run: made.run, counts, nowMs: at };
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [] }, await readAgentIdentities(made.path), "default", () => undefined, view);
+  counts.since = stamped.goneSince ?? counts.since;
+  return stamped.attachments.filter((update) => "attached" in update && update.attached === null).map((update) => update.cairnAgentId);
+}
+
+void test("an old session already on the new terminal in a run's first list is listed, and stays listed once that agent exits", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.send([pane(1, { agent: "claude" })], [agent(1)]);
+  // The connector's own write for this list, which moves the record onto the listed terminal.
+  await rebind(made);
+  await made.sweep.settled();
+  assert.deepEqual(made.reasons(), ["another session"]);
+  await made.list([pane(1)]);
+  assert.deepEqual([made.sweep.entries().map((entry) => entry.cairnAgentId), made.state.started], [[idOf(1)], []]);
+});
+
+void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
+  let refuses = false;
+  const made = await rig(context, [record(1), record(2)], {
+    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(refuses ? "herdr-config-unverified" : undefined) },
+  });
+  made.state.ready = false;
+  await made.list([pane(1), pane(2)]);
+  refuses = true;
+  made.state.processes.set("w1:p1", resumed(sessionOf(1)));
+  await made.list([pane(1), pane(2)], [agent(1)]);
+  assert.deepEqual(listed(made), [[idOf(2), "waiting"]]);
+  assert.deepEqual([await answered(made, idOf(2)), await marked(made, 2)], [[], false]);
+});
+
+void test("an agent resumed by hand in another pane leaves the not-back list", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1), pane(2)]);
+  made.state.processes.set("w1:p2", resumed(sessionOf(1)));
+  await made.list([pane(1), pane(2)], [agent(2, "new-2", "w1:p2", sessionOf(1))]);
+  assert.deepEqual(listed(made), []);
+});
+
+void test("an agent that is not back stays listed across a connection that still shows one of the run's terminals", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  await rebind(made);
+  await made.list([pane(1)], [], 2);
+  assert.deepEqual(made.sweep.entries().map((entry) => entry.cairnAgentId), [idOf(1)]);
+});
+
+void test("an agent resumed with no session on its command line is back by Claude's session file, and its mark goes after it exits", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.processes.set("w1:p1", {
+    shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "claude", argv: ["claude", "--continue"] }],
+  });
+  made.send([pane(1, { agent: "claude" })], [agent(1)]);
+  await rebind(made);
+  await made.sweep.settled();
+  const file = { pid: 20, sessionId: sessionOf(1), procStart: PROCESS_STARTED, status: "idle", statusUpdatedAt: 1 };
+  for (const unreadable of ["{", JSON.stringify({ ...file, procStart: "Thu Dec 24 07:00:00 2026" })]) {
+    made.state.sessionFiles["20.json"] = unreadable;
+    await made.list([pane(1, { agent: "claude" })], [agent(1)]);
+    assert.deepEqual(listed(made), [[idOf(1), "another session"]]);
+  }
+  made.state.sessionFiles["20.json"] = JSON.stringify({ ...file, procStart: PROCESS_STARTED_AGAIN });
+  await made.list([pane(1, { agent: "claude" })], [agent(1)]);
+  assert.deepEqual(listed(made), []);
+  const counts = { since: new Map<string, number>() };
+  assert.deepEqual(await unmarked(made, [pane(1)], counts, 0), []);
+  assert.deepEqual(await unmarked(made, [pane(1)], counts, 60_000), [idOf(1)]);
+});
+
+type Home = Readonly<{
+  name: string;
+  /** The run's first list, then the ones after it. */
+  first?: readonly ListedPane[];
+  others?: readonly AgentIdentityRecord[];
+  then: readonly (readonly ListedPane[])[];
+  listed: boolean;
+  marked: boolean;
+  startsIn?: string;
+}>;
+
+const moved = pane(1, { paneId: "w2:p1" });
+const stranger = { paneId: "w1:p1", terminalId: "fresh-1", cwd: "/work/two" };
+const HOMES: readonly Home[] = [
+  { name: "restored", then: [[pane(1)]], listed: true, marked: true, startsIn: "w1:p1" },
+  { name: "moved to another workspace", then: [[moved]], listed: true, marked: true, startsIn: "w2:p1" },
+  { name: "moved, and its old ID given to a new pane", then: [[moved, stranger]], listed: true, marked: true, startsIn: "w2:p1" },
+  { name: "moved onto the ID another lost agent had", others: [record(2, { lastBoundPaneId: "w2:p1" })], then: [[moved]], listed: true, marked: true, startsIn: "w2:p1" },
+  { name: "closed", then: [[pane(2)]], listed: false, marked: false },
+  { name: "moved and then closed, its first ID given to a new pane", then: [[moved], [stranger]], listed: false, marked: false, startsIn: "w2:p1" },
+  { name: "closed and its ID given to a new pane", then: [[stranger]], listed: true, marked: true },
+  { name: "a new shell in the same pane", then: [[pane(1, { terminalId: "fresh-1" })]], listed: true, marked: true },
+  { name: "never restored", first: [pane(2)], then: [[pane(2)]], listed: true, marked: true },
+  { name: "never restored and its ID given to a new pane", first: [pane(2)], then: [[pane(2), pane(1, { terminalId: "fresh-1" })], [pane(2)]], listed: true, marked: true },
+];
+
+for (const row of HOMES) {
+  void test(`a missing agent's pane is a terminal: ${row.name}`, async (context) => {
+    const made = await rig(context, [record(1), ...row.others ?? []]);
+    made.state.ready = false;
+    await made.list(row.first ?? [pane(1)]);
+    made.state.ready = true;
+    const counts = { since: new Map<string, number>() };
+    let at = 0;
+    let removed: string[] = [];
+    for (const panes of row.then) {
+      await made.list(panes);
+      await unmarked(made, panes, counts, at);
+      removed = await unmarked(made, panes, counts, at += 60_000);
+    }
+    const shown = made.sweep.entries().filter((entry) => entry.cairnAgentId === idOf(1)).map((entry) => entry.paneId);
+    assert.deepEqual([shown, removed.includes(idOf(1))], [row.listed ? [row.startsIn] : [], !row.marked]);
+    assert.deepEqual(made.state.started.map((target) => target.paneId), row.startsIn === undefined ? [] : [row.startsIn]);
+  });
+}
+
+const answered = async (made: Rig, dismiss?: string) => {
   const answer = await made.sweep.answer(dismiss);
   assert.equal(answer.state, "listed");
   return answer.state === "listed" ? answer.entries : [];
@@ -641,7 +771,7 @@ for (const row of TEXTS) {
     // A start that has already answered is only named by the pass after it.
     if (row.reason !== "restarting") await made.sweep.settled();
     const kind = row.kind ?? "claude";
-    assert.deepEqual(await listed(made), [{
+    assert.deepEqual(await answered(made), [{
       cairnAgentId: idOf(1), ...(row.name === null ? {} : { name: "lane-1" }), kind, ...(row.paneId === null ? {} : { paneId: "w1:p1" }),
       reason: row.reason, working: true, ...(row.command ? { command: commandFor("lane-1", kind) } : {}),
     }]);
@@ -669,44 +799,6 @@ void test("waiting for Herdr and an empty list are different answers, and the fi
   assert.equal(later.state === "listed" && later.since, "2026-12-23T13:00:00.000Z");
 });
 
-const rebind = async (made: Rig, index = 1) => await rewriteIdentityHints(made.path,
-  [{ cairnAgentId: idOf(index), lastBoundTerminalId: `new-${index}`, lastBoundPaneId: `w1:p${index}` }]);
-
-void test("an old session already on the new terminal in a run's first list is listed, and stays listed once that agent exits", async (context) => {
-  const made = await rig(context, [record(1)]);
-  made.send([pane(1, { agent: "claude" })], [agent(1)]);
-  // The connector's own write for this list, which moves the record onto the listed terminal.
-  await rebind(made);
-  await made.sweep.settled();
-  assert.deepEqual(made.reasons(), ["another session"]);
-  made.state.now += 60_001;
-  await made.list([pane(1)]);
-  assert.deepEqual([(await listed(made)).map((entry) => entry.cairnAgentId), made.state.started], [[idOf(1)], []]);
-});
-
-void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
-  let refuses = false;
-  const made = await rig(context, [record(1), record(2)], {
-    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(refuses ? "herdr-config-unverified" : undefined) },
-  });
-  made.state.ready = false;
-  await made.list([pane(1), pane(2)]);
-  refuses = true;
-  made.state.processes.set("w1:p1", resumed(sessionOf(1)));
-  await made.list([pane(1), pane(2)], [agent(1)]);
-  assert.deepEqual((await listed(made)).map((entry) => [entry.cairnAgentId, entry.reason]), [[idOf(2), "waiting"]]);
-  assert.deepEqual([await listed(made, idOf(2)), await marked(made, 2)], [[], false]);
-});
-
-void test("an agent resumed by hand in another pane leaves the not-back list", async (context) => {
-  const made = await rig(context, [record(1)]);
-  made.state.ready = false;
-  await made.list([pane(1), pane(2)]);
-  made.state.processes.set("w1:p2", resumed(sessionOf(1)));
-  await made.list([pane(1), pane(2)], [agent(2, "new-2", "w1:p2", sessionOf(1))]);
-  assert.deepEqual(await listed(made), []);
-});
-
 void test("a dismissal finds a hand-resumed Codex agent that lists no session yet", async (context) => {
   const made = await rig(context, [record(1, { agentKind: "codex" })]);
   await made.list([pane(1)]);
@@ -716,7 +808,7 @@ void test("a dismissal finds a hand-resumed Codex agent that lists no session ye
     foreground_processes: [{ pid: 20, name: "codex", argv: ["codex", "resume", sessionOf(1)] }],
   });
   assert.equal(await refusedWords(made, idOf(1)), "the agent is back");
-  assert.deepEqual([await listed(made), await marked(made, 1)], [[], true]);
+  assert.deepEqual([await answered(made), await marked(made, 1)], [[], true]);
 });
 
 void test("a dismissed agent whose old session is still listed on another agent is not marked again", async (context) => {
@@ -724,7 +816,7 @@ void test("a dismissed agent whose old session is still listed on another agent 
   const panes = [pane(1, { agent: "claude" })];
   await made.list(panes, [agent(1)]);
   await rebind(made);
-  await listed(made, idOf(1));
+  await answered(made, idOf(1));
   const store = await readAgentIdentities(made.path);
   const view = { panes, run: made.run, counts: { since: new Map() }, nowMs: 0 };
   const stamped = stampFeedEvent({ event: "agent.list", agents: [{ ...agent(1), cwd: FOLDER }] }, store, "default", () => undefined, view);
@@ -766,8 +858,8 @@ void test("a dismissal removes the listed agent's mark, and a second one or an u
   const made = await rig(context, [record(1), record(2)]);
   made.state.ready = false;
   await made.list([pane(1), pane(2)]);
-  assert.deepEqual((await listed(made, idOf(9))).map((entry) => entry.cairnAgentId), [idOf(1), idOf(2)]);
-  for (let call = 0; call < 2; call += 1) assert.deepEqual((await listed(made, idOf(1))).map((entry) => entry.cairnAgentId), [idOf(2)]);
+  assert.deepEqual((await answered(made, idOf(9))).map((entry) => entry.cairnAgentId), [idOf(1), idOf(2)]);
+  for (let call = 0; call < 2; call += 1) assert.deepEqual((await answered(made, idOf(1))).map((entry) => entry.cairnAgentId), [idOf(2)]);
   assert.deepEqual([await marked(made, 1), await marked(made, 2)], [false, true]);
   made.state.ready = true;
   await made.list([pane(1), pane(2)]);
@@ -784,7 +876,7 @@ void test("dismissing an agent that has come back keeps its mark, before and aft
   assert.equal(await refusedWords(made, idOf(1)), "the agent is back");
   assert.equal(await marked(made, 1), true);
   await made.list([pane(1)], [agent(1)]);
-  assert.deepEqual(await listed(made, idOf(1)), []);
+  assert.deepEqual(await answered(made, idOf(1)), []);
   assert.equal(await marked(made, 1), true);
 });
 
@@ -804,7 +896,7 @@ void test("a PowerShell resume command doubles every kind of single quote and qu
   ] as const) {
     const made = await rig(context, [record(1, { attached: { cwd }, launchTerminalId: "new-1" })], { platform: "win32" });
     await made.list([pane(1, { cwd })]);
-    assert.deepEqual((await listed(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
+    assert.deepEqual((await answered(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
   }
 });
 
@@ -815,7 +907,7 @@ void test("the resume command quotes a folder with a space and a quote for the m
   ] as const) {
     const made = await rig(context, [record(1, { attached: { cwd }, launchTerminalId: "new-1" })], { platform });
     await made.list([pane(1, { cwd })]);
-    assert.deepEqual((await listed(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
+    assert.deepEqual((await answered(made)).map((entry) => entry.command), [commandFor("lane-1", "claude", quoted)]);
   }
 });
 
@@ -836,4 +928,16 @@ void test("the action hands the list a check that throws once its deadline has p
   executor.receive({ type: "connector.action.request", requestId: "restarts-1", nodeId: "node-a", budgetMs: 5_000, fence: 1,
     daemonGeneration: 1, action: "agent.restarts", payload: { dismiss: idOf(1) } }, link);
   assert.equal(await outcome.promise, "action budget expired before execution");
+});
+
+void test("a moved agent is listed with its command under the pane's new ID, and stays out once dismissed", async (context) => {
+  const made = await rig(context, [without("launchSettings")]);
+  await made.list([pane(1)]);
+  const moved = [pane(1, { paneId: "w2:p1" })];
+  await made.list(moved);
+  assert.deepEqual((await answered(made)).map((entry) => [entry.paneId, entry.command]),
+    [["w2:p1", commandFor("lane-1", "claude").replace("w1:p1", "w2:p1")]]);
+  await answered(made, idOf(1));
+  await made.list(moved, [], 2);
+  assert.deepEqual([await answered(made), await marked(made, 1)], [[], false]);
 });

@@ -30,6 +30,8 @@ import { runInstall, runMemberInstall, type InstallContext, type InstallRequest 
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
 import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 
+const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
+
 const CA = await readFile(new URL("./fixtures/gateway-ca.pem", import.meta.url), "utf8");
 const LEAF = await readFile(new URL("./fixtures/gateway-leaf.pem", import.meta.url), "utf8");
 function normalizedCaBundle(pem: string): string {
@@ -159,7 +161,7 @@ async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] 
   const context = stopsAt === undefined ? host.context : onHostGateway(host);
   const lines: string[] = [];
   let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
-  const exit = await runSetupCommand(["install", ...argumentsList], { docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install", ...argumentsList], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => { lines.push(`? ${question}`); return Promise.resolve(Object.entries({ ...typed, ...replies }).find(([start]) => question.startsWith(start))?.[1] ?? ""); },
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
@@ -224,7 +226,7 @@ void test("setup takes gemini from the installed config, and from an answers fil
 /** A Docker that has exactly these kinds' containers. */
 const dockerHolding = (kinds: readonly ModelBalancerId[]) => dockerSpy((args) => args[1] === "ls"
   ? { exitCode: 0, stdout: kinds.map((kind) => MODEL_GATEWAY_CONTAINER_NAMES[kind]).find((name) => args.includes(`name=^/${name}$`)) ?? "" }
-  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}` });
+  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}|null` });
 const realHostCheck = (host: HostSandbox, answers: object, docker = dockerHolding(ALL_KINDS), overrides: Partial<HostInstallContext> = {}) =>
   checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, docker: docker.adapter, ...overrides, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
 const container = (kind: ModelBalancerId, ports: readonly number[]) => ({ kind: "container", name: `${MODEL_GATEWAY_CONTAINER_NAMES[kind]}${ports.length === 0 ? "-login" : ""}`,
@@ -324,7 +326,7 @@ void test("setup install runs the host install again and fails while gemini is m
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;
-  const exit = await runSetupCommand(["install"], { docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install"], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
@@ -369,7 +371,7 @@ void test("setup stops and keeps the saved answers when other kinds are installe
   const path = await saveAnswers(host, [], undefined, ownLoginsAnswers());
   const saved = await readFile(path, "utf8");
   const lines: string[] = [];
-  const exit = await runSetupCommand(["install"], { docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install"], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries({ ...typed, ...NO_GATEWAY_REPLIES }).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [] });
@@ -443,7 +445,7 @@ void test(`an own-logins host adding its own gateway refuses on ${conflict} befo
   const docker = dockerSpy((args) => args[0] === "info" ? { exitCode: 0, stdout: "29.0.0" } : args[0] === "image"
     ? (!container && String(args.at(-1)).includes("codex-lb") ? { exitCode: 0, stdout: "[]" } : { exitCode: 1, stdout: "", stderr: "Error: No such image" })
     : args[1] === "ls" ? { exitCode: 0, stdout: container && args.includes("name=^/codex-lb$") ? "codex-lb" : "" }
-    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}` });
+    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}|null` });
   const outcome = await runInstall(hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME }), { ...host.context, docker: docker.adapter });
   assert.match(outcome.status === "refused" ? outcome.reason : "", refusal);
   assert.ok(!docker.calls.some((call) => call[0] === "pull"), "the check pulled an image");
@@ -508,7 +510,7 @@ void test("adding a kind refuses a stopped container whose port another program 
   const config = await readFile(host.configPath, "utf8");
   const bindings = JSON.stringify({ "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] });
   const stopped = [id, TEAMCLAUDE_IMAGE, "always", "bridge", "{}", JSON.stringify([{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }]),
-    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings, `sha256:${"a".repeat(64)}`].join("|");
+    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings, `sha256:${"a".repeat(64)}`, "null"].join("|");
   const docker = dockerSpy((args) => {
     if (args[0] === "image" && args.includes("{{json .RepoDigests}}")) return { exitCode: 1, stdout: "", stderr: "Error: No such image" };
     if (args[0] === "image") return { exitCode: 0, stdout: `["docker-entrypoint.sh","teamclaude"]|["server","--headless"]|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` };

@@ -2,7 +2,6 @@ import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
 import { TERMINAL_ID_PATTERN } from "./terminal-id.ts";
 import { isAgentRole, type AgentRole } from "../agent-role.ts";
-import { readReviewSeatFrame, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, type ReviewSeatReply, type ReviewSeatRequest } from "./review-seat-relay.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
 import { MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsReplyFrameSchema, laneAttemptsRequestFrameSchema, type LaneAttemptsReplyFrame, type LaneAttemptsRequestFrame } from "./lane-attempts.ts";
@@ -99,6 +98,7 @@ import {
 } from "./gateway-keys.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
+import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
 import type {
   CorpusInboxListingMessage,
   CorpusPromotedMessage,
@@ -164,13 +164,11 @@ import type {
 // Version 58 adds the Git prerequisite start refusals; a host below it refuses the hello.
 // Version 59 reads a lane ticket from any Linear team; older members keep only CAI keys and drop the rest.
 export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
-// Version 60 adds the review seat relay.
-const REVIEW_SEAT_PROTOCOL_VERSION = 60;
+// Version 60 added a review seat relay, since removed.
 // Version 61 lets agent.start name the repository its folder must hold.
 const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
 export const CONNECTOR_PROTOCOL_VERSION = EXPECTED_REPOSITORY_PROTOCOL_VERSION;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
-export function supportsReviewSeatProtocol(version: number): boolean { return version >= REVIEW_SEAT_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
  * The build a process reports when it has no release record to read. Kept apart from a connector
@@ -1227,6 +1225,8 @@ type TranscriptMessageItem = TranscriptItemBase & Readonly<{
   clip: TranscriptClip;
   /** On a rewound branch, which the chat shows muted rather than hiding. */
   abandoned: boolean;
+  /** Only on "you": every sender ID in the whole record, unchecked, so the sidecar never passes it on. */
+  sentIds?: readonly SentId[];
 }>;
 
 type TranscriptToolItem = TranscriptItemBase & Readonly<{
@@ -2035,7 +2035,6 @@ type ObserveCloseFrame = Readonly<{
 }>;
 
 export type ConnectorToSidecarFrame =
-  | ReviewSeatRequest | ReviewSeatReply
   | ProviderUsageInboundFrame
   | AgentReportFrame
   | ConnectorHelloFrame
@@ -2057,7 +2056,6 @@ export type ConnectorToSidecarFrame =
   | AgentProfileRequestFrame;
 
 export type SidecarToConnectorFrame =
-  | ReviewSeatRequest | ReviewSeatReply
   | ConnectorHelloAckFrame
   | ConnectorHeartbeatAckFrame
   | ConnectorActionRequestFrame
@@ -2106,7 +2104,6 @@ export function serializeFrame(
     throw new UplinkWireError("Invalid agent profile request");
   }
   const text = JSON.stringify(frame);
-  if (frame.type === REVIEW_SEAT_REQUEST || frame.type === REVIEW_SEAT_REPLY) return JSON.stringify(readReviewSeatFrame(text, frame));
   if (frame.type === "connector.agent.report") {
     parseAgentReport(text, parseJson(text));
     return text;
@@ -3348,6 +3345,14 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
   };
 }
 
+function parseSentId(value: unknown): SentId {
+  const context = "Uplink transcript sent ID";
+  const sent = asRecord(value, context);
+  const id = requiredString(sent, "id");
+  if (!PROMPT_SENDER_ID_PATTERN.test(id)) throw new UplinkWireError(`${context} field id must be a delivery ID`);
+  return { id, offset: requiredNonNegativeInteger(sent, "offset") };
+}
+
 function parseTranscriptItem(value: unknown): TranscriptItem {
   const context = "Uplink transcript item";
   const item = asRecord(value, context);
@@ -3366,6 +3371,9 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         text: requiredText(item, "text"),
         clip: parseTranscriptClip(item.clip, context),
         abandoned: requiredBoolean(item, "abandoned"),
+        ...(kind === "agent" || item.sentIds === undefined
+          ? {}
+          : { sentIds: arrayOf(item, "sentIds", context, MAX_SENT_IDS).map(parseSentId) }),
       };
     case "tool": {
       const text = item.text === null ? null : requiredText(item, "text");
@@ -5597,8 +5605,6 @@ export function parseConnectorFrame(
     return { ...frame, epochReason: epochReasonOf(record) };
   }
   switch (frameType) {
-    case REVIEW_SEAT_REQUEST:
-    case REVIEW_SEAT_REPLY: return readReviewSeatFrame(text, record);
     case "connector.agent.report":
       return parseNegotiatedAgentReport(text, record, options.negotiatedProtocolVersion);
     case "connector.agent-profile.request":
@@ -5671,8 +5677,6 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
     return parseActionRequest(record);
   }
   switch (frameType) {
-    case REVIEW_SEAT_REQUEST:
-    case REVIEW_SEAT_REPLY: return readReviewSeatFrame(text, record);
     case "connector.agent-profile.reply":
       return parseAgentProfileReply(text, record);
     case "connector.agent.spawn.reply":

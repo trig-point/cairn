@@ -23,6 +23,7 @@ import { isolatedGitCredentials } from "../../../test-support/isolated-git-crede
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from "../src/github-lane-environment.ts";
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
+import { codexCorpusMcpFlags, type LaunchFlagOutcome } from "../src/actions/launch-flags.ts";
 import { profileDigest } from "../src/agent-profile.ts";
 import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
@@ -205,6 +206,7 @@ async function world(t: test.TestContext, options: Readonly<{
   gatewayMember?: "missing" | "configured";
   ownLogins?: true;
   geminiGateway?: boolean;
+  corpusMcpFlags?: LaunchFlagOutcome;
   startAttempts?: true;
   socketIdentity?: string | undefined;
   admitted?: true;
@@ -327,6 +329,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
     ownSignIn: () => follower.usesOwnSignIn(),
+    corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
       processTable: shellProcessTable(daemon) }),
     launchRoute: follower.launchRoute((kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
@@ -1210,6 +1213,19 @@ void test("Codex resumes with resume <id> first, opens no thread, and adds yolo 
   }
 });
 
+void test("a Codex resume whose flags define Cairn's server runs in its own process and names the pane it resumes into", async (context) => {
+  const corpusMcpFlags = codexCorpusMcpFlags({ kind: "codex", registrations: [],
+    host: { nodePath: "/usr/local/bin/node", serverPath: "/opt/cairn/mcp/server.mjs" } });
+  assert.ok(corpusMcpFlags.accepted);
+  const harness = await world(context, { corpusMcpFlags });
+  harness.receive(resumePayload("codex"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["--no-daemon", "resume", THREAD,
+    "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", ...corpusMcpFlags.flags,
+    "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='w1:p1'"]);
+});
+
 async function assertResumeReport(context: test.TestContext, kind: "claude" | "codex", sessionId: string) {
   const harness = await world(context);
   harness.receive(resumePayload(kind));
@@ -1982,6 +1998,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
   const sweep = new RestartSweep({
     gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
     run,
+    claudeSessions: () => Promise.resolve(new Map()),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -1998,7 +2015,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     log: () => undefined,
   });
   const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
-  run.observe(lists.generation, lists.panes, lists.agents, stored.records);
+  run.observe(lists.generation, lists.panes, stored.records, lists.agents);
   for (const at of [0, 2_000]) {
     now = at;
     sweep.listed(lists);

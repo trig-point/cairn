@@ -8,8 +8,6 @@ import { isReviewHistoryControl, isReviewHistoryPart, ReviewHistorySender } from
 import { isProviderUsageFrame, parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME,
   type ProviderUsageEcho, type ProviderUsageEnvelope } from "@cairn/contract/fleet";
 import type { ProviderUsageReadings } from "./provider-usage.ts";
-import { REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError } from "@cairn/contract/fleet";
-import { ReviewSeatRouter } from "./review-seat.ts";
 import { ReviewHistoryRouter, type ReviewHistoryControlLeg } from "./review-history.ts";
 import type { ManagedRoutes } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample, type PushCheckObservation } from "@cairn/contract/fleet";
@@ -250,7 +248,6 @@ export type ConnectorUplinkServerOptions = Readonly<{
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
   reviewDataHostNodeId?: string | undefined;
-  reviewSeatWorkerNodeId?: string | undefined;
   agentProfile?: Readonly<{
     reader: ApprovedAgentProfileReader;
     launchAuthorization?: AgentProfileAuthorizationStore;
@@ -851,7 +848,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
   private readonly reviewHistory: ReviewHistoryRouter;
-  private readonly reviewSeats: ReviewSeatRouter<AdmittedLeg>;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
   private readonly loggedDrops = new Map<string, Set<string>>();
@@ -925,10 +921,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.saveMachineName = options.saveMachineName;
     this.modelGatewayFor = options.modelGatewayFor;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
-    this.reviewSeats = new ReviewSeatRouter(options.reviewDataHostNodeId, options.reviewSeatWorkerNodeId, nodeId => {
-      const leg = this.connections.get(nodeId)?.leg;
-      return leg?.closed === false && leg.socket.isOpen() ? leg : undefined;
-    }, (leg, frame) => this.sendOn(leg, frame));
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
       return leg === undefined ? undefined : this.reviewLeg(leg);
@@ -1805,7 +1797,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private refuseUnparsedFrame(leg: AdmittedLeg, text: string, error: unknown): void {
-    if (leg.helloAccepted && error instanceof ReviewSeatRequestError) { this.reviewSeats.invalidRequest(leg, error); return; }
     if (this.dropRetiredReply(leg, text)) return;
     this.onDiagnostic(`connector ${leg.nodeId} sent a frame the uplink refused`, error);
     this.closeLeg(leg, CLOSE_PROTOCOL_VIOLATION, "malformed connector frame");
@@ -2007,8 +1998,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   private handleControlAdvisoryFrame(leg: AdmittedLeg, frame: ConnectorToSidecarFrame): boolean {
     switch (frame.type) {
-      case REVIEW_SEAT_REQUEST:
-      case REVIEW_SEAT_REPLY: this.reviewSeats.receive(leg, frame); return true;
       case PROVIDER_USAGE_FRAME: this.takeProviderUsage(leg, frame.envelope); return true;
       case "connector.heartbeat": this.takeHeartbeat(leg.nodeId, leg, frame); return true;
       case "connector.github-token.request": void this.replyWithGitHubToken(leg, frame); return true;
@@ -2313,7 +2302,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     leg.closed = true;
     if (leg.reviewHistory !== undefined) this.reviewHistory.close(leg.reviewHistory);
-    this.reviewSeats.legGone(leg);
     if (leg.role === "control") {
       this.providerUsage?.controlClosed(leg, code === CONNECTOR_CLOSE_REVOKED_CODE);
       this.onDiagnostic(JSON.stringify({ action: "control-close", nodeId: leg.nodeId,
