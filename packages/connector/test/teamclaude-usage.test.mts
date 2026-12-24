@@ -158,3 +158,10 @@ void test("names the state of each TeamClaude account, first match first", () =>
   assert.deepEqual(table.map(([name], index) => [name, states.get(`row ${index}`)]), table.map(([name, , state]) => [name, state]));
   assert.doesNotMatch(JSON.stringify(reading), /synthetic-/u);
 });
+
+void test("the Usage page leaves out the switched-off placeholder key and no other account of that name", () => {
+  const row = (type: string, disabled: boolean) => ({ provider: "anthropic", name: "cairn-placeholder", type, disabled, status: "active" });
+  const reading = normalizeTeamClaudeUsage({ accounts: [row("apikey", true), row("apikey", false), row("oauth", true)] }, Date.now());
+  assert.ok(reading.status === "available");
+  assert.equal(reading.accounts.length, 2);
+});

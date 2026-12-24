@@ -23,6 +23,7 @@ import {
   type MessageDefinition,
   type RefinementCondition,
 } from "../src/index.ts";
+import { claudeSignInUrl, providerAccountsRequestSchema } from "../src/provider-accounts.ts";
 import { LANE_TICKET_PATTERN } from "../src/fleet/lane-ticket.ts";
 
 function captureParseError(parseMessage: () => unknown): ZodError {
@@ -1022,4 +1023,15 @@ void test("the director's tracked-work message is strict, leaves a bad address o
     assert.deepEqual(parseServerMessage(answer(code)), answer(code));
   }
   assert.throws(() => parseServerMessage(answer("host-unreachable")), "the caller's own words are not the host's");
+});
+
+void test("a Claude sign-in link goes only to Anthropic with its own fields, and a refused code is in no error", () => {
+  const link = `https://claude.ai/oauth/authorize?code=true&redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=s`;
+  assert.equal(claudeSignInUrl.safeParse(link).success, true);
+  for (const other of [link.replace("claude.ai", "claude.example"), `${link}&login_hint=a`, `${link}&state=t`, link.replace("console.anthropic.com", "example.invalid"), link.replace("state=s", "state=a%40b")]) {
+    assert.equal(claudeSignInUrl.safeParse(other).success, false, other);
+  }
+  const refused = providerAccountsRequestSchema.safeParse({ balancer: "claude", op: "sign-in-code", attemptId: "a".repeat(22), code: "made up code" });
+  assert.equal(refused.success, false);
+  assert.doesNotMatch(refused.error.message, /made up code/u);
 });

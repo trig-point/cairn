@@ -30,6 +30,7 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   busy: "Busy",
   "write-refused": "Refused",
   "sign-in-not-needed": "Already signed in",
+  "paste-refused": "Paste the whole code from this link",
   "sign-in-expired": "Code expired",
   "sign-in-denied": "Sign-in denied",
   "wrong-account": "Wrong account",

@@ -1,7 +1,8 @@
 [
-  ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom"], "reason": "OpenAI's device sign-in link, the only link Settings may show; it is the vendor's address, not a setting"}]],
+  ["packages/contract/src/provider-accounts\u002ets", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The vendors' sign-in addresses, the only links Settings may show; they are not settings"}]],
   ["packages/connector/test/codex-lb-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","auth\u002eopenai\u002ecom\u002eexample\u002einvalid"], "reason": "The fake codex-lb returns OpenAI's device link, and one case checks that a look-alike is not shown"}]],
-  ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom"], "reason": "The page case checks the link it shows against OpenAI's device link written by hand"}]],
+  ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The page cases check the links they show against the vendors' sign-in addresses written by hand"}]],
+  ["packages/connector/test/gateway-key-scripts\u002etest\u002emts", [{"className": "hostname", "values": ["claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The fake TeamClaude returns Anthropic's sign-in link"}]],
   ["packages/cli/src/model-gateway-update\u002ets", [{"className": "hostname", "values": ["reply\u002eok", "body\u002eok", "body\u002eaccounts", "body\u002edrain", "process\u002eexit", "process\u002estdout\u002ewrite", "account\u002ename", "account\u002estatus", "account\u002edisabled", "AbortSignal\u002etimeout", "JSON\u002estringify", "Array\u002eisArray"], "reason": "The script run inside the TeamClaude container reads object properties"}]],
   ["LICENSE", [{"className": "hostname", "values": ["fsf\u002eorg", "www\u002egnu\u002eorg"], "reason": "The canonical GNU AGPL-3.0 license text links to the Free Software Foundation and GNU license directory"}]],
   ["scripts/hide-windows-ci-runner\u002emts", [{"className": "hostname", "values": ["conhost\u002eexe", "IO\u002ePath", "action\u002eCommand"], "reason": "The runner action names a Windows executable, a .NET type, and a task XML field"}]],
@@ -1578,9 +1579,12 @@
       {
         "className": "hostname",
         "values": [
-          "example\u002etest"
+          "example\u002etest",
+          "claude\u002eai",
+          "console\u002eanthropic\u002ecom",
+          "claude\u002eexample"
         ],
-        "reason": "The contract test uses an example origin as a validator fixture\u002e"
+        "reason": "The contract test uses an example origin as a validator fixture, and writes Anthropic's sign-in address and a look-alike by hand\u002e"
       }
     ]
   ],
