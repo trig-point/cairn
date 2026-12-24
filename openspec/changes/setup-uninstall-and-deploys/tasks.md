@@ -45,8 +45,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Seen on Dec 24 on the Windows test machine: Cairn stayed down until the lock file was deleted.
 - [x] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
-- [ ] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
-  - Built for Macs; waits for the next fleet update to confirm it.
+- [x] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
+  - Confirmed on three Macs on Dec 24: the same Herdr process before and after an update.
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 
 ## 3. Setup and install say what is wrong
@@ -130,7 +130,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
 - [x] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
-- [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
+- [x] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
 - [x] 7.20 CAI-6862 A notice about a stopped lane waits until its orchestrator's machine is connected
 - [x] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
 - [x] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
@@ -182,14 +182,15 @@ The nightly install runs moved to test machines at home. These tickets are cance
 Setup asks which model gateways to run; accounts are added in Settings afterwards.
 
 - [ ] 10.1 CAI-6877 SPIKE (no PR): plan for setup without the Claude and Codex sign-in, which moves to Settings
-- [ ] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
+- [x] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
 - [ ] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
-- [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first
+- [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first (depends on: 10.10)
 - [ ] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
 - [ ] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
 - [ ] 10.7 CAI-6886 Setup and the host install ask for no Claude or Codex sign-in; the last line names Settings (depends on: 10.5, 10.6)
 - [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.7)
 - [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
+- [ ] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
 
 ## Keel
 
@@ -217,7 +218,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.12", "ticket": "CAI-6763", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "2.13", "ticket": "CAI-6844", "noPr": null, "dependsOn": [], "waitsFor": "Its proof on the Windows test machine, after the install run of Dec 25.", "complexity": "judgment", "gate": "none" },
     { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "waitsFor": "The next update of a fleet Mac: the same Herdr process before and after.", "complexity": "standard", "gate": "none" },
+    { "task": "2.15", "ticket": "CAI-5889", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -267,7 +268,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "7.4", "ticket": "CAI-5856", "noPr": null, "dependsOn": [], "waitsFor": "A host update reports DONE, and afterwards a store does not open or two programs do not understand each other.", "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-5397", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-5292", "noPr": null, "dependsOn": [], "waitsFor": "A review on Windows loses files to an uninstall.", "complexity": "judgment", "gate": "none" },
-    { "task": "7.7", "ticket": "CAI-5145", "noPr": null, "dependsOn": [], "waitsFor": "The next update of the live host.", "complexity": "judgment", "gate": "none" },
+    { "task": "7.7", "ticket": "CAI-5145", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.20", "ticket": "CAI-6862", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.8", "ticket": "CAI-5052", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.9", "ticket": "CAI-4868", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -304,12 +305,13 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "10.1", "ticket": "CAI-6877", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator's word on when the installer half may merge.", "complexity": "judgment", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6881", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.3", "ticket": "CAI-6882", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5014 is in main.", "complexity": "standard", "gate": "none" },
-    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": ["10.10"], "complexity": "judgment", "gate": "none" },
     { "task": "10.5", "ticket": "CAI-6884", "noPr": null, "dependsOn": ["10.2", "10.3"], "complexity": "judgment", "gate": "none" },
     { "task": "10.6", "ticket": "CAI-6885", "noPr": null, "dependsOn": ["10.4"], "complexity": "standard", "gate": "none" },
     { "task": "10.7", "ticket": "CAI-6886", "noPr": null, "dependsOn": ["10.5", "10.6"], "waitsFor": "CAI-5014, CAI-6879 and CAI-6880 are in main.", "complexity": "judgment", "gate": "none" },
     { "task": "10.8", "ticket": "CAI-6887", "noPr": null, "dependsOn": ["10.7"], "complexity": "standard", "gate": "none" },
-    { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" }
+    { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
+    { "task": "10.10", "ticket": "CAI-6898", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
