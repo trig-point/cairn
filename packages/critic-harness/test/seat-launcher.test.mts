@@ -1014,8 +1014,8 @@ void test("uses pinned blobs and refuses unsupported or oversized review evidenc
   const executable = checkout(repo, [["plain", "plain", "100755"]], unsafe);
   const chmod = await createReviewSnapshot(repo, workspace, executable, unsafe, env, Date.now() + 30_000, signal, "git", 128 * 1024);
   assert.match(chmod.patch, /old mode 100644\nnew mode 100755/u);
-  const unchanged = await createReviewSnapshot(repo, workspace, head, head, env, Date.now() + 30_000, signal, "git", 128 * 1024);
-  assert.equal(unchanged.patch, "");
+  const sameCommit = await createReviewSnapshot(repo, workspace, head, head, env, Date.now() + 30_000, signal, "git", 128 * 1024);
+  assert.equal(sameCommit.patch, "");
   assert.deepEqual(readdirSync(workspace), ["objects.git"]);
 });
 
