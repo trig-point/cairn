@@ -174,6 +174,8 @@ void test("a command's proof is the one later entry whose own output says it wor
   const reader = createCommandProofReader(directory);
   const path = join(project, `${SESSION}.jsonl`);
   assert.equal(await reader.mark(SESSION), 0);
+  // A session with no record yet: Claude creates the file only when the command ends.
+  assert.equal(await reader.read(SESSION, "reconnect-tools", 0), undefined);
   const earlier = lines(reconnect("Reconnected to cairn-corpus"));
   await writeFile(path, earlier);
   const mark = await reader.mark(SESSION);

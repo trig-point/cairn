@@ -15,11 +15,24 @@ const OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/u;
 
 type Entry = Readonly<{ uuid?: unknown; parentUuid?: unknown; isSidechain?: unknown; type?: unknown; message?: { content?: unknown } }>;
 
+type Page = Awaited<ReturnType<typeof readClaudeSessionBackwards>>;
+
+/** undefined before the session wrote anything, which is when a fresh session has no file yet. */
+async function readPage(claudeHome: string, sessionId: string, cursor?: Page["beforeCursor"]): Promise<Page | undefined> {
+  try {
+    return await readClaudeSessionBackwards({ claudeHome, sessionId, ...(cursor === undefined ? {} : { cursor }) });
+  } catch (error: unknown) {
+    if (error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined;
+    throw error;
+  }
+}
+
 async function entriesAfter(claudeHome: string, sessionId: string, from: number): Promise<Entry[]> {
   const entries: Entry[] = [];
-  let cursor: Parameters<typeof readClaudeSessionBackwards>[0]["cursor"];
+  let cursor: Page["beforeCursor"] | undefined;
   for (;;) {
-    const page = await readClaudeSessionBackwards({ claudeHome, sessionId, ...(cursor === undefined ? {} : { cursor }) });
+    const page = await readPage(claudeHome, sessionId, cursor);
+    if (page === undefined) return entries;
     for (const { raw, startOffset } of page.records) {
       if (startOffset < from) continue;
       try {
@@ -36,13 +49,8 @@ async function entriesAfter(claudeHome: string, sessionId: string, from: number)
 export function createCommandProofReader(claudeHome: string): CommandProofReader {
   return {
     async mark(sessionId) {
-      try {
-        const page = await readClaudeSessionBackwards({ claudeHome, sessionId });
-        return Math.max(0, ...page.records.map(({ raw, startOffset }) => startOffset + Buffer.byteLength(raw) + 1));
-      } catch (error: unknown) {
-        if (error instanceof ClaudeFileReaderError && error.code === "not-found") return 0;
-        throw error;
-      }
+      const page = await readPage(claudeHome, sessionId);
+      return Math.max(0, ...(page?.records ?? []).map(({ raw, startOffset }) => startOffset + Buffer.byteLength(raw) + 1));
     },
     async read(sessionId, command, from) {
       const { name, args, success } = AGENT_COMMANDS[command];
