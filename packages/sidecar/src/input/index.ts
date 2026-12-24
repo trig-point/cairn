@@ -1577,15 +1577,7 @@ export class SessionInputHandler {
     stillHeld: () => Promise<boolean>,
   ): Promise<PromptAcceptedMessage | PromptPendingMessage> {
     const deadline = delivered instanceof Promise
-      ? delivered.then(({ at }) => {
-          // A read that failed while the brief was being drawn says nothing about the wait that follows.
-          if (text !== undefined) {
-            text.active = true;
-            text.pendingRead = undefined;
-            delete text.note;
-          }
-          return at + this.#deliveryTimeoutMs;
-        })
+      ? delivered.then(({ at }) => at + this.#deliveryTimeoutMs)
       : delivered.at + this.#deliveryTimeoutMs;
     const outcome = await this.#awaitPromptStart(watch, deadline, text);
     const address = {
@@ -1706,13 +1698,7 @@ export class SessionInputHandler {
       }
       if (reading !== "holds") throw unseenPromptFailure(reading);
       if (!nudgeSent) {
-        if (startSeen?.() === true) return;
-        await this.#port.sendKeys(
-          message.nodeId,
-          paneId,
-          ["enter"],
-          admissionValidator,
-        );
+        if (!await this.#pressEnterUnlessStarted(message.nodeId, paneId, admissionValidator, startSeen)) return;
         nudgeSent = true;
         // The Enter is a write, so it gets the time a write gets to show its effect.
         deadline = Math.min(deadline, this.#now() + this.#deliveryTimeoutMs);
@@ -1726,6 +1712,23 @@ export class SessionInputHandler {
       }
       await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
     }
+  }
+
+  /** A port may wait before it sends, so its own admission question also asks whether a start was seen. */
+  async #pressEnterUnlessStarted(nodeId: string, paneId: string, admissionValidator: InputAdmissionValidator, startSeen: (() => boolean) | undefined): Promise<boolean> {
+    if (startSeen?.() === true) return false;
+    let started = false;
+    const admit = (): InputAdmissionVerdict => {
+      if (startSeen?.() !== true) return admissionValidator.admit();
+      started = true;
+      return { kind: "no-lease" };
+    };
+    try {
+      await this.#port.sendKeys(nodeId, paneId, ["enter"], { ...admissionValidator, admit });
+    } catch (failure: unknown) {
+      if (!started) throw failure;
+    }
+    return !started;
   }
 
   /** Asked on both sides of a box read, since the occurrence or its admission can change during it. */
@@ -2090,6 +2093,12 @@ export class SessionInputHandler {
       },
     };
     while (true) {
+      // Reset here, with no read in flight: a failure while the brief was drawn says nothing about this wait.
+      if (moved && text !== undefined) {
+        text.active = true;
+        text.pendingRead = undefined;
+        delete text.note;
+      }
       moved = false;
       const settledOutcome = watchOutcome(watch);
       if (settledOutcome !== undefined) {

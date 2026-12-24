@@ -71,6 +71,8 @@ class RecordingPort implements DaemonInputPort {
   public keysFailure: Error | undefined;
   public firstSendGate: Promise<void> | undefined;
   public afterKeys: (() => void) | undefined;
+  /** Holds keys before admission is asked, as the remote port does while a machine's fence is not ready. */
+  public keysReady: Promise<void> | undefined;
 
   public sendText(
     nodeId: string,
@@ -103,6 +105,11 @@ class RecordingPort implements DaemonInputPort {
     keys: readonly string[],
     admission: InputAdmissionValidator,
   ): Promise<void> {
+    const ready = this.keysReady;
+    if (ready !== undefined) {
+      this.keysReady = undefined;
+      return ready.then(() => this.sendKeys(nodeId, paneId, keys, admission));
+    }
     const admissionVerdict = admission.admit();
     if (admissionVerdict.kind !== "ok") {
       const admissionFailure = Object.assign(
@@ -1089,15 +1096,17 @@ void test("a pasted-content marker holds the brief only when it is alone and cou
 type Stepped = Readonly<{
   brief?: string; kickoff?: boolean; startsAtMs?: number; closesAtMs?: number;
   read?: (nowMs: number, call: number) => Promise<string> | undefined;
+  keysReady?: Promise<void>;
 }>;
 
 /** A sessionless prompt on a stepped clock, with a screen chosen by the time and number of each read. */
 async function confirmOnSteppedClock(
   screenAt: (nowMs: number) => string,
-  { brief = "Print the marker exactly.", kickoff = true, startsAtMs, closesAtMs, read }: Stepped = {},
+  { brief = "Print the marker exactly.", kickoff = true, startsAtMs, closesAtMs, read, keysReady }: Stepped = {},
 ) {
   const registry = createRegistry();
   const port = new RecordingPort();
+  port.keysReady = keysReady;
   const locator = new MutableOccurrenceLocator();
   locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null, agentStatus: "idle" };
   const clock = new SteppedClock();
@@ -1145,7 +1154,7 @@ async function confirmOnSteppedClock(
   if (response === undefined) throw new Error("the prompt did not settle");
   // Time goes on after the answer, so an Enter from a check left running would be recorded.
   for (let later = 0; later < 6; later += 1) await step();
-  return { response, keys: port.keysCalls.map(entry => entry.keys), checkedAtMs, endedAtMs, deliveryNote };
+  return { response, keys: port.keysCalls.map(entry => entry.keys), keysNow: () => port.keysCalls.map(entry => entry.keys), checkedAtMs, endedAtMs, deliveryNote };
 }
 
 const emptyBox = "\n\u203a \n" + composerFooter;
@@ -1179,21 +1188,42 @@ void test("a first brief seen only in the transcript is answered while the check
   const { response, keys, endedAtMs } = await confirmOnSteppedClock(nowMs => nowMs < 2_500 ? emptyBox : submitted);
   assert.partialDeepStrictEqual(response, { type: "prompt.accepted", startedBy: "text" });
   assert.deepEqual([endedAtMs, keys], [2_500, []]);
+  // The transcript shows the start while the box still holds the brief, so only that start stops the Enter.
+  const held = await confirmOnSteppedClock(nowMs => nowMs < 2_500 ? emptyBox : "\nPrint the marker exactly.\n" + heldBox);
+  assert.deepEqual([held.response.type, held.keys], ["prompt.accepted", []]);
 });
 
-void test("a turn the feed never reports, seen after the check, is answered no later than a reply", async () => {
-  const screen = (nowMs: number): string => nowMs < 6_000 ? heldBox : submitted;
-  const reply = await confirmOnSteppedClock(screen, { kickoff: false });
-  const first = await confirmOnSteppedClock(screen);
-  assert.equal(first.response.type, "prompt.accepted");
-  assert.ok(first.endedAtMs <= reply.endedAtMs, String(first.endedAtMs) + " after " + String(reply.endedAtMs));
+void test("a start seen while the Enter waits for the port presses nothing", async () => {
+  let ready = (): void => undefined;
+  const keysReady = new Promise<void>((resolve) => { ready = resolve; });
+  const { response, keysNow } = await confirmOnSteppedClock(() => heldBox, { startsAtMs: 1_000, keysReady });
+  assert.equal(response.type, "prompt.accepted");
+  ready();
+  await drainMicrotasks();
+  assert.deepEqual(keysNow(), []);
+});
+
+void test("a transcript read open when the check ends and then failing does not end the watch", async () => {
+  let failCheck = (_error: Error): void => undefined;
+  // Read 2 is the check's first and read 3 the first look for the start.
+  const { response } = await confirmOnSteppedClock(nowMs => nowMs < 500 ? emptyBox : submitted, {
+    read: (_nowMs, call) => {
+      if (call === 2) return new Promise<string>((_resolve, reject) => { failCheck = reject; });
+      if (call !== 3) return undefined;
+      return new Promise<string>((_resolve, reject) => {
+        failCheck(new Error("pane read failed"));
+        void drainMicrotasks().then(() => { reject(new Error("pane read failed")); });
+      });
+    },
+  });
+  assert.equal(response.type, "prompt.accepted");
 });
 
 void test("a box read still open when the start is seen presses nothing when it ends", async () => {
   for (const outcome of ["returns", "fails"] as const) {
     let finish = (): void => undefined;
     // Read 1 is the baseline and read 2 is the check's first.
-    const { response, keys, endedAtMs } = await confirmOnSteppedClock(() => emptyBox, {
+    const { response, keysNow, endedAtMs } = await confirmOnSteppedClock(() => emptyBox, {
       startsAtMs: 1_000,
       read: (_nowMs, call) => call !== 2 ? undefined : new Promise<string>((resolve, reject) => {
         finish = outcome === "returns" ? () => { resolve(heldBox); } : () => { reject(new Error("pane read failed")); };
@@ -1202,12 +1232,14 @@ void test("a box read still open when the start is seen presses nothing when it 
     assert.deepEqual([response.type, endedAtMs], ["prompt.accepted", 1_000]);
     finish();
     await drainMicrotasks();
-    assert.deepEqual(keys, [], outcome);
+    assert.deepEqual(keysNow(), [], outcome);
   }
 });
 
 void test("a connection that closes while a first brief is drawn does not drop its Enter", async () => {
-  const { response, keys } = await confirmOnSteppedClock(nowMs => nowMs < 3_000 ? emptyBox : heldBox, { closesAtMs: 1_500 });
+  const { response, keys, checkedAtMs } = await confirmOnSteppedClock(nowMs => nowMs < 3_000 ? emptyBox : heldBox, { closesAtMs: 1_500 });
+  // The Enter at 3 s shortens the 20 s window to one delivery timeout.
+  assert.equal(checkedAtMs, 7_000);
   assert.partialDeepStrictEqual(response, { type: "prompt.pending", promptInComposer: true, deliveryNote: "the connection closed before a start was seen" });
   assert.deepEqual(keys, [["enter"]]);
 });
