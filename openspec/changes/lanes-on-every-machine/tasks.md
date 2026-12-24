@@ -447,14 +447,14 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Holds CAI-3168.
 - [ ] 12.15 CAI-6180 `cairn lane start --standalone --resume` clears a saved parent link
   - `cairn lane set-parent --clear` does it by hand. #486 was closed without a merge; the ticket says why.
-- [ ] 12.16 CAI-4972 A resumed Codex lane takes its brief instead of `startup-unrecognized`
+- [x] 12.16 CAI-4972 A resumed Codex lane takes its brief instead of `startup-unrecognized`
   - Needs one live resume first; the known screens are recognized now.
-- [ ] 12.17 CAI-3874 `cairn lane start` names an expired Codex sign-in instead of timing out
+- [x] 12.17 CAI-3874 `cairn lane start` names an expired Codex sign-in instead of timing out
 - [x] 12.18 CAI-5675 A GitHub lane start logs how long its shell setup took
   - Waits for its trigger: the next start that runs into the 10-second limit.
 - [x] 12.19 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
   - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
-- [ ] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
+- [x] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
 - [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.9)
   - Holds CAI-4745 and CAI-6003. An approach gate first. It starts from the close that 12.9 turns on, because replacing the pane's shell with the agent (exec) would cover macOS only.
@@ -491,14 +491,16 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
   - Split from 12.39 for size.
 - [x] 12.44 CAI-6809 agent-config: a lane never waits at a Claude permission prompt; it is refused at once and told what to do instead (merged: agent-config#724)
-- [ ] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
-- [ ] 12.46 CAI-6825 agent-config: the lane hooks ask Cairn who an agent's parent is now, instead of reading the roster only (depends on: 12.45)
+- [x] 12.45 CAI-6817 The lane hooks see a parent that was changed with `cairn lane set-parent`
+- [x] 12.46 CAI-6825 agent-config: the lane hooks ask Cairn who an agent's parent is now, instead of reading the roster only (depends on: 12.45)
   - Split from 12.45, because it changes another repository.
 - [x] 12.47 CAI-6836 A lane start on a Mac waits up to 10 seconds for its GitHub shell setup, instead of refusing after 2
-- [ ] 12.48 CAI-6838 After a Herdr restart, an agent that was resumed by hand counts as back, and only its own closed pane takes it off the list
+- [x] 12.48 CAI-6838 After a Herdr restart, an agent that was resumed by hand counts as back, and only its own closed pane takes it off the list
   - Split from 12.39: the connector's part, before its command and tool.
 - [ ] 12.49 CAI-6848 An agent's knowledge-base server on the host loads the search index at the first search, instead of at every start
   - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
+- [ ] 12.50 CAI-6857 `cairn lane parent` starts without loading the whole CLI, so a lane hook on a Windows machine gets its answer in time (depends on: 12.45)
+  - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
 
 ## Keel
 
@@ -675,12 +677,12 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.39"], "complexity": "judgment", "gate": "none" },
     { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "complexity": "standard", "gate": "none" },
+    { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "waitsFor": "The operator lifts his stop of Dec 12 on lanes that close themselves.", "complexity": "standard", "gate": "none" },
     { "task": "12.10", "ticket": "CAI-5253", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.11", "ticket": "CAI-5875", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.12", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.13", "ticket": "CAI-3851", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.14", "ticket": "CAI-3171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.14", "ticket": "CAI-3171", "noPr": null, "dependsOn": [], "waitsFor": "Two real lanes have run and ended on the Windows host under the new cleanup rule.", "complexity": "standard", "gate": "none" },
     { "task": "12.15", "ticket": "CAI-6180", "noPr": null, "dependsOn": [], "waitsFor": "Someone meets a lane that stayed under its old orchestrator after a resume with --standalone.", "complexity": "standard", "gate": "none" },
     { "task": "12.16", "ticket": "CAI-4972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.17", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -688,7 +690,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
-    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The design check of CAI-5477 picks the macOS way: the agent replaces the shell of its pane.", "complexity": "judgment", "gate": "none" },
     { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13", "12.27"], "complexity": "standard", "gate": "none" },
@@ -715,7 +717,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.46", "ticket": "CAI-6825", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" },
     { "task": "12.47", "ticket": "CAI-6836", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.48", "ticket": "CAI-6838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.49", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.50", "ticket": "CAI-6857", "noPr": null, "dependsOn": ["12.45"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
