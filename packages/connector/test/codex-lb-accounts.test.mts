@@ -17,9 +17,12 @@ const cookie = "codex_lb_dashboard_session=sentinel-cookie";
 
 /** A codex-lb on loopback that answers like the pinned one, and an admin login file held in memory. */
 async function gateway(context: TestContext, {
-  loginStatus = 200, role = "operator", accounts = [] as object[], onLogin = undefined as undefined | (() => Promise<void>),
-  listHeld = false, session = undefined as object | undefined,
+  loginStatus = 200, role = "operator", accounts = [] as { accountId: string; alias?: unknown }[], onLogin = undefined as undefined | (() => Promise<void>),
+  listHeld = false, session = undefined as object | undefined, writeReply = "ok",
+  onWrite = undefined as undefined | (() => Promise<void>),
 } = {}) {
+  const stored = [...accounts];
+  let listsFail = false;
   const requests: string[] = [];
   const cookies: (string | undefined)[] = [];
   let logins = 0;
@@ -44,8 +47,23 @@ async function gateway(context: TestContext, {
         });
         return;
       }
+      if (request.method === "PUT" || request.method === "DELETE") {
+        const id = decodeURIComponent((request.url ?? "").split("/")[3] ?? "");
+        const at = stored.findIndex((account) => account.accountId === id);
+        if (writeReply === "ok" || writeReply === "lost") {
+          if (request.method === "DELETE") stored.splice(at, 1);
+          else stored[at] = { ...stored[at]!, alias: (JSON.parse(body) as { alias: string }).alias };
+        }
+        void (onWrite?.() ?? Promise.resolve()).then(() => {
+          if (writeReply === "lost") return void response.destroy();
+          if (writeReply === "refused") response.writeHead(403);
+          response.end(JSON.stringify(writeReply === "refused" ? { error: { code: "read_only_access", message: "sentinel-detail" } } : { status: "ok" }));
+        });
+        return;
+      }
       if (listHeld) { response.on("close", () => abandoned()); held(); return; }
-      response.end(JSON.stringify({ accounts }));
+      if (listsFail) return void response.destroy();
+      response.end(JSON.stringify({ accounts: stored }));
     });
   });
   context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
@@ -61,7 +79,9 @@ async function gateway(context: TestContext, {
       ? { kind: "unusable", reason: "gateway-key-missing" }
       : { kind: "read", key: JSON.stringify({ username, password }), identity: "first" }),
   });
-  return { requests, cookies, dropped, listing, messages, open, port: address.port };
+  const failLists = () => { listsFail = true; };
+  const add = (account: { accountId: string }) => { stored.push(account); };
+  return { requests, cookies, dropped, listing, messages, open, port: address.port, failLists, add };
 }
 
 const row = (accountId: string, alias: string | null, status = "active") =>
@@ -203,7 +223,119 @@ void test("the accounts reader is built from the gateway's installed codex-lb po
   const opened: unknown[] = [];
   const config = { connector: { modelGateway: { mode: "gateway", codex: { port: 2455 } },
     providerUsage: { codex: { port: 2460, adminLoginPath: "admin-login" } } } } as unknown as Parameters<typeof providerAccountOptions>[0];
-  providerAccountOptions(config, () => undefined, (options) => { opened.push(options); return { list: () => Promise.reject(new Error("unused")) }; });
+  providerAccountOptions(config, () => undefined, (options) => { opened.push(options); return { list: () => Promise.reject(new Error("unused")), write: () => Promise.reject(new Error("unused")) }; });
   assert.deepEqual(opened.map((options) => ({ ...(options as object), onDiagnostic: undefined })),
     [{ installedPort: 2455, usagePort: 2460, adminLoginPath: "admin-login", onDiagnostic: undefined }]);
+});
+
+type Accounts = ReturnType<typeof createCodexLbAccounts>;
+async function rows(accounts: Accounts) {
+  const listed = await accounts.list(signal);
+  assert.ok(listed.status === "available");
+  return listed.accounts;
+}
+const handleOf = async (accounts: Accounts, label: string) => (await rows(accounts)).find((account) => account.displayLabel === label)!.handle;
+const remove = (handle: string) => ({ balancer: "codex", op: "remove", handle }) as const;
+const rename = (handle: string, label: string) => ({ balancer: "codex", op: "rename", handle, label }) as const;
+const writes = (requests: readonly string[]) => requests.filter((entry) => /^(?:PUT|DELETE) /u.test(entry));
+
+void test("a removed account is gone from the next list", async (context) => {
+  const { requests, open } = await gateway(context, { accounts: [row("acct_first", "Work"), row("acct_second", "Home")] });
+  const accounts = open();
+  const handle = await handleOf(accounts, "Work");
+  assert.deepEqual(await accounts.write(remove(handle), signal), { status: "done" });
+  assert.deepEqual((await rows(accounts)).map((account) => account.displayLabel), ["Home"]);
+  assert.deepEqual(writes(requests), ["DELETE /api/accounts/acct_first"]);
+});
+
+void test("a rename is done only when the list shows the new name", async (context) => {
+  const { requests, messages, open } = await gateway(context, { accounts: [row("acct_first", "Work")] });
+  const accounts = open();
+  const handle = await handleOf(accounts, "Work");
+  const result = await accounts.write(rename(handle, "Office"), signal);
+  assert.deepEqual(result, { status: "done" });
+  assert.equal(await handleOf(accounts, "Office"), handle);
+  assert.deepEqual(writes(requests), [`PUT /api/accounts/acct_first/alias ${JSON.stringify({ alias: "Office" })}`]);
+  const visible = JSON.stringify([result, messages]);
+  for (const secret of ["acct_", "example.invalid", username, password, "sentinel-cookie"]) assert.equal(visible.includes(secret), false, secret);
+  assert.deepEqual(messages.slice(2, 4), [`provider accounts: codex rename ${handle} started`, `provider accounts: codex rename ${handle} ended: done`]);
+});
+
+void test("a retired handle changes nothing", async (context) => {
+  const { requests, open, add } = await gateway(context, { accounts: [row("acct_first", "Work")] });
+  const accounts = open();
+  const handle = await handleOf(accounts, "Work");
+  await accounts.write(remove(handle), signal);
+  add(row("acct_first", "Work"));
+  requests.length = 0;
+  for (const change of [remove(handle), rename(handle, "Office")]) {
+    assert.deepEqual(await accounts.write(change, signal), { status: "unavailable", reason: "unknown-account" });
+  }
+  assert.deepEqual(writes(requests), []);
+  assert.notEqual(await handleOf(accounts, "Work"), handle);
+});
+
+void test("a lost delete reply is settled by reading the list", async (context) => {
+  for (const change of [remove, (handle: string) => rename(handle, "Office")]) {
+    const { requests, open } = await gateway(context, { accounts: [row("acct_first", "Work")], writeReply: "lost" });
+    const accounts = open();
+    assert.deepEqual(await accounts.write(change(await handleOf(accounts, "Work")), signal), { status: "done" });
+    assert.equal(writes(requests).length, 1, "never sent twice");
+  }
+});
+
+void test("a change that no read can settle is unconfirmed", async (context) => {
+  const ignored = await gateway(context, { accounts: [row("acct_first", "Work")], writeReply: "ignored" });
+  const accounts = ignored.open();
+  assert.deepEqual(await accounts.write(remove(await handleOf(accounts, "Work")), signal), { status: "unconfirmed" });
+  let fail: () => void = () => undefined;
+  const unread = await gateway(context, { accounts: [row("acct_first", "Work")], onWrite: () => { fail(); return Promise.resolve(); } });
+  fail = unread.failLists;
+  const second = unread.open();
+  assert.deepEqual(await second.write(remove(await handleOf(second, "Work")), signal), { status: "unconfirmed" });
+});
+
+void test("a refused change reads as refused and keeps only a listed code", async (context) => {
+  const { requests, messages, open } = await gateway(context, { accounts: [row("acct_first", "Work")], writeReply: "refused" });
+  const accounts = open();
+  const result = await accounts.write(remove(await handleOf(accounts, "Work")), signal);
+  assert.deepEqual(result, { status: "unavailable", reason: "write-refused" });
+  assert.equal(writes(requests).length, 1);
+  assert.equal(JSON.stringify([result, messages]).includes("sentinel-detail"), false);
+});
+
+void test("a name the label check hides is refused before the write", async (context) => {
+  const { requests, open } = await gateway(context, { accounts: [row("acct_first", "Work")] });
+  const accounts = open();
+  const handle = await handleOf(accounts, "Work");
+  for (const label of ["someone@example.invalid", "acct_first spare", `${username.toUpperCase()} main`, `x ${password}`, "12345", " padded "]) {
+    assert.deepEqual(await accounts.write(rename(handle, label), signal), { status: "unavailable", reason: "name-hidden" }, label);
+  }
+  assert.deepEqual(writes(requests), []);
+});
+
+void test("without an admin login every write is refused", async (context) => {
+  const { requests, open } = await gateway(context, { accounts: [row("acct_first", "Work")] });
+  for (const change of [remove("a".repeat(43)), rename("a".repeat(43), "Office")]) {
+    assert.deepEqual(await open({ adminLoginPath: undefined }).write(change, signal), { status: "unavailable", reason: "not-configured" });
+  }
+  assert.deepEqual(requests, []);
+});
+
+void test("a second change while the first runs sends nothing", async (context) => {
+  let release: () => void = () => undefined;
+  let arrived: () => void = () => undefined;
+  const sent = new Promise<void>((resolve) => { arrived = resolve; });
+  const { requests, open } = await gateway(context, { accounts: [row("acct_first", "Work")], onWrite: () => {
+    arrived();
+    return new Promise<void>((resolve) => { release = resolve; });
+  } });
+  const accounts = open();
+  const handle = await handleOf(accounts, "Work");
+  const first = accounts.write(remove(handle), signal);
+  await sent;
+  assert.deepEqual(await accounts.write(remove(handle), signal), { status: "unavailable", reason: "busy" });
+  release();
+  assert.deepEqual(await first, { status: "done" });
+  assert.equal(writes(requests).length, 1);
 });

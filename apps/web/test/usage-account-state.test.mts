@@ -4,6 +4,9 @@ import type { ProviderAccountsResult } from "@cairn/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { chromium } from "playwright";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
 import type { UsageReading } from "../src/features/transport/index.ts";
 import type { AccountRow } from "../src/features/usage/index.tsx";
@@ -111,4 +114,40 @@ void test("a host without an Access session does not ask for the Codex list", ()
     assert.equal((query?.options as { enabled?: boolean } | undefined)?.enabled, accessSession);
     assert.doesNotMatch(rows[1] ?? "", /Live list unavailable/u);
   }
+});
+
+void test("Remove asks first and shows the list read back", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const window = { status: "unavailable" } as const;
+  const row = (handle: string) => ({ handle: handle.repeat(43), accountState: "active", displayLabel: null, fiveHour: window, weekly: window });
+  const stored = [row("a"), row("b")];
+  const sent: unknown[] = [];
+  await page.route("**/settings/provider-accounts", (route) => {
+    const request = route.request().postDataJSON() as { op: string; handle?: string };
+    if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt, accounts: stored } });
+    sent.push(request);
+    stored.splice(stored.findIndex((account) => account.handle === request.handle), 1);
+    return route.fulfill({ json: { status: "done" } });
+  });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as { mountCodexAccounts(container: Element): void };
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    harness.mountCodexAccounts(container);
+  }, sharedWebTestServerUrl());
+
+  const second = page.getByRole("listitem").filter({ hasText: "Unnamed account 2" });
+  await second.getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Remove Unnamed account 2?").waitFor();
+  assert.deepEqual(sent, [], "asking sends nothing");
+  await page.getByRole("button", { name: "Confirm removal" }).click();
+  await page.getByText("Removed", { exact: true }).waitFor();
+  await second.waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("listitem").count(), 1);
+  assert.deepEqual(sent, [{ balancer: "codex", op: "remove", handle: "b".repeat(43) }]);
 });
