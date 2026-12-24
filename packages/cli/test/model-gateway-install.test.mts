@@ -4204,7 +4204,7 @@ const serverChanges = (adapter: FakeDockerAdapter) => adapter.calls.flatMap(({ a
   command === "container" && ["start", "stop", "rm"].includes(verb!) && id === fakeContainerId("teamclaude") ? [verb] : []);
 
 void test("CAI-6884 a declined sign-in leaves a new TeamClaude running without an account, and Codex and Gemini finished", async () => withTemporaryDirectory(async (directory) => {
-  const { adapter, docker } = fakeGemini("darwin");
+  const { adapter, docker, state } = fakeGemini("darwin");
   docker.accountFileExists = false;
   const record = emptyRecord();
   const atQuestion: unknown[] = [];
@@ -4226,6 +4226,12 @@ void test("CAI-6884 a declined sign-in leaves a new TeamClaude running without a
   }
   assert.deepEqual([docker.containers.get("cliproxyapi")?.running, record.modelGateway?.codexOnboarding?.confirmed], [true, true]);
   assert.deepEqual(serverChanges(docker), []);
+  // A kind that failed is the news; the sign-in still owed must not make it look like one.
+  docker.containers.get("cliproxyapi")!.running = false;
+  state.blockedPort = true;
+  record.modelGateway = { ...record.modelGateway!, unfinished: ["claude", "gemini"] };
+  assert.match(await run() ?? "", /could not start container cliproxyapi/u);
+  assert.deepEqual([atQuestion.length, signInRequired], [3, 2]);
 }));
 
 for (const { label, rows, owned, expected, serves } of [
@@ -4292,8 +4298,11 @@ void test("CAI-6884 a server that never ran gets the current version, whatever v
 void test("CAI-6884 an account saved before the server ever started gets its certificate from the first start", async () => withTemporaryDirectory(async (directory) => {
   const adapter = new FakeDockerAdapter();
   adapter.volumes.add("teamclaude-data");
+  adapter.volumeLabels.set("teamclaude-data", CAIRN_CREATED_LABEL);
+  const rows = accountRows(adapter);
   assert.equal(await install(adapter, directory, { ...emptyRecord(), agentKinds: ["claude"] }, []), undefined);
   assert.equal(await readFile(teamClaudeCaPath(directory), "utf8"), PUBLIC_CA_FIXTURE);
+  assert.deepEqual(accountRows(adapter), rows, "a volume with an account gets no placeholder");
 }));
 
 void test("CAI-6884 the company account's name cannot be the placeholder's", () => {
