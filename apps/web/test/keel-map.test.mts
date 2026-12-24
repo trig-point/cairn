@@ -42,6 +42,10 @@ void test("an opened finished box shows its groups as boxes of their own, with n
   assert.deepEqual(drawn(map)[0], ["fold:alpha:1", 1, false, "2 of 2 done"]);
   assert.deepEqual([map.finished, edgesOf(map).map(([id]) => id).filter((id) => String(id).endsWith("fold:alpha:1"))], [2, []]);
   assert.ok(edgesOf(map).some(([id]) => id === "fold:alpha:1->fold:beta:2"));
+  // Alpha's first wave has open work again and its second is finished; the only link between them starts at a finished task.
+  const states = new Map<string, MapInput["tasks"][number]["state"]>([["1.2", "ready"], ["1.3", "done"]]);
+  const mixed = mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => ({ ...task, state: states.get(task.task) ?? task.state })) }, { kind: "folded" });
+  assert.deepEqual([mixed.nodeOfTask.get("1.3"), edgesOf(mixed).filter(([id]) => String(id).endsWith("->fold:finished"))], ["fold:finished", []]);
 });
 
 void test("a box names its open tasks by ticket or number and title, says how many more do not fit, and names no finished task", () => {
@@ -78,6 +82,7 @@ void test("the critical path marks only links between open tasks", () => {
   const map = mapKeel(mapFixture, { kind: "section", section: "beta" });
   assert.deepEqual(edgesOf(map), [["task:2.1->task:2.2", true]]);
   assert.deepEqual(edgesOf(mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? { ...task, state: "done" as const } : task)) }, { kind: "section", section: "beta" })), [["task:2.1->task:2.2", false]]);
+  assert.deepEqual(edgesOf(mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, state: "done" as const } : task)) }, { kind: "section", section: "beta" })), [["task:2.1->task:2.2", false]]);
 });
 
 void test("the wave view draws its tasks with their direct dependencies and dependents muted in their own columns, and only a task with a ticket opens", () => {
