@@ -105,6 +105,12 @@ export const claudeSettings = JSON.stringify({ disableAllHooks: true, enableAllP
   "cc-plugin-flag@builtin": false,
 } });
 
+const accountGuardPlugin = "cc-plugin-sec-default@builtin";
+export const isAccountGuard = (plugin: unknown): boolean => (plugin as { source?: unknown } | null)?.source === accountGuardPlugin;
+// Team and Enterprise accounts always load Claude Code's own policy guard, and no setting switches it off.
+export const permittedClaudePlugins = (plugins: unknown): boolean =>
+  Array.isArray(plugins) && plugins.length <= 1 && plugins.every(isAccountGuard);
+
 function absent(path: string): boolean {
   try { return lstatSync(path, { throwIfNoEntry: false }) === undefined; }
   catch { return false; }
