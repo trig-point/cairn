@@ -420,7 +420,7 @@ void test("a config sets at most one of the three review judges", () => {
     configSchema.safeParse({ ...input, reviewHistory }).error?.issues.map(({ message }) => message) ?? [];
   assert.deepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: pooled }), []);
   assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, command: "claude" } }), []);
-  assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, registryPath: "models.env" } }), []);
+  assert.notDeepEqual(messages({ dataHostNodeId: "review-data-host", claudeJudge: { ...pooled, registryPath: "registry" } }), []);
   assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), claudeJudge: pooled }),
     ["Subscription judging requires a separate executor"]);
   for (const names of [["subscriptionJudge", "claudeJudge"], ["codexJudge", "claudeJudge"],

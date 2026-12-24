@@ -8,7 +8,7 @@ import { provisionReviewAdmission } from "@cairn/critic-harness";
 import { codexJudgeIdentity, nativeJudgeIdentity } from "@cairn/critic-harness/judge-execution";
 import { reviewJudge } from "../src/bin.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
-import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, type ReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
+import { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewCodexRoute, type ReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
 import { createClaudeJudge, judgeRouteLimitMs, createCodexJudge, withJudgeRoute, type OpenCodexJudgeRoute } from "../src/subscription-judge.ts";
 
 const posix = { skip: process.platform === "win32" };
@@ -157,7 +157,7 @@ void test("the Claude judge on the pool opens its route inside the permit and cl
   assert.ok(lines.some(line => line.includes("seat checks failed")), lines.join("\n"));
 });
 
-void test("each judge setting builds its own judge, and the pooled Claude judge claims as the Sonnet judge", async context => {
+void test("each judge setting builds its own judge, and the pooled Claude judge claims as the Sonnet judge", context => {
   const paths = { command: "/unused", registryPath: "/unused" };
   const service = {} as Parameters<typeof createClaudeJudge>[1];
   const opened: string[] = [];
