@@ -336,7 +336,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       const found = [...this.containers.values()].filter((entry) => filter.startsWith("id=") ? `id=${entry.containerId}` === filter
         : `label=${this.containerLabels.get(entry.containerId)}` === filter);
       const format = argumentsList[argumentsList.indexOf("--format") + 1];
-      if (format !== "{{.Names}}" && format !== "{{.ID}}") return { exitCode: 1, stdout: "" };
+      if (argumentsList.includes("--format") && format !== "{{.Names}}" && format !== "{{.ID}}") return { exitCode: 1, stdout: "" };
       return { exitCode: 0, stdout: found.map((entry) => `${format === "{{.Names}}" ? entry.name : entry.containerId}\n`).join("") };
     }
     const expectedName = filter.replace(/^name=\^\/?/u, "").replace(/\$$/u, "");
