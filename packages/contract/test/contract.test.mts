@@ -79,6 +79,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",
+  "tracked-work.may-start.get",
   "tracked-work.register",
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
