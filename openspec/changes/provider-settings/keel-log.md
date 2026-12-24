@@ -17,3 +17,8 @@
 - 2026-12-24 | 7.32 | added | operator | Accounts move from setup to Settings, so an empty row says what to do.
 - 2026-12-24 | 7.33 | added | operator | After such a setup a gateway can have no account, and a start there fails late.
 - 2026-12-24 | 7.34 | added | operator | He wants accounts in Settings instead of setup, and named Gemini too.
+- 2026-12-24 | 7.35 | added | missed | The code of 7.2 and 7.18 is released, but no task turned it on.
+- 2026-12-24 | 7.36 | added | missed | 7.35 adds a second user, and codex-lb then refuses a login without a name.
+- 2026-12-24 | 7.5 | dependency | missed | The operator sees every Codex account only after 7.35.
+- 2026-12-24 | 7.37 | added | missed | The dashboard's sign-in form asks for a name too once 7.35 adds a second user.
+- 2026-12-24 | 7.35 | dependency | missed | It adds the second user, so 7.37 has to come first.

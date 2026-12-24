@@ -321,7 +321,7 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 
 ### Requirement: A keel task can wait for an outside event
 
-A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged, and SHALL NOT refuse a start. Such a task SHALL get no part when free lanes split its wave, and SHALL NOT be reported as a task without a ticket.
+A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged. The lane check SHALL refuse a start only on a complete `waits-for-task`, `waits-for-event` or `not-in-plan` answer of `cairn tracked-work may-start`. An Urgent ticket SHALL pass `not-in-plan` only. Every other answer, `finished` included, SHALL admit the start. The check SHALL send each answer as `plan.answer`, one word from the list in the telemetry contract. Such a task SHALL get no part when free lanes split its wave, and SHALL NOT be reported as a task without a ticket.
 
 The page SHALL show the event on waiting and in-flight tasks and never on done ones, and `cairn tracked-work show` SHALL print it for each waiting task.
 
@@ -486,7 +486,7 @@ Item input updates SHALL compare the caller's item version with the stored versi
 
 ### Requirement: Agent delivery uses the store-first channel
 
-The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, next-step notices, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path.
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan, SHALL be typed into the recipient's pane instead.
 
 #### Scenario: The recipient reads later
 

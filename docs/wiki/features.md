@@ -71,10 +71,12 @@ reply goes back to the agent's pane.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
   `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
   `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
-  groups orchestrators under it. `sidecar.directorCopyCrews` lists the crews the director directs. The
+  groups orchestrators under it. The panel also lists orchestrators, each with a **Directed** tick. A
+  listed name that no orchestrator has reads **Not found**; clear its tick to remove it. Until you
+  change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects, when no orchestrator can take it. A project with no named orchestrator counts when
-  its plan is in the same repository as a listed orchestrator's project. Without the setting, the director
+  its plan is in the same repository as a listed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
 
 ### Running an ask's command
@@ -170,11 +172,18 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - Each task shows **Done**, **In flight**, **Ready**, **Waiting**, **Not read** or **Not found**
   ([what they mean](tracked-work-states.md#tasks-whose-ticket-is-not-read-or-not-found)). In a
   section or wave view, click a task with a linked ticket to open its panel.
-- **Show** picks **All sections and waves** (boxes per section and wave, each reading `N of M
-  done`, with a count of tasks not read or not found), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
-  are limited.
+- **Show** picks **All sections and waves**, a single section, or a single wave. A wave can split into
+  parts like `Wave 2a` when lanes are limited.
+- **All sections and waves** draws a box per section and wave, headed by both. A box reads `N of M
+  done`, counts tasks not read or not found, and names its open tasks by ticket key (or task number)
+  and title, with what each waits for. It names four at most, then says `+N more`.
+- Boxes whose tasks are all done fold into one box, `26 done`. Click it to show them, and **Fold 26
+  done** to close them again. When every task is done the map says `All N tasks done`.
+- An arrow joins two boxes only when an open task in the second depends on a task in the first. The
+  critical path marked is the longest chain of open work. On a phone the waves run from top to bottom.
 - The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
-- Tasks with no dependency links sit in a **Not linked to other tasks** list.
+- In a section or wave view, tasks with no dependency links sit in a **Not linked to other tasks**
+  list. **All sections and waves** has no such list: those tasks are in their boxes.
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.
@@ -295,6 +304,9 @@ with the `agents_not_back_read` tool and drops an entry with `agents_not_back_di
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
 **Require my approval before agent docs are published** is on in Settings, new agent documents wait
 here. The inbox is open only to an operator signed in through Cloudflare Access.
+
+A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
+If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
 
 ## Settings
 

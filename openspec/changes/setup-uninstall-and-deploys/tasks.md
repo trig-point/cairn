@@ -93,6 +93,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 5.8 CAI-4001 OPS (no PR): agents can use the desktop of the macOS test machine without a prompt
 - [ ] 5.9 CAI-6594 OPS (no PR): Codex's sandbox accounts are removed from the remaining places in a fleet machine's user folder
   - The places that mattered were cleaned on Dec 22.
+- [ ] 5.13 CAI-6900 A fleet machine whose disk is nearly full sends one phone alert and shows it on Fleet Health (depends on: 2.3)
 
 ## 6. Install tests that wait
 
@@ -184,12 +185,13 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
 - [ ] 10.1 CAI-6877 SPIKE (no PR): plan for setup without the Claude and Codex sign-in, which moves to Settings
 - [x] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
 - [ ] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
-- [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first
+- [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first (depends on: 10.10)
 - [ ] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
 - [ ] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
 - [ ] 10.7 CAI-6886 Setup and the host install ask for no Claude or Codex sign-in; the last line names Settings (depends on: 10.5, 10.6)
 - [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.7)
 - [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
+- [x] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
 
 ## Keel
 
@@ -237,6 +239,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "5.10", "ticket": "CAI-6869", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-6866", "noPr": null, "dependsOn": [], "waitsFor": "A real machine shows the wrong message, or a Mac member is uninstalled after a take-over.", "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-6873", "noPr": null, "dependsOn": [], "waitsFor": "The next machine that has to be adopted.", "complexity": "standard", "gate": "none" },
+    { "task": "5.13", "ticket": "CAI-6900", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The setup work of section 10 is done.", "complexity": "standard", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["5.2", "5.10"], "waitsFor": "The next fleet update, then a time from the operator.", "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-4832", "noPr": null, "dependsOn": [], "waitsFor": "A decision on how a key that several machines share is replaced on all of them.", "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-5757", "noPr": "OPS", "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
@@ -304,12 +307,13 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "10.1", "ticket": "CAI-6877", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator's word on when the installer half may merge.", "complexity": "judgment", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6881", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.3", "ticket": "CAI-6882", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5014 is in main.", "complexity": "standard", "gate": "none" },
-    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.4", "ticket": "CAI-6883", "noPr": null, "dependsOn": ["10.10"], "complexity": "judgment", "gate": "none" },
     { "task": "10.5", "ticket": "CAI-6884", "noPr": null, "dependsOn": ["10.2", "10.3"], "complexity": "judgment", "gate": "none" },
     { "task": "10.6", "ticket": "CAI-6885", "noPr": null, "dependsOn": ["10.4"], "complexity": "standard", "gate": "none" },
     { "task": "10.7", "ticket": "CAI-6886", "noPr": null, "dependsOn": ["10.5", "10.6"], "waitsFor": "CAI-5014, CAI-6879 and CAI-6880 are in main.", "complexity": "judgment", "gate": "none" },
     { "task": "10.8", "ticket": "CAI-6887", "noPr": null, "dependsOn": ["10.7"], "complexity": "standard", "gate": "none" },
-    { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" }
+    { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
+    { "task": "10.10", "ticket": "CAI-6898", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

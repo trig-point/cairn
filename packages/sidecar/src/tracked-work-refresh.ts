@@ -20,7 +20,7 @@ import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
-import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
+import { KeelNotices, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
@@ -362,7 +362,7 @@ export class TrackedWorkRefresher {
   }
 
   /** One read per item at a time: a second call while a whole-item read is in flight joins it, and one behind a follow-up waits for it. */
-  refreshItem(itemId: string, notices?: KeelNoticePass): Promise<void> {
+  refreshItem(itemId: string): Promise<void> {
     // Checked before the store read: once stop() resolves, the store may close while a sweep is still looping.
     if (this.#shutdown.signal.aborted) return Promise.resolve();
     const item = this.#store.item(itemId);
@@ -373,8 +373,8 @@ export class TrackedWorkRefresher {
       return Promise.resolve();
     }
     const running = this.#inFlight.get(itemId);
-    if (running !== undefined) return running.targeted ? running.done.then(() => this.refreshItem(itemId, notices)) : running.done;
-    return this.#track(itemId, false, (signal) => this.#read(item, signal, notices));
+    if (running !== undefined) return running.targeted ? running.done.then(() => this.refreshItem(itemId)) : running.done;
+    return this.#track(itemId, false, (signal) => this.#read(item, signal));
   }
 
   /** Aborts the item's read before the next send or write, and the shared status read when no active item is left. */
@@ -419,7 +419,6 @@ export class TrackedWorkRefresher {
    * A `fresh` pass waits out a read in flight and starts its own, so the read uses the connection as it is now.
    */
   async #pass(items: () => readonly TrackedItem[], connectionIds: readonly string[], fresh = false): Promise<void> {
-    const notices = this.#notices?.pass();
     for (const connectionId of connectionIds) {
       this.#passing.add(connectionId);
       this.readTeamKeys(connectionId);
@@ -432,7 +431,7 @@ export class TrackedWorkRefresher {
       for (const item of items()) {
         if (this.#shutdown.signal.aborted) return;
         if (fresh) await this.#inFlight.get(item.itemId)?.done;
-        await this.refreshItem(item.itemId, notices);
+        await this.refreshItem(item.itemId);
         await yieldToEventLoop();
       }
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
@@ -441,7 +440,7 @@ export class TrackedWorkRefresher {
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
     }
-    await this.#dispatchDue(notices);
+    await this.#dispatchDue();
   }
 
   /** Applies each wanted initiative's current project list; a read that fails or finds no initiative leaves its projects as they were. Returns the new item IDs. */
@@ -521,18 +520,37 @@ export class TrackedWorkRefresher {
     const now = this.#now().getTime();
     const overdue = new Set([...this.#pollDue].filter(([connectionId, due]) => now >= due && !this.#passing.has(connectionId)).map(([connectionId]) => connectionId));
     for (const connectionId of overdue) this.#poll(connectionId);
-    const notices = this.#notices?.pass();
     for (const item of this.#store.listItems()) {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted) return;
       const { connectionId } = item.projectRef;
-      if (!overdue.has(connectionId) && !this.#passing.has(connectionId)) this.#evaluate(item.itemId, notices);
+      if (!overdue.has(connectionId) && !this.#passing.has(connectionId)) this.#evaluate(item.itemId);
     }
-    await this.#dispatchDue(notices);
+    await this.#sendNotices();
+    await this.#dispatchDue();
+  }
+
+  /** One round of notices over all projects; only a sweep starts it. */
+  async #sendNotices(): Promise<void> {
+    const round = this.#notices?.pass();
+    if (round === undefined) return;
+    for (const { itemId } of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return;
+      const item = this.#store.item(itemId);
+      const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
+      const driver = item === undefined ? undefined : this.#driverOf(item.projectRef.connectionId);
+      if (item === undefined || policy === undefined || driver === undefined) continue;
+      try {
+        this.#notices?.evaluate({ item, evidence: loadItemEvidence(this.#store, item), evaluatedAt: this.#now().getTime(), policy, refreshIntervalMs: driver.refreshIntervalMs }, round);
+      } catch (error) {
+        this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   /** Derives the item from its stored rows and keeps the reads a repeat could answer, each with the time its wait ends. */
-  #evaluate(itemId: string, notices?: KeelNoticePass): void {
+  #evaluate(itemId: string): void {
     if (this.#shutdown.signal.aborted) return;
     const item = this.#store.item(itemId);
     const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
@@ -558,11 +576,6 @@ export class TrackedWorkRefresher {
       if (!retryable(request, latest?.failure ?? null)) return [];
       return [{ request, key, dueAt: this.#ledger.dueAt(itemId, key, latest === undefined ? 0 : Date.parse(latest.startedAt), driver.refreshIntervalMs) }];
     }));
-    try {
-      this.#notices?.evaluate({ item, evidence: input.evidence, evaluatedAt: input.evaluatedAt, policy, refreshIntervalMs: driver.refreshIntervalMs }, notices);
-    } catch (error) {
-      this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
     this.#waits?.evaluate(item, policy.staleAfterMs);
   }
 
@@ -573,18 +586,18 @@ export class TrackedWorkRefresher {
   }
 
   /** Polls come first: nothing is read again while a pass runs, and each pass calls back here when it finishes. */
-  async #dispatchDue(notices = this.#notices?.pass()): Promise<void> {
+  async #dispatchDue(): Promise<void> {
     for (const itemId of [...this.#plans.keys()]) {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted || this.#passing.size > 0) return;
       if (this.#inFlight.has(itemId)) continue;
-      this.#evaluate(itemId, notices);
+      this.#evaluate(itemId);
       const item = this.#store.item(itemId);
       const due = (this.#plans.get(itemId) ?? []).filter((entry) => entry.dueAt <= this.#now().getTime());
-      if (item !== undefined && due.length > 0) await this.#followUp(item, due, notices);
+      if (item !== undefined && due.length > 0) await this.#followUp(item, due);
     }
     const next = this.#now().getTime() < this.#signalAfter ? undefined : this.#nextSignal();
-    if (next !== undefined) await this.#readSignalled(next.item, next.signalled, notices);
+    if (next !== undefined) await this.#readSignalled(next.item, next.signalled);
     this.#rearm();
   }
 
@@ -604,7 +617,7 @@ export class TrackedWorkRefresher {
   }
 
   /** Project and membership requests are one membership read; links and merges are each one targeted read of the requested subjects. */
-  #followUp(item: TrackedItem, due: readonly FollowUp[], notices?: KeelNoticePass): Promise<void> {
+  #followUp(item: TrackedItem, due: readonly FollowUp[]): Promise<void> {
     const { itemId } = item;
     if (this.#held.has(item.projectRef.connectionId)) return Promise.resolve();
     return this.#track(itemId, true, async (signal) => {
@@ -626,7 +639,7 @@ export class TrackedWorkRefresher {
       await step(batch, async (linear) => void await this.#readLinks(item.projectRef, linear, itemId, signal, { ids, refusal: this.#quota?.headroom() ?? undefined }));
       const prs = new Set(named("merge").map((entry) => refKey(entry.request.subject)));
       await step(named("merge"), (github) => this.#readMerges(item.projectRef, github.refreshIntervalMs, itemId, signal, prs));
-      this.#evaluate(itemId, notices);
+      this.#evaluate(itemId);
     });
   }
 
@@ -658,7 +671,7 @@ export class TrackedWorkRefresher {
   }
 
   /** The project with its tickets, and the links and blockers of the tickets the signal names; the poll keeps everything else. */
-  #readSignalled(item: TrackedItem, signalled: PendingProject, notices?: KeelNoticePass): Promise<void> {
+  #readSignalled(item: TrackedItem, signalled: PendingProject): Promise<void> {
     const ref = item.projectRef;
     this.#signalAfter = Infinity;
     this.#asked.set(refKey(ref), signalled.generation);
@@ -681,7 +694,7 @@ export class TrackedWorkRefresher {
       } finally {
         this.#signalAfter = this.#now().getTime() + cost.requests * SIGNAL_REQUEST_PACE_MS;
       }
-      this.#evaluate(item.itemId, notices);
+      this.#evaluate(item.itemId);
     });
   }
 
@@ -702,7 +715,7 @@ export class TrackedWorkRefresher {
       && open.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
   }
 
-  async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
+  async #read(item: TrackedItem, signal: AbortSignal): Promise<void> {
     const passAt = this.#now().getTime();
     this.#ledger.poll(item.itemId);
     this.#suppressed.delete(item.itemId);
@@ -726,7 +739,7 @@ export class TrackedWorkRefresher {
     }
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
-    this.#evaluate(item.itemId, notices);
+    this.#evaluate(item.itemId);
   }
 
   /**

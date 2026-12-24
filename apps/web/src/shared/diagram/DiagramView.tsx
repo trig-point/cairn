@@ -25,7 +25,7 @@ const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<Card
   const onAction = useContext(CardAction);
   const title = <div className="diagram-card-title" title={node.title}>{node.label}</div>;
   return (
-    <div className="diagram-card" data-kind={node.kind ?? "card"} data-muted={node.muted === true ? "" : undefined}>
+    <div className="diagram-card" title={node.hover} data-kind={node.kind ?? "card"} data-muted={node.muted === true ? "" : undefined}>
       <Handle type="target" position={Position.Left} isConnectable={false} />
       {node.action === undefined || onAction === undefined ? title : (
         <div className="diagram-card-head">

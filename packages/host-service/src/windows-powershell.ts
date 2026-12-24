@@ -642,6 +642,7 @@ while ($null -ne ($line = $realIn.ReadLine())) {
       $runspace.Open()
       $runspace.SessionStateProxy.Path.SetLocation([Management.Automation.WildcardPattern]::Escape([string]$request.directory)) | Out-Null
       $shell.Runspace = $runspace
+      if ($null -ne $request.privateInput) { $runspace.SessionStateProxy.SetVariable('privateInput', [string]$request.privateInput) }
       [void]$shell.AddScript([string]$request.script)
       try { $output.Write(($shell.Invoke() | Out-String)) }
       catch {
@@ -674,7 +675,7 @@ const SCRIPT_HOST_OPERATION = "script-host";
 type SharedScriptRun = ToolRun | Readonly<{ failure: StepFailure; beforeDispatch?: boolean }>;
 
 type SharedPowerShell = Readonly<{
-  run(operation: string, script: string, report?: (timing: ScriptTransportTiming) => void, signal?: AbortSignal, drain?: boolean): Promise<SharedScriptRun>;
+  run(operation: string, script: string, report?: (timing: ScriptTransportTiming) => void, signal?: AbortSignal, drain?: boolean, privateInput?: string): Promise<SharedScriptRun>;
   close(): Promise<SharedPowerShellReport>;
 }>;
 /** What one shared scope did: requests answered, helpers started, and the longest a request waited for its turn. */
@@ -762,7 +763,7 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies, backgr
   };
 
   return {
-    run: (operation, script, report, signal, drain) => {
+    run: (operation, script, report, signal, drain, privateInput) => {
       const queuedAt = now();
       let dispatched = false;
       const cancelled = { failure: { step: operation, message: "the shared PowerShell request was cancelled" }, beforeDispatch: true };
@@ -770,7 +771,8 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies, backgr
       // Read now, not when the queue reaches it: the caller may change either before then.
       let request: Readonly<Record<string, unknown>>;
       try {
-        request = { script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd() };
+        request = { script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd(),
+          ...(privateInput === undefined ? {} : { privateInput }) };
       } catch (error) {
         return Promise.resolve({ failure: { step: operation, message: `could not read the calling folder: ${error instanceof Error ? error.message : String(error)}` } });
       }
@@ -814,8 +816,8 @@ export async function withSharedPowerShell<T>(work: () => Promise<T>, dependenci
 }
 
 /** Runs a whole script in the shared session, answering as its own powershell.exe would; undefined when there is none. */
-export function runInSharedPowerShell(operation: string, script: string, drain?: boolean): Promise<SharedScriptRun> | undefined {
-  return currentSharedPowerShell()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain);
+export function runInSharedPowerShell(operation: string, script: string, drain?: boolean, privateInput?: string): Promise<SharedScriptRun> | undefined {
+  return currentSharedPowerShell()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain, privateInput);
 }
 
 // One definition for every script: Add-Type refuses a second, different definition of the same type in a shared session.

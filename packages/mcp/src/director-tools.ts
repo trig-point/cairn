@@ -97,6 +97,7 @@ function answer(reply: ServerMessage) {
 		case "already-tracked": return line(`Already on the board as item ${result.itemId}.`);
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
+		case "directed-crews": return line(JSON.stringify(result.crews));
 		case "error": return failure(result.code);
 	}
 }
@@ -423,6 +424,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name}) => readReady(options, name));
+	registrar.registerTool("directed_crews_read", {
+		roles: ROLES,
+		title: "Read the directed crews",
+		description: `Returns as JSON the names of the crews the director directs. ${FOR_WHOM} ` +
+			"Only the operator changes the list, on the Operator asks page.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",

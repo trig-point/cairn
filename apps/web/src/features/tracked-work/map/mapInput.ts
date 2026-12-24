@@ -18,13 +18,14 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
   const tickets = new Map(detail.taskMapping.map((entry) => [entry.task, members.get(refKey(entry.issueRef)) ?? null]));
   const splitting = freeLanes?.kind === "known" && freeLanes.count > 0;
   return {
-    criticalPath: keel.criticalPath,
+    criticalPath: keel.openCriticalPath,
     tasks: keel.tasks.map((task) => {
       const title = titles.get(task.section);
       const elsewhere = ticketElsewhere(task);
       return {
         task: task.task,
         ticket: elsewhere?.identifier ?? tickets.get(task.task) ?? null,
+        name: task.title,
         ...(task.ticket === null ? { title: task.title } : {}),
         ...(elsewhere === null ? {} : { elsewhere: { owner: ownerName(elsewhere), state: elsewhere.where === "tracked" ? elsewhere.workflowStateName : null } }),
         dependsOn: task.dependsOn,

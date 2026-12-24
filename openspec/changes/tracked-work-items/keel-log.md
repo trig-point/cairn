@@ -11,3 +11,5 @@
 - 2026-12-24 | 4.1 | stalled | operator | The owner set the report aside on Dec 11; the plan showed it as ready.
 - 2026-12-24 | 6.54, 6.55 | added | split | The approach review of 6.48 found three changes in it.
 - 2026-12-24 | 6.48 | dependency | split | It uses the plan walk of 6.51 and no longer waits for the lane check.
+- 2026-12-24 | 6.55 | stalled | missed | A start goes on when the plan cannot be read, so the links stay until it is known how often that happens. The condition stood on the ticket only.
+- 2026-12-24 | 6.56 | added | missed | With 20 projects a busy hour needs more Linear requests than the board allows itself; 6.53 fixed only the points.
