@@ -1975,6 +1975,7 @@ export const wireMessageTable = {
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "directory.list": {
@@ -3134,6 +3135,8 @@ export const wireMessageTable = {
             createdAt: { ...utcMillisecondTimestampField, optional: true },
             liveAt: { ...utcMillisecondTimestampField, optional: true },
             held: { kind: "boolean", optional: true },
+            reason: { ...nonEmptyStringField, optional: true },
+            settled: { kind: "boolean", optional: true },
           },
         },
       },
