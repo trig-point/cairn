@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { GITHUB_HOST, loadConfig, MAXIMUM_TIMER_DELAY_MILLISECONDS, scheduledReviewRepositorySchema } from "@cairn/contract/config";
 import { darwinProcessProbeArguments, parseDarwinProcessProbe } from "@cairn/host-service";
 import {
-  COMMITTED_VIEW_DIRECTORY, DRAIN_MS, DRAIN_PROBE_MS, fetchPinnedReview, isReviewSeatWorkspaceName, launchSignedInReviewSeat,
+  COMMITTED_VIEW_DIRECTORY, DRAIN_MS, DRAIN_PROBE_MS, fetchPinnedReview, isReviewSeatWorkspaceName, launchSignedInReviewSeat, type RemoteReviewSeatInput,
   preparationGroupGone, privateCredentialDirectory, privateReviewFile, REVIEW_SEAT_SCRATCH_PREFIX, REVIEW_SEAT_SLOT,
   REVIEW_SEAT_WORKSPACE_PREFIX, VIEW_GROUP_DIRECTORY, verifyCredentialAncestors, viewProgram,
   resolveReviewExecutable, ReviewFetchRefusal, reviewBootIdentity, reviewDigest, reviewProcessIdentity, setViewDirectories,
@@ -289,9 +289,10 @@ export async function runReviewSeatWorker(stateRoot: string, request: Request, o
     const operatorRules = readFileSync(join(codexHome, "AGENTS.md"), "utf8");
     if (!operatorRules.trim()) return { refusal: "operator-rules-unavailable" };
     rulesDigest = reviewDigest(operatorRules);
-    const result = await launchSignedInReviewSeat({ kind: "codex", repo: round.checkout, head: request.head, baseRef: round.baseRef,
+    const seat: RemoteReviewSeatInput = { kind: "codex", repo: round.checkout, head: request.head, baseRef: round.baseRef,
       gateway: { route: qualified.route, roundDirectory: workspace }, prompt: request.prompt, operatorRules,
-      signal, timeoutMs: Math.max(1, request.deadlineAt - Date.now()), preparationGate: gate, processGate: gate });
+      signal, timeoutMs: Math.max(1, request.deadlineAt - Date.now()), preparationGate: gate, processGate: gate };
+    const result = await launchSignedInReviewSeat(seat);
     return result;
   };
   try { reply = await run(); }

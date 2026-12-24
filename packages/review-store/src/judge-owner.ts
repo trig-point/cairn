@@ -14,6 +14,13 @@ export const ownerDefinition = `CREATE TABLE ${ownerTable} (
   expires_at_ms INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID`;
 
+export const accountTable = "review_judge_account";
+/** `account` is the login that was checked before the claim. */
+export const accountDefinition = `CREATE TABLE ${accountTable} (
+  judge_run_id TEXT PRIMARY KEY,
+  account TEXT NOT NULL
+) STRICT, WITHOUT ROWID`;
+
 export const judgeRefusal = (code: string, message: string) => ({ ok: false as const, code, message });
 
 export function hostJudgeClock(): JudgeClock {
@@ -25,14 +32,20 @@ export function prepareHostJudgeClock(): typeof hostJudgeClock {
   return hostJudgeClock;
 }
 
-export function ownerTableExists(database: DatabaseSync): boolean {
-  const row = database.prepare("SELECT type, sql FROM main.sqlite_schema WHERE name = ? COLLATE NOCASE").get(ownerTable);
+function exactTableExists(database: DatabaseSync, table: string, definition: string, incompatible: string): boolean {
+  const row = database.prepare("SELECT type, sql FROM main.sqlite_schema WHERE name = ? COLLATE NOCASE").get(table);
   if (row === undefined) return false;
-  if (row.type !== "table" || row.sql !== ownerDefinition || database.prepare(
+  if (row.type !== "table" || row.sql !== definition || database.prepare(
     "SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE",
-  ).get(ownerTable)) throw new ReviewHistoryError("incompatible", "Judge claim owner table is incompatible");
+  ).get(table)) throw new ReviewHistoryError("incompatible", incompatible);
   return true;
 }
+
+export const ownerTableExists = (database: DatabaseSync): boolean =>
+  exactTableExists(database, ownerTable, ownerDefinition, "Judge claim owner table is incompatible");
+
+export const accountTableExists = (database: DatabaseSync): boolean =>
+  exactTableExists(database, accountTable, accountDefinition, "Judge account table is incompatible");
 
 export function checkJudgeOwner(database: DatabaseSync, callerNodeId: string, owner: JudgeOwner,
   clock: JudgeClock): JudgePreflightReply | ReturnType<typeof judgeRefusal> {

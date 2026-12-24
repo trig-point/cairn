@@ -10,6 +10,7 @@ import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { readRevokeEvidence } from "./install-revoke-evidence.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type StageResult } from "./install-stage-receipts.mts";
 import { INSTALL_NOT_STARTED, isSafeAccessCode } from "./install-helper-diagnostic.mts";
+import { installErrorSummary, type BootstrapFailure } from "./install-macos-error-line.mts";
 import { InstallerDidNotStart, installStartMarker, launchInstaller, type InstallerLaunch } from "./processes.mts";
 import { pairRevokeConfirmed, ProductAgentCheckError, recordProductBrowser, recordProductStep } from "../../../ci/installed-product.mts";
 import { requireProductAgents } from "../../../ci/installed-product-agents.mts";
@@ -110,7 +111,7 @@ export function bootstrapEnvironment(args: readonly string[], environment = proc
   return child;
 }
 
-type BootstrapOptions = InstallerLaunch & { recordLog?: (path: string) => void; protectedOutput?: boolean };
+type BootstrapOptions = InstallerLaunch & { recordLog?: (path: string) => void; recordExit?: (code: number | null) => void; protectedOutput?: boolean };
 
 export async function privateBootstrap(program: string, args: string[], directory: string, cwd: string, summary: string | undefined,
   options: BootstrapOptions = {}): Promise<string> {
@@ -139,6 +140,7 @@ export async function privateBootstrap(program: string, args: string[], director
     console.error("Bootstrap log or summary could not be finalized");
   }
   if ("error" in result) throw result.error;
+  options.recordExit?.(code);
   if (code === 3) {
     if (options.protectedOutput) throw new AccessFailure("ACCESS_INSTALL_FAILED");
     const instruction = (await readFile(path, "utf8")).split(/\r?\n/u).filter(line => /^[a-z][a-z0-9-]*: /u.test(line)).at(-1);
@@ -460,6 +462,15 @@ export async function recordInstallStages(
   if (!failure && !setupFinished) throw new Error("Fresh setup completion receipt is missing");
 }
 
+/** Always records the exit code; the error keeps its class and message. */
+export async function attachBootstrapFailure(error: unknown, exit: number, path: string, tokenFile: string, scriptFile: string): Promise<void> {
+  const bootstrap: BootstrapFailure = { exit };
+  try {
+    bootstrap.read = { log: await readFile(path, "utf8"), secrets: [(await readFile(tokenFile, "utf8")).trim()], script: await readFile(scriptFile, "utf8") };
+  } catch { console.error("Install error line unavailable"); }
+  Object.assign(error as object, { bootstrap });
+}
+
 async function install(state: State, record?: ReturnType<typeof macStageReceipts>): Promise<void> {
   if (!state.signInsSaved || state.planted === undefined) throw new Error("Install requires a clean start and saved sign-ins");
   const selection = installBootstrapArguments(), sha = selection[1]!;
@@ -470,14 +481,19 @@ async function install(state: State, record?: ReturnType<typeof macStageReceipts
   const bundle = await fetchPublished("bootstrap", publishedBuild(), stateDirectory);
   const before = record ? await installRuns() : undefined;
   let failure: { error: unknown } | undefined;
+  let exit: number | null = null, log: string | undefined;
   try {
     const output = await privateBootstrap("/bin/sh", args, stateDirectory, bundle, record ? undefined : required("GITHUB_STEP_SUMMARY"), {
-      recordLog: path => { state.bootstrapLog = path; },
+      recordLog: path => { state.bootstrapLog = log = path; },
+      recordExit: code => { exit = code; },
       protectedOutput: true,
       marker: installStartMarker(state, "installStarted", updated => privateJson(statePath, updated, true)),
     });
     if (!confirmedInstallCommit(output, sha)) throw new Error("The installer did not confirm the nightly commit");
-  } catch (error) { failure = { error }; }
+  } catch (error) {
+    failure = { error };
+    if (record && exit && log !== undefined) await attachBootstrapFailure(error, exit, log, state.inputs.cloudflareTokenFile!, join(bundle, "install.sh"));
+  }
   const receiptFailures = record ? await collectFailures([() => recordInstallStages(record, before, state.bootstrapLog, sha, failure)]) : [];
   if (failure) {
     if (receiptFailures.length > 0) console.error("Install stage receipt unavailable");
@@ -945,7 +961,11 @@ if (isEntry(import.meta.url, "install-macos")) {
     const message = receiptStage ? macFailureCode(error, process.argv[2]) ?? "detail unavailable"
       : error instanceof AccessFailure ? safeAccessError(error) : redactStageError(error instanceof Error ? error.message : String(error), token);
     console.error(message); process.exitCode = message === LEFTOVER_UNRESOLVED ? LEFTOVER_UNRESOLVED_EXIT : 1;
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      const line = receiptStage && ["install", "health"].includes(process.argv[2]!)
+        ? installErrorSummary(process.argv[2]!, error, token ? [token] : [], { log: EVIDENCE.setupLog, attempt: process.env.GITHUB_RUN_ATTEMPT ?? "1" }) : "";
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n${line}`);
+    }
   }
   const emitter = process.env.CAIRN_TELEMETRY_HELPER;
   if (existsSync(join(home, ".config", "cairn", "grafana-cloud.env"))) {

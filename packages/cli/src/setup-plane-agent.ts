@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 
-import { occurrenceLeaseKey } from "@cairn/sidecar";
+import { AGENT_CLI_START_REFUSAL_CODES, occurrenceLeaseKey } from "@cairn/sidecar";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent } from "./lane-start.ts";
 
@@ -54,6 +54,16 @@ function spawnedTarget(plane: PlaneConnection, requestId: string | undefined, in
   if (start?.type !== "agent.spawned") return undefined;
   const state = plane.history().findLast((message) => message.type === "agent.state" && sameTarget(message, start));
   return targetOf(state?.type === "agent.state" ? { ...state, nodeId: start.nodeId } : start);
+}
+
+/** The sidecar's line for a start it refused and left nothing behind; it is kept as evidence. */
+function refusedStart(plane: PlaneConnection | undefined, requestId: string | undefined, evidence: ServerMessage[]): string | undefined {
+  if (requestId === undefined) return undefined;
+  const reply = plane?.history().find((message): message is Extract<ServerMessage, { type: "error" }> => message.type === "error"
+    && message.requestId === requestId && message.code === "spawn-failed"
+    && message.daemonCode !== undefined && AGENT_CLI_START_REFUSAL_CODES.has(message.daemonCode));
+  if (reply !== undefined) evidence.push(reply);
+  return reply?.message;
 }
 
 // A failed check keeps every input reading of its agent, so a run on a real machine shows how it moved.
@@ -133,7 +143,11 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
 }
 
 async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Target | undefined, spawned: boolean,
-  kill: KillProgress, signal: () => AbortSignal, evidence: ServerMessage[], note: (message: string) => void): Promise<PlaneAgentCheckResult["cleanup"]> {
+  refused: boolean, kill: KillProgress, signal: () => AbortSignal, evidence: ServerMessage[], note: (message: string) => void): Promise<PlaneAgentCheckResult["cleanup"]> {
+  if (refused) {
+    note("No agent was started.");
+    return "not-needed";
+  }
   if (!spawned) {
     note("No spawn was sent; no kill was needed.");
     return "not-needed";
@@ -313,7 +327,10 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
         screenReadReason = await captureFailedPromptScreen(plane, target, evidence);
       }
     }
-    if (reason !== undefined) cleanup = await cleanupFailedCheck(plane, target, spawned, kill,
+    const refusal = refusedStart(plane, spawnRequestId, evidence);
+    // The sidecar's line leads with what to do, so it replaces the wrapped one.
+    reason = refusal ?? reason;
+    if (reason !== undefined) cleanup = await cleanupFailedCheck(plane, target, spawned, refusal !== undefined, kill,
       runtime.cleanupSignal ?? (() => AbortSignal.timeout(30_000)), evidence, noteCleanup);
     plane?.close();
   }

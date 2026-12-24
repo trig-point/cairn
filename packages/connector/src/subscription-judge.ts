@@ -26,7 +26,9 @@ const reportsFailure = (result: unknown) => typeof result === "object" && result
 export function createSubscriptionJudge(launcher: NativeJudgeLauncher, service: ReviewAdmissionService,
   options: SubscriptionJudgeOptions = {}) {
   const { seat = paidSeat(launcher, service), diagnostic = writeDiagnostic } = options;
-  return (signal: AbortSignal, budget: JudgeRoundBudget): SubscriptionJudgeAdmission => ({
+  const { account } = launcher;
+  const admit = (signal: AbortSignal, budget: JudgeRoundBudget): SubscriptionJudgeAdmission => ({
+    ...(account !== undefined && { account }),
     settled: id => ReviewAdmission.paidReservationSettled(service, id),
     withSeat: (id, count, run) => {
       const window = budget.plan(count);
@@ -51,4 +53,6 @@ export function createSubscriptionJudge(launcher: NativeJudgeLauncher, service: 
         });
     },
   });
+  // The connector reads the setting before any admission exists, to refuse a paid round.
+  return Object.assign(admit, { account });
 }

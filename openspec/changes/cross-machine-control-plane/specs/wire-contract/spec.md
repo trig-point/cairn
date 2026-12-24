@@ -92,7 +92,8 @@ typed codes `invalid-payload`, `budget-expired`, `budget-too-large`, `stale-fenc
 `stale-daemon-generation`, `stale-leg`, `not-authorized`, `not-connected`, `not-found`, `busy`,
 `cancelled`, `daemon-refused`, `transport-failed`, `path-outside-root`, `no-root-configured`,
 `unsupported-action`, and `internal`; paths, messages, stacks, and other sensitive details never
-cross in a refusal.
+cross in a refusal. The one exception is `reason.lastFolder` on a refused `agent.start` with
+`session-not-found`, as the table above says.
 
 Each `agent.feed.status` server message may carry an optional `actionCapabilities` array from this
 same closed action set. The sidecar emits it for the machine identified by `nodeId` after accepting

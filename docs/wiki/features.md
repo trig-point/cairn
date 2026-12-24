@@ -249,7 +249,9 @@ here. The inbox is open only to an operator signed in through Cloudflare Access.
 - **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
   list the gateway's accounts and their use, as on the Usage page.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
-- **Linear access**: **Add workspace** to connect a Linear workspace.
+- **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
+  **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
+  on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
 
 The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.

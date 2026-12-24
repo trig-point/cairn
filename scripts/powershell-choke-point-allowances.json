@@ -2881,8 +2881,8 @@
       "reason": "apply in registrations; call in apply; call in inspect; call in write (2); captureLoggedToolProcess in execute (2); createSetupCliResolver in execute; desired in apply; desired in inspect (2); earlierMux in matching; execute in apply (2); execute in call; execute in inspect; execute in mcpSteps; execute in repointStaleMcpRegistrations (2); execute in setupMcpSteps (2); execute in write (2); inspect in apply (2); inspect in readBackFailure (3); inspect in registrations; inspect in repointStaleMcpRegistrations (14); matching in inspect (2); mcpSteps in setupMcpSteps; readBackFailure in repointStaleMcpRegistrations; readClaudeCorpusDefinition in desired; readRegistrationRecord in earlierMux; registrations in mcpSteps; registrations in repointStaleMcpRegistrations; runResolvedAgentCli in execute; write in apply"
     },
     "packages/cli/src/setup-member-runtime.ts": {
-      "count": 38,
-      "reason": "checkEmptyMember in checkSetupMember; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime; windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
+      "count": 40,
+      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in readGatewayAccounts; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime; windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in readCorpus; windowsUserEnvironment in readGatewayAccounts; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
     },
     "packages/cli/src/setup-member.ts": {
       "count": 2,
@@ -3301,8 +3301,8 @@
       "reason": "runScript in module scope"
     },
     "scripts/host-deploy-go.mts": {
-      "count": 19,
-      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
+      "count": 20,
+      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
       "count": 102,

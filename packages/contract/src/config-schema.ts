@@ -799,7 +799,7 @@ export const configSchemaForHome = (home?: string) => zod
         modelGateway: modelGatewaySchema,
         // Beside modelGateway, not inside it: a reinstall can replace that whole block.
         reviewSeatsUsePool: zod.boolean().optional().describe(
-          "Claude review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed); Codex seats keep their own login."),
+          "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
@@ -909,6 +909,7 @@ export const configSchemaForHome = (home?: string) => zod
         fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+        account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
       }).optional(),
     }).optional(),
     paths: zod

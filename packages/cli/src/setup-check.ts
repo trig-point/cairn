@@ -9,9 +9,9 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 
 export type SetupCheckOptions = Readonly<{
-  /** --machine-only: the unattended form with no progress: the probe only, with no browser, question or confirmation. */
+  /** --machine-only: the unattended form: the probe only, with no browser, question or confirmation. */
   machineOnly: boolean;
-  /** Checks only this machine, unattended, and still shows progress unless machineOnly. */
+  /** Checks only this machine, unattended. */
   machine?: string;
   interactive: boolean;
   answers: SetupAnswers | undefined;
@@ -40,9 +40,9 @@ async function installedHostMachines(environment: ConfigEnvironment): Promise<Se
 /** `cairn setup check`: refuses before starting any agent if it cannot finish, runs the plane probe, then asks the person. */
 export async function runSetupCheck(options: SetupCheckOptions): Promise<number> {
   const { answers, print, signal } = options;
-  const progress = options.machineOnly || options.finalCheck?.progress === false ? undefined : options.finalCheck?.progress ?? bindInstallProgress();
+  const progress = options.finalCheck?.progress === false ? undefined : options.finalCheck?.progress ?? bindInstallProgress();
   const unattended = options.machineOnly || options.machine !== undefined;
-  const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: options.machine !== undefined }, label, options.finalCheck?.clock ?? admissionClock, operation);
+  const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: unattended }, label, options.finalCheck?.clock ?? admissionClock, operation);
   requireSetup(unattended || options.interactive, "check: Run this in a terminal, or add --machine-only.");
   requireSetup(answers?.role !== "member", "check: Run this on the host.");
   // The unattended forms record no confirmation, so they need neither setup's parts record nor its answers.
@@ -54,7 +54,7 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
     ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
   requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
   const report = await runSetupPlaneProbe({ answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
-    { ...options.finalCheck, ...(options.machineOnly ? { progress: false as const } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), print }, signal);
+    { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), print }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
   if (options.machine !== undefined) print(`check: ${options.machine} passed (${report.machines.flatMap(machine => machine.kinds).join(", ")}).`);

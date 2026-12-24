@@ -109,8 +109,7 @@ function absent(path: string): boolean {
   catch { return false; }
 }
 
-function emptyClaudePolicy(home: string): boolean {
-  const config = join(home, ".claude");
+function emptyClaudePolicy(config: string): boolean {
   const blocked = ["managed-settings.json", "managed-settings.d", "policy-settings.json"];
   if (blocked.some((name) => !absent(join(config, name)))) return false;
   for (const [name, check] of [
@@ -127,7 +126,7 @@ function emptyClaudePolicy(home: string): boolean {
   return true;
 }
 
-function checkMachineStartup(binary: Binary, home: string, judged?: () => void): void {
+function checkMachineStartup(binary: Binary, home: string, judged?: () => void, claudeFolder = join(home, ".claude")): void {
   const candidatePaths = process.platform === "win32" ? windowsStartupPaths(binary) : binary === "codex" ? ["/etc/codex"]
     : binary === "claude" ? ["/etc/claude-code", "/Library/Application Support/ClaudeCode"]
     : ["/etc/muse", "/Library/Application Support/Muse"];
@@ -138,7 +137,7 @@ function checkMachineStartup(binary: Binary, home: string, judged?: () => void):
     candidatePaths.push(join(managed, preferencesFile), join(managed, userInfo().username, preferencesFile),
       join(home, "Library", "Managed Preferences", preferencesFile));
   }
-  if (binary === "claude" && !emptyClaudePolicy(home)) throw new SeatUnavailable("Claude managed policy is unqualified", "policy");
+  if (binary === "claude" && !emptyClaudePolicy(claudeFolder)) throw new SeatUnavailable("Claude managed policy is unqualified", "policy");
   if (!candidatePaths.every(absent)) throw new SeatUnavailable("CLI startup configuration is unqualified", "policy");
   // Muse on Windows reports its own machine sources later, so nothing is judged here yet.
   if (binary !== "muse" || process.platform !== "win32") judged?.();
@@ -154,9 +153,10 @@ function windowsStartupPaths(binary: Binary): string[] {
   return [join(ProgramFiles!, "ClaudeCode"), join(ProgramData!, "ClaudeCode")];
 }
 
-export function reviewMachinePolicy(binary: Binary, home: string): ReviewPreflight["policy"] {
+/** `claudeFolder` is the login folder a Claude launch really reads, when that is not the default one. */
+export function reviewMachinePolicy(binary: Binary, home: string, claudeFolder?: string): ReviewPreflight["policy"] {
   if (binary === "muse" && process.platform === "win32") return "unknown";
-  try { checkMachineStartup(binary, home); return "allowed"; }
+  try { checkMachineStartup(binary, home, undefined, claudeFolder); return "allowed"; }
   catch { return "unavailable"; }
 }
 
@@ -384,7 +384,7 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
   if (binary === "claude") {
     Object.assign(env, { MAX_THINKING_TOKENS: "20000", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", XDG_CACHE_HOME: join(scratch, "cache") });
-    if (view !== undefined) Object.assign(env, { CLAUDE_CODE_DISABLE_CLAUDE_MD: "1" });
+    if (view !== undefined) Object.assign(env, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" });
     claudeConfig(env, scratch, view !== undefined && !discovery, claudeRoute);
     return { ...base, ...(claudeRoute && { claudeRoute }), review: (model, effort, input) => ({ command, cwd, env, input, args: [
       "-p", "--model", model, "--effort", effort, "--permission-mode", "plan",

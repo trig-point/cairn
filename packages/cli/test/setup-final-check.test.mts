@@ -96,7 +96,7 @@ await test("plane check progress names each wait, updates elapsed time, and stop
     clock: { now: () => { throw new Error("Quiet check started progress"); }, schedule: () => { throw new Error("Quiet check scheduled progress"); } } }, new AbortController().signal), report());
 });
 
-await test("setup check keeps machine output quiet and stops progress before confirmation", TEST, async context => {
+await test("setup check shows machine-only progress and stops progress before confirmation", TEST, async context => {
   for (const machineOnly of [true, false]) {
     const world = await fixture(context);
     const stamp = { finishedAt: "2026-11-16T00:00:00.000Z", build: "0123456789abcdef0123456789abcdef01234567" };
@@ -105,7 +105,8 @@ await test("setup check keeps machine output quiet and stops progress before con
     if (process.platform === "win32") await writeWindowsPrivateFixture(path, text);
     else { await mkdir(dirname(path), { recursive: true }); await writeFile(path, text, { mode: 0o600 }); }
     let planeCalls = 0;
-    world.runtime.plane = () => { planeCalls += 1; return Promise.resolve(report()); };
+    let now = 0;
+    world.runtime.plane = () => { planeCalls += 1; if (machineOnly) { now = 4_000; for (const tick of [...timers]) { timers.delete(tick); tick(); } } return Promise.resolve(report()); };
     const events: string[] = [];
     const timers = new Set<() => void>();
     const asked = Promise.withResolvers<void>();
@@ -115,8 +116,8 @@ await test("setup check keeps machine output quiet and stops progress before con
       print: line => { world.lines.push(line); events.push(`print:${line}`); }, signal: new AbortController().signal, stamp: () => stamp,
       browser: { open: () => Promise.resolve(true), highlight: text => text },
       confirm: () => { asked.resolve(); return confirmation.promise; },
-      finalCheck: { runtime: () => world.runtime, clock: { now: () => 0, schedule: callback => { timers.add(callback); return () => { timers.delete(callback); }; } },
-        progress: { isTerminal: true, write: text => { events.push(text); } } } });
+      finalCheck: { runtime: () => world.runtime, clock: { now: () => now, schedule: callback => { timers.add(callback); return () => { timers.delete(callback); }; } },
+        progress: { isTerminal: !machineOnly, write: text => { events.push(text); } } } });
     if (!machineOnly) {
       await asked.promise;
       assert.equal(timers.size, 0);
@@ -127,7 +128,9 @@ await test("setup check keeps machine output quiet and stops progress before con
     assert.equal(await running, 0);
     assert.equal(planeCalls, 1);
     assert.equal(timers.size, 0);
-    assert.deepEqual(events.filter(line => line.startsWith("cairn:")), machineOnly ? [] : ["cairn: reading setup state (0s)", "cairn: checking plane agents (0s)",
+    assert.deepEqual(events.filter(line => line.startsWith("cairn:")), machineOnly
+      ? ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: checking plane agents (4s)\n", "cairn: saving check output (0s)\n"]
+      : ["cairn: reading setup state (0s)", "cairn: checking plane agents (0s)",
       "cairn: saving check output (0s)", "cairn: opening Cairn (0s)", "cairn: saving check confirmation (0s)"]);
     assert.equal(Object.hasOwn((JSON.parse(await readFile(path, "utf8")) as { parts: object }).parts, "check"), !machineOnly);
   }

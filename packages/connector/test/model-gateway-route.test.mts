@@ -15,7 +15,7 @@ import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { GatewayLaunchRoute, openReviewClaudeRoute } from "../src/model-gateway/launch-route.ts";
+import { GatewayLaunchRoute, openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -100,8 +100,53 @@ void test("leases a key-free Codex client route with subscription billing", posi
   const afterRelease = createConnection({ host: "127.0.0.1", port: Number(forwarded[1]) });
   context.after(() => afterRelease.destroy());
   await assert.rejects(once(afterRelease, "connect"), { code: "ECONNREFUSED" });
-  assert.deepEqual(await launch.openReviewCodexRoute("unknown"), { refusal: "unknown-gateway-route" });
-  assert.deepEqual(await routeFor(scratch(context), {}).openReviewCodexRoute("client"), { refusal: "gateway-unqualified" });
+  assert.deepEqual(await launch.openReviewCodexRoute("unknown"),
+    { refusal: "unknown-gateway-route", reason: "No review seat route is named unknown" });
+  assert.deepEqual(await routeFor(scratch(context), {}).openReviewCodexRoute("client"),
+    { refusal: "gateway-unqualified", reason: "The pool route is unusable: missing-route-key" });
+});
+
+void test("a local Codex review route opens only once the gateway accepts the key on its configured port", posixOnly, async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  let status = "200 OK";
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    if (status !== "") socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const port = (gateway.address() as AddressInfo).port;
+  const connector = { paths: { stateRoot: join(paths.root, "state") },
+    modelGateway: { mode: "gateway" as const, relayUrl: "wss://127.0.0.1", clientKeyPath: paths.keyPath, codex: { port } } };
+
+  const opened = await openReviewCodexRoute(connector);
+  assert.ok("route" in opened);
+  assert.match(heads[0]!, /^GET \/v1\/models [\s\S]*authorization: Bearer clk-gateway-key/iu);
+  assert.doesNotMatch(JSON.stringify(opened.route), new RegExp(KEY, "u"));
+  assert.equal(existsSync(connector.paths.stateRoot), false);
+  const lane = Number(/127\.0\.0\.1:(\d+)/u.exec(opened.route.flags.join(" "))![1]);
+  opened.release();
+  await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+
+  const refusal = async (options?: Parameters<typeof openReviewCodexRoute>[1], target = connector) => {
+    const route = await openReviewCodexRoute(target, options);
+    return "refusal" in route ? route.refusal : "opened";
+  };
+  status = "401 Unauthorized";
+  assert.equal(await refusal(), "The Codex gateway refused this machine's key");
+  status = "502 Bad Gateway";
+  assert.equal(await refusal(), "The Codex gateway gave no usable answer on its configured port");
+  status = "";
+  assert.equal(await refusal({ timeoutMs: 1 }), "The Codex gateway gave no usable answer on its configured port");
+  assert.equal(await refusal({ signal: AbortSignal.abort() }), "The round stopped before the Codex gateway answered");
+  const before = heads.length;
+  assert.deepEqual(await openReviewCodexRoute(connector, { platform: "win32" }), { refusal: "Pool review seats are unavailable on Windows" });
+  assert.deepEqual(await openReviewCodexRoute({ paths: connector.paths }), { refusal: "This machine's config has no Codex gateway route" });
+  rmSync(paths.keyPath);
+  assert.deepEqual(await openReviewCodexRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });
+  assert.equal(heads.length, before);
 });
 
 void test("a Claude review route is opened only through an accepted tunnel, and released closes its port", posixOnly, async context => {

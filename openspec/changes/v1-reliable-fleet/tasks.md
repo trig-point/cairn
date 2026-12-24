@@ -12,7 +12,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 
 - [x] 2.1 CAI-6025: fix the four failing Nightly tests and run touched nightly-only tests before merge
 - [x] 2.2 CAI-6026: route scheduled Install runs to home Tart and Hyper-V guests with a fast runner-online check
-- [ ] 2.3 CAI-6029: retire the dead AWS install workflows and recover-run44-windows-state.yml after home guests pass three nights
+- [ ] 2.3 CAI-6029: retire the dead AWS install workflows and recover-run44-windows-state.yml
 - [x] 2.4 CAI-6045: repair the remaining Nightly failures
 - [x] 2.5 CAI-6432: the backup-init cases pass on an elevated windows-latest runner (#114, dc49eeca8)
 - [x] 2.6 CAI-6437: the sidecar compose-local-connector file finishes inside the 150 s limit in the Windows nightly
@@ -48,7 +48,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 5.13a CAI-6412: a host deploy that cannot roll back safely ends ROLLBACK-UNSAFE, an outside outage ends EXTERNAL-OUTAGE, and the M5 holds both as alert-only without publishing
 - [x] 5.13 CAI-6263: before a host deploy reports DONE, a start-only spawn canary passes, and an outside outage gets its own non-DONE outcome
 - [x] 5.14 CAI-6266: when the connector or control plane is degraded, a supported command starts or attaches to an agent directly in Herdr and registers its session
-- [ ] 5.15 CAI-6426: OPS (no PR): a dedicated Windows VM on the UM870 runs the host deploy spawn smoke and stateful install tests
+- [x] 5.15 CAI-6426: OPS (no PR): a dedicated Windows VM on the UM870 runs the host deploy spawn smoke and stateful install tests
 
 ## 6. Connector reliability
 
@@ -71,7 +71,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "1.5", "ticket": "CAI-6044", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.1", "ticket": "CAI-6025", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.2", "ticket": "CAI-6026", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": null },
+    { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "waitsFor": "Both home test guests, the Mac and the Windows one, have passed three scheduled Install runs in a row.", "complexity": "standard", "gate": null },
     { "task": "2.4", "ticket": "CAI-6045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.5", "ticket": "CAI-6432", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.6", "ticket": "CAI-6437", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },

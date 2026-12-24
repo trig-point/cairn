@@ -119,7 +119,7 @@ const failure = z.strictObject({ ...transition, code: z.enum([
   "revision_unavailable", "evidence_failed", "budget_exhausted", "transport_failed", "invalid_scorer_output", "persistence_failed",
 ]), message: terminalMessage });
 const skip = z.strictObject({ ...transition, message: terminalMessage });
-const claimArguments = z.strictObject({ roundKey, judgeRunId: id, details: z.union([legacyClaimDetails, z.strictObject({ skip: z.literal(false), ...subscription })]) });
+const claimArguments = z.strictObject({ roundKey, judgeRunId: id, details: z.union([legacyClaimDetails, z.strictObject({ skip: z.literal(false), ...subscription, account: label.optional() })]) });
 
 export const judgeWriteRequest = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("judge.claim"), operationId: id, arguments: claimArguments }),

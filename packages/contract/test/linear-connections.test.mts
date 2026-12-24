@@ -22,9 +22,10 @@ void test("a Linear change is refused, never rewritten, when its name, workspace
 });
 
 void test("the Linear connections reply holds only public fields: a config row may lack a workspace and a check time, and nothing else is allowed", () => {
-  const reply = { rows: [{ name: "personal", workspace: null, source: "config", checkedAt: null }, { name: "work", workspace: "work", source: "settings", checkedAt: "2026-12-11T12:00:00.000Z" }], writable: false };
+  const reply = { rows: [{ name: "personal", workspace: null, source: "config", checkedAt: null, webhook: null }, { name: "work", workspace: "work", source: "settings", checkedAt: "2026-12-11T12:00:00.000Z", webhook: "on" }], writable: false };
   assert.deepEqual(linearConnectionsResponseSchema.parse(reply), reply);
   assert.equal(linearConnectionsResponseSchema.safeParse({ ...reply, rows: [{ ...reply.rows[1], key: "lin_api_fixture" }] }).success, false);
+  assert.equal(linearConnectionsResponseSchema.safeParse({ ...reply, rows: [{ ...reply.rows[1], secret: "5e".repeat(32) }] }).success, false);
   assert.equal(linearConnectionsResponseSchema.safeParse({ rows: reply.rows }).success, false);
 });
 

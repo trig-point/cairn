@@ -376,8 +376,11 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
     }
     endpoint = approvedEndpoint(input);
   } catch (error: unknown) {
-    if (Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && Date.now() >= deadlineAt) {
-      return { ...artifacts(null, null), status: "no_output", reason: "Seat stopped", timedOut: true };
+    const timedOut = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && Date.now() >= deadlineAt;
+    // A stop whose cause is this seat's own failure leaves that failure as the seat's answer.
+    const stoppedByOthers = input.signal?.aborted === true && (input.signal.reason as Error | undefined)?.cause !== error;
+    if (timedOut || stoppedByOthers) {
+      return { ...artifacts(null, null), status: "no_output", reason: "Seat stopped", ...(timedOut && { timedOut }) };
     }
     const reason = error instanceof Error ? error.message : "Seat setup failed";
     return { ...artifacts(null, null), status: "config_error", reason };
