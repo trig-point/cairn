@@ -461,13 +461,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     const entrypoint = entrypointIndex < 0 ? null : [argumentsList[entrypointIndex + 1] ?? ""];
     const volume = argumentsList[argumentsList.indexOf("--volume") + 1] ?? "";
     const [volumeName, mountPath, mode] = volume.split(":");
-    const ports: FakeContainer["ports"] = {};
-    for (let index = 0; index < argumentsList.length; index += 1) {
-      if (argumentsList[index] !== "--publish") continue;
-      const [hostIp, hostPort, containerPort] = (argumentsList[index + 1] ?? "").split(":");
-      if (hostIp === undefined || hostPort === undefined || containerPort === undefined) continue;
-      ports[`${containerPort}/tcp`] = [{ HostIp: hostIp, HostPort: hostPort }];
-    }
+    const ports = publishedPorts(argumentsList);
     const known = Object.values(MODEL_GATEWAY_IMAGES).flatMap((pin) => [pin, ...pin.earlier].flatMap((entry) => [entry.reference, entry.repoDigest]));
     const imageIndex = argumentsList.findIndex((argument) => known.includes(argument));
     const image = argumentsList[imageIndex] ?? "";
@@ -493,6 +487,17 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (argumentsList.includes("--label")) this.labelled.add(name);
     return { exitCode: 0, stdout: fakeContainerId(name) };
   }
+}
+
+function publishedPorts(argumentsList: readonly string[]): FakeContainer["ports"] {
+  const ports: FakeContainer["ports"] = {};
+  for (let index = 0; index < argumentsList.length; index += 1) {
+    if (argumentsList[index] !== "--publish") continue;
+    const [hostIp, hostPort, containerPort] = (argumentsList[index + 1] ?? "").split(":");
+    if (hostIp === undefined || hostPort === undefined || containerPort === undefined) continue;
+    ports[`${containerPort}/tcp`] = [{ HostIp: hostIp, HostPort: hostPort }];
+  }
+  return ports;
 }
 
 function fakeContainerCertificateExport(sourceText: string): string | undefined {
