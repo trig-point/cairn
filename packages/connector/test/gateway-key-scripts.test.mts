@@ -12,6 +12,8 @@ import { createHash } from "node:crypto";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, managedGatewayKeyOwner } from "@cairn/contract/fleet";
 import { CODEX_LB_KEYS_SCRIPT } from "../src/model-gateway/scripts/codex-lb-keys.ts";
 import { TEAMCLAUDE_KEYS_SCRIPT } from "../src/model-gateway/scripts/teamclaude-keys.ts";
+import { createClaudeAccounts } from "../src/uplink/claude-accounts.ts";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
@@ -368,4 +370,57 @@ void test("codex-lb script: a delete removes the named rows that certify their h
   const { reply, state } = await codexLbRun(before, { op: "delete", names: [nameOf("alpha", KEY), WRONG, "operator"] });
   assert.deepEqual(reply, { done: true });
   assert.deepEqual(state.keys.map((row) => row.name), [WRONG, "operator"]);
+});
+
+/** Docker as the Claude account list uses it: two inspects, then the script, run here against the stand-ins. */
+function claudeDocker(directory: string, digest: string, input: Readonly<Record<string, string>>): Parameters<typeof createClaudeAccounts>[0]["docker"] {
+  return async (argumentsList, script) => {
+    if (argumentsList[0] === "container") return { exitCode: 0, stdout: `${"a".repeat(64)} true image\n` };
+    if (argumentsList[0] === "image") return { exitCode: 0, stdout: JSON.stringify([digest]) };
+    const body = script!.slice(script!.indexOf("\n") + 1);
+    const ran = await run(process.execPath, ["--input-type=module", "-"], `const INPUT = ${JSON.stringify(input)};\n${body}`, directory,
+      { STUB_CONFIG_PATH: input.configPath });
+    return { exitCode: ran.code, stdout: ran.stdout };
+  };
+}
+
+void test("the Claude account list joins a state only to a name held once, and replies with no email or key", options, async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-claude-list-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const account = (name: string, id: string) => ({ id, name, type: "oauth", accountUuid: `uuid-${id}`, accessToken: `token-${id}-000000` });
+  const accounts = [account("Work", "one"), account("Twin", "two"), account("Twin", "three"),
+    account("someone@example.invalid", "four"), account(`leak ${KEY}`, "five")];
+  const configPath = join(directory, "teamclaude.json");
+  writeFileSync(configPath, JSON.stringify({ proxy: { apiKey: KEY, trustLoopback: false }, accounts }));
+  const configModule = join(directory, "config.mjs");
+  writeFileSync(configModule, TEAMCLAUDE_STUB);
+  const server = createServer((request, response) => {
+    if (request.headers["x-api-key"] !== KEY) { response.writeHead(401).end(); return; }
+    response.end(JSON.stringify({ accounts: accounts.map(({ name }) => ({ name, provider: "anthropic", status: "active" })) }));
+  });
+  context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const logged: string[] = [];
+  const port = createClaudeAccounts({ onDiagnostic: (message) => logged.push(message),
+    docker: claudeDocker(directory, MODEL_GATEWAY_IMAGES.claude.repoDigest, {
+      configModule: pathToFileURL(configModule).href, configPath,
+      statusUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/teamclaude/status` }) });
+
+  const first = await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS));
+  assert.ok(first.status === "available");
+  assert.deepEqual(first.accounts.map((row) => [row.displayLabel, row.accountState]).sort(),
+    [["Twin", "unknown"], ["Twin", "unknown"], ["Work", "active"], [null, "unknown"], [null, "active"]].sort());
+  assert.equal(new Set(first.accounts.map((row) => row.handle)).size, 5);
+  const again = await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS));
+  assert.ok(again.status === "available");
+  assert.deepEqual(again.accounts.map((row) => row.handle), first.accounts.map((row) => row.handle));
+  assert.doesNotMatch(JSON.stringify(first), /@|fixture-key|token-|uuid-/u);
+  assert.doesNotMatch(logged.join("\n"), /@|fixture-key|token-|Work|Twin/u);
+});
+
+void test("an earlier TeamClaude pin is not asked for its accounts and reads as needing an update", options, async () => {
+  const port = createClaudeAccounts({ onDiagnostic: () => undefined,
+    docker: claudeDocker(tmpdir(), MODEL_GATEWAY_IMAGES.claude.earlier[0]!.repoDigest, {}) });
+  assert.deepEqual(await port.list(AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS)), { status: "unavailable", reason: "unsupported" });
 });

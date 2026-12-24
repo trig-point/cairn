@@ -5555,10 +5555,10 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
 
 void test("cancelling a balancer account list aborts the read", async () => {
   let signal: AbortSignal | undefined;
-  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { signIn: () => Promise.reject(new Error("unused")), write: () => Promise.reject(new Error("unused")), list: (given) => {
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { signIn: () => Promise.reject(new Error("unused")), write: () => Promise.reject(new Error("unused")), list: (given) => {
     signal = given;
     return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
-  } } } });
+  } } } } });
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "list" }, "list"), world.link);
   await flushActionWork();
   assert.equal(signal?.aborted, false);
@@ -5570,8 +5570,8 @@ void test("cancelling a balancer account list aborts the read", async () => {
 void test("a balancer sign-in reaches the sign-in port and not the writes", async (context) => {
   const asked: unknown[] = [];
   const unused = () => Promise.reject(new Error("unused"));
-  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { list: unused, write: unused,
-    signIn: (request) => { asked.push(request); return Promise.resolve({ status: "pending" }); } } } });
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { list: unused, write: unused,
+    signIn: (request) => { asked.push(request); return Promise.resolve({ status: "pending" }); } } } } });
   world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "add" }, "add"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
   assert.deepEqual(asked, [{ balancer: "codex", op: "add" }]);
