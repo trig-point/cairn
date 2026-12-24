@@ -1599,6 +1599,7 @@ void test("a refusal the handler reported reads at once and before any other rea
     assert.equal(pool.charge(nodeId), 1);
     await pool.recover(() => Promise.resolve(paneGoneProof()));
     assert.deepEqual(listedOf(pool), [{ name: request.name, reason: "Agent start timed out", settled: true }]);
+    assert.throws(() => pool.claim(request, caller), { constructor: ReservationRefused, message: "Agent start timed out" });
   } finally { pool.close(); }
 });
 
@@ -1621,7 +1622,7 @@ void test("a start whose pane is gone frees its slot and stays listed for a day"
   assert.deepEqual(listedOf(pool), [{ name: request.name, reason: PANE_GONE_REASON, settled: true }]);
   assert.equal(pool.previewStartRelease(nodeId, hold.id), undefined);
   const repeated = await repeatedStart(pool);
-  assert.deepEqual([repeated.reason, repeated.refusal, repeated.failure], [PANE_GONE_REASON, undefined, undefined]);
+  assert.deepEqual([repeated.reason, repeated.refusal, repeated.failure], [undefined, PANE_GONE_REASON, undefined]);
   context.mock.timers.tick(24 * 60 * 60 * 1000);
   assert.deepEqual(listedOf(pool), []);
 });

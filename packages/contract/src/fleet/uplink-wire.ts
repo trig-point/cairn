@@ -1788,7 +1788,6 @@ export type ConnectorHelloFrame = Readonly<{
   managedRouteCheck?: 1;
   geminiKind?: true;
   directorRole?: true;
-  startReason?: true;
   startLaunchProof?: true;
   agentParentSet?: true;
   agentTicketSet?: true;
@@ -5267,7 +5266,6 @@ function parseHelloFrame(
     ...startLaunchProofField(record),
     ...geminiKindField(record),
     ...directorRoleField(record),
-    ...(record.startReason === true ? { startReason: true as const } : {}),
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),

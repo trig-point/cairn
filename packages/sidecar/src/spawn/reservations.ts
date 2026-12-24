@@ -407,6 +407,8 @@ export class LaneReservations {
       this.checkIdentity(existing, requester, request);
       if (managed && existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
       if (existing.reply !== undefined) return { reply: existing.reply };
+      const gone = paneGoneText(existing);
+      if (gone !== undefined) throw new ReservationRefused(gone);
       const reason = this.unconfirmedReason(existing);
       if (reason !== undefined) throw new StartUnconfirmed(reason);
       throw new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
@@ -621,7 +623,6 @@ export class LaneReservations {
   private unconfirmedReason(row: Row): string | undefined {
     if (row.reply !== undefined) return undefined;
     const known = row.cause ?? row.refusal;
-    if (row.paneGone !== undefined) return known ?? PANE_GONE_REASON;
     if (row.phase !== "create" && row.phase !== "start") return undefined;
     const key = rowKey(row.placement?.startId ?? row.request.requestId, row.placement !== undefined);
     if (this.#active.has(key) || this.credits(row.request.nodeId).has(row.id)) return undefined;
@@ -1087,7 +1088,7 @@ export class LaneReservations {
   }
 
   private listedStart(row: Row): AgentSpawnStuckListedMessage["starts"][number] {
-    const reason = this.unconfirmedReason(row);
+    const reason = paneGoneText(row) ?? this.unconfirmedReason(row);
     return { startAttemptId: row.id, name: row.request.name,
       ...(row.binding === undefined ? {} : { paneId: row.binding.paneId }),
       ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }),
@@ -1380,13 +1381,18 @@ export function rowMatchesReadySettlement(
   return nameRequired ? proof.name === request.name : raw.name === null || raw.name === request.name;
 }
 
+// A settled start can never succeed, so its repeat reads as any other settled one.
+function paneGoneText(row: Pick<Row, "reply" | "paneGone" | "cause" | "refusal">): string | undefined {
+  return row.reply === undefined && row.paneGone !== undefined ? row.cause ?? row.refusal ?? PANE_GONE_REASON : undefined;
+}
+
 function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage, verified?: StartFailure, reason?: string) {
   const { nodeId } = row.request;
   const reply = row.reply ?? (browser ? recovered : undefined);
   const failure = browser && reply === undefined ? knownFailure(row) ?? verified : undefined;
   // The CLI reads a refusal as settled and offers a new lane name, so an unconfirmed start carries only its reason.
   const refusal = reason !== undefined ? undefined
-    : row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
+    : paneGoneText(row) ?? row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
