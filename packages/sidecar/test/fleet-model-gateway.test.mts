@@ -23,7 +23,6 @@ import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-up
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { CorpusPublicationStore } from "../src/corpus-publication/store.ts";
 import { GatewayKeyCoordinator, type GatewayKeyDispatch } from "../src/gateway-keys/coordinator.ts";
-import { LeaseRegistry } from "../src/lease/index.ts";
 import { FleetConnector, gatewayCaFingerprint, gatewayHealthBinding, readGatewayCaFile, validatedGatewayCa } from "@cairn/connector";
 import { composeFleetModelGateway, FleetGatewayCa, fleetGatewayCaPath, fleetModelGatewayAck, readLocalGatewayCa, secureFleetGatewayCaDirectory } from "../src/fleet-model-gateway.ts";
 import { fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
@@ -158,8 +157,6 @@ async function qualificationHost(register: ResourceRegistrar, legacy = false) {
   });
   register(() => coordinator.stop());
   const authority = new MachineAuthorityRegistry({ sendOnControlLeg: (nodeId, frame) => server.sendOnControlLeg(nodeId, frame) });
-  const leases = new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS, schedule: () => () => undefined });
-  register(authority.observeLeases(leases));
   const registry = new RevocableMachineRegistry();
   const setSecret = (secret: string, generation: number) => registry.applySnapshot({ generation, revokedHashes: [],
     admitted: [GATEWAY, CLIENT].map((machine) => ({ nodeId: machine.nodeId, credentialGeneration: generation,
@@ -194,12 +191,8 @@ async function qualificationHost(register: ResourceRegistrar, legacy = false) {
   const snapshot = async () => ({ leg: control().leg, fence: control().acknowledgedFence, feed: server.feedGenerationFor(GATEWAY.nodeId),
     corpus: corpus.evidence(), report, actions: [...actions],
     keys: await Promise.all([readFile(keysPath, "utf8"), readFile(memberKeyPath, "utf8")]), ca: await readFile(path, "utf8") });
-  const claim = () => {
-    const key = { nodeId: GATEWAY.nodeId, sessionId: "session" };
-    leases.claim(key, "predecessor", "previous-claim");
-    leases.claim(key, "owner", "claim", { takeover: true });
-  };
-  return { directory, register, port, snapshot, initial, connect, promote, beat, claim, waitFence, rotate: () => setSecret(rotatedSecret, 2) };
+  const raiseFence = () => authority.credentialGenerationChanged([GATEWAY.nodeId]);
+  return { directory, register, port, snapshot, initial, connect, promote, beat, raiseFence, waitFence, rotate: () => setSecret(rotatedSecret, 2) };
 }
 
 async function probe(port: number, launch?: MemberLaunchExpectation, secret = GATEWAY.secret) {
@@ -282,7 +275,7 @@ function checkProbePurity(legacy: boolean) {
 void test("an old host refuses member qualification before changing gateway state", () => checkProbePurity(true));
 void test("two member qualification probes preserve the control leg, fence, feed, corpus and gateway", () => checkProbePurity(false));
 
-void test("member readiness refuses a hello-only leg, stale reports and a lease fence", () =>
+void test("member readiness refuses a hello-only leg, stale reports and a later fence", () =>
   withBoundedUplinkFixture(qualificationHost, async (host) => {
     const before = await probe(host.port);
     assert.ok(before.controlLegId !== null);
@@ -294,7 +287,7 @@ void test("member readiness refuses a hello-only leg, stale reports and a lease 
       ["same-version proof from before promotion", () => host.promote(leg)],
       ["same-version proof for a different fence", () => host.beat(leg, 1)],
       ["missing CLI", () => host.beat(leg, 2, { codex: "missing" })],
-      ["acknowledged lease fence", async () => { host.claim(); await host.waitFence(); await host.beat(leg, 2); }],
+      ["acknowledged later fence", async () => { host.raiseFence(); await host.waitFence(); await host.beat(leg, 2); }],
     ] as const) {
       await arrange();
       assert.deepEqual((await probe(host.port, query)).readiness, { kind: "pending" }, reason);

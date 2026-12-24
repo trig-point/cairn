@@ -113,16 +113,18 @@ export type MutationLeaseAuthority = Readonly<{
     sessionId: string | undefined;
     holder: Readonly<{ ownerId: string; epoch: number }> | undefined;
   }>[];
-  holderless: boolean;
 }>;
 
 export type UnresolvedUplinkMutation = Readonly<{
   requestId: string;
+  action: UplinkActionName;
   fence: number;
   credentialGeneration: number;
   daemonGeneration: number;
   leaseAuthority?: MutationLeaseAuthority;
 }>;
+
+export type UnresolvedLimit = "age-limit" | "count-limit";
 
 export type UplinkActionDispatcherOptions = Readonly<{
   resolveControlLeg(nodeId: string): UplinkActionLeg | undefined;
@@ -133,7 +135,7 @@ export type UplinkActionDispatcherOptions = Readonly<{
   minimumActionBudgetMs?: number;
   lateReplyGraceMs?: number;
   maxPendingActions: number;
-  onUnresolvedLimit?: (nodeId: string) => void;
+  onUnresolvedLimit?: (nodeId: string, limit: UnresolvedLimit) => void;
   /** The kill report's reads count here, never in the per-node set a close is admitted against. */
   maxObservationActions?: number;
   now?: MonotonicClock;
@@ -460,7 +462,7 @@ export class UplinkActionDispatcher {
     clearTimeout(this.unresolvedTimers.get(nodeId));
     this.unresolvedTimers.delete(nodeId);
     if (unknown.size >= this.maxPendingActions || remaining <= 0) {
-      this.onUnresolvedLimit(nodeId);
+      this.onUnresolvedLimit(nodeId, unknown.size >= this.maxPendingActions ? "count-limit" : "age-limit");
     } else {
       this.unresolvedTimers.set(nodeId, setTimeout(() => {
         this.unresolvedTimers.delete(nodeId);
@@ -812,6 +814,9 @@ export class UplinkActionDispatcher {
     if (resolved) this.clearUnresolved(leg.nodeId, frame.requestId);
     if (expiredEntry !== undefined) this.cleanup(expiredEntry, "deadline");
     if (resolved && terminalRefusal) this.clearLateReply(frame.requestId);
+    if (frame.action === "agent.start" && frame.outcome === "refused" && frame.reason.code === "stale-fence") {
+      this.onDiagnostic(`${new Date().toISOString()} machine ${leg.nodeId} agent.start refused late: stale-fence request=${frame.requestId}`);
+    }
 
     const retained = this.lateRepliesByRequest.get(frame.requestId);
     if (retained?.leg !== leg || retained.action !== frame.action
