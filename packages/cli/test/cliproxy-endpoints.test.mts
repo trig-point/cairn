@@ -149,7 +149,7 @@ void test("a lost endpoint write reply is read back or reported unknown", async 
   await assert.rejects(endpoints.change({ action: "remove", name: "local" }), refusal("unknown"));
 });
 
-void test("endpoint names come from the volume, and an unreadable config gives none", async () => {
+void test("endpoint names come from the volume, and an unreadable config gives an error", async () => {
   const reading = (config: string, exitCode = 0) => readCliproxyEndpointNames({
     run: () => Promise.resolve({ exitCode: 0, stdout: "" }),
     runWithInput: (_args, _input, _signal, output) => {
@@ -159,6 +159,6 @@ void test("endpoint names come from the volume, and an unreadable config gives n
   }, { name: "cliproxyapi", volume: "cliproxyapi-data", image: "image" });
   assert.deepEqual(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } })), ["local"]);
   assert.deepEqual(await reading(JSON.stringify({ "api-keys": { gemini: [] } })), []);
-  assert.equal(await reading("x", 1), undefined);
-  assert.equal(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "a\nb" }] } })), undefined);
+  assert.ok(await reading("x", 1) instanceof Error);
+  assert.ok(await reading(JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "a\nb" }] } })) instanceof Error);
 });

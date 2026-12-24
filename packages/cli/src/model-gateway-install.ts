@@ -638,7 +638,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
 async function warnOfEndpoints(inputs: ModelGatewayResourceInputs, target: ContainerPlan, print: (line: string) => void): Promise<void> {
   const { readCliproxyEndpointNames } = await import("@cairn/host-service/cliproxy-endpoints");
   const names = await readCliproxyEndpointNames(inputs.adapter, target, inputs.signal);
-  if (names === undefined) print("Any endpoints and their keys are deleted too.");
+  if (names instanceof Error) print("Any endpoints and their keys are deleted too.");
   else if (names.length > 0) print(`Endpoints and their keys are deleted too: ${names.join(", ")}.`);
 }
 

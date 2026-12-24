@@ -135,8 +135,8 @@ async function read(manage: CliproxyManagement, signal: AbortSignal | undefined)
   const invalid = () => new CliproxyReadError("Invalid CLIProxyAPI endpoint list.", "malformed-response");
   if (result.status !== 200) throw new CliproxyReadError("CLIProxyAPI refused the endpoint read.", cliproxyHttpReadFailure(result.status));
   if (result.etag === undefined) throw new CliproxyReadError("CLIProxyAPI endpoint list has no ETag.", "missing-etag");
-  const providers = parseJson(result.body);
-  if (!isObject(providers)) throw invalid();
+  const { value: providers, error } = parseJson(result.body);
+  if (error !== undefined || !isObject(providers)) throw invalid();
   const list = providers["openai-compatibility"] ?? [];
   if (!Array.isArray(list)) throw invalid();
   const entries = (list as unknown[]).map(value => {
@@ -150,14 +150,13 @@ async function read(manage: CliproxyManagement, signal: AbortSignal | undefined)
 }
 
 function withoutIndexes(value: Entry): Entry {
-  const { "auth-index": dashed, auth_index: underscored, ...rest } = value;
-  return rest;
+  return Object.fromEntries(Object.entries(value).filter(([field]) => field !== "auth-index" && field !== "auth_index"));
 }
 
 /** Forced prefixes keep a bare model name away from every endpoint, so they go on first. */
 async function forcePrefixes(manage: CliproxyManagement, etag: string, signal: AbortSignal | undefined): Promise<string> {
   const flag = await manage({ method: "GET", path: CLIPROXY_FORCE_PREFIX_PATH }, signal);
-  if (flag.status === 200 && parseJson(flag.body) === true) return etag;
+  if (flag.status === 200 && parseJson(flag.body).value === true) return etag;
   const result = await manage({ method: "PUT", path: CLIPROXY_FORCE_PREFIX_PATH, ifMatch: etag, body: true }, signal);
   if (result.status === 409 || result.status === 412) throw refuse("changed");
   if (!confirmed(result, etag)) throw new Error("CLIProxyAPI did not confirm forced model prefixes.");
@@ -183,24 +182,25 @@ async function write(manage: CliproxyManagement, { entries, etag }: Snapshot, na
 }
 
 function confirmed(result: Readonly<{ status: number; etag?: string; body: string }>, previous: string): boolean {
-  const receipt = parseJson(result.body);
+  const receipt = parseJson(result.body).value;
   return result.status === 200 && result.etag !== undefined && result.etag !== previous && isObject(receipt) && receipt.status === "ok";
 }
 
-/** Reads the volume, so it works with a stopped container. Undefined means the names could not be read. */
+/** Reads the volume, so it works with a stopped container. An Error means the names could not be read. */
 export async function readCliproxyEndpointNames(adapter: CliproxyDocker,
-  target: Readonly<{ name: string; volume: string; image: string }>, signal?: AbortSignal): Promise<readonly string[] | undefined> {
+  target: Readonly<{ name: string; volume: string; image: string }>, signal?: AbortSignal): Promise<readonly string[] | Error> {
+  const unreadable = () => new Error("CLIProxyAPI endpoint names could not be read.");
   try {
     const { config } = await readVolume(adapter, target, signal);
     const root = parse(config, { maxAliasCount: 0 }) as unknown;
-    if (!isObject(root) || !isObject(root["api-keys"])) return undefined;
+    if (!isObject(root) || !isObject(root["api-keys"])) return unreadable();
     const list = root["api-keys"]["openai-compatibility"] ?? [];
-    if (!Array.isArray(list)) return undefined;
+    if (!Array.isArray(list)) return unreadable();
     const names = (list as unknown[]).map(entry => isObject(entry) ? entry.name : undefined);
-    return names.every((name): name is string => typeof name === "string" && NAME.test(name)) ? names : undefined;
-  } catch {
+    return names.every((name): name is string => typeof name === "string" && NAME.test(name)) ? names : unreadable();
+  } catch (error) {
     // The removal goes on either way and says that any endpoints are deleted.
-    return undefined;
+    return new Error(unreadable().message, { cause: error });
   }
 }
 
@@ -208,6 +208,6 @@ function isObject(value: unknown): value is Entry {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseJson(body: string): unknown {
-  try { return JSON.parse(body) as unknown; } catch { return undefined; }
+function parseJson(body: string): Readonly<{ value?: unknown; error?: unknown }> {
+  try { return { value: JSON.parse(body) as unknown }; } catch (error) { return { error }; }
 }
