@@ -5297,7 +5297,7 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
 // The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
 const quotedPath = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const installedShim = (kind: "claude" | "codex") =>
-  `#!/bin/sh\nexec ${quotedPath(process.execPath)} ${quotedPath(`/Users/o'neil/.claude-shim/bin/${kind}-launch-shim.mts`)} "$@"\n`;
+  `#!/bin/sh\nexec ${quotedPath(process.execPath)} ${quotedPath(`/opt/o'neil/shim/bin/${kind}-launch-shim.mts`)} "$@"\n`;
 const installedUnmarkedClaudeShim = '#!/bin/sh\nexec node "$(dirname "$0")/claude-launch-shim.mts" "$@"\n';
 
 /** A marked start whose pane probes run in a real shell with `folders` first on PATH. */
