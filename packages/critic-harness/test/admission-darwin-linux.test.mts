@@ -1058,7 +1058,7 @@ void test("a review group that ignores SIGTERM is killed", { skip: process.platf
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const script = `process.on("SIGTERM", () => {}); require("node:net").connect(${(server.address() as AddressInfo).port}, "127.0.0.1").write(String(process.pid)); setInterval(() => {}, 60_000);`;
-  const gate: SeatProcessGate = async start => await start(() => undefined);
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
   const stop = new AbortController();
   const run = runReviewPreparation({ command: process.execPath, args: ["-e", script], cwd: tmpdir(), env: process.env, limit: 1024,
     unverifiedDrain: () => undefined }, stop.signal, gate);
