@@ -29,12 +29,11 @@
     "@cairn/connector": "workspace:*",
     "@cairn/contract": "workspace:*",
     "@cairn/corpus-core": "workspace:*",
-    "@cairn/fleet-settings": "workspace:*",
     "@cairn/herdr-client": "workspace:*",
     "@cairn/host-service": "workspace:*",
     "jose": "6.2.12",
     "ws": "8.21.3",
-    "zod": "4.5.4"
+    "@cairn/fleet-settings": "workspace:*"
   },
   "devDependencies": {
     "@cairn/review-store": "workspace:*",

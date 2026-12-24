@@ -79,9 +79,13 @@ async function main(source: string): Promise<void> {
     await until(() => !server.hasControlLeg(dataHost.nodeId), "the data host to leave");
     await ask(server, "connector stopped");
   } finally {
-    for (const stop of stops.reverse()) await stop();
-    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    console.log("temp folder removed");
+    // The copy goes even when a stop fails.
+    try {
+      for (const stop of stops.reverse()) await stop();
+    } finally {
+      rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      console.log("temp folder removed");
+    }
   }
 }
 

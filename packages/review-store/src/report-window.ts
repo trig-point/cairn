@@ -1,4 +1,4 @@
-import { easternDay, shiftDay } from "@cairn/contract/report-day";
+import { easternDay, shiftDay } from "@cairn/contract/review-report";
 
 function easternMidnight(day: string): number {
   const standard = Date.parse(`${day}T00:00:00.000Z`) + 5 * 60 * 60 * 1000;

@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ReviewHistoryResult } from "@cairn/contract/fleet";
-import { easternDay, reportTimeZone, shiftDay } from "@cairn/contract/report-day";
-import * as zod from "zod";
+import {
+  easternDay, reportTimeZone, shiftDay, reviewLineStateSchema, reviewReportFiguresSchema, storeFailureSchema, type ReviewLineState, type ReviewReportFigures,
+} from "@cairn/contract/review-report";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { NoticeTarget, ReportPrompts } from "./router/report-prompts.ts";
 
@@ -18,24 +19,7 @@ const easternHour = new Intl.DateTimeFormat("en-US", { timeZone: reportTimeZone,
 const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
 const named = (day: string): string => shortDate.format(Date.parse(`${day}T12:00:00.000Z`));
 
-const daySchema = zod.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
-// `owed` holds days before the told day that have not had their numbers; `failureToldOn` is a report morning.
-const stateSchema = zod.object({ toldDay: daySchema, owed: zod.array(daySchema).optional(), failureToldOn: daySchema.optional() });
-type State = zod.infer<typeof stateSchema>;
-
-const count = zod.number().nullable();
-const reportSchema = zod.object({
-  date: daySchema,
-  day: zod.object({
-    rounds: zod.number(),
-    seats: zod.array(zod.object({ seat: zod.string(), selected: zod.number(), withoutReview: zod.number() })),
-    // A data host on an older release has no token counts.
-    tokens: zod.object({ total: zod.array(zod.object({ billing: zod.string(), input: count, output: count, lowerBound: zod.boolean() })) })
-      .optional(),
-  }),
-});
-type Report = zod.infer<typeof reportSchema>;
-type DayAnswer = Readonly<{ date: string }> & (Readonly<{ report: Report }> | Readonly<{ reason: string }>);
+type DayAnswer = Readonly<{ date: string }> & (Readonly<{ report: ReviewReportFigures }> | Readonly<{ reason: string }>);
 
 const oneLine = (text: string): string => Array.from(text.replaceAll(/\s+/gu, " ").trim()).slice(0, REASON_CHARACTERS).join("");
 
@@ -49,15 +33,15 @@ function readAnswer(date: string, answer: ReviewHistoryResult): DayAnswer {
   // Text that is not JSON is the store's own message, or an unreadable report; both are reported below.
   try { body = JSON.parse(text); } catch (error) { if (!(error instanceof SyntaxError)) return { date, reason: oneLine(String(error)) }; }
   if (answer.result.isError === true) {
-    const failure = zod.object({ message: zod.string() }).safeParse(body);
+    const failure = storeFailureSchema.safeParse(body);
     return { date, reason: oneLine(failure.success ? failure.data.message : text) || "the store reported an error" };
   }
-  const report = reportSchema.safeParse(body);
+  const report = reviewReportFiguresSchema.safeParse(body);
   if (!report.success) return { date, reason: "the report cannot be read" };
   return report.data.date === date ? { date, report: report.data } : { date, reason: "the report is for another day" };
 }
 
-function seatText(reports: readonly Report[]): string | undefined {
+function seatText(reports: readonly ReviewReportFigures[]): string | undefined {
   const seats = new Map<string, { selected: number; missed: number }>();
   for (const { day } of reports) {
     for (const { seat, selected, withoutReview } of day.seats) {
@@ -72,7 +56,7 @@ function seatText(reports: readonly Report[]): string | undefined {
   return `Seats with no review: ${listed.join(", ")}.`;
 }
 
-function tokenText(reports: readonly Report[]): string | undefined {
+function tokenText(reports: readonly ReviewReportFigures[]): string | undefined {
   const bills = new Map<string, { tokens: number; atLeast: boolean }>();
   for (const { day } of reports) {
     for (const { billing, input, output, lowerBound } of day.tokens?.total ?? []) {
@@ -93,24 +77,40 @@ function heading(dates: readonly string[]): string {
   return shiftDay(first, dates.length - 1) === last ? `${named(first)} to ${named(last)}` : dates.map(named).join(", ");
 }
 
-function reviewLine(answers: readonly DayAnswer[], dropped: readonly string[]): string {
-  const ended = dropped.length === 0 ? undefined : `No longer tried: ${dropped.map(named).join(", ")}.`;
-  if (answers.length === 0) return `Automated notice: review report: ${ended}`;
-  const single = answers.length === 1;
-  const head = `Automated notice: review report for ${heading(answers.map(({ date }) => date))}:`;
-  const reports = answers.flatMap((answer) => "report" in answer ? [answer.report] : []);
+function figures(reports: readonly ReviewReportFigures[], single: boolean): string[] {
   const rounds = reports.reduce((sum, { day }) => sum + day.rounds, 0);
   const empty = reports.filter(({ day }) => day.rounds === 0).map(({ date }) => named(date));
-  const parts = [
+  return [
     rounds > 0 ? `${rounds} panel rounds.` : undefined,
     rounds > 0 ? seatText(reports) : undefined,
     rounds > 0 ? tokenText(reports) : undefined,
     empty.length === 0 ? undefined : single ? "No panel rounds recorded." : `No panel rounds recorded: ${empty.join(", ")}.`,
-    ...answers.flatMap((answer) => "reason" in answer
+  ].filter((part) => part !== undefined);
+}
+
+function reviewLine(answers: readonly DayAnswer[], owed: readonly string[], dropped: readonly string[]): string {
+  // A day that was owed and now works stands alone, so its numbers are never summed with another day's.
+  let late = answers.flatMap((answer) => "report" in answer && owed.includes(answer.date) ? [answer.report] : []);
+  let current = answers.filter((answer) => !late.some(({ date }) => date === answer.date));
+  if (current.length === 0 && late.length === 1) [current, late] = [[...answers], []];
+  const single = current.length === 1;
+  const head = current.length === 0 ? "Automated notice: review report:"
+    : `Automated notice: review report for ${heading(current.map(({ date }) => date))}:`;
+  return [
+    head,
+    ...figures(current.flatMap((answer) => "report" in answer ? [answer.report] : []), single),
+    ...current.flatMap((answer) => "reason" in answer
       ? [`Could not be made${single ? "" : ` for ${named(answer.date)}`}: ${answer.reason.replace(/\.$/u, "")}.`] : []),
-    ended,
-  ];
-  return [head, ...parts.filter((part) => part !== undefined)].join(" ");
+    ...late.flatMap((report) => [`For ${named(report.date)}:`, ...figures([report], true)]),
+    ...(dropped.length === 0 ? [] : [`No longer tried: ${dropped.map(named).join(", ")}.`]),
+  ].join(" ");
+}
+
+/** A report morning runs from 6:00 AM Eastern to the next. */
+function reportMorning(at: number): Readonly<{ hour: number; morning: string }> {
+  const today = easternDay(at);
+  const hour = Number(easternHour.format(at));
+  return { hour, morning: hour >= DUE_HOUR ? today : shiftDay(today, -1) };
 }
 
 export type DailyReviewLineOptions = Readonly<{
@@ -125,7 +125,7 @@ export type DailyReviewLineOptions = Readonly<{
 }>;
 
 /** `typed` is set once a send may have reached the pane, so the line is typed twice at most. */
-type Line = { readonly text: string; readonly mark: Partial<State>; typed?: true; done?: true };
+type Line = { readonly text: string; readonly mark: Partial<ReviewLineState>; typed?: true; done?: true };
 
 /** Sends the director one line each morning about the day before, and about every day not yet told. */
 export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ check: () => Promise<void>; close: () => void }> {
@@ -134,7 +134,7 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
     const handle = setTimeout(callback, delayMs).unref();
     return () => clearTimeout(handle);
   });
-  let state: State | undefined;
+  let state: ReviewLineState | undefined;
   let busy = false;
   let closed = false;
   let failedTries = 0;
@@ -142,12 +142,12 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
   let unconfirmed: Line | undefined;
   let cancel: () => void = () => undefined;
 
-  function load(): State {
+  function load(): ReviewLineState {
     const today = easternDay(now());
     const oldest = shiftDay(today, -OLDEST_DAYS_BACK);
-    const missing: State = { toldDay: shiftDay(oldest > FIRST_DAY ? oldest : FIRST_DAY, -1) };
+    const missing: ReviewLineState = { toldDay: shiftDay(oldest > FIRST_DAY ? oldest : FIRST_DAY, -1) };
     try {
-      return stateSchema.parse(JSON.parse(readFileSync(options.statePath, "utf8")));
+      return reviewLineStateSchema.parse(JSON.parse(readFileSync(options.statePath, "utf8")));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         options.diagnostics(new Error(`Review line state not read: ${options.statePath}`, { cause: error }));
@@ -156,7 +156,7 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
     }
   }
 
-  function save(mark: Partial<State>): void {
+  function save(mark: Partial<ReviewLineState>): void {
     const current = state ??= load();
     // A late receipt never moves the told day back.
     const toldDay = mark.toldDay !== undefined && mark.toldDay > current.toldDay ? mark.toldDay : current.toldDay;
@@ -195,14 +195,10 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
   }
 
   async function nextLine(): Promise<Line | undefined> {
-    const at = now();
-    const today = easternDay(at);
-    const hour = Number(easternHour.format(at));
-    // A report morning runs from 6:00 AM Eastern to the next.
-    const morning = hour >= DUE_HOUR ? today : shiftDay(today, -1);
+    const { hour, morning } = reportMorning(now());
     const due = shiftDay(morning, -1);
     const { toldDay, owed = [], failureToldOn } = state ??= load();
-    const oldest = shiftDay(today, -OLDEST_DAYS_BACK);
+    const oldest = shiftDay(morning, -OLDEST_DAYS_BACK);
     const dropped = owed.filter((date) => date < oldest);
     const dates = owed.filter((date) => date >= oldest);
     for (let date = shiftDay(toldDay, 1); date <= due; date = shiftDay(date, 1)) dates.push(date);
@@ -219,7 +215,7 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
     const told = tellFailure ? answers : answers.filter((answer) => "report" in answer);
     if (told.length === 0 && dropped.length === 0) return undefined;
     return {
-      text: reviewLine(told, dropped),
+      text: reviewLine(told, owed, dropped),
       mark: { toldDay: due, owed: failed, ...(tellFailure ? { failureToldOn: morning } : {}) },
     };
   }
@@ -231,7 +227,17 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
     try {
       const target = options.director();
       if (target === undefined) return;
-      const line = unconfirmed ?? await nextLine();
+      let line = unconfirmed;
+      if (line?.mark.failureToldOn !== undefined) {
+        const { hour, morning } = reportMorning(now());
+        if (hour < DUE_HOUR) return;
+        // A new morning has its own line, so yesterday's second try is dropped.
+        if (morning !== line.mark.failureToldOn) {
+          line.done = true;
+          unconfirmed = line = undefined;
+        }
+      }
+      line ??= await nextLine();
       if (line !== undefined && !closed) {
         sent = true;
         send(target, line);

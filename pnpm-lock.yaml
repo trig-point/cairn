@@ -276,9 +276,6 @@ importers:
       ws:
         specifier: 8.21.3
         version: 8.21.3
-      zod:
-        specifier: 4.5.4
-        version: 4.5.4
     devDependencies:
       bcryptjs:
         specifier: 3.0.3
@@ -676,9 +673,6 @@ importers:
       ws:
         specifier: 8.21.3
         version: 8.21.3
-      zod:
-        specifier: 4.5.4
-        version: 4.5.4
     devDependencies:
       '@cairn/review-store':
         specifier: workspace:*

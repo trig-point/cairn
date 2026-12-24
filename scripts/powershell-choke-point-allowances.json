@@ -2795,7 +2795,7 @@
     },
     "packages/cli/src/bot-round-sweep/store.ts": {
       "count": 2,
-      "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
+      "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
       "count": 38,

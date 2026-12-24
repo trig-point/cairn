@@ -344,7 +344,7 @@ export {
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
   type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
-  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, authorizeReviewHistoryServe,
+  encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, hostReviewReportRequest, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
   type ReviewHistoryLeg, type ReviewHistoryOperation, type ReviewHistoryResult, type ReviewHistoryRelay,

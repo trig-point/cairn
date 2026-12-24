@@ -97,6 +97,7 @@
         "src/review-panel.ts",
         "src/judge-history.ts",
         "src/review-tool-input.ts",
+        "src/review-report.ts",
         "src/architecture.ts", // The host and the web app import the model check by this subpath.
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",

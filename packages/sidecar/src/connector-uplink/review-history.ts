@@ -6,7 +6,7 @@ import {
   MAX_REVIEW_HISTORY_IN_FLIGHT,
   parseReviewHistoryConnectorFrame,
   parseReviewHistoryControl,
-  prepareReviewHistoryRelay,
+  prepareReviewHistoryRelay, hostReviewReportRequest,
   REVIEW_HISTORY_ATTEMPT_MS,
   REVIEW_HISTORY_SERVE_OVERHEAD,
   ReviewHistoryTransfer,
@@ -102,18 +102,14 @@ export class ReviewHistoryRouter {
 
   /** The host's one read, on the data host connection with a connector request's reply checks and time limit. */
   readReport(hostNodeId: string, date: string): Promise<ReviewHistoryResult> {
-    const host = this.dataHostNodeId === undefined ? undefined : this.currentLeg(this.dataHostNodeId);
-    if (this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
+    const dataHost = this.dataHostNodeId;
+    const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
+    if (dataHost === undefined || host === undefined || this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
       return Promise.resolve(reviewHistoryDeliveryFailure(false));
     }
-    const requester: ReviewHistoryLeg = { nodeId: hostNodeId, role: "control", current: true, protocolVersion: host?.protocolVersion ?? 0 };
-    const relay = prepareReviewHistoryRelay({ type: "connector.review-history.request", requestId: randomUUID(),
-      dataHostNodeId: this.dataHostNodeId ?? hostNodeId, operation: { name: "review_report", arguments: { date } } },
-    randomUUID(), this.dataHostNodeId, requester, host);
-    if (relay.outcome !== "forward" || host === undefined) {
-      // The version check reads 0 when there is no data host leg, which is a missing machine and not an old one.
-      return Promise.resolve(host === undefined || relay.outcome === "forward" ? reviewHistoryDeliveryFailure(false) : relay);
-    }
+    const requester: ReviewHistoryLeg = { nodeId: hostNodeId, role: "control", current: true, protocolVersion: host.protocolVersion };
+    const relay = prepareReviewHistoryRelay(hostReviewReportRequest(randomUUID(), dataHost, date), randomUUID(), dataHost, requester, host);
+    if (relay.outcome !== "forward") return Promise.resolve(relay);
     return new Promise((resolve) => { this.forward(relay, host, resolve); });
   }
 

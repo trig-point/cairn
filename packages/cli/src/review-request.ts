@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import * as zod from "zod";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
 import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/contract/config";
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
 import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type JudgeReportedCost, type ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
-import { easternDay, shiftDay } from "@cairn/contract/report-day";
+import {
+  easternDay, shiftDay, reportMarkdownFor,
+} from "@cairn/contract/review-report";
 import { isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -311,21 +312,6 @@ export async function runInstalledReviewRequest(args: readonly string[]): Promis
     exitCode = await runReviewRequest(args, installedRequestIO(process.stdin, body => { process.stdout.write(body); }));
     return exitCode;
   } finally { await emitCommandRun("review-request", started, exitCode, process.env); }
-}
-
-const reportReply = zod.object({ isError: zod.literal(true).optional(), content: zod.tuple([zod.object({ text: zod.string() })]) });
-const reportBody = zod.object({ date: zod.string(), markdown: zod.string() });
-
-/** The Markdown of a reply that holds this day's report; undefined when the reply is anything else. */
-function reportMarkdownFor(date: string, reply: string): string | undefined {
-  try {
-    const { isError, content } = reportReply.parse(JSON.parse(reply));
-    const report = reportBody.parse(JSON.parse(content[0].text));
-    return isError !== true && report.date === date ? report.markdown : undefined;
-  } catch (error) {
-    if (error instanceof SyntaxError || error instanceof zod.ZodError) return undefined;
-    throw error;
-  }
 }
 
 /** `cairn review-report [date]`: one day's report as Markdown, yesterday's by default. */

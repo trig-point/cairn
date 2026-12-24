@@ -214,13 +214,42 @@ void test("a failed middle day holds nothing back, and every day's numbers are t
   assert.deepEqual([state().toldDay, state().owed], ["2026-12-24", []]);
 });
 
-void test("an owed day older than 30 days is dropped, and the line says so once", async (context) => {
+for (const [clock, at, kept, named] of [
+  ["7:00", morning("2026-12-24"), "2026-11-24", "Nov 24"],
+  ["00:05", Date.parse("2026-12-24T05:05:00.000Z"), "2026-11-23", "Nov 23"],
+] as const) {
+  void test(`an owed day older than 30 days is dropped, and the line says so once: at ${clock}`, async (context) => {
+    const { view, start, statePath } = world(context, null);
+    writeFileSync(statePath, JSON.stringify({ toldDay: "2026-12-23", owed: ["2026-11-20", kept] }));
+    view.at = at;
+    const job = start();
+    await job.check();
+    await job.check();
+    assert.deepEqual([view.sent, view.asked], [[`${HEAD} ${named}: 10 panel rounds. Seats with no review: grok 2 of 10. Tokens: paid 120. No longer tried: Nov 20.`], [kept]]);
+  });
+}
+
+void test("a recovered day's numbers stand alone beside the new day", async (context) => {
   const { view, start, statePath } = world(context, null);
-  writeFileSync(statePath, JSON.stringify({ toldDay: "2026-12-23", owed: ["2026-11-20"] }));
+  writeFileSync(statePath, JSON.stringify({ toldDay: "2026-12-22", owed: ["2026-12-21"] }));
+  await start().check();
+  assert.deepEqual(view.sent, [`${HEAD} Dec 23: 10 panel rounds. Seats with no review: grok 2 of 10. Tokens: paid 120. For Dec 21: 10 panel rounds. Seats with no review: grok 2 of 10. Tokens: paid 120.`]);
+});
+
+void test("the second try of a failure line waits out the night and gives way to the new morning's line", async (context) => {
+  const { view, start } = world(context);
+  view.answer = () => DOWN;
+  view.receipt = "possibly-written";
   const job = start();
   await job.check();
   await job.check();
-  assert.deepEqual([view.sent, view.asked], [["Automated notice: review report: No longer tried: Nov 20."], []]);
+  view.at = Date.parse("2026-12-25T05:05:00.000Z");
+  await job.check();
+  assert.equal(view.sent.length, 1);
+  view.at = morning("2026-12-25");
+  await job.check();
+  assert.equal(view.sent.length, 2);
+  assert.match(view.sent[1]!, /review report for Dec 23 to Dec 24:/u);
 });
 
 void test("a director lookup that throws is logged and the next check runs", async (context) => {
