@@ -361,7 +361,7 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
   } finally {
     // A throw here would replace the refusal and start the paid seats.
     try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
-    catch { process.emitWarning("Could not remove patch check scratch"); }
+    catch (error) { process.emitWarning(`Could not remove patch check scratch: ${(error as Error).message}`); }
   }
 }
 
