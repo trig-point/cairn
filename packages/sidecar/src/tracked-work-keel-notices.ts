@@ -66,7 +66,7 @@ const newTo = (row: KeelNoticeRow, { crew, named }: Exclude<Audience, "director"
  * The tickets a notice to `audience` has to name at `now`; none within an hour of the project's last notice. The director
  * hears immediately and once, and only of a ticket no crew was told of. Reads nothing and changes nothing.
  */
-export function dueTickets(members: readonly OutsideKeelMember[], rows: readonly KeelNoticeRow[], audience: Audience, now: number): readonly OutsideKeelMember[] {
+function dueTickets(members: readonly OutsideKeelMember[], rows: readonly KeelNoticeRow[], audience: Audience, now: number): readonly OutsideKeelMember[] {
   const past = (at: string | null, wait: number): boolean => at === null || now - Date.parse(at) >= wait;
   if (!rows.every(({ lastNoticeAt }) => past(lastNoticeAt, KEEL_NOTICE_PROJECT_GAP_MS))) return [];
   const due = new Set(rows.filter((row) => {
