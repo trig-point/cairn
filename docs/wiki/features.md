@@ -175,6 +175,29 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
 `waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
 
+### Keel log
+
+`keel-log.md`, in the same folder as `tasks.md`, records why the plan changed. Each entry is one
+line: date, tasks, what, reason and words.
+
+```
+- 2026-12-23 | 6.47 | added | operator | The owner asked for this.
+```
+
+- Separate several tasks with `, `. The words are one line of 1 to 200 characters, without `|`.
+- What: `added`, `removed`, `renumbered`, `dependency`, `out-of-order`, `stalled` (work on a task
+  stopped).
+- Reason: `split`, `operator`, `bug`, `review`, `missed` (planning overlooked it), `moved` (from another
+  project's keel), `other`.
+- Headings and prose are fine. A list line in any other form is refused with its line number.
+
+`cairn keel check <tasks.md> --base main` compares the keel with its version at the point your branch
+left `main`. When a task was added, removed or renumbered, a dependency changed, or a task is ticked
+while one it depends on is not, it asks for a line added since then and prints it, ready to paste.
+An `out-of-order` line also covers that task's dependency change. Ticking a task in order, editing
+words and moving rows need no line; write `stalled` lines yourself. The command works in any
+repository, and a repository can run it in its own CI.
+
 ## Checking a repository's map
 
 Run `cairn architecture check` anywhere inside a repository's checkout to check its map,

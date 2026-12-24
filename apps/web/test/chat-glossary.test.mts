@@ -9,6 +9,7 @@ import rehypeSanitize from "rehype-sanitize";
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "@cairn/chat-view/localLinks";
 import type { ReferenceFacts } from "@cairn/chat-view/references";
 import { applyTextRules, type TextRule, type TreeNode } from "@cairn/chat-view/textRules";
+import { TRANSCRIPT_READ_FLOOR_MS } from "../src/features/chat/controller.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -46,6 +47,7 @@ interface ChatProps {
   readonly paneId: string;
   readonly sessionId: string;
   readonly toolCalls: boolean;
+  readonly sentPrompts?: readonly Readonly<{ sendId: string; text: string; sentAt: string; images: readonly string[] }>[];
 }
 
 /** Prompts with images, keyed by the number of the message they replace. */
@@ -794,7 +796,7 @@ void test("inline code inside a fenced block or a link, or in a message with no 
 }, `\n\n${ADDRESSES}`));
 
 /** Mounts the real chat and its controller over a session of 400 messages, read through a transport the test answers. */
-async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
+async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 800, height: 800 } });
   context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const page = await context.newPage();
@@ -802,7 +804,7 @@ async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   // Chromium's own scroll anchoring would hide a missing correction, and Safari has none.
   await page.addStyleTag({ content: "[data-chat-log] { overflow-anchor: none; }" });
-  await page.evaluate(async ({ origin, prompts, sentImagesModule }) => {
+  await page.evaluate(async ({ origin, prompts, sentImagesModule, pageSize }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
     const sentImages = await import(`${origin}${sentImagesModule}`) as typeof import("@cairn/chat-view/sentImages");
     const imageSource = await import(`${origin}/src/features/transport/sent-images.ts`) as typeof import("../src/features/transport/sent-images.ts");
@@ -877,9 +879,9 @@ async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
         newest += newMessages;
         const at = cursor === undefined ? newest : Number(cursor);
         if (before) {
-          settle({ kind: "page", items: messages(at - 50, at).toReversed(), cursor: String(at - 50), reachedEnd: false });
+          settle({ kind: "page", items: messages(at - pageSize, at).toReversed(), cursor: String(at - pageSize), reachedEnd: false });
         } else {
-          settle({ kind: "page", items: messages(cursor === undefined ? newest - 50 : at - 1, newest), cursor: String(newest), reachedEnd: false });
+          settle({ kind: "page", items: messages(cursor === undefined ? newest - pageSize : at - 1, newest), cursor: String(newest), reachedEnd: false });
         }
       }),
       change: async (next) => {
@@ -917,7 +919,7 @@ async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
     };
     await settled(() => render({}));
     window.chatHarness = harness;
-  }, { origin: sharedWebTestServerUrl(), prompts, sentImagesModule: chatViewModule("sentImages") });
+  }, { origin: sharedWebTestServerUrl(), prompts, sentImagesModule: chatViewModule("sentImages"), pageSize });
   return page;
 }
 
@@ -1093,8 +1095,8 @@ async function withSentImages(prompts: SentImagePrompts, body: (page: Page, host
   readonly request: () => Promise<Route>;
   /** Every image asked for so far. */
   readonly asked: readonly string[];
-}) => Promise<void>): Promise<void> {
-  const page = await mountChat(prompts);
+}) => Promise<void>, pageSize?: number): Promise<void> {
+  const page = await mountChat(prompts, pageSize);
   const asked: string[] = [];
   const held: Route[] = [];
   const waiting: ((route: Route) => void)[] = [];
@@ -1225,3 +1227,141 @@ void test("a picture opens full size and its address is released only when its a
   await chat.change(page, { paneId: "other" });
   assert.deepEqual(await liveUrls(page), []);
 }));
+
+const SENT = { sendId: "send-1", text: "Look.", sentAt: "2026-01-01T00:00:00.000Z", images: [`data:image/png;base64,${PNG.toString("base64")}`, `data:image/png;base64,${PNG.toString("base64")}`.replace(";base64", ";copy=2;base64")] };
+const RECORD = { 400: { text: "Look.", images: [sentImage("one"), sentImage("two")] } };
+const copiesDrawn = (page: Page) => page.locator("img[src^='data:']").count();
+
+/** Sends the prompt, then brings its record with the next read. */
+async function echoed(page: Page, between: () => Promise<void> = () => Promise.resolve(), sent = SENT): Promise<void> {
+  await chat.change(page, { sentPrompts: [sent] });
+  await between();
+  await chat.advance(page, 60_000);
+  await chat.answer(page, 1);
+}
+
+/** Where the message's picture boxes are, and a check that they are still there. */
+function boxPlaces(page: Page) {
+  const places = () => page.locator("[data-chat-echo-image], [data-chat-sent-image]").evaluateAll((boxes) => boxes.map((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+  // Within a pixel: a log held at its end rounds its scroll position.
+  const unmoved = async (before: Awaited<ReturnType<typeof places>>): Promise<void> => {
+    const now = await places();
+    assert.equal(now.length, before.length);
+    now.forEach((place, index) => {
+      for (const side of ["x", "y", "width", "height"] as const) assert.ok(Math.abs(place[side] - (before[index]?.[side] ?? Number.NaN)) <= 1, `box ${String(index)} moved in ${side}`);
+    });
+  };
+  return { places, unmoved };
+}
+
+void test("an echo shows the browser's pictures, and its record takes the boxes over without a move or a blank", () => withSentImages(RECORD, async (page, { asked, request }) => {
+  const { places, unmoved } = boxPlaces(page);
+  let before: Awaited<ReturnType<typeof places>> = [];
+  await echoed(page, async () => {
+    before = await places();
+    assert.deepEqual(await page.locator("[data-chat-echo-image] img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))), SENT.images);
+    // Every change to the page from here on notes, before it is painted, whether each box has a picture drawn in it.
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      root.dataset["blankBoxes"] = "0";
+      const look = (): void => {
+        const boxes = Array.from(document.querySelectorAll("[data-chat-echo-image], [data-chat-sent-image]"));
+        const drawn = boxes.filter((node) => Array.from(node.querySelectorAll("img")).some((image) =>
+          image.complete && image.naturalWidth > 0 && image.checkVisibility({ visibilityProperty: true })));
+        if (boxes.length !== 2 || drawn.length !== 2) root.dataset["blankBoxes"] = String(Number(root.dataset["blankBoxes"]) + 1);
+      };
+      look();
+      new MutationObserver(look).observe(document.body, { attributes: true, childList: true, subtree: true });
+    });
+  });
+  assert.equal(await page.locator("[data-chat-echo]").count(), 0);
+  await unmoved(before);
+  for (const id of ["one", "two"]) {
+    await (await request()).fulfill({ body: PNG });
+    await picture(page, id).waitFor();
+  }
+  await chat.reading(page);
+  assert.deepEqual(asked, ["one", "two"]);
+  await unmoved(before);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset["blankBoxes"]), "0");
+  assert.equal(await copiesDrawn(page), 0);
+  // Released, not merely hidden: a chat mounted again has only the host's pictures.
+  await chat.change(page, { paneId: "other" });
+  await chat.change(page, { paneId: "pane" });
+  assert.equal(await copiesDrawn(page), 0);
+}));
+
+// One picture and no words: the narrowest message, in a chat that does not scroll.
+void test("in a chat of one message, the picture does not move when the record takes over", () => withSentImages(
+  { 400: { text: "", images: [sentImage("one")] } },
+  async (page) => {
+    // The largest chat text, so the echo's header is wider than the picture, in a log tall enough to hold it all.
+    await page.evaluate(() => {
+      (document.body.firstElementChild as HTMLElement).style.height = "1400px";
+      localStorage.setItem("cairn.chat.text-size", "20");
+      window.dispatchEvent(new StorageEvent("storage", { key: "cairn.chat.text-size" }));
+    });
+    // Loads the older history first, so that the next answer is the poll that brings the record.
+    await chat.advance(page, TRANSCRIPT_READ_FLOOR_MS);
+    await chat.answer(page);
+    const { places, unmoved } = boxPlaces(page);
+    let before: Awaited<ReturnType<typeof places>> = [];
+    await echoed(page, async () => {
+      before = await places();
+      assert.equal(before.length, 1);
+      assert.ok(await page.locator("[data-chat-log]").evaluate((log) => log.scrollHeight <= log.clientHeight), "the chat is too short to scroll");
+      assert.ok(await page.locator("[data-chat-echo-status]").isVisible());
+    }, { ...SENT, text: "", images: SENT.images.slice(0, 1) });
+    assert.equal(await page.locator("[data-chat-echo]").count(), 0);
+    await unmoved(before);
+  }, 1));
+
+void test("a record's copies outlast an agent switch and go when the pane has another session", () => withSentImages(RECORD, async (page) => {
+  await echoed(page);
+  assert.equal(await copiesDrawn(page), 2);
+  await chat.change(page, { paneId: "other", sentPrompts: [] });
+  await chat.change(page, { paneId: "pane", sentPrompts: [SENT] });
+  assert.equal(await copiesDrawn(page), 2, "back on the agent, its boxes still have them");
+  // A new session repeats the item IDs, so a copy that was kept would show in its boxes.
+  await chat.change(page, { sessionId: "session-b" });
+  await chat.answer(page);
+  await chat.change(page, { paneId: "other", sentPrompts: [] });
+  await chat.change(page, { paneId: "pane", sentPrompts: [SENT] });
+  assert.equal(await copiesDrawn(page), 0);
+}));
+
+void test("a refused prompt has its images back in the composer, with previews that draw", async () => {
+  const context = await browser.newContext({ viewport: { width: 800, height: 800 } });
+  context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    const page = await context.newPage();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      harness.mountComposerDraftsFixture(host);
+    }, sharedWebTestServerUrl());
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "one.png", mimeType: "image/png", buffer: PNG });
+    const preview = page.getByRole("list", { name: "Attached images" }).getByRole("img");
+    await preview.waitFor();
+    await page.locator("textarea").fill("Look.");
+    await page.locator("textarea").press("Enter");
+    await preview.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Refuse A's send" }).click();
+    // The notice shows once the refusal is handled, whether or not the images came back.
+    await page.getByText("Images could not be saved on the machine.").first().waitFor();
+    assert.equal(await preview.count(), 1, "the refused image is back in the composer");
+    assert.ok(await preview.evaluate(async (image: HTMLImageElement) => {
+      await image.decode();
+      return image.naturalWidth > 0;
+    }));
+    assert.equal(await page.locator("textarea").inputValue(), "Look.");
+  } finally {
+    await context.close();
+  }
+});

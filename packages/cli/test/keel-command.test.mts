@@ -46,3 +46,40 @@ void test("a rejection stays on one line when the block's task ID holds a line s
     assert.doesNotMatch(result.stderr[0]!, /[\n\r\u2028\u2029\u0085\v\f]/u, JSON.stringify(separator));
   }
 });
+
+void test("with --base a changed keel needs a log line added since that base", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-keel-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const tasks = join(directory, "tasks.md");
+  await writeFile(tasks, tasksFile(["1.1"]));
+  const committed = new Map([["tasks.md", tasksFile([])]]);
+  const against = async (ref: string, failure?: object) => {
+    const stderr: string[] = [];
+    const git = (args: string[], cwd: string): Promise<string> => {
+      assert.equal(cwd, directory);
+      if (failure !== undefined) return Promise.reject(Object.assign(new Error("git failed"), failure));
+      if (args[0] === "merge-base") return Promise.resolve("abc\n");
+      if (args[0] === "ls-tree") return Promise.resolve([...committed.keys()].join("\0"));
+      return Promise.resolve(committed.get(args[1]!.replace("abc:./", ""))!);
+    };
+    const exitCode = await runKeelCommand(["check", tasks, "--base", ref], { environment: {}, stdin: Readable.from([]), print: () => {}, warn: line => stderr.push(line), git });
+    return { exitCode, stderr };
+  };
+  const refused = await against("main");
+  assert.equal(refused.exitCode, 4);
+  assert.match(refused.stderr[1]!, /^- \d{4}-\d{2}-\d{2} \| 1\.2 \| dependency \| <reason> \| <words>$/u);
+  await writeFile(join(directory, "keel-log.md"), `${refused.stderr[1]!.replace("<reason>", "review").replace("<words>", "Order found in review.")}\n`);
+  assert.equal((await against("main")).exitCode, 0);
+  assert.deepEqual(await against("no-such-ref", { stderr: "fatal: Not a valid object name no-such-ref\n" }),
+    { exitCode: 1, stderr: ["cairn: cannot compare with --base no-such-ref: fatal: Not a valid object name no-such-ref"] });
+  assert.deepEqual(await against("main", { code: "ENOENT" }), { exitCode: 1, stderr: ["cairn: git is not installed or not on PATH"] });
+});
+
+void test("without --base a malformed keel-log.md beside the file is refused", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-keel-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "tasks.md"), tasksFile(["1.1"]));
+  await writeFile(join(directory, "keel-log.md"), "# Log\n- a note\n");
+  assert.deepEqual(await check(["check", join(directory, "tasks.md")]),
+    { exitCode: 4, stdout: [], stderr: ['cairn: keel-log.md line 2 is not "- YYYY-MM-DD | tasks | what | reason | words"'] });
+});
