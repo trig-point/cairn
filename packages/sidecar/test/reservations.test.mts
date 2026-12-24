@@ -1644,3 +1644,30 @@ void test("only a closed pane, read through the connector, settles a consumed st
   }
   assert.deepEqual(outcomes, ["starting: held", "shell: held", "moved-from: held", "closed: gone"]);
 });
+
+void test("a running lane without a session keeps one slot across a replaced control connection", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-24T12:00:00.000Z");
+  const held = () => rig.readFields("req-sessionless").phase;
+  const row = { terminal_id: binding.terminalId, pane_id: binding.paneId, workspace_id: binding.workspaceId, agent: "codex", name: "lane", agent_status: "idle" } as const;
+  const hold = claim(rig.pool, "req-sessionless").reserve();
+  hold.beforeCreate();
+  hold.bind(binding);
+  hold.beforeStart({});
+  rig.emit({ event: "agent.list", agents: [row] });
+  const occurrenceId = rig.consumer.getRoster()[0]!.message.occurrenceId;
+  hold.finish({ type: "agent.spawned", requestId: "req-sessionless", nodeId, name: "lane", agentId: binding.terminalId,
+    paneId: binding.paneId, sessionId: null, occurrenceId } as AgentSpawnedMessage);
+  assert.equal(held(), "live");
+  assert.equal(rig.pool.credits(nodeId).size, 1);
+  rig.consumer.evictSessionlessRecords(nodeId);
+  assert.equal(held(), "live");
+  for (const other of [{ ...row, name: "other" }, { ...row, agent: "claude" }]) {
+    rig.emit({ event: "agent.list", agents: [other] });
+    assert.deepEqual([held(), rig.pool.credits(nodeId).size], ["live", 0]);
+  }
+  rig.emit({ event: "agent.list", agents: [row] });
+  assert.equal(held(), "live");
+  assert.equal(rig.pool.credits(nodeId).size, 1);
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.equal(held(), "done");
+});

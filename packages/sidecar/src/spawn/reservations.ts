@@ -840,7 +840,10 @@ export class LaneReservations {
       const matches = observation.agents.filter((agent) => (phase === "live" && matchesLive(agent, row, observation.position))
         || (phase === "start" && start !== undefined && launchMatches(agent, row, observation)));
       const live = matches.length === 1 ? matches[0] : undefined;
-      if (live !== undefined) {
+      const relisted = live === undefined ? this.relistedSessionless(row, observation) : undefined;
+      if (relisted !== undefined) {
+        this.store(relisted);
+      } else if (live !== undefined) {
         this.recordLive(row, row, live, observation.position,
           launchMatches(live, row, observation) && this.decideOccurrence(row, row, live, "observation")?.save === true,
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
@@ -859,6 +862,21 @@ export class LaneReservations {
       if (this.#recovering) this.#recoveryRequested = true;
       else this.#refreshRecovery?.();
     }
+  }
+
+  // A replaced control connection relists a sessionless lane under a new occurrence; counting follows it, the replay pin does not.
+  private relistedSessionless(row: Row, { agents, position, deferred }: Observation): Row | undefined {
+    const { binding, live, request } = row;
+    if (row.phase !== "live" || binding === undefined || live === undefined || live.sessionId !== null || this.#restarting.has(row.id)
+      || deferred?.has(binding.terminalId) === true || row.position === undefined || row.position.sessionId !== position.sessionId
+      || !newerThan(position, row.position) || agents.some(agent => agent.occurrenceId === live.occurrenceId)) return undefined;
+    const successors = agents.filter(agent => agent.paneId === binding.paneId && agent.agentId === binding.terminalId
+      && agent.agentKind === request.kind && agent.agentName === request.name && agent.sessionId === null
+      && agent.cairnAgentIdStatus !== "bound" && !this.occurrenceClaimed(row, agent));
+    const [successor, another] = successors;
+    if (successor === undefined || another !== undefined) return undefined;
+    return { ...row, position, launchOccurrence: row.launchOccurrence === undefined ? live.occurrenceId : row.launchOccurrence,
+      live: { ...live, occurrenceId: successor.occurrenceId } };
   }
 
   private reopenResumedRows(nodeId: string, observation: Observation): void {
