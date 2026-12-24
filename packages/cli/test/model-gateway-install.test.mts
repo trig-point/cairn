@@ -3768,7 +3768,10 @@ void test("a missing TeamClaude is created, login container and all, from the ea
   const { pin, adapter, record } = earlierTeamClaude(t, directory);
   adapter.containers.clear();
   adapter.caFileExists = true;
-  assert.equal(await install(adapter, directory, record, []), undefined);
+  const output: string[] = [];
+  assert.equal(await install(adapter, directory, record, output), undefined);
+  const line = `TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}. Update with: cairn model-gateway update`;
+  assert.equal(output.filter((printed) => printed === line).length, 1, output.join("\n"));
   const created = adapter.calls.filter((call) => call.argumentsList[0] === "run" && !call.argumentsList.includes("--rm"));
   assert.deepEqual(created.map((call) => [call.argumentsList.includes(pin.reference), call.argumentsList.includes(TEAMCLAUDE_IMAGE)]), [[true, false], [true, false]]);
   assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "pull"), false);
