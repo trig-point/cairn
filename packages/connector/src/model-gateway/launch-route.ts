@@ -303,9 +303,16 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public async openClaudeIngress(): Promise<void> {
     const upstreamPort = this.gatewayOptions.ports.claude;
     const portPath = this.gatewayOptions.claudeIngressPortPath;
-    if (upstreamPort === undefined || portPath === undefined) return;
+    if (portPath === undefined) return;
+    if (upstreamPort === undefined) return removeClaudePortFile(portPath, this.gatewayOptions.onDiagnostic);
     this.claudeIngress ??= this.listenRemembered("Claude", { upstreamPort, protocol: "connect", readKey: this.ingressKey }, portPath);
-    await this.claudeIngress;
+    try {
+      await this.claudeIngress;
+    } catch (error: unknown) {
+      this.claudeIngress = undefined;
+      removeClaudePortFile(portPath, this.gatewayOptions.onDiagnostic);
+      throw error;
+    }
   }
 
   public async openLocalReviewCodexRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewCodexRoute> {
@@ -482,6 +489,15 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       "-c", `${provider}.supports_websockets=true`,
       "-c", `model_provider='${GATEWAY_CODEX_PROVIDER}'`,
     ];
+  }
+}
+
+/** A file that outlives its port sends a hand-started program to whatever listens there next. A normal stop keeps it. */
+export function removeClaudePortFile(path: string, onDiagnostic?: (message: string) => void): void {
+  try {
+    rmSync(path, { force: true });
+  } catch (error: unknown) {
+    onDiagnostic?.(`model gateway: the Claude port file could not be removed (${errorCode(error)})`);
   }
 }
 
