@@ -241,15 +241,15 @@ export class KeelNotices {
     }
   }
 
-  /** False only when a notice that waited for its pane certainly should not go there now, or names a ticket that changed. */
+  /** False when a waiting notice names a ticket not confirmed as unchanged, or certainly should not go to its pane now. */
   #stillFor(input: KeelNoticeInput, queued: Recipient, named: readonly OutsideKeelMember[]): boolean {
     const item = this.#options.store.item(input.item.itemId);
     if (item === undefined || item.abandonment !== null) return false;
     const now = { ...input, item, evidence: loadItemEvidence(this.#options.store, item), evaluatedAt: Math.max(input.evaluatedAt, this.#now()) };
     const pass = this.pass();
     const outside = outsideKeel(item, now.evidence, now.evaluatedAt, input.policy.staleAfterMs, () => this.#namedElsewhere(now, pass));
-    if (outside.kind === "no-keel") return false;
-    const unchanged = (ticket: OutsideKeelMember) => outside.kind === "unconfirmed" || outside.members.some(({ issueRef, key, title, category }) =>
+    if (outside.kind !== "confirmed") return false;
+    const unchanged = (ticket: OutsideKeelMember) => outside.members.some(({ issueRef, key, title, category }) =>
       issueRef.externalId === ticket.issueRef.externalId && key === ticket.key && title === ticket.title && category !== "triage");
     if (!named.every(unchanged)) return false;
     // Neither needs a lane list: the director's sentence names the queued orchestrator, and it only receives notices for directed projects.

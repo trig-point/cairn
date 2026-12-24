@@ -48,6 +48,7 @@ When a project has a plan, Cairn tells its orchestrator about open tickets that 
 - **What it names.** Up to 40 tickets, the first 10 with their titles. "and 5 more" counts the rest, which come in the next message. Tickets in triage are not named.
 - **What counts as told.** Only a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
 - **A new orchestrator.** When you name another orchestrator for the project, the new one is told of every ticket again.
+- **The director.** The director hears of a ticket once, without the 6 hours, when the project has no orchestrator or its named one is not running or not unique. That goes only for a project of a crew the director directs, and only for tickets no crew was told of.
 - **How to end it.** Add the ticket to the plan, close it or move it to another project.
 
 ## Ready tickets with nobody on them

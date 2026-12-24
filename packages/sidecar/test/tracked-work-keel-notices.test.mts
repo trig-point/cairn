@@ -241,14 +241,14 @@ void test("CAI-6167: a ticket announced before a restart is not announced again 
   const path = scratch(context);
   const first = openStore(path);
   register(first);
-  observe(first, "project-1", BOARD);
+  observe(first, "project-1", { ...BOARD, readAt: READY });
   const before = harness(first);
   before.evaluate();
   before.deliver();
   first.close();
   const reopened = openStore(path);
   const after = harness(reopened);
-  after.evaluate();
+  after.evaluate(READY + HOUR);
   assert.equal(after.sent.length, 0);
 });
 
@@ -514,6 +514,41 @@ void test("CAI-6840: a notice is withdrawn when a ticket it names changed before
     run.round(READY + MINUTE);
     assert.deepEqual(run.sent.slice(1).map(({ text }) => ticketsIn(text)), [row.next]);
   });
+});
+
+void test("CAI-6840: a waiting notice is withdrawn while its tickets cannot be confirmed, changes no row, and goes out in the next confirmed round", (context) => {
+  const { store, itemId, run } = oneOutside(context);
+  run.evaluate();
+  const before = store.keelNotices(itemId);
+  const members = [member("CAI-1", "started"), member("CAI-2")];
+  observe(store, "project-1", { members, keel: ["CAI-1"], membershipFails: true, readAt: NOW + MINUTE });
+  assert.equal(run.sent[0]!.receipts.wanted!(), false);
+  run.sent[0]!.receipts.settled("not-written");
+  run.round(READY + MINUTE);
+  assert.deepEqual([run.sent.length, store.keelNotices(itemId)], [1, before]);
+  observe(store, "project-1", { members, keel: ["CAI-1"], readAt: NOW + 2 * MINUTE });
+  run.round(READY + 2 * MINUTE);
+  assert.deepEqual(run.sent.slice(1).map(({ text }) => ticketsIn(text)), [["CAI-2"]]);
+});
+
+void test("CAI-6840: a waiting notice is withdrawn and changes no row when its project no longer has a plan", (context) => {
+  const { store, itemId, run } = oneOutside(context);
+  run.evaluate();
+  const before = store.keelNotices(itemId);
+  assert.equal(store.updateInputs(itemId, store.item(itemId)!.version, { keelSource: null }).kind, "updated");
+  assert.equal(run.sent[0]!.receipts.wanted!(), false);
+  run.sent[0]!.receipts.settled("not-written");
+  assert.deepEqual(store.keelNotices(itemId), before);
+});
+
+void test("CAI-6840: the director does not hear of a ticket that a crew was told of", (context) => {
+  const { store, run } = oneOutside(context);
+  directedSibling(store);
+  run.evaluate();
+  run.deliver();
+  run.state.fleet = { ...run.state.fleet, roster: [withOccurrence(agent({ id: "loner", ticket: "CAI-1" }), "occ-loner")] };
+  run.round(READY + 2 * DAY);
+  assert.deepEqual(run.sent.map(({ target }) => target), [BOSS_TARGET]);
 });
 
 void test("CAI-6840: a restart keeps the hour between two notices of a project, and so does a told ticket that enters the plan", (context) => {
