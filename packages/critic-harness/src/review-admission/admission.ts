@@ -211,7 +211,7 @@ async function retryWhileContended<TResult>(window: PaidReviewWindow, signal: Ab
     try { return await attempt(); }
     catch (error) {
       if (!contended(error) || !repeatable()) throw error;
-      await delay(paidRetryMs, undefined, { signal });
+      await delay(pollMs, undefined, { signal });
     }
   }
 }
@@ -387,13 +387,9 @@ export class ReviewAdmission {
       }
       const pid = launches.find(launch => launch.pid !== null)?.pid ?? undefined;
       remaining();
-      try {
-        if (!this.commitPaidRecovery(panel, launches, snapshot.authority, snapshot.current)) {
-          report(panel, "admission changed during proof", pid);
-        }
-      } catch (error) {
-        if (!sqliteBusy(error)) throw error;
-        report(panel, "admission busy", pid);
+      // A busy store is thrown: the stale row it would leave reads as unknown ownership.
+      if (!this.commitPaidRecovery(panel, launches, snapshot.authority, snapshot.current)) {
+        report(panel, "admission changed during proof", pid);
       }
     }
     remaining();
@@ -687,7 +683,7 @@ export class ReviewAdmission {
     if (panel.step) {
       if (step?.id !== panel.step || !this.calibrationLive(step) || step.budget < 1)
         throw new Error("Review calibration stopped");
-    } else if (!judgeRow(panel) && step && (step.phase !== "pending" || panel.seq > step.cutoff)) return false;
+    } else if (step && (step.phase !== "pending" || panel.seq > step.cutoff)) return false;
     const others = this.panels().filter(other => other.id !== panel.id && (!other.settled || other.phase === "unresolved"));
     if (others.some(other => other.phase === "unresolved")) throw new Error(unknownOwnership);
     if (judgeRow(panel)) return !others.some(other => judgeRow(other) && (other.phase === "reserved" || other.phase === "running"));

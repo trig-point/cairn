@@ -1631,6 +1631,50 @@ void test("a refused seat launch is named on its seat and as the stop of the oth
     "kimi-k3.1-pro-gw": "Gateway model list has no model kimi-k3.1-pro" });
 });
 
+/** Refuses every seat's start, as admission does once no slot is free. */
+function refusingSeatStarts(admission: ReviewAdmission): void {
+  const launch = admission.launch.bind(admission);
+  admission.launch = (id, signal, action, role, seat) => role === "preparation"
+    ? launch(id, signal, action, role, seat) : Promise.reject(new Error("Review start refused: no slot is free"));
+}
+
+function panelRows(directory: string): unknown[] {
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  try { return database.prepare("SELECT phase FROM panels").all().map(row => row.phase); }
+  finally { database.close(); }
+}
+
+void test("a gateway seat refused before anything started releases its panel row", posix, async context => {
+  let directory = "";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, { opened: (admission, opened) => {
+    directory = opened;
+    refusingSeatStarts(admission);
+    return Promise.resolve();
+  } });
+  assert.match(round.stopReason ?? "", /^Launch refused for seat qwen3\.8-gw: Review start refused/u);
+  assert.deepEqual(panelRows(directory), []);
+});
+
+void test("a CLI seat refused before anything started releases its panel row", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const output: string[] = [];
+  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "refused-cli", "--repo", repo, "--base-remote", "fixture",
+    "--include", "sonnet"], line => output.push(line), { openAdmission: async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    refusingSeatStarts(admission);
+    return admission;
+  } });
+  assert.match((JSON.parse(output[0]!) as PanelEnvelope).stopReason ?? "", /^Launch refused for seat sonnet: Review start refused/u);
+  assert.deepEqual(panelRows(directory), []);
+});
+
 void test("a seat process that fails unverified is named as the stop and keeps its own reason", posix, async context => {
   const asked = Promise.withResolvers<void>();
   let roundSignal: AbortSignal | undefined;

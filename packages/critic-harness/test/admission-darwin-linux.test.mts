@@ -920,6 +920,70 @@ void test("a live process left by a dead connector keeps an ordinary panel refus
   assert.ok(fixture.panel("old"));
 });
 
+/** Puts the retry wait on a stepped clock; the sync is what carries the mock into the module's own import. */
+function stepRetryWaits(context: TestContext) {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.timers.reset(); syncBuiltinESMExports(); });
+}
+
+void test("an active calibration step refuses a judge, and a judge starts once it is done", posix, async context => {
+  const { directory, database, admit } = await paidFixture(context);
+  const admission = await ReviewAdmission.open(directory, { ...panelHost(() => []),
+    observeLaunches: () => ({ complete: true, live: [], baseline: { identities: new Set<string>(), groups: new Set<number>() } }) });
+  context.after(() => admission.close());
+  await admission.reserveCalibration({ approval: "fixture", maxConcurrentPanels: 1, totalStarts: 1, spacingMs: 0,
+    durationMs: 60_000, recoveryMs: 1 }, context.signal);
+  await assert.rejects(admit("during", () => assert.fail("a judge ran inside the measurement")), ReviewCapacityUnavailable);
+  database.exec("UPDATE steps SET phase='done'");
+  assert.equal(await admit("after", () => Promise.resolve("granted")), "granted");
+});
+
+void test("a judge tries again when the store is busy while it clears a dead round", posix, async context => {
+  const { service, database, window, evidence } = await paidFixture(context);
+  insertDeadRound(database);
+  let held = false;
+  const release = () => { if (held) { held = false; database.exec("ROLLBACK"); } };
+  context.mock.method(process.stderr, "write", (line: string) => { if (line.includes("admission busy")) release(); return true; });
+  let proofs = 0;
+  const contended = { ...window, readRecoveryRows: () => {
+    if (proofs++ === 0) { database.exec("BEGIN IMMEDIATE"); held = true; }
+    return evidence;
+  } };
+  stepRetryWaits(context);
+  let done = false;
+  const running = ReviewAdmission.runPaid(service, "new", "fixture:fixture", contended, context.signal,
+    () => Promise.resolve("granted")).finally(() => { done = true; });
+  running.catch(() => {});
+  while (!done) {
+    await checkpoint();
+    release();
+    context.mock.timers.tick(250);
+  }
+  assert.equal(await running, "granted");
+});
+
+void test("a judge waits a quarter second between tries", posix, async context => {
+  const { database, admit } = await paidFixture(context);
+  database.exec("BEGIN IMMEDIATE");
+  let refused = false;
+  const exec = Reflect.get(DatabaseSync.prototype, "exec");
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { exec.call(this, sql); }
+    catch (error) { refused = true; throw error; }
+  });
+  stepRetryWaits(context);
+  let done = false;
+  const running = admit("waits", () => Promise.resolve("granted")).finally(() => { done = true; });
+  while (!refused) await checkpoint();
+  database.exec("ROLLBACK");
+  context.mock.timers.tick(249);
+  await checkpoint();
+  assert.equal(done, false);
+  context.mock.timers.tick(1);
+  assert.equal(await running, "granted");
+});
+
 for (const [title, expired, aborted] of [
   ["an expired recovery budget refuses the panel", true, false],
   ["the caller's abort wins over an expired recovery budget", true, true],
