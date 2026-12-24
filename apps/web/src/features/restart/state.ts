@@ -59,7 +59,7 @@ const RESTART_OUTCOME_WORDS = {
   "exit-not-entered": "/exit may be in the input box",
   "in-progress": "Already restarting",
   "wrap-up-timeout": "Agent kept working",
-  "stop-timeout": "Agent did not stop",
+  "stop-timeout": "Agent stop not confirmed",
   "start-failed": "Stopped, not relaunched",
   "start-unconfirmed": "Relaunch not confirmed",
 } as const satisfies Readonly<Record<AgentRestartOutcome, string>>;
@@ -126,7 +126,7 @@ export function restartDetail(record: RestartRecord | undefined): string | undef
     const code = record.startCode === undefined ? "" : ` (${record.startCode})`;
     return `Resume by hand: ${command} ${record.sessionId}${code}`;
   }
-  if (record.outcome === "start-unconfirmed") {
+  if (record.outcome === "start-unconfirmed" || record.outcome === "stop-timeout") {
     return `If it is not running: ${command} ${record.sessionId}`;
   }
   return `Session ${record.sessionId}`;
