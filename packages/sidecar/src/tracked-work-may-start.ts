@@ -37,7 +37,7 @@ const REFUSED: Readonly<Record<LinearTicketRefusal, string>> = {
 export type MayStartOptions = Readonly<{
   store: () => TrackedWorkStore | undefined;
   choose: (teamKey: string) => Choice;
-  /** Undefined when the host reads no GitHub. */
+  /** Undefined when the host does not read GitHub. */
   github: Pick<GitHubMergeReader, "readPlansNow"> | undefined;
   /** Only aborts a connection's reads when it changes; no answer is shared or kept. */
   reads: KeptReads<MayStartAnswer>;
