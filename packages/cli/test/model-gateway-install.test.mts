@@ -22,6 +22,7 @@ import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { refusePublication } from "./support/publication-refusal.mts";
+import { clientKeyPath } from "../src/fleet-model-gateway.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
 import { BACKUP_GITHUB_SSH_HOST, configSchema, DOCKER_DESKTOP_HOST, resolveFleetStatePath } from "@cairn/contract/config";
@@ -304,6 +305,15 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     return { exitCode: 0, stdout: "" };
   }
 
+  /** Docker refuses a name that is taken. */
+  private labelMoved(argumentsList: readonly string[], name: string): boolean {
+    const moved = argumentsList.find((argument) => argument.startsWith("cairn.move="));
+    if (moved === undefined) return true;
+    if (this.containers.has(name)) return false;
+    this.containerLabels.set(fakeContainerId(name), moved);
+    return true;
+  }
+
   private renameContainer(argumentsList: readonly string[]): DockerCommandResult {
     const container = this.findContainer(argumentsList[2] ?? "");
     const name = argumentsList[3] ?? "";
@@ -472,11 +482,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (this.reportUnpublishedTeamClaudeExposure && image === TEAMCLAUDE_IMAGE && ports["3456/tcp"] === undefined) {
       effectivePorts["3456/tcp"] = null;
     }
-    const moved = argumentsList.find((argument) => argument.startsWith("cairn.move="));
-    if (moved !== undefined) {
-      if (this.containers.has(name)) return { exitCode: 125, stdout: "" };
-      this.containerLabels.set(fakeContainerId(name), moved);
-    }
+    if (!this.labelMoved(argumentsList, name)) return { exitCode: 125, stdout: "" };
     this.containers.set(name, { containerId: fakeContainerId(name), name, image, restart, ports, networkMode: "bridge", effectivePorts,
       volume: volumeName ?? "", mountPath: mountPath ?? "", volumeReadOnly: mode === "ro",
       running: argumentsList[0] === "run", restarting: false, command, entrypoint: effectiveEntrypoint });
@@ -3958,7 +3964,9 @@ async function movable(t: TestContext) {
   const context: GatewayUpdateContext = { environment, platform: "darwin", adapter, print: (line) => output.push(line), stdinIsTerminal: false,
     progress: { write: () => undefined, isTerminal: false },
     clock: { now: () => now, wait: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); }, schedule: () => () => undefined },
-    readKey: () => Promise.resolve({ kind: "read", key: "fixture-key", identity: "1" }), requestWithKey: () => Promise.resolve(200) };
+    requestWithKey: (_port, key) => Promise.resolve(key === "fixture-key" ? 200 : 401) };
+  await mkdir(dirname(clientKeyPath(paths.cairnState)), { recursive: true });
+  await writeFile(clientKeyPath(paths.cairnState), "fixture-key\n");
   const saved = async () => (await readInstallRecord(paths.recordPath, [])).modelGateway!;
   const update = (changes: Partial<GatewayUpdateContext> = {}, args = ["update", "--yes"]) => runModelGatewayUpdateCommand(args, { ...context, ...changes });
   return { pin, adapter, server, record, paths, output, context, saved, update, directory };
@@ -3993,7 +4001,7 @@ const untouched: readonly [string, (gateway: Movable) => Partial<GatewayUpdateCo
   ["an answer of Enter", () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), ["update"], /Nothing changed/u],
   ["an unfinished setup", async ({ paths, record }) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["claude"] }; await writeInstallRecord(paths.recordPath, record); }, ["update", "--yes"], /setup is not finished/u],
   ["a key the running server already refuses", () => ({ requestWithKey: () => Promise.resolve(401) }), ["update", "--yes"], /refused this machine's key/u],
-  ["an image its owner chose", ({ server }) => { server.image = "example.invalid/own-teamclaude:1"; }, ["update", "--yes"], /image you chose/u],
+  ["an image its owner chose", ({ server }) => { server.image = "own-teamclaude:1"; }, ["update", "--yes"], /image you chose/u],
 ];
 
 for (const [label, arrange, args, message] of untouched) {
@@ -4004,6 +4012,8 @@ for (const [label, arrange, args, message] of untouched) {
     assert.match(gateway.output.join("\n"), message);
     assert.deepEqual(serving(gateway), oldBack(gateway));
     assert.equal(gateway.adapter.draining.size, 0);
+    // A rollback would end the same way, after an outage.
+    assert.equal(gateway.adapter.calls.some((call) => call.argumentsList[1] === "stop"), false);
     assert.equal((await gateway.saved()).move, undefined);
   });
 }

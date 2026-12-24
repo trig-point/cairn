@@ -291,6 +291,18 @@ async function runModelGatewayUsageCli(argumentList: readonly string[], adapter:
   });
 }
 
+async function runModelGatewayCli(argumentList: readonly string[], signal: AbortSignal): Promise<number> {
+  const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
+  if (argumentList[0] === "usage") return runModelGatewayUsageCli(argumentList, adapter, signal);
+  const print = (line: string) => { process.stdout.write(`${line}\n`); };
+  if (argumentList[0] === "update") return runModelGatewayUpdateCommand(argumentList, { environment: process.env, platform: process.platform, adapter, print });
+  return runModelGatewayLoginCommand(argumentList, {
+    environment: process.env, platform: process.platform, adapter, print,
+    dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
+    warn: (line) => { process.stderr.write(`${line}\n`); },
+  });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -319,19 +331,7 @@ async function runCli(): Promise<number> {
       });
     }
     case "review-panel": return reviewPanel(argumentList.slice(1));
-    case "model-gateway": {
-      const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
-      if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, commandContext.signal);
-      if (argumentList[1] === "update") return runModelGatewayUpdateCommand(argumentList.slice(1), {
-        environment: process.env, platform: process.platform, adapter, print: (line) => { process.stdout.write(`${line}\n`); },
-      });
-      return runModelGatewayLoginCommand(argumentList.slice(1), {
-        environment: process.env, platform: process.platform, adapter,
-        dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
-        print: (line) => { process.stdout.write(`${line}\n`); },
-        warn: (line) => { process.stderr.write(`${line}\n`); },
-      });
-    }
+    case "model-gateway": return runModelGatewayCli(argumentList.slice(1), commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
       print: line => { process.stdout.write(`${line}\n`); },

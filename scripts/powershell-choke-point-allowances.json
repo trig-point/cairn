@@ -454,6 +454,14 @@
       "arguments": "launch",
       "reason": "installModelGateway: a parameter reaches installModelGatewayResources"
     },
+    "packages/cli/src/model-gateway-update.ts#runModelGatewayUpdateCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runModelGatewayUpdateCommand: a parameter reaches updateUnderLock"
+    },
     "packages/cli/src/profile-command.ts#runProfileCommand": {
       "value": [
         ""
@@ -2711,8 +2719,8 @@
       "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 37,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayLoginCommand in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 39,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2813,6 +2821,10 @@
     "packages/cli/src/model-gateway-install.ts": {
       "count": 18,
       "reason": "attemptTeamClaudeLogin in prepareForAccountLogin; configureTeamClaudeAccounts in provisionTeamClaude; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in configureTeamClaudeAccounts; configureTeamClaudeCompanyWithRetry in provisionTeamClaude; createCaDirectory in keepTeamClaudeCa; createCaDirectory in provisionTeamClaude; installModelGatewayResources in installModelGateway; keepTeamClaudeCa in provisionTeamClaude; pastedTeamClaudeCode in runTeamClaudeLogin; prepareForAccountLogin in configureTeamClaudeAccounts; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogin; securePrivateDirectory in createCaDirectory"
+    },
+    "packages/cli/src/model-gateway-update.ts": {
+      "count": 24,
+      "reason": "accept in continueMove; accept in forward; continueMove in updateUnderLock; createWindowsConfigWriteOperations in save; forward in startMove; goBack in accept; goBack in continueMove (3); goBack in forward; removeOld in accept; removeOld in continueMove; save in accept; save in forward; save in goBack (2); save in removeOld; save in step; startMove in updateUnderLock; step in forward (4); updateUnderLock in runModelGatewayUpdateCommand"
     },
     "packages/cli/src/outside-command.ts": {
       "count": 1,

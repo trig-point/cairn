@@ -391,7 +391,8 @@ export async function installModelGateway(inputs: Readonly<{
   try {
     const clock = inputs.clock ?? admissionClock;
     const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
-    const problem = await installModelGatewayResources({ ...inputs, clock, healthPolling });
+    // Nothing may touch Docker beside an unfinished update.
+    const problem = openGatewayMove(inputs.record.modelGateway) ? GATEWAY_MOVE_OPEN : await installModelGatewayResources({ ...inputs, clock, healthPolling });
     exitCode = problem === undefined ? 0 : 1;
     return problem;
   } finally {
@@ -417,7 +418,6 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   const balancers = inputs.balancers ?? (inputs.record.modelGateway === undefined ? undefined : inputs.record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS);
   if (balancers === undefined || balancers.length === 0 || new Set(balancers).size !== balancers.length
     || !balancers.every((kind) => MODEL_BALANCER_IDS.includes(kind))) return "Gateway agent kinds are missing or invalid; rerun install.";
-  if (openGatewayMove(inputs.record.modelGateway)) return GATEWAY_MOVE_OPEN;
   const unpinned = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (unpinned === undefined) return "Model gateway settings are invalid; nothing was changed.";
   let plan: ModelGatewayPlan = unpinned;

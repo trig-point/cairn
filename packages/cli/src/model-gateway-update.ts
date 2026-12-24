@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { readPrivateClientKey } from "@cairn/connector";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { findGatewayPin, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -45,7 +44,7 @@ const operation = process.argv[1];
 `;
 
 type TeamClaudeStatus = Readonly<{ draining?: boolean; inFlight?: number; accounts: readonly GatewayMoveAccount[] }>;
-export type GatewayKeyProbe = (port: number, key: string, signal: AbortSignal) => Promise<number>;
+type GatewayKeyProbe = (port: number, key: string, signal: AbortSignal) => Promise<number>;
 
 const requestWithKey: GatewayKeyProbe = async (port, key, signal) =>
   (await fetch(`http://127.0.0.1:${port}/teamclaude/status`, { headers: { "x-api-key": key }, signal })).status;
@@ -60,7 +59,6 @@ export type GatewayUpdateContext = Readonly<{
   clock?: AdmissionClock;
   progress?: InstallProgress;
   requestWithKey?: GatewayKeyProbe;
-  readKey?: typeof readPrivateClientKey;
   writeOperations?: ConfigWriteOperations;
 }>;
 
@@ -301,11 +299,13 @@ function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly Gate
 
 async function checkOwnKey(run: MoveRun): Promise<void> {
   const signal = AbortSignal.timeout(KEY_LIMIT_MILLISECONDS);
-  const key = await (run.context.readKey ?? readPrivateClientKey)(clientKeyPath(run.cairnState), signal, run.context.platform);
-  // A machine outside a fleet has no key of its own.
-  if (key.kind === "unusable" && key.reason === "gateway-key-missing") return;
-  if (key.kind !== "read") throw new MoveProblem("This machine's gateway key could not be read.");
-  const status = await (run.context.requestWithKey ?? requestWithKey)(run.server.ports[0]!, key.key, signal).catch((cause: unknown) => {
+  const key = await readFile(clientKeyPath(run.cairnState), "utf8").catch((cause: NodeJS.ErrnoException) => {
+    // A machine outside a fleet has no key of its own.
+    if (cause.code === "ENOENT") return undefined;
+    throw new MoveProblem("This machine's gateway key could not be read.", { cause });
+  });
+  if (key === undefined) return;
+  const status = await (run.context.requestWithKey ?? requestWithKey)(run.server.ports[0]!, key.trim(), signal).catch((cause: unknown) => {
     throw new MoveProblem("TeamClaude did not answer on its port.", { cause });
   });
   if (status !== 200) throw new MoveProblem("TeamClaude refused this machine's key.");
@@ -469,7 +469,8 @@ async function runControl(adapter: ModelGatewayDockerAdapter, id: string, operat
     return typeof body === "object" && body !== null ? body as Readonly<Record<string, unknown>> : undefined;
   } catch (error) {
     // The reply names accounts, so only the fact that it was unreadable goes on.
-    return error instanceof SyntaxError ? undefined : Promise.reject(error);
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
   }
 }
 
