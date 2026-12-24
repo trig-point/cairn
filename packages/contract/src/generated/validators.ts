@@ -2364,7 +2364,7 @@ export const agentRestartsResultSchema = zod.object({
     "refused": zod.string().min(1).optional(),
     "entries": zod.array(zod.object({
       "cairnAgentId": zod.string().min(1),
-      "name": zod.string().optional(),
+      "name": zod.string().min(1).optional(),
       "kind": zod.string().min(1),
       "paneId": zod.string().min(1).optional(),
       "reason": zod.string().min(1),

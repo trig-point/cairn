@@ -1,4 +1,5 @@
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
+import { utcMillisecondTimestampField } from "../wire-fields.ts";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
 import { TERMINAL_ID_PATTERN } from "./terminal-id.ts";
@@ -3089,7 +3090,11 @@ function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
     return { cairnAgentId: requiredString(entry, "cairnAgentId"), ...optional("name"), kind: requiredString(entry, "kind"),
       ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command") };
   });
-  return { state, since: requiredString(result, "since"), entries, ...words };
+  const since = requiredString(result, "since");
+  if (!new RegExp(utcMillisecondTimestampField.pattern, "u").test(since)) {
+    throw new UplinkWireError(`${context} field since must be a UTC time with milliseconds`);
+  }
+  return { state, since, entries, ...words };
 }
 
 function parseCancelPayload(value: unknown): CancelActionPayload {

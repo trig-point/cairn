@@ -1750,6 +1750,17 @@ export const wireMessageTable = {
       paneId: requiredIdentifier,
     },
   },
+  "agent.restarts.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.restarts.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+      // Needs nodeId; the host refuses one without it.
+      dismiss: { ...nonEmptyStringField, optional: true },
+    },
+  },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the
   // session rather than the pane. Like the recent read it holds no lease. Without a cursor it
   // reads the newest items; the cursor is the connector's own opaque text.
@@ -1764,17 +1775,6 @@ export const wireMessageTable = {
   // A follow whose anchor is gone is refused as cursor-stale.
   // The past conversations one machine stores for one working directory (browser protocol 30). It
   // holds no lease and changes nothing; the machine answers only list fields, never a path.
-  "agent.restarts.request": {
-    direction: "client-to-server",
-    unknownKeys: "strict",
-    fields: {
-      type: { kind: "literal", value: "agent.restarts.request" },
-      requestId: requestIdField,
-      nodeId: { ...nodeIdField, optional: true },
-      // Needs nodeId; the host refuses one without it.
-      dismiss: { ...nonEmptyStringField, optional: true },
-    },
-  },
   "agent.sessions.list": {
     direction: "client-to-server",
     fields: {
@@ -2851,8 +2851,6 @@ export const wireMessageTable = {
       coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
     },
   },
-  // Newest first, at most 20. olderCount counts conversations found beyond entries; complete is
-  // false when a bound stopped the scan, so olderCount is then a lower bound.
   "agent.restarts.result": {
     direction: "server-to-client",
     fields: {
@@ -2876,7 +2874,7 @@ export const wireMessageTable = {
                 kind: "object",
                 fields: {
                   cairnAgentId: nonEmptyStringField,
-                  name: { kind: "string", optional: true },
+                  name: { ...nonEmptyStringField, optional: true },
                   kind: nonEmptyStringField,
                   paneId: { ...requiredIdentifier, optional: true },
                   reason: nonEmptyStringField,
@@ -2890,6 +2888,8 @@ export const wireMessageTable = {
       },
     },
   },
+  // Newest first, at most 20. olderCount counts conversations found beyond entries; complete is
+  // false when a bound stopped the scan, so olderCount is then a lower bound.
   "agent.sessions.listed": {
     direction: "server-to-client",
     fields: {
