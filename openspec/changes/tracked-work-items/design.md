@@ -89,7 +89,7 @@ Some work has no Linear ticket, and some users have no Linear. The `work-records
 
 **A record is one file, named by its key.** One folder, `_work-records/`, holds all of them, and the project is a field. A record is found from its key alone, and moving it to another project renames nothing. Dropped: a file at any path with no key. Lanes, plans, asks and board joins all store a key, so each would need a second kind of reference.
 
-**The key is `WORKITEM-<number>`.** It matches the shape that existing contracts accept, so no contract needs a new field saying where a ticket comes from. Linear refuses a team key of more than 7 characters and this prefix has 8, so no Linear team can have it. That is why there is no clash to warn about. Dropped: 16 hex digits as a key, which need no counter, but no existing key pattern accepts them and nobody can remember or say one.
+**The key is `WORKITEM-<number>`.** It matches the shape that existing contracts accept, so no contract needs a new field saying where a ticket comes from. Linear's own tools take a team key of at most 7 characters and this prefix has 8, so no Linear team can have it. That is why there is no clash to warn about. Dropped: 16 hex digits as a key, which need no counter, but no existing key pattern accepts them and nobody can remember or say one.
 
 **Done is written, never derived.** One command writes it, a repeat is harmless, and it works for one pull request, several or none. Dropped: deriving done from a merged pull request whose title names the key. "Plan: KEY-12 and what follows" names KEY-12 and delivers nothing, yet its merge would mark KEY-12 done and release everything it blocks. The rule also fails for reverts, for work in several pull requests, and for work with none.
 
@@ -129,7 +129,7 @@ What each place does with `WORKITEM-12`, and the pull request below that changes
 | Lane name limit, `packages/contract/src/agent-name.ts:2` | 32 characters; `-workitem-12` takes 12 of them | 1: name the limit in the refusal |
 | Name match, `packages/cli/src/managed-lane-start.ts:47` | Takes a bare `12` in the name as the ticket | 1: records need the full key |
 | `--managed`, `packages/cli/src/lane-start.ts:266` | Refuses every key that is not CAI | 1: accept records |
-| Lane check, `packages/cli/src/managed-lane-start.ts:73` | Refuses a ticket when the private lane tooling is missing | 1: check the record first; where the tooling exists, run it without the ticket until 2 |
+| Lane check, `packages/cli/src/managed-lane-start.ts:73` | Refuses a ticket when the private lane tooling is missing | 1: check the record first; where the tooling exists, run it without the ticket until 3 |
 | `lane start --resume`, `packages/cli/src/managed-lane-start.ts:63` | Returns unchecked when no ticket is given | 1: read the lane's saved key and check it |
 | `lane resume`, `packages/cli/src/lane-start.ts:729` | Never calls the check | 1: the same, in the command; a pane that the connector restores after its own restart is not a start |
 | `set-ticket`, `packages/cli/src/lane-set-ticket.ts:45` | Uses the lane check | 1: covered by the lane check |
@@ -143,15 +143,15 @@ What each place does with `WORKITEM-12`, and the pull request below that changes
 | Adding a project, `packages/sidecar/src/tracked-work-read.ts:168` | Refuses without a Linear connection | 4: accept the corpus as a source |
 | Web address, `packages/contract/src/tracked-work.ts:196` and `:283` | Required for a ticket and a project | 4: optional |
 | Odd and even split of the model choice, the private lane tooling | Reads the number after any prefix | None |
-| Approval list and class, the private lane tooling | Reads them for a Linear ticket | 2: read the record |
+| Approval list and class, the private lane tooling | Reads them for a Linear ticket | 3: read the record |
 
 ### Pull requests
 
 Sizes are estimates of hand-written lines. The order is the order of work.
 
-1. **Read and check, about 700.** The format, the reader, the prefix, `work show` and `work list`, the check of a record, and reads from a member. Alone it gives: a file written by hand on the host starts a lane on any machine without Linear. Until pull request 2, the approval list does not cover records, so `AGENTS.md` says that they are not for work on `trig-point/cairn` or `trig-point/agent-config`.
-2. **The private lane tooling reads records, about 500.** The approval list, the class, the check before the merge, and done after the merge. Alone it gives: a record goes through the same start, review and merge as a ticket. The write of done needs pull request 3; until then the tooling reports the merge and says that done is not written.
-3. **Write, about 800.** `work create`, `change` and `done`, the numbers, the MCP tools, the refusal in the general tools, and writes from a member. If it grows past 800, the writes from a member become their own pull request. Alone it gives: nobody edits a record by hand, and work can be finished from every machine.
+1. **Read and check, about 700.** The format, the reader, the prefix, `work show` and `work list`, the check of a record, and reads from a member. Alone it gives: a file written by hand on the host starts a lane on any machine without Linear. Until pull request 3, the approval list does not cover records, so `AGENTS.md` says that they are not for work on `trig-point/cairn` or `trig-point/agent-config`.
+2. **Write, about 800.** `work create`, `change` and `done`, the numbers, the MCP tools, the refusal in the general tools, and writes from a member. If it grows past 800, the writes from a member become their own pull request. Alone it gives: nobody edits a record by hand, and work can be finished from every machine.
+3. **The private lane tooling reads records, about 500.** The approval list, the class, the check before the merge, and done after the merge. Alone it gives: a record goes through the same start, review and merge as a ticket.
 4. **A source without Linear, about 700.** The board accepts a project with no connection and no web address. Alone it gives: a person without Linear can open the board and add a project.
 5. **Records on the board, about 600.** The board reads a project's records as its tickets. Alone it gives: lanes, blockers, asks and pull requests of records are visible beside those of Linear tickets.
 

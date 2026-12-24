@@ -113,7 +113,7 @@ Cairn SHALL create and change records in one operation on the corpus host, under
 
 `cairn work create` SHALL give the record the highest number in the folder plus one. Canceled records SHALL stay in the folder, so no number is used twice. The caller SHALL send an operation ID, and a repeat with the same ID SHALL return the record that the first call created, also after a restart. `cairn work change <KEY>` SHALL name the fields it changes and leave the others. It SHALL set status to `open` or `canceled` only.
 
-`create`, `change`, `done`, `show` and `list` SHALL also be MCP tools, present in the tool lists of the roles that may use them. The general corpus tools SHALL read records, and SHALL refuse to create, edit or promote a file in `_work-records/` with "Use cairn work to write records".
+`create`, `change`, `done`, `show` and `list` SHALL also be MCP tools. Every role SHALL list `show` and `list`. Only the director and orchestrators SHALL list `create`, `change` and `done`. The general corpus tools SHALL read records, and SHALL refuse to create, edit or promote a file in `_work-records/` with "Use cairn work to write records".
 
 #### Scenario: Two machines create at the same time
 
