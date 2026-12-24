@@ -13,7 +13,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, win32 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 import { inheritedModuleCachePath } from "../packages/host-service/src/windows-child-environment.ts";
 import { HOME_VARIABLES } from "../test-support/home-variables.mts";
@@ -207,20 +207,38 @@ export function staleStartAllowances(allowances: StartAllowances, exists: (file:
   return Object.keys(allowances).filter((file) => !exists(file)).map((file) => `${STARTS_ALLOWANCES}: ${file} no longer exists; remove its entry`);
 }
 
+const STACK_FRAMES = 40;
+
+/** One start as the log holds it: the program, seconds into the test process, and the callers, nearest first. */
+export function describeStart(program: string, stack: string, root: string, seconds: number): string {
+  const prefixes = [`${pathToFileURL(root).href.replace(/\/$/u, "")}/`, join(root, "/")];
+  const callers = stack.split("\n").map((frame) => frame.trim()).filter((frame) => frame.startsWith("at ") && !/node:|test-process-guard\.mts/u.test(frame))
+    .map((frame) => prefixes.reduce((text, prefix) => text.replaceAll(prefix, ""), frame.slice(3)).replaceAll("\\", "/"));
+  return `${program}\t${seconds.toFixed(1)}s\t${callers.join(" < ")}`;
+}
+
+function listStarts(lines: readonly string[]): string {
+  return lines.map((line, position) => {
+    const [, seconds, callers] = line.split("\t");
+    return `\n  ${position + 1}. ${seconds ?? "?"} ${callers || "no caller recorded"}`;
+  }).join("");
+}
+
 /** A log or allowance that cannot be read is a failure, never a count of zero. */
 export function judgeStarts(file: string, readLog: () => string, readAllowances: () => string, filtered: boolean): { failure?: string; notice?: string } {
-  let count: number;
+  let lines: string[];
   let entry: StartAllowances[string] | undefined;
   try {
-    count = readLog().split("\n").filter((line) => line !== "").length;
+    lines = readLog().split("\n").filter((line) => line !== "");
     entry = readStartAllowances(readAllowances)[file];
   } catch (error) {
     return { failure: `${file}: its powershell.exe starts could not be checked: ${String(error)}` };
   }
+  const count = lines.length;
   // Nobody can measure or keep a count for a suite that no Windows CI job runs.
   if (entry === undefined && UNMEASURED_SUITES.test(file)) return {};
   const limit = entry?.count ?? 1;
-  if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Share one PowerShell session between the cases, or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.` };
+  if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Share one PowerShell session between the cases, or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.${listStarts(lines)}` };
   if (entry !== undefined && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; ${count < 2 ? "remove its entry from" : `lower its entry of ${limit} in`} ${STARTS_ALLOWANCES}.` };
   return {};
 }
@@ -239,7 +257,11 @@ function countStarts(directory: string): string {
   appendFileSync(path, "");
   const record: RecordStart = (program) => {
     if (!isPowerShell(program)) return;
-    try { appendFileSync(path, `${program}\n`); } catch (error) {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = STACK_FRAMES;
+    const stack = new Error().stack ?? "";
+    Error.stackTraceLimit = limit;
+    try { appendFileSync(path, `${describeStart(program, stack, root, process.uptime())}\n`); } catch (error) {
       process.stderr.write(`Cairn test guard: a powershell.exe start could not be recorded: ${String(error)}\n`);
       process.exitCode = 1;
     }
@@ -265,13 +287,13 @@ const logName = `calls-${process.pid}.log`;
 const log = join(directory, logName);
 writeFileSync(log, "");
 process.env[LOG_VARIABLE] = log;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const owner = process.argv[1] ?? "the node --test runner";
 const counted = Symbol.for("cairn.test-process-guard.starts");
 const shared = globalThis as { [counted]?: true };
 const startsLog = process.platform === "win32" && !shared[counted] ? countStarts(directory) : undefined;
 shared[counted] = true;
 // The "node --test" process itself also has a test file in argv; only the process that runs the file is judged.
-const root = fileURLToPath(new URL("..", import.meta.url));
 const judged = startsLog !== undefined && isMainThread && TEST_FILE.test(owner) && (process.env.NODE_TEST_CONTEXT?.startsWith("child") === true || !process.execArgv.includes("--test"))
   ? startsKey(root, owner) : undefined;
 

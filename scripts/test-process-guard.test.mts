@@ -1,10 +1,11 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { countingSpawn, countingSync, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
+import { countingSpawn, countingSync, describeStart, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -120,6 +121,14 @@ void test("CAI-6454: a file over its allowance fails with its name, count and li
   const over = judgeStarts(file, starts(2), noAllowances, false).failure ?? "";
   assert.match(over, /^packages\/x\/test\/y\.test\.mts started powershell\.exe 2 times; its allowance is 1\. .*withIsolatedPowerShell/u);
   assert.match(judgeStarts(file, starts(4), allows(3), true).failure ?? "", /4 times; its allowance is 3\./u);
+  // The failure names who made each start, from the caller's own frames and nothing of Node or the guard.
+  const root = join(tmpdir(), "repository");
+  const stack = ["Error", `    at record (${join(root, "scripts", "test-process-guard.mts")}:9:1)`, "    at process.processTicksAndRejections (node:internal/process/task_queues:1:1)",
+    `    at startScriptHost (${pathToFileURL(join(root, "packages", "host.js")).href}:3:7)`, `    at ${join(root, "packages", "x.test.mts")}:12:5`].join("\n");
+  const line = describeStart("powershell.exe", stack, root, 4.25);
+  assert.equal(line, "powershell.exe\t4.3s\tstartScriptHost (packages/host.js:3:7) < packages/x.test.mts:12:5");
+  const named = judgeStarts(file, () => `${line}\n${describeStart("powershell.exe", "Error", root, 9)}\n`, noAllowances, false).failure ?? "";
+  assert.ok(named.endsWith("\n  1. 4.3s startScriptHost (packages/host.js:3:7) < packages/x.test.mts:12:5\n  2. 9.0s no caller recorded"), named);
 });
 
 void test("CAI-6454: a file at its allowance passes", () => {
