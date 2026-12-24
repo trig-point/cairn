@@ -248,6 +248,10 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Split from 4.28. The cairn half: 4.28 reads the number from the file. Lane ports do not change.
 
+- [x] 4.50 Cairn reads a gateway container that has no temporary folder, instead of refusing every one (CAI-6839)
+
+  Fault of 4.47. Docker leaves an empty field out of its answer, and the whole question then failed.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -517,11 +521,12 @@ Their numbers are not used again.
     { "task": "4.42", "ticket": "CAI-6731", "noPr": null, "dependsOn": [], "waitsFor": "A setup reports a gateway kind that is not there afterwards.", "complexity": "standard", "gate": "none" },
     { "task": "4.43", "ticket": "CAI-6742", "noPr": "OPS", "dependsOn": ["4.38"], "waitsFor": "The operator says yes, and the connector on the gateway machine restarts for another reason.", "complexity": "standard", "gate": "none" },
     { "task": "4.44", "ticket": "CAI-6751", "noPr": null, "dependsOn": ["4.39"], "complexity": "standard", "gate": "none" },
-    { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
+    { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47", "4.50"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
     { "task": "4.46", "ticket": "CAI-6755", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.47", "ticket": "CAI-6764", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.48", "ticket": "CAI-6824", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
