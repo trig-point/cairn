@@ -15,7 +15,7 @@ import type { InstallRecord } from "./install-shared-types.ts";
 import { requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import {
   buildPlan, confirmLogin, createContainerArguments, inspectContainer, inspectContainerById, inspectImageSettings,
-  normalizePublicCertificateBundle, onPin, readTeamClaudeCa, recordingDockerAdapter, STOP_SIGNALS, terminalLoginPrompt, verifyPinnedImageDigest,
+  normalizePublicCertificateBundle, onPin, readTeamClaudeCa, recordingDockerAdapter, STOP_SIGNALS, TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, terminalLoginPrompt, verifyPinnedImageDigest,
 } from "./model-gateway-install.ts";
 import { GATEWAY_MOVE_LABEL, type GatewayMove, type GatewayMoveAccount, type ModelGatewayContainerRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -24,9 +24,11 @@ import { createWindowsConfigWriteOperations } from "./windows-private-publicatio
 const DRAIN_LIMIT_MILLISECONDS = 120_000;
 const DRAIN_POLL_MILLISECONDS = 2_000;
 const STOP_GRACE_SECONDS = 30;
-const HEALTH_LIMIT_MILLISECONDS = 60_000;
-/** The drain, the stop, the new server's health wait, and the two waits on the way back. */
-const LONGEST_MINUTES = Math.ceil((DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + 3 * HEALTH_LIMIT_MILLISECONDS) / 60_000);
+const KEY_LIMIT_MILLISECONDS = 10_000;
+const CHECK_MILLISECONDS = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + KEY_LIMIT_MILLISECONDS;
+/** The check before, the drain, the stop, the new server's check, then the old one's answer and check on the way back. */
+const LONGEST_MINUTES = Math.ceil((CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + CHECK_MILLISECONDS
+  + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + CHECK_MILLISECONDS) / 60_000);
 const COMMAND = "cairn model-gateway update";
 
 // Runs inside the container, where TeamClaude asks for no key.
@@ -206,8 +208,8 @@ async function whileInterruptible(run: MoveRun, operation: () => Promise<number>
 async function forward(run: MoveRun, start: GatewayMove, adapter: ModelGatewayDockerAdapter): Promise<number> {
   let move = start;
   const step = async (next: Partial<GatewayMove>) => {
+    await save(run, { ...move, ...next });
     move = { ...move, ...next };
-    await save(run, move);
     stopIfInterrupted(run);
   };
   // Outside the try: with no step saved there is nothing to put back.
@@ -298,7 +300,7 @@ function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly Gate
 }
 
 async function checkOwnKey(run: MoveRun): Promise<void> {
-  const signal = AbortSignal.timeout(HEALTH_LIMIT_MILLISECONDS);
+  const signal = AbortSignal.timeout(KEY_LIMIT_MILLISECONDS);
   const key = await (run.context.readKey ?? readPrivateClientKey)(clientKeyPath(run.cairnState), signal, run.context.platform);
   // A machine outside a fleet has no key of its own.
   if (key.kind === "unusable" && key.reason === "gateway-key-missing") return;
@@ -332,23 +334,43 @@ async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
   return 0;
 }
 
+/** Steps at which no new container can exist yet. */
+const BEFORE_CREATE: readonly GatewayMove["step"][] = ["draining", "stopping", "renaming"];
+
+const reason = (error: unknown, otherwise: string) => error instanceof MoveProblem || error instanceof ConfigPublicationError ? error.message : otherwise;
+
 /** Nothing is removed unless the record already says the move is going back. */
 async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<number> {
   const { context } = run;
-  context.print(cause instanceof MoveProblem || cause instanceof ConfigPublicationError ? cause.message : "The TeamClaude update failed.");
+  context.print(reason(cause, "The TeamClaude update failed."));
   const adapter = survivingSignals(run);
   const back: MoveRun = { ...run, context: { ...context, adapter } };
   try {
-    await save(run, { ...move, step: "returning" });
+    try { await save(run, { ...move, step: "returning" }); }
+    catch (error) {
+      // An unsaved step must not keep the old server down while there is nothing to remove.
+      if (!BEFORE_CREATE.includes(move.step)) throw error;
+      context.print(reason(error, "The update record could not be saved."));
+    }
     await installWait(run, "putting the old TeamClaude back", run.clock, () => restoreOld(back, move));
-    await verify(back, move, move.oldId);
-    await save(run, undefined);
   } catch (error) {
-    context.print(error instanceof MoveProblem || error instanceof ConfigPublicationError ? error.message : "The old TeamClaude could not be put back.");
+    context.print(reason(error, "The old TeamClaude could not be put back."));
     context.print(`TeamClaude is not confirmed running. Run: ${COMMAND}`);
     return 1;
   }
   context.print(`TeamClaude runs ${version(move.oldImage)} again.`);
+  try { await save(run, undefined); }
+  catch (error) {
+    context.print(reason(error, "The update record could not be saved."));
+    context.print(`Run: ${COMMAND}`);
+    return 1;
+  }
+  // The update can do nothing more here, and a sign-in, which an open update refuses, may be what repairs this.
+  try { await verify(back, move, move.oldId); }
+  catch (error) {
+    context.print(reason(error, "The old TeamClaude could not be checked."));
+    context.print("Check the accounts with: cairn model-gateway login");
+  }
   return 1;
 }
 
@@ -366,7 +388,7 @@ async function restoreOld(run: MoveRun, move: GatewayMove): Promise<void> {
 
 /** A drain that was not lifted leaves a healthy server that refuses every request. */
 async function waitForControl(run: MoveRun, id: string): Promise<void> {
-  const deadline = run.clock.now() + HEALTH_LIMIT_MILLISECONDS;
+  const deadline = run.clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
   while (true) {
     const status = await readStatus(run.context.adapter, id);
     if (status?.draining === false) return;

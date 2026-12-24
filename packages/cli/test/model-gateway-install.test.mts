@@ -21,6 +21,7 @@ import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runti
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
+import { refusePublication } from "./support/publication-refusal.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
 import { BACKUP_GITHUB_SSH_HOST, configSchema, DOCKER_DESKTOP_HOST, resolveFleetStatePath } from "@cairn/contract/config";
@@ -4052,8 +4053,11 @@ async function killPoints(gateway: Movable, changes: () => void) {
   adapter.run = async (argumentsList, outputMode) => {
     const record = await readFile(paths.recordPath, "utf8");
     const step = (await gateway.saved()).move?.step;
-    if (step !== undefined) points.push({ step, call: argumentsList.slice(0, 2).join(" "), record, containers: structuredClone([...adapter.containers.values()]), draining: [...adapter.draining] });
-    return run(argumentsList, outputMode);
+    const take = (when: string) => { if (step !== undefined) points.push({ step, call: `${when} ${argumentsList.slice(0, 2).join(" ")}`, record, containers: structuredClone([...adapter.containers.values()]), draining: [...adapter.draining] }); };
+    take("before");
+    const result = await run(argumentsList, outputMode);
+    take("after");
+    return result;
   };
   await gateway.update();
   adapter.run = run;
@@ -4080,7 +4084,7 @@ for (const [label, broken, steps] of [
     assert.deepEqual([...new Set(points.map((point) => point.step))], steps);
     for (const point of points) {
       await restore(gateway, point);
-      const at = `${point.step}, before ${point.call}`;
+      const at = `${point.step}, ${point.call}`;
       const code = await gateway.update({}, ["update"]);
       const moved = gateway.adapter.containers.get("teamclaude")?.containerId === newServerId;
       assert.deepEqual(serving(gateway), moved ? newServing : oldBack(gateway), `${at}\n${gateway.output.join("\n")}`);
@@ -4091,11 +4095,47 @@ for (const [label, broken, steps] of [
   });
 }
 
+void test("an old server whose account failed during the update is put back, and the update is closed", async (t) => {
+  const gateway = await movable(t);
+  const { adapter, paths } = gateway;
+  let failed = false;
+  adapter.accountsOf = (id) => {
+    if (id === newServerId) { failed = true; return MOVE_ACCOUNTS.slice(1); }
+    return failed ? [{ name: "private-account-one", status: "error" }, MOVE_ACCOUNTS[1]!] : MOVE_ACCOUNTS;
+  };
+  assert.equal(await gateway.update(), 1);
+  assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), "Check the accounts with: cairn model-gateway login");
+  assert.equal((await gateway.saved()).move, undefined);
+  const record = await readInstallRecord(paths.recordPath, []);
+  assert.equal(await checkModelGatewayResources({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState }), undefined);
+});
+
+void test("a record that cannot be written once the old server is stopped still leaves it running", async (t) => {
+  const gateway = await movable(t);
+  const { adapter, paths } = gateway;
+  let failing = false;
+  const run = adapter.run.bind(adapter);
+  adapter.run = (argumentsList, outputMode) => {
+    if (argumentsList[1] === "stop") failing = true;
+    return run(argumentsList, outputMode);
+  };
+  const refused = refusePublication(paths.recordPath, "confirmed-refused");
+  const writeOperations = { ...nodeConfigWriteOperations,
+    commitReplacing: (...commit: Parameters<typeof nodeConfigWriteOperations.commitReplacing>) => (failing ? refused : nodeConfigWriteOperations).commitReplacing(...commit) };
+  assert.equal(await gateway.update({ writeOperations }), 1);
+  assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+  assert.equal((await gateway.saved()).move?.step, "stopping");
+  // The next update finds it running and closes the record.
+  assert.equal(await gateway.update(), 1);
+  assert.equal((await gateway.saved()).move, undefined);
+});
+
 void test("while an update is open, install and setup leave TeamClaude alone and uninstall removes both containers", async (t) => {
   const gateway = await movable(t);
   const points = await killPoints(gateway, () => undefined);
   const { adapter, directory, paths } = gateway;
-  await restore(gateway, points.find((point) => point.step === "starting" && point.call === "container start")!);
+  await restore(gateway, points.find((point) => point.step === "starting" && point.call === "before container start")!);
   const record = await readInstallRecord(paths.recordPath, []);
   const open = "A TeamClaude update is not finished. Run: cairn model-gateway update";
   adapter.calls.length = 0;
