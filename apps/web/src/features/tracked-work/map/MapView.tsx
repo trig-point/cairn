@@ -43,7 +43,7 @@ export function mapPreset(twoChipLines: boolean, zoomPercent: number, taskLines 
   return {
     ...MAP_PRESET,
     // A phone has room for one box across, so the waves run downwards there.
-    ...(stacked ? { elkOptions: { ...MAP_PRESET.elkOptions, "elk.direction": "DOWN" } } : {}),
+    elkOptions: { ...MAP_PRESET.elkOptions, "elk.direction": stacked ? "DOWN" : "RIGHT" },
     nodeWidth: Math.round((taskLines === 0 ? MAP_PRESET.nodeWidth : NAMING_BOX.width) * scale),
     nodeHeight: Math.round((taskLines === 0 ? height : height + taskLines * NAMING_BOX.lineHeight + NAMING_BOX.padding) * scale),
   };
