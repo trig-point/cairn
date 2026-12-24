@@ -41,6 +41,7 @@ import {
   type SessionKeysMessage,
   type SessionInputMessage,
   type SessionPromptMessage,
+  isSetupCheckAgentName,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
@@ -99,6 +100,7 @@ export interface OccurrenceLocator {
     agentId: string;
     sessionId: string | null;
     agentStatus?: string;
+    name?: string | undefined;
   } | undefined;
   occurrenceAfterReconnect?(nodeId: string, occurrenceId: string): string | undefined;
 }
@@ -1837,7 +1839,7 @@ export class SessionInputHandler {
     // An image-only prompt has no text of the operator's to find in the pane.
     const observesText = !keystroke && normalizePaneText(deliveryText).length > 0;
     const baseline = observesText
-      ? await this.#readSessionBaseline(message, session.paneId, deliveryText, origin, prompt.sender)
+      ? await this.#readSessionBaseline(message, session.paneId, deliveryText, origin, prompt)
       : undefined;
     const baselineResult = baseline?.count;
     if (baselineResult !== undefined && typeof baselineResult !== "number") {
@@ -2210,13 +2212,34 @@ export class SessionInputHandler {
     });
   }
 
+  /** The spawn relay marks a lane's first brief; the setup check's frame has no mark, only its agent's reserved name. */
+  #isFirstPrompt(message: SessionPromptMessage, kickoff: boolean | undefined): boolean {
+    if (kickoff === true) return true;
+    if (message.occurrenceId === undefined) return false;
+    const name = this.#occurrenceLocator?.locateOccurrence(message.nodeId, message.occurrenceId)?.name;
+    return name !== undefined && isSetupCheckAgentName(name);
+  }
+
+  /** A new agent may not have drawn its box yet, and it can already read as running, which leaves the text as its only proof. */
+  async #readFirstPromptBaseline(nodeId: string, paneId: string, prompt: string, signal: AbortSignal | undefined) {
+    const deadline = this.#now() + this.#deliveryTimeoutMs;
+    let read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
+    while (read.count === undefined && read.menuOpen !== true && this.#now() < deadline && signal?.aborted !== true) {
+      await this.#waitFor(this.#pollIntervalMs);
+      read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
+    }
+    return read;
+  }
+
   async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
-    origin: InputOrigin, sender?: PromptSender): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
+    origin: InputOrigin, { sender, kickoff, signal }: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
     if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
     // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
     const slash = isSlashPrompt(message.prompt);
     if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
-    const { menuOpen, ...baseline } = await this.#readOccurrenceBaseline(message.nodeId, paneId, deliveryText);
+    const { menuOpen, ...baseline } = !slash && this.#isFirstPrompt(message, kickoff)
+      ? await this.#readFirstPromptBaseline(message.nodeId, paneId, deliveryText, signal)
+      : await this.#readOccurrenceBaseline(message.nodeId, paneId, deliveryText);
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
     if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
       return { count: createError(message.requestId, "operator-session-required",

@@ -107,7 +107,7 @@ void test("Claude confirms submitted text with a medium effort badge on the uppe
   await drainMicrotasks();
   await runOccurrenceToDeadline(run, sent);
   const final = await sent.finished;
-  assert.equal(final.type === "prompt.accepted" ? final.startedBy : final.type, "text");
+  assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
 });
 
 void test("Claude submission rejects malformed composer borders", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
@@ -176,3 +176,72 @@ for (const observation of ["held", "history-and-held", "submitted", "unknown-fra
 }
 }
 }
+
+const SETUP_CHECK_NAME = "setup-check-0123456789abcdef0123";
+const UNDRAWN_SCREEN = "Starting up";
+
+/** A new agent's pane: not yet drawn for the first read, then its box, then whatever the write left. */
+async function startFirstPrompt(sign: Readonly<{ kickoff?: true; agentName?: string }>, after: "submitted" | "held" | "untouched", undrawn = 1) {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  const writes: number[] = [];
+  let reads = 0;
+  const screens = {
+    submitted: `> ${PROMPT_TEXT}\n${composer}`,
+    held: composer.replace(/\n❯[^\n]*\n/u, `\n❯ ${PROMPT_TEXT}\n`),
+    untouched: composer,
+  };
+  const run = await startPromptRun({
+    ...sign,
+    initialWorking: true,
+    onSubmit: () => { writes.push(reads); },
+    readRecent: () => {
+      reads += 1;
+      if (writes.length > 0) return Promise.resolve(screens[after]);
+      return Promise.resolve(reads <= undrawn ? UNDRAWN_SCREEN : composer);
+    },
+  });
+  const finish = async (): Promise<ServerMessage> => {
+    for (let step = 0; step < 40 && run.settled() === undefined; step += 1) {
+      run.clock.advance(PROMPT_POLL_INTERVAL_MS);
+      await drainMicrotasks();
+      run.reportWorking(false);
+    }
+    return await run.finished;
+  };
+  return { run, writes, finish };
+}
+
+for (const [who, sign] of [["a setup check's", { agentName: SETUP_CHECK_NAME }], ["a lane's", { kickoff: true }]] as const) {
+  void test(`${who} first prompt to an agent already read as running is seen started by its text`, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+    const { writes, finish } = await startFirstPrompt(sign, "submitted");
+
+    const final = await finish();
+
+    assert.equal(final.type === "prompt.accepted" ? final.startedBy : "deliveryNote" in final ? final.deliveryNote : final.type, "text");
+    assert.equal(writes.length, 1);
+  });
+}
+
+for (const [title, after, undrawn] of [
+  ["a first prompt whose screen is never recognised stays pending with the missing count", "submitted", Number.POSITIVE_INFINITY],
+  ["a first prompt that a busy agent never takes stays pending", "untouched", 1],
+  ["a first prompt left in the input box stays pending", "held", 1],
+] as const) {
+  void test(title, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+    const { writes, finish } = await startFirstPrompt({ agentName: SETUP_CHECK_NAME }, after, undrawn);
+
+    const final = await finish();
+
+    assert.equal(final.type, "prompt.pending");
+    if (undrawn !== 1) assert.match(final.type === "prompt.pending" ? final.deliveryNote ?? "" : "", /could not establish a prompt text baseline/u);
+    assert.equal(writes.length, 1);
+  });
+}
+
+void test("a reply to a running agent is written after one read of an unrecognised screen", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { run, writes, finish } = await startFirstPrompt({ agentName: "review-lane" }, "submitted");
+
+  assert.deepEqual(writes, [1]);
+  assert.equal(run.clock.nowMs, 0);
+  assert.equal((await finish()).type, "prompt.pending");
+});
