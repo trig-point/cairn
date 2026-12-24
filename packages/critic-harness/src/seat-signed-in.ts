@@ -303,8 +303,7 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
       snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) }), Date.now() + DEFAULT_TIMEOUT_MS, input.signal, git);
     for (const { id, kind } of seats) {
       const binary = signedInReviewSeatPins[kind].command;
-      step = "read the seat tools";
-    const discovery = committedSeatDiscovery(binary, repo, input.tools);
+      const discovery = committedSeatDiscovery(binary, repo, input.tools);
       const rulesOffered = input.operatorRules !== undefined;
       try {
         reviewPrompt({ kind, prompt: input.prompt }, snapshot, toolNotice(committedToolSurface(discovery), discovery, rulesOffered),
