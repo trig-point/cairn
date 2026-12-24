@@ -101,6 +101,7 @@ export interface OccurrenceLocator {
     sessionId: string | null;
     agentStatus?: string;
     name?: string | undefined;
+    agentKind?: string | undefined;
   } | undefined;
   occurrenceAfterReconnect?(nodeId: string, occurrenceId: string): string | undefined;
 }
@@ -2212,12 +2213,15 @@ export class SessionInputHandler {
     });
   }
 
-  /** The spawn relay marks a lane's first brief; the setup check's frame has no mark, only its agent's reserved name. */
+  /**
+   * The spawn relay marks a lane's first brief; the setup check's frame has no mark, only its agent's reserved name.
+   * Only a Claude or Codex screen can be recognised, so reading another kind's again would only delay it.
+   */
   #isFirstPrompt(message: SessionPromptMessage, kickoff: boolean | undefined): boolean {
-    if (kickoff === true) return true;
     if (message.occurrenceId === undefined) return false;
-    const name = this.#occurrenceLocator?.locateOccurrence(message.nodeId, message.occurrenceId)?.name;
-    return name !== undefined && isSetupCheckAgentName(name);
+    const agent = this.#occurrenceLocator?.locateOccurrence(message.nodeId, message.occurrenceId);
+    if (agent?.agentKind !== "claude" && agent?.agentKind !== "codex") return false;
+    return kickoff === true || (agent.name !== undefined && isSetupCheckAgentName(agent.name));
   }
 
   /** A new agent may already read as running before it draws its box, leaving the text as its only proof. */
@@ -2225,7 +2229,7 @@ export class SessionInputHandler {
     const deadline = this.#now() + this.#deliveryTimeoutMs;
     let read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
     while (read.count === undefined && read.menuOpen !== true && this.#now() < deadline && signal?.aborted !== true) {
-      await this.#waitFor(this.#pollIntervalMs);
+      await this.#waitFor(Math.min(this.#pollIntervalMs, deadline - this.#now()));
       read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
     }
     return read;

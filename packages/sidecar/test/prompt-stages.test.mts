@@ -181,7 +181,7 @@ const SETUP_CHECK_NAME = "setup-check-0123456789abcdef0123";
 const UNDRAWN_SCREEN = "Starting up";
 
 /** A new agent's pane: not drawn yet on the first read, then its box, then whatever the write left. */
-async function startFirstPrompt(sign: Readonly<{ kickoff?: true; agentName?: string }>, after: "submitted" | "held" | "untouched", undrawn = 1) {
+async function startFirstPrompt(sign: Readonly<{ kickoff?: true; agentName?: string; agentKind?: string }>, after: "submitted" | "held" | "untouched", undrawn = 1) {
   const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
   const writes: number[] = [];
   let reads = 0;
@@ -235,7 +235,7 @@ void test("a setup check's first prompt to an agent already read as running is s
 });
 
 void test("a lane's first prompt to an agent already read as running is seen started by its text", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
-  await assertStartedByText({ kickoff: true });
+  await assertStartedByText({ kickoff: true, agentName: "review-lane" });
 });
 
 void test("a first prompt whose screen is never recognised stays pending with the missing count", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
@@ -254,6 +254,14 @@ void test("a first prompt left in the input box stays pending", { timeout: TEST_
 
 void test("a reply to a running agent is written after one read of an unrecognised screen", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { run, writes, finish } = await startFirstPrompt({ agentName: "review-lane" }, "submitted");
+
+  assert.deepEqual(writes, [1]);
+  assert.equal(run.clock.nowMs, 0);
+  assert.equal((await finish()).type, "prompt.pending");
+});
+
+void test("a first prompt to a kind whose screen cannot be recognised is written after one read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { run, writes, finish } = await startFirstPrompt({ kickoff: true, agentName: "review-lane", agentKind: "gemini" }, "submitted");
 
   assert.deepEqual(writes, [1]);
   assert.equal(run.clock.nowMs, 0);

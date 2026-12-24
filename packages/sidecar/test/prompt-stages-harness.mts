@@ -28,6 +28,8 @@ export type PromptRunOptions = Readonly<{
   kickoff?: true;
   /** The agent's fleet name; when set, the prompt names its occurrence as the CLI's does. */
   agentName?: string;
+  /** What the feed says the named agent is; Claude unless a case says otherwise. */
+  agentKind?: string;
   onSubmit?: () => void;
 }>;
 
@@ -73,7 +75,7 @@ export async function startPromptRun(options: PromptRunOptions = {}): Promise<Pr
     leases,
     locator: { locate: () => ({ paneId: "pane-stage" }) },
     occurrenceLocator: {
-      locateOccurrence: () => ({ paneId: "pane-stage", agentId: "terminal-stage", sessionId: PROMPT_KEY.sessionId, name: options.agentName ?? "" }),
+      locateOccurrence: () => ({ paneId: "pane-stage", agentId: "terminal-stage", sessionId: PROMPT_KEY.sessionId, name: options.agentName ?? "", agentKind: options.agentKind ?? "claude" }),
     },
     port: {
       sendText: () => Promise.resolve(),

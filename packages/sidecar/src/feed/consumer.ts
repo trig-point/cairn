@@ -993,6 +993,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     sessionId: string | null;
     agentStatus: DaemonAgentStatus;
     name?: string | undefined;
+    agentKind?: SupportedAgentKind | undefined;
   } | undefined {
     const machine = this.machines.get(nodeId);
     if (machine === undefined || !machine.available) {
@@ -1006,6 +1007,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           sessionId: record.sessionId ?? null,
           agentStatus: record.snapshot.agent_status,
           name: record.snapshot.name ?? undefined,
+          agentKind: agentKindForSnapshot(record.snapshot),
         };
       }
     }
