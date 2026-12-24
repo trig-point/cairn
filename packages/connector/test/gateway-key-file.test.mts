@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -99,7 +99,7 @@ void test("on Windows a key file that reads back as shared is removed with its t
   }
 });
 
-void test("on Windows the key bytes reach the file only through the private file writer", options, async () => {
+void test("on Windows the key bytes reach the file only through the private file writer", options, async (context) => {
   const root = await scratch();
   try {
     const path = join(root, "gateway-client-key");
@@ -115,9 +115,23 @@ void test("on Windows the key bytes reach the file only through the private file
     };
     assert.equal(await writeClientKey(path, KEY, { platform: "win32", windowsPrivacy: recording }), true);
     assert.deepEqual(writes, [`${KEY}\n`]);
-    const refusing = { ...recording, writePrivateFile: async () => await Promise.resolve(false) };
-    assert.equal(await writeClientKey(path, KEY, { platform: "win32", windowsPrivacy: refusing }), false);
-    assert.deepEqual(readdirSync(root), [], "a refused private write leaves neither the key nor a temp file");
+    const replacement = "fixture-key:file:test:0003";
+    await context.test("a private write that times out keeps the installed key and leaves no temp file", async () => {
+      // The real writer answers false on abort, with part of the file possibly staged.
+      const timingOut = { ...recording, writePrivateFile: async (target: string, text: string) => { writeFileSync(target, text.slice(0, 8), { flag: "wx" }); return await Promise.resolve(false); } };
+      assert.equal(await writeClientKey(path, replacement, { platform: "win32", windowsPrivacy: timingOut }), false);
+      assert.equal(readFileSync(path, "utf8"), `${KEY}\n`);
+      assert.deepEqual(readdirSync(root), ["gateway-client-key"]);
+    });
+    await context.test("a temp file that cannot be removed is a failed store, not a rejection", async () => {
+      writeFileSync(path, `${KEY}\n`);
+      let temporary = "";
+      // A directory at the temp path stands in for a file that cannot be deleted.
+      const stuck = { ...recording, writePrivateFile: async (target: string) => { temporary = target; mkdirSync(target); return await Promise.resolve(false); } };
+      assert.equal(await writeClientKey(path, replacement, { platform: "win32", windowsPrivacy: stuck }), false);
+      assert.equal(readFileSync(path, "utf8"), `${KEY}\n`);
+      assert.ok(statSync(temporary).isDirectory());
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -160,7 +174,7 @@ void test("any key may be stored over any other: the store keeps no memory of wh
   }
 });
 
-void test("a store that cannot be written answers with no fingerprint and leaves no key", options, async () => {
+void test("a store that cannot be written answers with no fingerprint and leaves the folder as it was", options, async () => {
   const root = await scratch();
   try {
     const path = join(root, "gateway-client-key");
