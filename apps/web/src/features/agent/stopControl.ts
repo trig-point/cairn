@@ -2,7 +2,13 @@ import { NOT_SENT_NOTICE, type KeyboardStateStore } from "../keyboard/index.ts";
 
 type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
 
-export const KEYBOARD_OUTCOME_VISIBLE_MS = 6_000;
+/** How long a notice that needs no action stays. */
+export const NOTICE_VISIBLE_MS = 6_000;
+
+/** Whether a notice from `at` has been shown long enough; one without a time stays. */
+export function noticeExpired(at: string | undefined, nowMs: number): boolean {
+  return at !== undefined && nowMs - Date.parse(at) >= NOTICE_VISIBLE_MS;
+}
 
 export function composerRequestsStop(input: string, keyboardEvent: {
   readonly altKey: boolean;
@@ -47,7 +53,7 @@ export function visibleKeyboardOutcome(
   const outcomeTimeMs = Date.parse(outcome.at);
   return Number.isFinite(outcomeTimeMs)
     && nowMs - outcomeTimeMs >= 0
-    && nowMs - outcomeTimeMs < KEYBOARD_OUTCOME_VISIBLE_MS
+    && !noticeExpired(outcome.at, nowMs)
     ? outcome
     : null;
 }
