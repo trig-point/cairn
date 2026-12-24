@@ -328,15 +328,16 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
   const errors: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
-  const run = async (id: string, promptBytes: number) => {
+  const header = writeGatewayHeader(scratch, baseUrl);
+  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8") => {
     writeFileSync(prompt, "x".repeat(promptBytes));
-    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
     errors.length = 0;
     requests = 0;
     const output: string[] = [];
     const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
-      "--include", "sonnet,qwen3.8"], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
-    const sizes = /no seat started\. sonnet: Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
+      "--include", include], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const sizes = /no seat started\. (?:sonnet|conventions): Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
     const seats = output[0] ? (JSON.parse(output[0]) as { seats: unknown[] }).seats.length : 0;
     return { exitCode, sizes, seats, requests };
   };
@@ -353,6 +354,18 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const fits = await run("patch-fit", fitting);
   assert.deepEqual([fits.sizes, fits.seats], [null, 2]);
   assert.ok(fits.requests > 0, "the gateway seat started");
+
+  // Codex holds this prompt and conventions, with its longer focus, does not.
+  process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
+  rmSync(join(bin, "claude"));
+  const uninstalled = await run("patch-no-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([uninstalled.sizes, uninstalled.seats], [null, 3]);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const replayed = await run("patch-no-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([replayed.sizes, replayed.seats, replayed.requests], [null, 3, 0]);
+  const installed = await run("patch-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([installed.exitCode, installed.seats, installed.requests], [2, 0, 0]);
+  assert.ok(installed.sizes, "conventions does not fit once it can run");
 
   writeFileSync(join(repo, "large.ts"), lines(2_500) + "const added = 1;\n");
   commit("touch a large file");

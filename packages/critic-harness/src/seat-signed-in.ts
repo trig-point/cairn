@@ -340,7 +340,7 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
   const repo = realpathSync.native(input.repo);
   const paths = trustedSeatPath(repo, process.env.PATH);
   const git = resolveReviewExecutable(repo, paths, "git");
-  if (!git) return undefined;
+  if (!git) throw new Error("Git is unavailable");
   const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), "cairn-patch-fit-"));
   try {
     const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef,
@@ -358,7 +358,11 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
       }
     }
     return undefined;
-  } finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+  } finally {
+    // A throw here would replace the refusal and start the paid seats.
+    try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+    catch { process.emitWarning("Could not remove patch check scratch"); }
+  }
 }
 
 function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined {
