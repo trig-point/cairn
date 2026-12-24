@@ -10,10 +10,16 @@ async function loadCommand(command: PlaneJsonCommand): Promise<(args: readonly s
   if (command === "director") return (await import("./director-command.ts")).runDirectorCommand;
   if (command === "ruling") return (await import("./ruling-command.ts")).runRulingCommand;
   const [{ runLaneParentCommand }, { connectLanePlane }] = await Promise.all([import("./lane-parent.ts"), import("./lane-set-parent.ts")]);
-  return (args, { environment, print, warn }) => runLaneParentCommand(args, {
-    environment, warn, print: line => { void print(`${line}\n`); },
-    connect: (signal, report) => connectLanePlane(environment, signal, report),
-  });
+  return async (args, { environment, print, warn }) => {
+    const written: Promise<void>[] = [];
+    const exitCode = await runLaneParentCommand(args, {
+      environment, warn, print: line => { written.push(print(`${line}\n`)); },
+      connect: (signal, report) => connectLanePlane(environment, signal, report),
+    });
+    // The process exits on return, so a line still on its way to stdout would be lost.
+    await Promise.all(written);
+    return exitCode;
+  };
 }
 
 /** Session hooks wait for these commands, so they start without the modules every other command shares (CAI-6612). */
