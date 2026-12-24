@@ -95,8 +95,8 @@ const nameOf = (lane: ListedLane | undefined): string => lane?.agentName ?? lane
  * Everything here is runtime-only. The feed's turn checkpoint finds a turn that finished while the
  * sidecar was down, and its notice is timestamped when the first list after the restart showed it and does
  * not claim that no report arrived. A finish already detected and still held at stop (up to
- * `SHELL_HOLD_MS` for a background shell, `PARENT_WAIT_MS` for the parent's roster) is lost and is
- * not detected again.
+ * `SHELL_HOLD_MS` for a background shell, `PARENT_WAIT_MS` for the parent's roster, `REPORT_HOLD_MS`
+ * in the report queue for the parent's machine) is lost and is not detected again.
  *
  * State is keyed by (nodeId, agentKey), per session, so two terminals on one share it, while
  * `TurnCompletions` keeps a record per terminal. Both are pruned in the same `publishTurns` call,

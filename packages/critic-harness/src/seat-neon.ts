@@ -174,7 +174,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
       input.preparationGate);
     if (snapshot.patchOver !== undefined) return done({ status: "truncated", reason: "Committed patch exceeds the review limit", usage: null });
     const view = await createApproachView({ path: repo, commit: input.head }, scratch, signal,
-      input.preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, undefined, { everyFile: true });
+      input.preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, { everyFile: true });
     setViewDirectories(view.root, 0o700);
     await writeNeonContext(view.root, snapshot.patch, signal);
     const agents = join(view.root, ".agents", "agents");

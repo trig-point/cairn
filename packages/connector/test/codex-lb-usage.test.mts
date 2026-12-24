@@ -250,11 +250,13 @@ void test("names the state of each codex-lb account", async (context) => {
     new Map(table.map(([, state], index) => [`row ${index}`, state])));
 });
 
-void test("the codex-lb route table holds exactly the four routes Cairn calls", () => {
+void test("the codex-lb route table holds exactly the six routes Cairn calls", () => {
   assert.deepEqual(CODEX_LB_ROUTES, {
     guestLogin: "/api/dashboard-auth/guest/login",
     passwordLogin: "/api/dashboard-auth/password/login",
     accounts: "/api/accounts",
     session: "/api/dashboard-auth/session",
+    signInStart: "/api/oauth/start",
+    signInStatus: "/api/oauth/status",
   });
 });

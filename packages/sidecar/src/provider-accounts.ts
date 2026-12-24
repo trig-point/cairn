@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema,
+  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
@@ -43,7 +43,8 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") return settlement.result;
     // A change that left this host may have been made, whatever became of its reply.
-    return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
+    // A lost poll changed nothing either, so the page asks again.
+    return request.op === "list" || request.op === "sign-in-status" ? unavailable("read-failed") : { status: "unconfirmed" };
   };
 }
 
@@ -65,18 +66,22 @@ export function createProviderAccountsHandler(
     const parsed = providerAccountsRequestSchema.safeParse(await readSettingsJson(request));
     if (!parsed.success) return replySettings(response, 400, refused);
     const { balancer, op } = parsed.data;
-    onDiagnostic(`provider accounts: ${balancer} ${op} requested`);
+    // A sign-in is polled every few seconds, so of its polls only an end is logged.
+    const poll = op === "sign-in-status";
+    if (!poll) onDiagnostic(`provider accounts: ${balancer} ${op} requested`);
     let outcome = "failed";
+    let ended = false;
     try {
       const result = await dispatch(parsed.data, live);
       if (result === undefined || !live()) {
         outcome = "operator session ended";
         return replySettings(response, 403, { error: "Operator sign-in required" });
       }
+      ended = providerSignInEnded(result);
       outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
       replySettings(response, 200, result);
     } finally {
-      onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);
+      if (!poll || ended) onDiagnostic(`provider accounts: ${balancer} ${op} answered: ${outcome}`);
     }
   }
 

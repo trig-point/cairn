@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, realpathSync, readdirSync } from "node
 import { mkdir, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { runReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { snapshotGitEnvironment, readCommittedBlobs, readCommittedTree, type PatchChunk } from "./seat-snapshot.ts";
+import { snapshotGitEnvironment, readCommittedBlobs, readCommittedTree } from "./seat-snapshot.ts";
 import { resolveReviewExecutable } from "./review-launcher.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 
@@ -27,7 +27,7 @@ const metadata = new Set([".git", ".gitmodules", ".gitattributes", ".claude", ".
 
 export async function createApproachView(repository: ApproachRepository, scratch: string, signal: AbortSignal,
   gate: SeatProcessGate, unverifiedDrain: () => void, caller = realpathSync.native(process.cwd()),
-  operatorRules?: string, reviewChunks?: readonly PatchChunk[], options: { readonly everyFile?: boolean } = {}): Promise<ApproachView> {
+  operatorRules?: string, options: { readonly everyFile?: boolean } = {}): Promise<ApproachView> {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(repository.commit)) throw new Error("Expected a full commit ID");
   const repo = realpathSync.native(repository.path);
   const paths = trustedSeatPath(repo, process.env.PATH, [caller]);
@@ -51,10 +51,8 @@ export async function createApproachView(repository: ApproachRepository, scratch
   const type = (await git(["cat-file", "-t", repository.commit], 128)).toString("utf8").trim();
   if (type !== "commit") throw new Error("Repository pin is not a commit");
   const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", repository.commit], 8 * 1024 * 1024);
-  const entries = readCommittedTree(tree).filter(entry => options.everyFile === true || !entry.path.split("/").some(part => {
-    const name = part.toLowerCase();
-    return metadata.has(name) && !(reviewChunks && (name === "agents.md" || name === "claude.md"));
-  }));
+  const entries = readCommittedTree(tree).filter(entry => options.everyFile === true ||
+    !entry.path.split("/").some(part => metadata.has(part.toLowerCase())));
   const contents = await readCommittedBlobs(entries, git);
   const root = join(scratch, COMMITTED_VIEW_DIRECTORY);
   mkdirSync(root, { mode: 0o700 });
@@ -65,10 +63,6 @@ export async function createApproachView(repository: ApproachRepository, scratch
     await writeFile(file, bytes, { flag: "wx", mode: 0o400 });
   }
   const rulesPlaced = operatorRules !== undefined && await placeOperatorRules(root, operatorRules);
-  if (reviewChunks?.length) {
-    await mkdir(dirname(join(root, reviewChunks[0]!.path)), { mode: 0o700 });
-    for (const chunk of reviewChunks) await writeFile(join(root, chunk.path), chunk.text, { flag: "wx", mode: 0o400 });
-  }
   setViewDirectories(root, 0o500);
   return { root, commit: repository.commit, operatorRules: rulesPlaced };
 }

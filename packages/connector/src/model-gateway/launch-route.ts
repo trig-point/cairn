@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { reviewPanelRoster, type CodexGatewayRoute } from "@cairn/critic-harness";
+import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
 import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -12,13 +12,12 @@ import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
-import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
+import { codexProviderSettings } from "./codex-default.ts";
+import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
 /** What the spawn form shows for a CLI the gateway serves. */
 const GATEWAY_ROUTE_LABEL = "model gateway";
-/** The Codex provider id the gateway route defines on the launch line. */
-const GATEWAY_CODEX_PROVIDER = "cairn-gateway";
 /** Loopback stays direct, as the Mac's claude shim leaves it. */
 const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
 const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
@@ -337,11 +336,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   private async openCodexReviewListener(upstreamPort: number): Promise<ReviewCodexRoute> {
-    const billing = reviewPanelRoster.find(seat => seat.kind === "codex");
-    if (billing === undefined) return { refusal: "The review roster has no Codex seat" };
     try {
       const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
-      return { route: { flags: this.codexFlags(ingress.port), pool: billing.pool, metered: billing.metered }, release: ingress.close };
+      return { route: { flags: this.codexFlags(ingress.port) }, release: ingress.close };
     } catch (error: unknown) {
       return { refusal: listenerRefusal(error) };
     }
@@ -480,14 +477,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   private codexFlags(ingressPort: number): readonly string[] {
-    const provider = `model_providers.${GATEWAY_CODEX_PROVIDER}`;
-    return [
-      "-c", `${provider}.name='openai'`,
-      "-c", `${provider}.base_url='http://127.0.0.1:${String(ingressPort)}${CODEX_BASE_PATH}'`,
-      "-c", `${provider}.wire_api='responses'`,
-      "-c", `${provider}.supports_websockets=true`,
-      "-c", `model_provider='${GATEWAY_CODEX_PROVIDER}'`,
-    ];
+    return codexProviderSettings(ingressPort).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
   }
 }
 

@@ -740,6 +740,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
     ...(context.modelGatewayRuntime?.loginPrompt === undefined ? {} : { loginPrompt: context.modelGatewayRuntime.loginPrompt }),
+    ...(context.modelGatewayRuntime?.acceptLiveCodexSignIn === undefined ? {} : { acceptLiveCodexSignIn: true as const }),
     ...(context.modelGatewayRuntime?.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.modelGatewayRuntime.dashboardBrowser }),
     ...(context.progress === undefined ? {} : { progress: context.progress }),
     ...(context.modelGatewayRuntime?.telemetry === undefined ? {} : { telemetry: context.modelGatewayRuntime.telemetry }),

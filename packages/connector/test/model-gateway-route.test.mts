@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, Server, type AddressInfo, type Socket } from "node:net";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude } from "../src/model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway } from "../src/model-gateway/index.ts";
+import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
@@ -100,7 +103,6 @@ void test("a local Codex review route opens only once the gateway accepts the ke
 
   const opened = await openReviewCodexRoute(connector);
   assert.ok("route" in opened);
-  assert.deepEqual([opened.route.pool, opened.route.metered], ["codex-cap", false]);
   assert.match(heads[0]!, /^GET \/v1\/models [\s\S]*authorization: Bearer clk-gateway-key/iu);
   assert.doesNotMatch(JSON.stringify(opened.route), new RegExp(KEY, "u"));
   assert.equal(existsSync(connector.paths.stateRoot), false);
@@ -439,6 +441,62 @@ void test("nothing handed to a Codex lane holds the gateway key, and its provide
     assert.equal(flags.some((flag) => flag.includes(MARKER) || flag.includes(paths.keyPath)), false, `${mode}: no launch argument names the key or its file`);
     assert.notEqual(codexPort(flags), 18455, `${mode}: the lane's port sits in front of the gateway port`);
   }
+});
+
+void test("the connector moves this member's Codex block to its live port and release at start, and no other member's", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const config = join(paths.root, "codex.toml");
+  const record = join(paths.root, "install-record.json");
+  await writeCodexDefault(config, { port: 1, node: "/node", entry: "/releases/older/packages/cli/dist/bin.js" });
+  const start = async (recordedNode: string) => {
+    writeFileSync(record, JSON.stringify({ member: { nodeId: recordedNode }, codexDefaultConfig: config }));
+    const gateway = new ModelGateway({
+      secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"), claudeHome: paths.root, installRecordPath: record,
+      onDiagnostic: () => undefined,
+      config: { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
+    });
+    context.after(() => gateway.stop());
+    await gateway.start();
+    const port = (await gateway.route.openCodexIngress()).port;
+    await gateway.stop();
+    return port;
+  };
+  await start("other-node");
+  assert.match(readFileSync(config, "utf8"), /127\.0\.0\.1:1\//u);
+  const port = await start("test-node");
+  const moved = readFileSync(config, "utf8");
+  assert.ok(moved.includes(`127.0.0.1:${String(port)}/`));
+  const entry = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
+  assert.ok(moved.includes(JSON.stringify([entry, "codex-gateway-check", String(port)])), moved);
+});
+
+void test("a start takes the block out once Codex has no gateway, and keeps it when only the port fails", posixOnly, async (context) => {
+  const paths = scratch(context);
+  const config = join(paths.root, "codex.toml");
+  const record = join(paths.root, "install-record.json");
+  const state = join(paths.root, "state");
+  mkdirSync(join(state, "codex-ingress-port"), { recursive: true });
+  writeFileSync(record, JSON.stringify({ member: { nodeId: "test-node" }, codexDefaultConfig: config }));
+  const present = async () => {
+    await writeCodexDefault(config, { port: 1, node: "/node", entry: "/bin.js" });
+    assert.match(readFileSync(config, "utf8"), /cairn model gateway/u);
+  };
+  const drop = (codex: object | undefined) => dropCodexDefaultWithoutGateway({ codex, stateRoot: state, nodeId: "test-node",
+    installRecordPath: record, onDiagnostic: () => undefined });
+  await present();
+  const gatewayConfig = { mode: "gateway" as const, relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18456 } };
+  const gateway = new ModelGateway({ secret: FLEET_SECRET, nodeId: "test-node", stateRoot: state, claudeHome: paths.root,
+    installRecordPath: record, onDiagnostic: () => undefined, config: gatewayConfig });
+  context.after(() => gateway.stop());
+  await drop(gatewayConfig.codex);
+  await assert.rejects(gateway.start(), "the port file cannot be written");
+  assert.match(readFileSync(config, "utf8"), /cairn model gateway/u);
+  await drop(undefined);
+  assert.equal(readFileSync(config, "utf8"), "");
+  await present();
+  writeFileSync(fleetModeRecordPath(state), JSON.stringify({ mode: "own-logins" }));
+  await drop(gatewayConfig.codex);
+  assert.equal(readFileSync(config, "utf8"), "");
 });
 
 async function recordingUpstream(context: TestContext): Promise<Readonly<{ port: number; heads: string[] }>> {

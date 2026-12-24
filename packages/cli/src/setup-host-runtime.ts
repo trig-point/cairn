@@ -244,7 +244,7 @@ export async function checkHostReachability(answers: SetupAnswers, request: Host
   } catch { return { state: "unknown", reason: "Cannot reach the host through Cloudflare." }; }
 }
 
-function localGatewayInstall({ adapter, ...runtime }: ReturnType<typeof setupGatewayTools>): Pick<HostInstallContext, "docker" | "modelGatewayRuntime"> {
+function localGatewayInstall({ adapter, ...runtime }: ReturnType<typeof setupGatewayTools> & Pick<NonNullable<HostInstallContext["modelGatewayRuntime"]>, "acceptLiveCodexSignIn">): Pick<HostInstallContext, "docker" | "modelGatewayRuntime"> {
   return { docker: adapter, modelGatewayRuntime: runtime };
 }
 
@@ -280,12 +280,14 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     } }, host: { ...installContext.host, signal, ...(context.herdrResume === undefined ? {} : { herdrResume: context.herdrResume }), runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
       keyRunner: args => runTool("ssh-keygen", args) } };
   };
-  const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
+  const install: SetupHostRuntime["install"] = async (request, ready, signal, phases, unattended) => {
       signal.throwIfAborted();
       const local = request.modelGatewayMachine === request.nodeId;
       if (local) { proof = { state: "unknown", reason: "Gateway sign-in completion was not confirmed." }; completions = []; }
       const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
-        ...(local ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
+        ...(local ? localGatewayInstall({ ...setupGatewayTools(context, signal),
+          // Answers setup can run at a terminal, where the install would otherwise still ask.
+          ...(unattended === true ? { loginPrompt: () => Promise.resolve("no"), acceptLiveCodexSignIn: true as const } : {}) }) : {}) });
       const written = outcome.status === "written";
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       if (local && written) proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
@@ -294,7 +296,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   return {
     gateway: {
-      check: async (request, signal) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal)),
+      check: async (request, signal, unattended) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal, unattended)),
       login: async (request, signal) => {
         const problems: string[] = [];
         const record = await readInstallRecord(resolveHostInstallPaths(context.environment, request.nodeId).recordPath, problems);
