@@ -95,7 +95,7 @@ type StoredPayload = {
 function reportSeat(outcome: Record<string, unknown>): ReportSeat {
   const status = String(outcome.status);
   return {
-    reviewed: status === "reviewed" || status === "under_delivered",
+    reviewed: status === "reviewed",
     reason: status === "quota_exhausted" ? "quota" : typeof outcome.reason === "string" ? outcome.reason : status,
     vote: roundVerdicts.has(outcome.verdict) ? outcome.verdict as RoundVerdict : null,
   };
@@ -103,7 +103,7 @@ function reportSeat(outcome: Record<string, unknown>): ReportSeat {
 
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null): RoundDetail {
   return {
-    selected: (payload.selectedSeatIds ?? []).map(canonicalReviewSeatId),
+    selected: (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId),
     seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(entry.outcome)])),
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
@@ -124,7 +124,7 @@ function judgeOf(database: DatabaseSync, runs: readonly Run[], now: string, cloc
   const live = runs.some((run) => run.status === "claimed" &&
     !(lease?.judgeRunId === run.judge_run_id ? lease : judgeClaimAge(run.recorded_at, now)).stale);
   if (live) return { state: "running" };
-  if (runs.some((run) => run.status === "skipped")) return { state: "skipped" };
+  if (latest.status === "skipped") return { state: "skipped" };
   // A claim that outlived its lease is stored as abandoned once another judge asks.
   return { state: "failed", code: latest.failure_code ?? "abandoned" };
 }

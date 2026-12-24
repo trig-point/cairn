@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
 import { reportTimeZone } from "./report-window.ts";
-import { reportData, type ReviewReport, type WindowMetrics } from "./review-report.ts";
+import { reportData, shortReason, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
 const eastern = new Intl.DateTimeFormat("en-US", {
   timeZone: reportTimeZone, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
@@ -12,7 +12,7 @@ const at = (instant: string) => `${eastern.format(Date.parse(instant))} ET`;
 const cell = (text: string) => text.replaceAll(/\s+/gu, " ").replaceAll("|", "\\|");
 
 function share(part: number, total: number, minimum: number): string {
-  return total >= minimum ? `${part}/${total} (${Math.round(100 * part / total)}%)` : `${part}/${total}`;
+  return total >= minimum ? `${part}/${total} (${Math.floor(100 * part / total)}%)` : `${part}/${total}`;
 }
 
 type Section = Omit<WindowMetrics, "pullRequests"> & {
@@ -32,7 +32,7 @@ function summaryLines(metrics: Section, minimum: number): string[] {
     `- Lost rounds: ${metrics.lostRounds}`,
     `- Judge: judged ${judge.judged}, running ${judge.running}${failed}, skipped ${judge.skipped}, never asked ${judge.neverAsked}`,
     `- Median round time: ${time.medianMs === null ? "none" : `${(time.medianMs / 60_000).toFixed(1)} min`}, ${time.measured} measured`,
-    `- Rounds after a SHIP: ${afterShip.rounds}. Rounds with a known result: ${afterShip.resultKnown}`,
+    `- Rounds after a recorded SHIP: ${afterShip.rounds}, ${afterShip.resultKnown} of them with a result`,
   ];
 }
 
@@ -43,7 +43,7 @@ function seatLines(metrics: Section, minimum: number): string[] {
     "| Seat | No review | Top reason | SHIP | HOLD | Vote not recorded | Findings accepted by the recorder | Only HOLD, then a new commit: accepted / not |",
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ...metrics.seats.map((seat) => `| ${[
-      cell(seat.seat), share(seat.withoutReview, seat.selected, minimum), cell(seat.topReason ?? ""), seat.votes.ship, seat.votes.hold,
+      cell(seat.seat), share(seat.withoutReview, seat.selected, minimum), cell(shortReason(seat.topReason ?? "")), seat.votes.ship, seat.votes.hold,
       seat.votes.notRecorded, `${seat.findings.accepted} of ${seat.findings.assessed} assessed`,
       `${seat.onlyHoldThenNewCommit.withAcceptedFinding} / ${seat.onlyHoldThenNewCommit.without}`,
     ].join(" | ")} |`),
@@ -53,8 +53,8 @@ function seatLines(metrics: Section, minimum: number): string[] {
 function pullRequestLines(metrics: Section): string[] {
   const list = metrics.pullRequests.list ?? [];
   if (list.length === 0) return [];
-  return ["", "| Pull request | Rounds | Commits |", "| --- | --- | --- |",
-    ...list.map((entry) => `| ${cell(entry.repo)}#${entry.pr} | ${entry.rounds} | ${entry.commits} |`)];
+  return ["", "| Pull request | Rounds so far | Commits so far | Results in order |", "| --- | --- | --- | --- |",
+    ...list.map((entry) => `| ${cell(entry.repo)}#${entry.pr} | ${entry.rounds} | ${entry.commits} | ${entry.results.join(", ")} |`)];
 }
 
 function reportMarkdown(report: ReviewReport): string {

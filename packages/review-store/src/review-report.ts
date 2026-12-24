@@ -6,7 +6,12 @@ import { reportTimeZone, reportWindows, type Window } from "./report-window.ts";
 const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
 const unreviewedShare = 0.1;
 const maximumProposals = 3;
-const quotaText = /quota|usage limit|limit is used up|rate.?limit|budget (has been )?exceeded|\b429\b/iu;
+const quotaText = /quota|usage limit|limit is used up|rate.?limit|budget (has been )?exceeded|no account can ser/iu;
+
+/** A failure text short enough for one line of the report. */
+export function shortReason(text: string): string {
+  return Array.from(text.replaceAll(/\s+/gu, " ")).slice(0, 120).join("");
+}
 
 type Seat = {
   seat: string;
@@ -114,7 +119,8 @@ function pullRequestCounts(rounds: readonly ReportRound[], histories: ReadonlyMa
   const list = [...new Set(rounds.filter((round) => round.pr !== null).map(prKey))].map((key) => {
     const history = histories.get(key) as ReportRound[];
     const { repo, pr } = history[0] as ReportRound;
-    return { repo, pr: pr as number, rounds: history.length, commits: new Set(history.map((round) => round.commit)).size };
+    return { repo, pr: pr as number, rounds: history.length, commits: new Set(history.map((round) => round.commit)).size,
+      results: history.map((round) => round.result ?? "?") };
   }).sort((left, right) => right.commits - left.commits || right.rounds - left.rounds ||
     left.repo.localeCompare(right.repo) || left.pr - right.pr);
   return { count: list.length, threeOrMoreCommits: list.filter((entry) => entry.commits >= 3).length, list };
@@ -179,7 +185,7 @@ function proposals(week: WindowMetrics, previous: WindowMetrics) {
     .filter(({ seat, other }) => other / seat.selected > unreviewedShare)
     .sort((left, right) => right.other / right.seat.selected - left.other / left.seat.selected);
   for (const { seat, other } of failing) {
-    items.push(`${seat.seat}: no review in ${other} of ${seat.selected} rounds, not for quota. Fix: ${String(seat.topOtherReason).replaceAll(/\s+/gu, " ")}`);
+    items.push(`${seat.seat}: no review in ${other} of ${seat.selected} rounds, not for quota. Most frequent reason: ${shortReason(String(seat.topOtherReason))}`);
   }
   const status = items.length > 0 ? "proposals" : enoughPrs || rated.length > 0 ? "no proposal" : "not enough data";
   return { status, items: items.slice(0, maximumProposals) };

@@ -25,8 +25,7 @@ export function reportWindows(date: string, now: number) {
   const day = { from: easternMidnight(date), to: easternMidnight(shiftDay(date, 1)) };
   const over = now >= day.to;
   // A week holds full days only, so an unfinished day is left out of it.
-  const today = easternDay(now);
-  const end = over ? shiftDay(date, 1) : date < today ? date : today;
+  const end = over ? shiftDay(date, 1) : easternDay(now);
   const week = { from: easternMidnight(shiftDay(end, -7)), to: easternMidnight(end) };
   const previousWeek = { from: easternMidnight(shiftDay(end, -14)), to: week.from };
   return { day, over, week, previousWeek };

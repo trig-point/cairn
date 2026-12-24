@@ -94,8 +94,9 @@ void test("pull requests count every round up to the window end, by stored numbe
   add({ label: "owner/repo#7", commit: "two", verdict: "HOLD" });
   add({ label: "pr-7-after-#8" });
   add({ pr: 7, commit: "three", recordedAt: noon("2026-12-28"), seats: [] });
-  const { day } = report();
-  assert.deepEqual(day.pullRequests.list, [{ repo: "owner/repo", pr: 7, rounds: 3, commits: 2 }]);
+  const { day, markdown } = report();
+  assert.deepEqual(day.pullRequests.list, [{ repo: "owner/repo", pr: 7, rounds: 3, commits: 2, results: ["SHIP", "?", "HOLD"] }]);
+  assert.match(markdown, /\| owner\/repo#7 \| 3 \| 2 \| SHIP, \?, HOLD \|/u);
   assert.deepEqual([day.knownPr, day.rounds], [2, 3]);
   assert.deepEqual(day.results, { ship: 0, hold: 1, notRecorded: 2 });
   assert.deepEqual(day.afterShip, { rounds: 2, resultKnown: 1 });
@@ -117,22 +118,37 @@ void test("seats report their own votes, accepted findings, missing reviews and 
   assert.deepEqual([grok?.withoutReview, grok?.topReason, qwen?.topReason], [1, "quota", "CLI seat stopped"]);
   assert.equal(day.lostRounds, 1);
   assert.deepEqual(day.time, { medianMs: 3 * 60_000, measured: 2 });
+  const before = noon("2026-12-21");
+  add({ seats: [
+    { id: "a", status: "under_delivered", reason: "Announced 3, delivered 1", start: before },
+    { id: "b", status: "no_output", reason: "Not finished at 429.7 s" },
+    { id: "c", status: "unavailable", reason: "API status 429" },
+    { id: "d", status: "unavailable", reason: "Request rejected (429) · No account can serve this model" },
+    { id: "caller:model" },
+  ] });
+  const unlisted = report("2026-12-21").day;
+  assert.deepEqual(unlisted.seats.map((seat) => [seat.seat, seat.selected, seat.withoutReview, seat.withoutReviewForQuota]),
+    [["a", 1, 1, 0], ["b", 1, 1, 0], ["c", 1, 1, 0], ["caller:model", 0, 0, 0], ["d", 1, 1, 1]]);
+  assert.equal(unlisted.lostRounds, 1);
 });
 
 void test("each round's judge is counted once by its furthest result", (context) => {
   const { writer, add, report } = store(context);
-  const run = (round: string, id: string, status: string, failure: string | null = null) => writer.prepare(
+  const run = (round: string, id: string, status: string, failure: string | null = null, time = noon("2026-12-22")) => writer.prepare(
     "INSERT INTO review_judge_run VALUES (?, ?, 'model', 'high', 0, 'known', NULL, ?, ?, '', ?, ?)")
-    .run(id, round, status, failure, noon("2026-12-22"), noon("2026-12-22"));
+    .run(id, round, status, failure, time, time);
   const retried = add();
   run(retried, "a", "failed", "timeout");
   run(retried, "b", "completed");
   run(add(), "c", "failed", "timeout");
   run(add(), "d", "skipped");
+  const skippedThenFailed = add();
+  run(skippedThenFailed, "f", "skipped");
+  run(skippedThenFailed, "g", "failed", "crash", "2026-12-22T17:01:00.000Z");
   run(add(), "e", "claimed");
   add();
   assert.deepEqual(report("2026-12-22", noon("2026-12-22")).day.judge,
-    { judged: 1, running: 1, skipped: 1, neverAsked: 1, failed: { timeout: 1 } });
+    { judged: 1, running: 1, skipped: 1, neverAsked: 1, failed: { timeout: 1, crash: 1 } });
 });
 
 void test("proposals need twenty cases and name their numbers", (context) => {
@@ -146,7 +162,7 @@ void test("proposals need twenty cases and name their numbers", (context) => {
   }
   assert.deepEqual(report().proposals, { status: "proposals", items: [
     "Pull requests with 3 or more reviewed commits: 1, week before 0. Read their later findings.",
-    "codex: no review in 5 of 22 rounds, not for quota. Fix: CLI seat stopped",
+    "codex: no review in 5 of 22 rounds, not for quota. Most frequent reason: CLI seat stopped",
   ] });
   for (let index = 0; index < 8; index += 1) add({ seats: seats("2026-12-20", "reviewed") });
   const unknown = report();
