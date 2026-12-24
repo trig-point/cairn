@@ -1,0 +1,84 @@
+import { workflowCategorySchema, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { ReadCost } from "./tracked-work-drivers.ts";
+
+/** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
+export const OUTSIDE_TICKET_MS = 30 * 60_000;
+
+/** The ticket as Linear holds it now. A ticket that moved to another team has a new `key`; the plan still names the old one. */
+type OutsideTicket = Readonly<{ issueId: string; key: string; url: string; statusName: string; category: WorkflowCategory }>;
+/** `ticket` is null when Linear has no ticket with this key, or has it only in the trash. */
+type OutsideAnswer = Readonly<{ readAt: string; ticket: OutsideTicket | null }>;
+/** What is known about one asked key. A failure is kept beside the last answer and never replaces it. */
+type OutsideEntry = Readonly<{ answer: OutsideAnswer | null; failure: Readonly<{ at: string; reason: string }> | null }>;
+/** One connection's entries by the uppercase key its plans name. */
+export type OutsideEntries = ReadonlyMap<string, OutsideEntry>;
+
+type TicketAnswer = Readonly<{ kind: "answered"; ticket: OutsideTicket | null }> | Readonly<{ kind: "failed"; reason: string }>;
+/** One answer per asked key, so one key's failure leaves the others' answers. */
+export type OutsideReads = Readonly<{ reads: ReadonlyMap<string, TicketAnswer>; cost: ReadCost }>;
+export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> }>;
+
+export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
+
+const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
+
+/**
+ * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
+ * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
+ */
+export function outsideCategories(entries: OutsideEntries, now: number, staleAfterMs: number | null): ReadonlyMap<string, WorkflowCategory> {
+  return new Map([...entries].flatMap(([key, { answer }]): [string, WorkflowCategory][] => {
+    if (answer === null || answer.ticket === null) return [];
+    const { category } = answer.ticket;
+    const tooOld = staleAfterMs !== null && now - Date.parse(answer.readAt) > OUTSIDE_TICKET_MS + staleAfterMs;
+    return tooOld && !isFinished(category) ? [] : [[key, category]];
+  }));
+}
+
+/**
+ * The keys to ask now: failed ones first, then those never asked, then those whose answer is `aged`. Keys that Linear did
+ * not find go last, together, because one of them makes its whole batch be asked again key by key.
+ */
+export function dueOutsideKeys(outside: ReadonlySet<string>, entries: OutsideEntries, aged: (readAt: string) => boolean): string[] {
+  const rank = (key: string): number | null => {
+    const entry = entries.get(key);
+    if (entry === undefined) return 1;
+    if (entry.failure !== null) return 0;
+    if (entry.answer === null) return 1;
+    return !aged(entry.answer.readAt) ? null : entry.answer.ticket === null ? 3 : 2;
+  };
+  return [...outside].flatMap((key) => { const order = rank(key); return order === null ? [] : [{ key, order }]; })
+    .sort((left, right) => left.order - right.order).map(({ key }) => key);
+}
+
+/** The entries after a read that began at `at`, without the keys that no plan names any more. */
+export function withOutsideReads(entries: OutsideEntries, named: ReadonlySet<string>, reads: OutsideReads["reads"], at: string): OutsideEntries {
+  const next = new Map([...entries].filter(([key]) => named.has(key)));
+  for (const [key, read] of reads) {
+    next.set(key, read.kind === "answered" ? { answer: { readAt: at, ticket: read.ticket }, failure: null }
+      : { answer: next.get(key)?.answer ?? null, failure: { at, reason: read.reason } });
+  }
+  return next;
+}
+
+export const encodeOutsideEntries = (entries: OutsideEntries): string => JSON.stringify(Object.fromEntries(entries));
+
+export function decodeOutsideEntries(json: string): OutsideEntries {
+  return new Map(Object.entries(record(JSON.parse(json))).map(([key, value]): [string, OutsideEntry] => {
+    const { answer, failure } = record(value);
+    return [key, { answer: answer === null ? null : decodeAnswer(record(answer)), failure: failure === null ? null : decodeFailure(record(failure)) }];
+  }));
+}
+
+function decodeAnswer({ readAt, ticket }: Record<string, unknown>): OutsideAnswer {
+  if (ticket === null) return { readAt: time(readAt), ticket };
+  const { issueId, key, url, statusName, category } = record(ticket);
+  return { readAt: time(readAt), ticket: { issueId: text(issueId), key: text(key), url: text(url), statusName: text(statusName), category: workflowCategorySchema.parse(category) } };
+}
+
+const decodeFailure = ({ at, reason }: Record<string, unknown>) => ({ at: time(at), reason: text(reason) });
+
+const unreadable = (): never => { throw new Error("Tracked work outside tickets unreadable"); };
+const record = (value: unknown): Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : unreadable();
+const text = (value: unknown): string => typeof value === "string" && value !== "" ? value : unreadable();
+const time = (value: unknown): string => Number.isNaN(Date.parse(text(value))) ? unreadable() : text(value);

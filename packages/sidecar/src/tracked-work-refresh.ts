@@ -17,7 +17,8 @@ import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SE
 import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
-import { LINK_SWEEP_MS, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
@@ -82,6 +83,9 @@ const refusedLinks = (ids: readonly string[], failure: string, readAt: string): 
 
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
 
+/** The in-flight key of a connection's outside ticket read; never equal to an item ID. */
+const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
+
 const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
 
 function statusSlotAt(scheduledAt: number, observedAt: number): number {
@@ -142,7 +146,7 @@ export class TrackedWorkRefresher {
   /** Items whose link read for a tick has not ended; a later tick joins it. */
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
-  /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. */
+  /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
   #ready: Readonly<{ key: string; tickets: ReadonlySet<string> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
@@ -182,6 +186,7 @@ export class TrackedWorkRefresher {
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
+    if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
     return pass;
@@ -193,7 +198,16 @@ export class TrackedWorkRefresher {
     if (connectionId === undefined) return;
     void this.#enqueue(connectionId, async () => {
       for (const itemId of await this.#syncInitiatives((initiative) => initiative.initiativeId === initiativeId)) await this.refreshItem(itemId);
+      await this.#readOutsideTickets(connectionId);
     });
+  }
+
+  /** Reads a project just added, then its plan's outside tickets once the connection's queued work has ended. */
+  refreshAdded(itemId: string): void {
+    this.#spawn(this.refreshItem(itemId).then(() => {
+      const connectionId = this.#shutdown.signal.aborted ? undefined : this.#store.item(itemId)?.projectRef.connectionId;
+      return connectionId === undefined ? undefined : this.#enqueue(connectionId, () => this.#readOutsideTickets(connectionId));
+    }));
   }
 
   /**
@@ -208,6 +222,7 @@ export class TrackedWorkRefresher {
     this.#registry = registry;
     this.#policies = policies;
     this.#awaiting = false;
+    this.#dropOutsideTickets();
     for (const connectionId of known) {
       if (next.has(connectionId)) continue;
       this.#disarm(connectionId);
@@ -238,9 +253,10 @@ export class TrackedWorkRefresher {
     const teamKeys = this.#teamKeys?.forget(connectionId);
     const tickets = this.#ticketReads?.forget(connectionId);
     const webhook = this.#webhooks?.forget(connectionId);
-    const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
-      this.#cancels.get(item.itemId)?.abort();
-      const running = this.#inFlight.get(item.itemId);
+    const held = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).map((item) => item.itemId);
+    const reads = [...held, outsideRead(connectionId)].flatMap((key) => {
+      this.#cancels.get(key)?.abort();
+      const running = this.#inFlight.get(key);
       return running === undefined ? [] : [running.done];
     });
     await Promise.allSettled([...reads, teamKeys, tickets, webhook, this.#queued.get(connectionId)]);
@@ -387,6 +403,7 @@ export class TrackedWorkRefresher {
       }
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
+      for (const connectionId of connectionIds) await this.#readOutsideTickets(connectionId);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
     }
@@ -952,20 +969,65 @@ export class TrackedWorkRefresher {
     return completed;
   }
 
+  /**
+   * Asks Linear for the plan tickets that no project on the board holds. Tracked under its own key, so a hold or a stop
+   * ends it, and a failure is only logged: no project's read depends on it.
+   */
+  #readOutsideTickets(connectionId: string): Promise<void> {
+    const driver = this.#driverOf(connectionId);
+    if (driver === undefined || !readsOutsideTickets(driver) || this.#held.has(connectionId) || this.#shutdown.signal.aborted) return Promise.resolve();
+    return this.#track(outsideRead(connectionId), true, (signal) => this.#askOutsideTickets(connectionId, driver, signal));
+  }
+
+  async #askOutsideTickets(connectionId: string, driver: TrackerDriver & OutsideTicketReader, signal: AbortSignal): Promise<void> {
+    const teamKeys = this.#teamKeys;
+    if (teamKeys === undefined) return;
+    // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
+    if (teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
+    if (signal.aborted) return;
+    const { named, outside } = plannedTickets(this.#keelItems(this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId)));
+    const stored = this.#store.outsideTickets(connectionId);
+    const startedAt = this.#now().toISOString();
+    const due = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)))
+      .filter((key) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-"))));
+    const { reads, cost }: OutsideReads = due.length === 0 ? { reads: new Map(), cost: NO_COST } : await driver.readTickets(due, signal);
+    if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
+    const next = withOutsideReads(stored, named, reads, startedAt);
+    if ((reads.size > 0 || next.size !== stored.size) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
+      this.#diagnostics(`Tracked work: the plan tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);
+    }
+    if (due.length === 0) return;
+    const failures = [...reads.values()].flatMap((read) => read.kind === "failed" ? [read.reason] : []);
+    const refused = failures.filter((reason) => OPEN_LINKS_REFUSALS.has(reason)).length;
+    this.#diagnostics(`Tracked work: asked ${connectionId} for ${due.length} plan tickets outside every tracked project: ${due.length - failures.length} answered, ${refused} refused, ${failures.length - refused} failed, ${describeCost(cost)}.`);
+  }
+
+  /** A removed connection's answers go with it, also when it was removed while the host was down. */
+  #dropOutsideTickets(): void {
+    const dropped = this.#store.keepOutsideTickets(new Set(this.#registry.connections().map(([connectionId]) => connectionId)));
+    if (dropped.kind === "busy") this.#diagnostics("Tracked work: a removed connection's plan tickets were not dropped: the store was busy.");
+  }
+
   /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
   #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
     return membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), this.#readyTickets());
   }
 
+  #keelItems(items: readonly TrackedItem[]) {
+    return items.map((item) => ({ item, evidence: {
+      project: this.#store.listObservations("project", item.projectRef),
+      membership: this.#store.listObservations("membership", item.projectRef),
+      keel: this.#store.listObservations("keel", item.projectRef),
+    } }));
+  }
+
   #readyTickets(): ReadonlySet<string> {
     const items = this.#store.listItems();
-    const key = JSON.stringify([this.#store.membershipStamp(), items]);
+    const key = JSON.stringify([this.#store.membershipStamp(), this.#store.outsideStamp(), items]);
     if (this.#ready?.key !== key) {
-      this.#ready = { key, tickets: readyTickets(items.map((item) => ({ item, evidence: {
-        project: this.#store.listObservations("project", item.projectRef),
-        membership: this.#store.listObservations("membership", item.projectRef),
-        keel: this.#store.listObservations("keel", item.projectRef),
-      } }))) };
+      const answers = new Map([...new Set(items.map((item) => item.projectRef.connectionId))].map((connectionId) =>
+        [connectionId, outsideCategories(this.#store.outsideTickets(connectionId), this.#now().getTime(), (this.#policies.get(connectionId) ?? unconfigured).staleAfterMs)]));
+      this.#ready = { key, tickets: readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!) };
     }
     return this.#ready.tickets;
   }
@@ -1354,7 +1416,7 @@ export async function startTrackedWork(options: Readonly<{
       store: () => (open ? store : undefined),
       get connections() { return snapshot.connections; },
       policyFor: (connectionId) => snapshot.policies.get(connectionId) ?? unconfigured,
-      refreshItem: (itemId) => void refresher?.refreshItem(itemId),
+      refreshItem: (itemId) => refresher?.refreshAdded(itemId),
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,

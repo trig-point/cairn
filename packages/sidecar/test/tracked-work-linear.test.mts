@@ -8,6 +8,7 @@ import { classifyTransition, type SourceSnapshot } from "@cairn/contract/tracked
 import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
+import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, POLL_RESERVE_REQUESTS, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
@@ -41,6 +42,7 @@ function linear(source: Source, options: Options = {}) {
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
     ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
+    tickets: (keys: readonly string[], signal = new AbortController().signal) => driver.readTickets(keys, signal),
     webhook: () => driver.readWebhook("webhook-1", new AbortController().signal),
   };
 }
@@ -845,6 +847,58 @@ void test("a missing or trashed ticket is not found, a limit is quota and anothe
   const kinds = [];
   for (const [name, respond] of rows) kinds.push([name, (await linear({ issues: [], respond }).ticket("CAI-1")).kind]);
   assert.deepEqual(kinds, rows.map(([name, , kind]) => [name, kind]));
+});
+
+/** Answers a plan ticket request by key; a key `rows` leaves out is not found, which nulls the whole reply as Linear does. */
+const planTickets = (rows: Readonly<Record<string, object>>) => (call: Call) => {
+  if (call.name !== "IssueTickets") return undefined;
+  const asked = Object.entries(call.variables).map(([variable, key]) => [variable.replace("id", "issue"), rows[String(key)]] as const);
+  const gone = asked.find(([, row]) => row === undefined);
+  return gone === undefined ? { data: Object.fromEntries(asked) } : { errors: [notFound(gone[0])], data: null };
+};
+const planTicket = (key: string, type = "completed", extra: object = {}) => ({ id: `uuid-${key}`, identifier: key, url: `https://localhost/issue/${key}`, trashed: null, state: { name: type, type }, ...extra });
+
+void test("plan tickets are asked ten to a request, archived ones answer, and a missing, trashed or unreadable one leaves the other nine", async () => {
+  const keys = Array.from({ length: 12 }, (_, index) => `PER-${index + 1}`);
+  const all = Object.fromEntries(keys.map((key) => [key, planTicket(key, "completed", { archivedAt: "2026-11-01T00:00:00.000Z" })]));
+  const whole = linear({ issues: [], respond: planTickets(all) });
+  const complete = await whole.tickets(keys);
+  assert.deepEqual([whole.calls.length, complete.cost.requests, complete.reads.size], [2, 2, 12]);
+  assert.deepEqual(complete.reads.get("PER-12"), { kind: "answered", ticket: { issueId: "uuid-PER-12", key: "PER-12", url: "https://localhost/issue/PER-12", statusName: "completed", category: "completed" } });
+  const { "PER-1": missing, ...rest } = all;
+  void missing;
+  const mixed = linear({ issues: [], respond: planTickets({ ...rest, "PER-2": planTicket("PER-2", "started", { trashed: true }), "PER-3": planTicket("PER-3", "unheard-of"), "PER-4": planTicket("OPS-4", "started") }) });
+  const { reads } = await mixed.tickets(keys.slice(0, 10));
+  assert.deepEqual(keys.slice(0, 5).map((key) => { const read = reads.get(key); return read?.kind === "answered" ? read.ticket && [read.ticket.key, read.ticket.category] : read?.reason; }),
+    [null, null, "malformed-response", ["OPS-4", "started"], ["PER-5", "completed"]]);
+  assert.equal([...reads.values()].filter((read) => read.kind === "answered").length, 9);
+});
+
+void test("a plan ticket read leaves the follow-up reserve alone and sends nothing once aborted", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  const short = linear({ issues: [], respond: planTickets({}) }, { quota });
+  assert.deepEqual([(await short.tickets(["PER-1"])).reads.get("PER-1"), short.calls.length], [{ kind: "failed", reason: "hourly-request-budget" }, 0]);
+  const stopped = linear({ issues: [], respond: planTickets({}) });
+  assert.deepEqual([(await stopped.tickets(["PER-1"], AbortSignal.abort())).reads.get("PER-1"), stopped.calls.length], [{ kind: "failed", reason: "aborted" }, 0]);
+});
+
+void test("a Linear that never answers ends the whole plan ticket read after one request timeout, whatever its size", async (context) => {
+  const limit = new AbortController();
+  const timeouts = context.mock.method(AbortSignal, "timeout", () => limit.signal);
+  const sent = Promise.withResolvers<void>();
+  const fetchRequest = (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init.signal!.addEventListener("abort", () => reject(new Error("cut")));
+    sent.resolve();
+  });
+  const now = () => new Date("2026-12-05T12:00:00.000Z");
+  const driver = new LinearDriver({ connectionId: "linear-work", connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 }, keySource: keyFileSource(tokenPath), fetchRequest, now, quota: new LinearQuota(now) });
+  const reading = driver.readTickets(Array.from({ length: 30 }, (_, index) => `PER-${index}`), new AbortController().signal);
+  await sent.promise;
+  limit.abort();
+  const { reads, cost } = await reading;
+  assert.deepEqual([cost.requests, reads.size, new Set([...reads.values()].map((read) => read.kind === "failed" && read.reason))], [1, 30, new Set(["timeout"])]);
+  assert.deepEqual(new Set(timeouts.mock.calls.map((call) => call.arguments[0] as unknown)), new Set([REQUEST_TIMEOUT_MS]));
 });
 
 void test("with one follow-up read left in the hour a ticket read sends nothing, and the follow-up still runs", async () => {

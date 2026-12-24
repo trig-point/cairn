@@ -11,6 +11,7 @@ import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { TicketRead } from "./linear-ticket-lookup.ts";
+import type { OutsideReads } from "./tracked-work-outside-tickets.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -89,6 +90,7 @@ const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FI
 const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "" };
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "" };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!" };
+const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "" };
 
 function batchQuery(shape: BatchShape, count: number): string {
@@ -485,6 +487,36 @@ export class LinearDriver implements TrackerDriver {
       // The session latches every quota, points and rate-limit refusal.
       return { kind: !signal.aborted && opened?.refusal != null ? "quota" : "failed", reason };
     }
+  }
+
+  /**
+   * Plan tickets by key, archived ones included, never from the share of the hour kept for the polls. The whole
+   * read ends after one request timeout, so a slow Linear cannot hold back the connection's next pass.
+   */
+  async readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
+    const reads = new Map<string, OutsideReads["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never>();
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const failed = (error: unknown) => ({ kind: "failed", reason: signal.aborted ? "aborted" : timeout.aborted ? "timeout" : error instanceof ReadFailure ? error.reason : "read-error" }) as const;
+    let session: Session | undefined;
+    for (let start = 0; start < keys.length; start += DETAIL_BATCH) {
+      const batch = keys.slice(start, start + DETAIL_BATCH);
+      try {
+        session ??= { token: await this.#token(), signal: AbortSignal.any([signal, timeout]), requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+        for (const [key, reply] of await this.#batch(session, TICKET_BATCH_SHAPE, batch, {})) {
+          try {
+            if (reply instanceof ReadFailure) throw reply;
+            const state = reply === MISSING || reply.trashed === true ? null : fields(reply.state);
+            reads.set(key, { kind: "answered", ticket: reply === MISSING || state === null ? null
+              : { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) } });
+          } catch (error) {
+            reads.set(key, failed(error));
+          }
+        }
+      } catch (error) {
+        for (const key of batch) reads.set(key, failed(error));
+      }
+    }
+    return { reads, cost: costOf(session) };
   }
 
   /** Whether Linear has turned this webhook off, never from the share of the hour kept for the polls. */
