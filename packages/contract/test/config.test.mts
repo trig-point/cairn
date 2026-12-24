@@ -390,6 +390,14 @@ void test("subscription scoring takes an optional launcher fingerprint and requi
   const named = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: accounted });
   assert.equal(named.data?.reviewHistory?.subscriptionJudge?.account, "judge@example.invalid");
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...unpinned, account: "judge" } }).success, false);
+  assert.equal(named.data?.reviewHistory?.subscriptionJudge?.organization, undefined);
+  const organization = "00000000-0000-4000-8000-00000000000A";
+  const placed = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...accounted, organization } });
+  assert.equal(placed.data?.reviewHistory?.subscriptionJudge?.organization, organization.toLowerCase());
+  assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...accounted, organization: "team" } }).success, false);
+  const placeless = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...unpinned, organization } });
+  assert.deepEqual(placeless.error?.issues.map(({ message }) => message),
+    ["reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account"]);
   assert.equal(parse({ dataHostNodeId: input.daemon.nodeId, databasePath }).success, true);
   const onDataHost = parse({ dataHostNodeId: input.daemon.nodeId, databasePath, subscriptionJudge });
   assert.equal(onDataHost.success, false);

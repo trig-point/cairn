@@ -275,6 +275,7 @@ two in the member config under `reviewHistory`, with absolute paths. The data ho
 and a config that sets both is refused.
 
 - `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+  Set `account` to the Claude email address the judge must be signed in to, and `organization` (with `account`) to the `orgId` that `claude auth status --json` reports there; the judge refuses to score on any other sign-in.
 - `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
   It needs no Codex sign-in; the gateway picks the account.
 

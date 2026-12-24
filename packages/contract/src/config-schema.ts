@@ -443,7 +443,8 @@ export const webhookSettingsSchema = zod.object({
   }).strict().optional(),
 }).strict();
 
-function validateReviewJudges(judges: { subscriptionJudge?: unknown; codexJudge?: unknown }, isDataHost: boolean,
+function validateReviewJudges(judges: { subscriptionJudge?: { account?: string | undefined; organization?: string | undefined } | undefined;
+  codexJudge?: unknown }, isDataHost: boolean,
   context: zod.RefinementCtx): void {
   const set = (["subscriptionJudge", "codexJudge"] as const).filter((key) => judges[key] !== undefined);
   for (const key of isDataHost ? set : []) {
@@ -452,6 +453,10 @@ function validateReviewJudges(judges: { subscriptionJudge?: unknown; codexJudge?
   if (set.length > 1) {
     context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"],
       message: "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge" });
+  }
+  if (judges.subscriptionJudge?.organization !== undefined && judges.subscriptionJudge.account === undefined) {
+    context.addIssue({ code: "custom", path: ["reviewHistory", "subscriptionJudge", "organization"],
+      message: "reviewHistory.subscriptionJudge.organization needs reviewHistory.subscriptionJudge.account" });
   }
 }
 
@@ -939,6 +944,7 @@ export const configSchemaForHome = (home?: string) => zod
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
         account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
+        organization: zod.string().trim().toLowerCase().pipe(zod.uuid()).optional(),
       }).optional(),
       codexJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
