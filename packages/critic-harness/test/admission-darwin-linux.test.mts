@@ -14,7 +14,7 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { ReviewCapacityUnavailable, superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
-import { namesHoldingRun, provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
+import { namesHoldingRun, provisionReviewAdmission, ReviewAdmission, reviewAdmissionNotSetUp } from "../src/review-admission/admission.ts";
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
@@ -358,6 +358,27 @@ void test("admission opens after the device number changes and still refuses a r
 });
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
+
+void test("a missing admission folder names the command that sets it up and creates nothing", posix, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-unset-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "state", "admission"), message = "Review admission is not set up on this machine; run cairn review-panel activate";
+  await assert.rejects(ReviewAdmission.open(directory), { message });
+  const stderr = context.mock.method(process.stderr, "write", () => true);
+  const window = { executeUntil: 1_000, drainUntil: 2_000, now: () => 0, schedule: () => () => {} };
+  await assert.rejects(ReviewAdmission.runPaid({ directory, nodeId: "unset", uid: process.geteuid!() }, "judge", "fixture:fixture",
+    window, context.signal, () => assert.fail("a judge was admitted")), { message });
+  const written = stderr.mock.calls.map(call => String(call.arguments[0]));
+  stderr.mock.restore();
+  assert.deepEqual(written, [`${reviewAdmissionNotSetUp}\n`]);
+  assert.equal(existsSync(join(root, "state")), false);
+});
+
+void test("an admission folder without its marker file keeps the ownership text", posix, async context => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-unmarked-")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  await assert.rejects(ReviewAdmission.open(directory), { message: "Review ownership unknown" });
+});
 
 async function paidFixture(context: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-restart-")));
