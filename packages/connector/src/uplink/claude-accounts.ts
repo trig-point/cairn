@@ -37,8 +37,8 @@ function parsed(text: string): unknown {
   }
 }
 
-type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; sole: boolean; identified: boolean }>;
-type Inventory = Readonly<{ container: string; entries: readonly Entry[]; names: readonly unknown[]; running: readonly unknown[]; identities: readonly unknown[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
+type Entry = Readonly<{ id: unknown; handle: string; name: string; needsSignIn: boolean; signedIn: boolean; eligible: boolean; sole: boolean; identified: boolean; org: unknown }>;
+type Inventory = Readonly<{ container: string; entries: readonly Entry[]; names: readonly unknown[]; ids: readonly unknown[]; running: readonly unknown[]; identities: readonly unknown[]; rows: Extract<ProviderAccountsResult, { status: "available" }> }>;
 type Attempt = Readonly<{ id: string; loginId: string; container: string; target: Readonly<{ id: unknown; name: string }> | undefined }>;
 
 const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
@@ -89,8 +89,8 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     if (reply === undefined) return unavailable("read-failed");
     const refused = reply.refused;
     if (refused === "not-teamclaude" || refused === "authentication-failed") return unavailable(refused);
-    const { accounts, rows, names } = reply;
-    if (refused !== undefined || !Array.isArray(accounts) || !Array.isArray(rows) || !Array.isArray(names)) return unavailable("read-failed");
+    const { accounts, rows, names, ids } = reply;
+    if (refused !== undefined || !Array.isArray(accounts) || !Array.isArray(rows) || !Array.isArray(names) || !Array.isArray(ids)) return unavailable("read-failed");
     if (accounts.length > MAX_PROVIDER_USAGE_ACCOUNTS) return unavailable("too-large");
     const observedAt = now();
     const stored = accounts.map((account) => record(account) ?? {});
@@ -108,7 +108,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       // A change is sent by name, so the name and the stored id it is checked by must each belong to this entry alone.
       const sole = unique && account.name === String(account.name).trim() && typeof account.id === "string" && account.id !== ""
         && stored.filter((other) => other.id === account.id).length === 1;
-      entries.push({ id: account.id, handle, sole, identified: account.identified === true, name: String(account.name),
+      entries.push({ id: account.id, handle, sole, identified: account.identified === true, org: account.org, name: String(account.name),
         needsSignIn: state.accountState === "sign-in-required",
         signedIn: state.accountState !== "sign-in-required" && state.accountState !== "unknown",
         eligible: sole && account.type === "oauth" && account.identified === true && account.delegated !== true });
@@ -116,7 +116,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     });
     sortByDisplayLabel(listed);
     const identities = stored.flatMap((account) => Array.isArray(account.identities) ? account.identities as unknown[] : []);
-    return { container: id, entries, names, running: rows.map((row) => record(row)?.name), identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
+    return { container: id, entries, names, ids, running: rows.map((row) => record(row)?.name), identities, rows: { status: "available", observedAt: new Date(observedAt).toISOString(), accounts: listed } };
   }
 
   async function start(request: Exclude<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
@@ -211,11 +211,21 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     const renamed = request.op === "rename" ? request.label : undefined;
     if (renamed !== undefined && usageDisplayLabel(renamed, before.identities, []) === null) return unavailable("name-hidden");
     if (renamed !== undefined && before.names.includes(renamed)) return unavailable("write-refused");
+    if (renamed !== undefined && before.running.includes(renamed)) return unavailable("write-refused");
+    const org = typeof target.org === "string" && target.org !== "" ? target.org : undefined;
+    if (renamed === undefined) {
+      // TeamClaude exits on a file with no account row.
+      if (before.ids.length <= 1) return unavailable("last-account");
+      // With the named row gone, TeamClaude takes the one row whose name reads as this email; the organisation narrows that.
+      if (org === undefined && before.names.some((name) => name !== target.name && String(name).replace(/ \(.*\)$/u, "") === target.name)) {
+        return unavailable("write-refused");
+      }
+    }
     const timeoutMs = Math.floor(Math.min(DOCKER_CAP_MILLISECONDS, deadline - clock() - READ_RESERVE_MILLISECONDS - EXIT_MARGIN_MILLISECONDS));
     if (timeoutMs <= 0) return unavailable("read-failed");
     // An open sign-in for this account ends here, so its code can land on no other.
     if (attempt?.target?.id === target.id) attempt = undefined;
-    const reply = await script(before.container, { op: request.op, account: target.name, accountId: target.id, name: renamed, timeoutMs },
+    const reply = await script(before.container, { op: request.op, account: target.name, accountId: target.id, org, name: renamed, timeoutMs },
       timeoutMs + EXIT_MARGIN_MILLISECONDS, signal);
     if (reply?.refused === "write-refused" || reply?.refused === "name-hidden") return unavailable(reply.refused);
     const after = await read(signal, deadline);
@@ -223,6 +233,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     const entry = after.entries.find((other) => other.id === target.id);
     // The file and the running server must agree: a saved change whose reload failed is not done.
     const done = !after.running.includes(target.name) && !after.names.includes(target.name)
+      && before.ids.every((id) => id === target.id || after.ids.includes(id))
       && (renamed === undefined ? entry === undefined : entry?.name === renamed && after.running.includes(renamed));
     return done ? { status: "done" } : unconfirmed;
   }

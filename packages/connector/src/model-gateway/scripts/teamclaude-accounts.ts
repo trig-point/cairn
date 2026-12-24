@@ -53,12 +53,12 @@ async function run() {
     ...(loaded.accounts ?? []).flatMap((account) => [account.accessToken, account.refreshToken, account.apiKey])]
     .filter((secret) => typeof secret === "string" && secret !== "");
   const safe = (name) => typeof name === "string" && !secrets.some((secret) => name.includes(secret)) ? name : "";
-  const { account: held, accountId, name: renamed } = INPUT;
+  const { account: held, accountId, org, name: renamed } = INPUT;
   const control = (path, body) => fetch(new URL(path, INPUT.statusUrl), { method: "POST",
     headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(INPUT.timeoutMs) });
   if (INPUT.op === "remove") {
     try {
-      const reply = await control("account-remove", { account: held });
+      const reply = await control("account-remove", { account: held, ...(org ? { org } : {}) });
       return reply.status === 403 ? { refused: "write-refused" } : {};
     } catch {
       return {};
@@ -73,8 +73,9 @@ async function run() {
         if (!disk.accounts.some((account) => account.id === accountId && account.name === held)) throw new Error("changed");
         renameAccount(disk, held, renamed);
       });
-      const reply = await control("reload", {});
-      return reply.status === 403 ? { refused: "write-refused" } : {};
+      // The file is saved, so whatever the reload answers, the read decides.
+      await control("reload", {});
+      return {};
     } catch {
       return {};
     }
@@ -94,8 +95,9 @@ async function run() {
   return {
     // TeamClaude finds a sign-in's account by name among all of them, whatever their provider.
     names: stored.map((account) => safe(account.name)),
+    ids: stored.map((account) => account.id),
     accounts: stored.filter(anthropic).map((account) => ({
-      id: account.id, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
+      id: account.id, org: account.orgUuid, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
       type: account.type, disabled: account.disabled === true, delegated: Boolean(account.importFrom),
       identified: Boolean(account.accountUuid && account.orgUuid),
     })),

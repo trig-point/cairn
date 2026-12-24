@@ -106,10 +106,8 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
     } catch (error) {
       if (!(error instanceof Error)) throw error;
     }
-    // The connector ended a sign-in for a changed account.
-    if (result?.status === "done" || result === undefined || result.status === "unconfirmed") {
-      setFlow((held) => held?.handle === request.handle ? undefined : held);
-    }
+    // The connector may have ended this account's sign-in, whatever it answered.
+    setFlow((held) => held?.handle === request.handle ? undefined : held);
     setTold(writeNotice(request, result));
     // The list is read again whatever the change came to.
     await readAgain();

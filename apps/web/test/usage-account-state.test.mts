@@ -455,6 +455,7 @@ void test("a Claude account is removed after asking, renamed, and an open sign-i
       accounts: gone ? [] : [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: label, fiveHour: window, weekly: window }] } });
     sent.push(request);
     if (request.op === "sign-in") return route.fulfill({ json: { status: "link", attemptId: "1".repeat(22), url, wrongAccount: false } });
+    if (request.op === "rename" && request.label === "Taken") return route.fulfill({ json: { status: "unavailable", reason: "write-refused" } });
     if (request.op === "rename") label = request.label!; else gone = true;
     return route.fulfill({ json: { status: "done" } });
   });
@@ -472,14 +473,21 @@ void test("a Claude account is removed after asking, renamed, and an open sign-i
   await page.getByText("Renamed", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Sign in again" }).click();
   await page.getByLabel("Code").waitFor();
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByLabel("New name for Spare").fill("Taken");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Refused", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Code").count(), 0, "a refused change closes the form too");
+  await page.getByRole("button", { name: "Sign in again" }).click();
+  await page.getByLabel("Code").waitFor();
   await page.getByRole("button", { name: "Remove" }).click();
   await page.getByText("Remove Spare?").waitFor();
-  assert.equal(sent.length, 2, "asking sends nothing");
+  assert.equal(sent.length, 4, "asking sends nothing");
   await page.getByRole("button", { name: "Confirm removal" }).click();
   await page.getByText("Removed", { exact: true }).waitFor();
   await page.getByText("No accounts", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("Code").count(), 0);
-  assert.deepEqual(sent.map((request) => (request as { balancer: string; op: string }).balancer), ["claude", "claude", "claude"]);
+  assert.deepEqual(sent.map((request) => (request as { balancer: string; op: string }).balancer), ["claude", "claude", "claude", "claude", "claude"]);
 });
 
 void test("No accounts stays away until the read after a change lists the accounts", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
