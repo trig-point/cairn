@@ -742,6 +742,9 @@ export class LaneReservations {
     }
   }
 
+  // A slot is every phase but done, and time frees none. An unseen start (create, start) needs evidence about it: no write, exit, revoke with an empty pane, Release or Forget; the roster lists only agents.
+  // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred or restarting.
+  // Slots are also taken or freed by load, reserve, finish, closed, reconcileSettlement, settleAutoClose, reopenResumedRows, Release, Forget and the launches table.
   private index(row: Row): void {
     const { nodeId } = row.request;
     const requestId = rowKey(row.placement?.startId ?? row.request.requestId, row.placement !== undefined);

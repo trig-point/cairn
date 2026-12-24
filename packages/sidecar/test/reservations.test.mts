@@ -11,7 +11,7 @@ import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEven
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, ReservationRefused, StartIdUsed, type LaneReservation, type LiveFleetInventory, type OnboardingClaim } from "../src/spawn/reservations.ts";
+import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, ReservationRefused, StartIdUsed, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const nodeId = "node-reservations";
@@ -1456,4 +1456,69 @@ void test("a confirmed brief is saved for its own claimed start only, and a fail
   blocker.close();
   assert.equal(pool.confirmOnboardingBrief(second.logical.requestId), false);
   assert.equal(pool.onboardingAttempt(other)?.briefed, true);
+});
+
+type SlotPhase = "create" | "start" | "live";
+type SlotEvidence = Readonly<{
+  sessions?: readonly (string | null)[]; pane?: "absent" | "shell"; stale?: true; deferred?: true; restarting?: true; onboarding?: true;
+  proof?: (attemptId: string) => RecoveredAttempt;
+}>;
+const current = () => true;
+const bound = (start: "consumed" | "revoked", settlement?: (id: string) => ManagedStartSettlement, empty?: true) =>
+  (id: string): RecoveredAttempt => ({ isCurrent: current, ...(empty ? { startRevokedAndPaneEmpty: empty } : {}),
+    outcome: { kind: "bound", pane: binding, start, ...(settlement === undefined ? {} : { settlement: settlement(id) }) } });
+const noWrite = (attemptId: string) => ({ kind: "no-write", attemptId }) as ManagedStartSettlement;
+const exited = (attemptId: string) => ({ kind: "ready", attemptId, process: "exited" }) as ManagedStartSettlement;
+
+const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] = [
+  ["create", "a roster without its pane", { pane: "absent" }, "held"],
+  ["create", "a revoked attempt", { proof: () => ({ isCurrent: current, outcome: { kind: "revoked" } as RecoveredAttempt["outcome"] }) }, "held"],
+  ["create", "a connector no-write", { proof: bound("revoked", noWrite) }, "freed"],
+  ["start", "a roster without its pane", { pane: "absent" }, "held"],
+  ["start", "a roster with a bare shell", { pane: "shell" }, "held"],
+  ["start", "a consumed start with nothing settled", { proof: bound("consumed") }, "held"],
+  ["start", "a connector no-write", { proof: bound("revoked", noWrite) }, "freed"],
+  ["start", "a revoked start with an empty pane", { proof: bound("revoked", undefined, true) }, "freed"],
+  ["start", "a revoked start with an unread pane", { proof: bound("revoked") }, "held"],
+  ["start", "an exited agent", { proof: bound("consumed", exited) }, "freed"],
+  ["live", "an absent pane", { pane: "absent" }, "freed"],
+  ["live", "a bare shell", { pane: "shell" }, "freed"],
+  ["live", "a roster no newer than the lane", { pane: "absent", stale: true }, "held"],
+  ["live", "the same session", { sessions: ["session"] }, "held"],
+  ["live", "an agent with no session", { sessions: [null] }, "held"],
+  ["live", "only another known session", { sessions: ["other"] }, "freed"],
+  ["live", "another and the same session", { sessions: ["other", "session"] }, "held"],
+  ["live", "a deferred terminal", { pane: "absent", deferred: true }, "held"],
+  ["live", "a restart under way", { pane: "absent", restarting: true }, "held"],
+  ["live", "another session on an onboarding claim", { sessions: ["other"], onboarding: true }, "held"],
+  ["live", "an absent pane on an onboarding claim", { pane: "absent", onboarding: true }, "freed"],
+];
+
+void test("a slot is freed only by evidence the rule allows", async () => {
+  const outcomes: string[] = [];
+  for (const [phase, name, evidence, expected] of slotRule) {
+    const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+    try {
+      const claimed = pool.claim(request, { ...caller,
+        ...(evidence.onboarding ? { onboarding: { repository: "owner/name", newestPullRequest: null } } : {}) });
+      assert.ok(claimed && "reserve" in claimed);
+      const hold = claimed.reserve();
+      hold.beforeCreate();
+      hold.bind(binding);
+      if (phase !== "create") hold.beforeStart({ cairnAgentId: "identity" });
+      hold.finish();
+      if (phase === "live") observe(pool, 1, true);
+      if (evidence.restarting) pool.holdRestart(nodeId, agent.occurrenceId);
+      if (evidence.proof !== undefined) await pool.recover(() => Promise.resolve(evidence.proof!(hold.id)));
+      else {
+        const agents = (evidence.sessions ?? []).map((sessionId, index) =>
+          ({ ...agent, occurrenceId: `next-${index}`, sessionId }) as AgentStateMessage);
+        pool.observe(nodeId, { position: { sessionId: "feed", sequence: evidence.stale ? 1 : 2 }, agents,
+          panes: new Set(evidence.pane === "absent" ? [] : [binding.paneId]),
+          deferred: evidence.deferred ? new Set([binding.terminalId]) : undefined });
+      }
+      outcomes.push(`${phase}, ${name}: ${pool.charge(nodeId) === 0 ? "freed" : "held"}`);
+    } finally { pool.close(); }
+    assert.equal(outcomes.at(-1), `${phase}, ${name}: ${expected}`);
+  }
 });
