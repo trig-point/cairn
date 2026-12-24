@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseExistingConfig } from "@cairn/contract/config";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import type { AdmissionProbeInputs, AdmissionResult } from "../src/admission-probe.ts";
@@ -170,13 +171,18 @@ for (const [kind, elapsed, status] of [
 }));
 
 /** A Windows member run from the bootstrap's own Node, so a finished uninstall has folders to remove after it exits. */
-function uninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>) {
+function uninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>, gatewayKey = false) {
   // A real Windows uninstall starts PowerShell several times; one session per case keeps the file inside its allowance.
-  return withSharedPowerShell(() => sharedUninstallAfterSelfRevoke(selfRevoke, answer));
+  return withSharedPowerShell(() => sharedUninstallAfterSelfRevoke(selfRevoke, answer, gatewayKey));
 }
 
-async function sharedUninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>) {
+async function sharedUninstallAfterSelfRevoke(selfRevoke: "unconfirmed" | "refused", answer: () => Promise<AdmissionResult>, gatewayKey: boolean) {
   const fixture = await installedMember("win32");
+  if (gatewayKey) {
+    const folder = join(resolveHostInstallPaths(fixture.context.environment, "").cairnState, "model-gateway");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "client-key"), "fixture-key\n");
+  }
   const tools = join(fixture.context.environment.LOCALAPPDATA!, "Cairn", "tools");
   const node = join(tools, "node-v22.23.4", "node.exe");
   await mkdir(join(tools, "node-v22.23.4"), { recursive: true });
@@ -204,6 +210,14 @@ void test("member uninstall finishes when the host does not recognize the creden
   const { url, nodeId, secret, forkCommit, daemonProtocolVersion } = run.probes[0]!;
   assert.deepEqual({ url, nodeId, secret, forkCommit, daemonProtocolVersion }, { url: run.config.connector!.uplink.url, nodeId: "member-node", secret: run.secret,
     forkCommit: run.config.connector!.daemon.forkCommit, daemonProtocolVersion: run.config.connector!.daemon.protocolVersion });
+});
+
+void test("member uninstall with a gateway key says host cleanup is unconfirmed after a denial", async () => {
+  const run = await uninstallAfterSelfRevoke("unconfirmed", () => Promise.resolve({ kind: "denied" }), true);
+  assert.equal(run.code, 0, run.output.join("\n"));
+  const line = "The host's balancers may still list this machine's gateway key: host cleanup unconfirmed.";
+  assert.equal(run.output.filter(printed => printed === line).length, 1, run.output.join("\n"));
+  assert.equal(run.scripts.length, 1);
 });
 
 for (const answer of ["admitted", "revoked", "unavailable", "unconfirmed", "thrown"] as const) void test(`member uninstall still refuses when the host probe is ${answer}`, async () => {

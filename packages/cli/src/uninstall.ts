@@ -197,6 +197,7 @@ async function revokeBeforeUninstall(plan: UninstallPlan, context: UninstallCont
       result = await revokeMemberWithRetry(member, context);
       if (result.kind === "unconfirmed" && await hostDeniesCredential(member, context)) {
         context.print(`Host does not recognize this credential. If it lists ${member.nodeId}, run there: cairn revoke ${member.nodeId}`);
+        printHostCleanupUnconfirmed(plan, context.print);
         return true;
       }
     }
