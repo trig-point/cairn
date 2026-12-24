@@ -93,6 +93,8 @@ type Reads = Readonly<{
   keel?: readonly string[];
   keelFails?: boolean;
   membershipFails?: boolean;
+  /** No membership read was ever good. */
+  membershipNeverRead?: true;
   readAt?: number;
   keelAt?: number;
   keelLinkUnreadable?: true;
@@ -109,7 +111,7 @@ function observe(store: TrackedWorkStore, projectId: string, reads: Reads): void
   commit(store, projectRef, { role: "project" }, { outcome: "read", snapshot: { name: `Board ${projectId}`, url: `${LINEAR}/cai/project/${projectId}`,
     ...reads.keelLinkUnreadable === undefined ? {} : { keelLinkUnreadable: true },
     ...reads.linked === undefined ? {} : { keelSource: KEEL_SOURCE } } }, readAt);
-  commit(store, projectRef, { role: "membership" }, { outcome: "read", snapshot: { members: reads.members } }, readAt);
+  if (reads.membershipNeverRead === undefined) commit(store, projectRef, { role: "membership" }, { outcome: "read", snapshot: { members: reads.members } }, readAt);
   if (reads.membershipFails === true) commit(store, projectRef, { role: "membership" }, { outcome: "failed", failure: "source-error" }, readAt + 1);
   const keelAt = reads.keelAt ?? readAt;
   if (reads.keel !== undefined) {
@@ -1574,6 +1576,7 @@ void test("CAI-6921: which plans count, since when and with which reason", async
   const cases: readonly Readonly<{ name: string; reads: Reads; reason?: string; plan?: false; neverRead?: true; asleep?: true; change?: (store: TrackedWorkStore, itemId: string) => void }>[] = [
     { name: "never read well", reads: { members, keelFails: true }, reason: "Keel not read: source-error", neverRead: true },
     { name: "the issue list failed", reads: { members, keel: ["CAI-2"], membershipFails: true }, reason: "Issue list not read: source-error" },
+    { name: "the issue list never read, the plan read well", reads: { members, keel: ["CAI-2"], membershipNeverRead: true, membershipFails: true }, reason: "Issue list not read: source-error", neverRead: true },
     { name: "a plan link that makes no sense", reads: { members, keelLinkUnreadable: true }, reason: "Keel link is not an OpenSpec change on GitHub", plan: false, neverRead: true },
     { name: "failed just before the host slept through the day", reads: { members, keel: ["CAI-2"], keelFails: true }, reason: "Keel not read: source-error", asleep: true },
     { name: "a readable plan", reads: { members, keel: ["CAI-2"] } },
@@ -1602,7 +1605,7 @@ void test("CAI-6921: which plans count, since when and with which reason", async
     };
     const day = Math.max(from, 0) + 24;
     if (asleep) { round(48, false); assert.equal(run.sent.length, 0); }
-    else { round(day - 1); assert.equal(run.sent.length, 0); }
+    else { round(day - 3); round(day - 1); assert.equal(run.sent.length, 0); }
     round(asleep ? 49 : day);
     assert.deepEqual(run.sent.map(({ text }) => text), reason === undefined ? []
       : [`Automated notice: Cairn could not read the plan of 1 project for a day. ${reason}, for Board project-1${plan === false ? "" : ` (${PLAN_FILE})`}.`]);

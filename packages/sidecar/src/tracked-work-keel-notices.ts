@@ -170,14 +170,15 @@ function unreadablePlan(item: TrackedItem, evidence: ItemEvidence): Unreadable |
   const projectName = good?.name ?? item.words;
   const plan = source === null ? null : `${source.repository} ${keelFilePath(source)}${source.ref === undefined ? "" : ` on ${source.ref}`}`;
   const failed = (reason: string, lastGood: string | undefined, readFailedAt: string): Unreadable =>
-    ({ reason, since: lastGood ?? anyPlanRead ?? item.registeredAt, readFailedAt, projectName, plan });
-  if (linkUnreadable && projectRow !== undefined && "latest" in projectRow) return failed("Keel link is not an OpenSpec change on GitHub", undefined, projectRow.latest.readAt);
+    ({ reason, since: lastGood ?? item.registeredAt, readFailedAt, projectName, plan });
+  if (linkUnreadable && projectRow !== undefined && "latest" in projectRow) return failed("Keel link is not an OpenSpec change on GitHub", anyPlanRead, projectRow.latest.readAt);
   // The words are the page's, which only the web app holds.
   const reads = [["Keel", keel], ["Issue list", evidence.membership[0]], ["Project", projectRow]] as const;
   return reads.flatMap(([words, row]) => {
     if (row === undefined || !("latest" in row) || row.latest.outcome === "read") return [];
     const reason = row.latest.outcome === "absent" ? "not found" : "not read";
-    return [failed(`${words} ${reason}${row.latest.failure === null ? "" : `: ${row.latest.failure}`}`, row.lastGood?.readAt, row.latest.readAt)];
+    return [failed(`${words} ${reason}${row.latest.failure === null ? "" : `: ${row.latest.failure}`}`, // Another plan's read stands in for the plan's own only: it would start the day of the other reads again each round.
+      row.lastGood?.readAt ?? (words === "Keel" ? anyPlanRead : undefined), row.latest.readAt)];
   }).sort((left, right) => Date.parse(left.since) - Date.parse(right.since))[0] ?? null;
 }
 
