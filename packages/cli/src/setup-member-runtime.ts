@@ -126,7 +126,7 @@ async function memberAdmission(plan: MemberConfigPlan, context: ResolvedMemberCo
   if (credential.nodeId !== plan.nodeId) return conflict();
   if (plan.record.member?.retainedAdmission !== undefined) {
     const saved = configSchema.parse(plan.config).connector?.modelGateway;
-    if (!isDeepStrictEqual(saved, withGatewayClientPorts(saved, request.gatewayClientPorts))) return { state: "absent" };
+    if (portsPending(saved, request.gatewayClientPorts)) return { state: "absent" };
     return admissionOnly ? unknown() : { state: "done-and-ours" };
   }
   const connector = configSchema.parse(plan.config).connector;
@@ -146,11 +146,17 @@ async function memberAdmission(plan: MemberConfigPlan, context: ResolvedMemberCo
   return admissionOnly ? { state: "done-and-ours" } : checkAppliedMember(plan, admitted, gateway, request.gatewayClientPorts);
 }
 
-// A host that names no gateway leaves the saved ports in place, so a different requested port cannot be applied.
-function checkKeptPorts(block: Parameters<typeof gatewayClientPorts>[0], requested: MemberInstallRequest["gatewayClientPorts"]): SetupCheck {
+function portsPending(block: Parameters<typeof withGatewayClientPorts>[0], requested: MemberInstallRequest["gatewayClientPorts"]): boolean {
+  return !isDeepStrictEqual(block, withGatewayClientPorts(block, requested));
+}
+
+// With no gateway named, the install can only change a port the saved client route already has.
+function checkKeptRoute(block: Parameters<typeof gatewayClientPorts>[0], requested: MemberInstallRequest["gatewayClientPorts"]): SetupCheck {
   const saved = gatewayClientPorts(block);
-  const applied = Object.entries(requested ?? {}).every(([kind, port]) => saved[kind as keyof typeof saved] === port);
-  return applied ? { state: "done-and-ours" } : { state: "conflicting", reason: "Gateway port not changed: the host names no gateway." };
+  const unroutable = Object.entries(requested ?? {}).find(([kind]) => saved[kind as keyof typeof saved] === undefined);
+  if (unroutable !== undefined) return { state: "conflicting",
+    reason: `Gateway port ${unroutable[1]} not applied: the host names no gateway. Run cairn setup on the host, then rerun here.` };
+  return portsPending(block, requested) ? { state: "absent" } : { state: "done-and-ours" };
 }
 
 function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionResult, { kind: "admitted" }>,
@@ -165,7 +171,7 @@ function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionR
     if (gateway.kind === "keep" && mode.record.gatewayNodeId !== undefined) return { state: "conflicting", reason: `Spawns held for gateway ${mode.record.gatewayNodeId}; the host names no gateway.` };
     return { state: "absent" };
   }
-  if (gateway.kind === "keep") return checkKeptPorts(connector.modelGateway, ports);
+  if (gateway.kind === "keep") return checkKeptRoute(connector.modelGateway, ports);
   const record = gateway.kind === "own-logins" ? { mode: "own-logins" }
     : { mode: "gateway", gatewayNodeId: gateway.kind === "client" ? gateway.gatewayNodeId : plan.nodeId, relayUrl: gateway.relayUrl };
   if (mode.kind !== "record" || !isDeepStrictEqual(mode.record, record)) return { state: "absent" };
