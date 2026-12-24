@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { AgentParentLinks, DispatchRosterReader, stampAgentReadings } from "@cairn/connector";
+import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { PlaneConnection } from "@cairn/host-service/plane-client";
+import { mapRawAgentSnapshot } from "../../sidecar/src/feed/mapping.ts";
+import type { AdmissionClock } from "../src/admission-probe.ts";
+import { runLaneParentCommand, type LaneParentRuntime } from "../src/lane-parent.ts";
+
+const NODE = "machine-a";
+const OTHER = "machine-b";
+const ids = { lane: "11111111-1111-4111-8111-111111111111", first: "22222222-2222-4222-8222-222222222222", second: "33333333-3333-4333-8333-333333333333" };
+
+function snapshot(name: string, cairnAgentId: string, sessionId = `${name}-session`): RawAgentSnapshot {
+  return { terminal_id: `${name}-terminal`, pane_id: `${name}-pane`, name, agent: "claude", agent_status: "idle",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId }, cairn_agent_id: cairnAgentId, cairn_agent_id_status: "bound" } as RawAgentSnapshot;
+}
+const lane = snapshot("build-1", ids.lane);
+const firstParent = snapshot("first-orch", ids.first);
+const secondParent = snapshot("second-orch", ids.second);
+const link = (value: string, label: string) => ({ ref: { kind: "cairn" as const, node: NODE, value }, label });
+
+/** A roster and parent-links file on disk, stamped and mapped by the connector's and sidecar's own code. */
+async function machine(context: TestContext, roster: Record<string, unknown> = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "lane-parent-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const rosterPath = join(directory, "dispatch-roster.json");
+  await writeFile(rosterPath, JSON.stringify({ version: 2, agents: roster }));
+  const parentLinks = new AgentParentLinks({ path: join(directory, "agent-parent-links.json"), nodeId: NODE, onDiagnostic: () => undefined });
+  const dispatchRoster = new DispatchRosterReader({ path: rosterPath, nodeId: NODE });
+  const rows = (agents: RawAgentSnapshot[]): AgentStateMessage[] => {
+    const stamped = stampAgentReadings({ event: "agent.list", agents }, { unroutedGemini: undefined, identities: undefined, laneTickets: undefined,
+      dispatchRoster, parentLinks, launchReadback: undefined, claudeSessionStatus: undefined, livePermissionMode: undefined, slashCommands: undefined, activeRuns: undefined });
+    assert.equal(stamped.event, "agent.list");
+    return stamped.agents.flatMap(agent => {
+      const row = mapRawAgentSnapshot(agent, `${agent.terminal_id}-occurrence`, undefined, undefined, undefined,
+        { nodeId: NODE, nameForTerminalId: id => stamped.agents.find(other => other.terminal_id === id)?.name ?? undefined });
+      return row === undefined ? [] : [{ ...row, nodeId: NODE }];
+    });
+  };
+  const assign = (parent: ReturnType<typeof link> | null) => parentLinks.set(lane, parent, () => undefined);
+  return { rosterPath, rows, assign };
+}
+
+function plane(messages: readonly ServerMessage[]): PlaneConnection {
+  return { send: () => undefined, history: () => [...messages], closedError: () => undefined, close: () => undefined,
+    waitFor: () => Promise.resolve(true as never) };
+}
+
+async function ask(rows: readonly AgentStateMessage[], rosterPath: string, overrides: Partial<LaneParentRuntime> = {},
+  feeds: readonly ServerMessage[] = [{ type: "agent.feed.status", nodeId: NODE, status: "feed-available" }]) {
+  const printed: string[] = [];
+  const code = await runLaneParentCommand([], { print: line => printed.push(line), warn: () => undefined,
+    environment: { HERDR_PANE_ID: lane.pane_id }, readRosterPath: () => Promise.resolve(rosterPath),
+    connect: () => Promise.resolve({ nodeId: NODE, plane: plane([...feeds, ...rows]) }), ...overrides });
+  return [code, ...printed.map(line => JSON.parse(line) as unknown)];
+}
+
+const under = (name: string, node = NODE) => [0, { status: "parent", name, machine: node }];
+const unreadable = (reason: string) => [3, { status: "unreadable", reason }];
+const rostered = { "build-1": { parentName: "first-orch", parentAgentId: ids.first } };
+
+void test("lane parent answers the new parent after set-parent moves a rostered lane", async context => {
+  const { rows, assign, rosterPath } = await machine(context, rostered);
+  const agents = [lane, firstParent, secondParent];
+  assert.deepEqual(await ask(rows(agents), rosterPath), under("first-orch"));
+  await assign(link(ids.second, "second-orch"));
+  assert.deepEqual(await ask(rows(agents), rosterPath), under("second-orch"));
+});
+
+void test("lane parent answers none after the parent is cleared", async context => {
+  const { rows, assign, rosterPath } = await machine(context, rostered);
+  await assign(null);
+  assert.deepEqual(await ask(rows([lane, firstParent]), rosterPath), [0, { status: "none" }]);
+});
+
+void test("lane parent answers a parent assigned to a lane that had none", async context => {
+  const { rows, assign, rosterPath } = await machine(context);
+  assert.deepEqual(await ask(rows([lane, firstParent]), rosterPath), [0, { status: "none" }]);
+  await assign(link(ids.first, "first-orch"));
+  assert.deepEqual(await ask(rows([lane, firstParent]), rosterPath), under("first-orch"));
+});
+
+void test("lane parent keeps the assigned parent after a clear starts a new session", async context => {
+  const { rows, assign, rosterPath } = await machine(context, rostered);
+  await assign(link(ids.second, "second-orch"));
+  assert.deepEqual(await ask(rows([snapshot("build-1", ids.lane, "after-clear"), firstParent, secondParent]), rosterPath), under("second-orch"));
+});
+
+void test("lane parent answers the parent's current name after a rename", async context => {
+  const { rows, assign, rosterPath } = await machine(context);
+  await assign(link(ids.first, "first-orch"));
+  assert.deepEqual(await ask(rows([lane, { ...firstParent, name: "renamed-orch" }]), rosterPath), under("renamed-orch"));
+});
+
+void test("lane parent answers none for a lane that is not in the roster", async context => {
+  const { rows, rosterPath } = await machine(context, { "other-lane": { parentName: "first-orch" } });
+  assert.deepEqual(await ask(rows([lane, firstParent]), rosterPath), [0, { status: "none" }]);
+});
+
+void test("lane parent answers unreadable and never none when the connector is stopped", async context => {
+  const { rows, rosterPath } = await machine(context);
+  for (const feeds of [[{ type: "agent.feed.status", nodeId: NODE, status: "feed-unavailable" }], []] as const) {
+    assert.deepEqual(await ask(rows([lane]), rosterPath, {}, [...feeds]), unreadable("feed-unavailable"));
+  }
+});
+
+void test("lane parent answers unreadable for a broken roster and none for an absent one", async context => {
+  const { rows, rosterPath } = await machine(context);
+  const listed = rows([lane]);
+  for (const contents of ["{", JSON.stringify({ version: 2, agents: { "build-1": { parentName: "" } } })]) {
+    await writeFile(rosterPath, contents);
+    assert.deepEqual(await ask(listed, rosterPath), unreadable("roster-unreadable"), contents);
+  }
+  await rm(rosterPath);
+  assert.deepEqual(await ask(listed, rosterPath), [0, { status: "none" }]);
+});
+
+void test("lane parent answers unreadable for a parent it cannot route to by name", async context => {
+  const { rows, assign, rosterPath } = await machine(context);
+  await assign(link(ids.first, "first-orch"));
+  assert.deepEqual(await ask(rows([lane]), rosterPath), unreadable("parent-unresolved"));
+  assert.deepEqual(await ask(rows([lane, firstParent, { ...secondParent, name: "first-orch" }]), rosterPath), unreadable("parent-name-ambiguous"));
+  const listed = rows([lane, firstParent]);
+  const remote = listed.map(row => row.name === "build-1" ? { ...row, parentRef: { kind: "cairn" as const, node: OTHER, value: ids.first } } : row);
+  assert.deepEqual(await ask(remote, rosterPath), unreadable("feed-unavailable"));
+  const far = listed.map(row => row.name === "first-orch" ? { ...row, nodeId: OTHER } : row.name === "build-1" ? remote[0] as AgentStateMessage : row);
+  assert.deepEqual(await ask(far, rosterPath, {}, [{ type: "agent.feed.status", nodeId: NODE, status: "feed-available" },
+    { type: "agent.feed.status", nodeId: OTHER, status: "feed-available" }]), under("first-orch", OTHER));
+});
+
+void test("lane parent answers unreadable for each missing source", async context => {
+  const { rows, rosterPath } = await machine(context);
+  assert.deepEqual(await ask(rows([lane]), rosterPath, { environment: {} }), unreadable("no-pane"));
+  assert.deepEqual(await ask(rows([firstParent]), rosterPath), unreadable("pane-not-listed"));
+  assert.deepEqual(await ask(rows([lane]).map(row => ({ ...row, parentLinksUnavailable: true })), rosterPath), unreadable("parent-links-unavailable"));
+  assert.deepEqual(await ask([], rosterPath, { connect: () => Promise.reject(new Error("refused")) }), unreadable("plane-unavailable"));
+});
+
+void test("lane parent answers timeout by itself when the plane never opens", async () => {
+  const limits: number[] = [];
+  let expire = (): void => undefined;
+  let connectSignal: AbortSignal | undefined;
+  const clock: AdmissionClock = { now: () => 0, wait: () => Promise.resolve(),
+    schedule: (callback, milliseconds) => { limits.push(milliseconds); expire = callback; return () => undefined; } };
+  const answer = ask([], "unused", { clock, connect: signal => { connectSignal = signal; queueMicrotask(() => expire()); return new Promise(() => undefined); } });
+  assert.deepEqual(await answer, unreadable("timeout"));
+  assert.deepEqual([limits, connectSignal?.aborted], [[3_000], true]);
+});
