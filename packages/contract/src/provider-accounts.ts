@@ -20,7 +20,7 @@ const account = z.strictObject({
 });
 const reason = z.enum([
   "not-configured", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
-  "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported",
+  "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb",
 ]);
 
 export const providerAccountsRequestSchema = z.strictObject({ balancer: z.literal("codex"), op: z.literal("list") });

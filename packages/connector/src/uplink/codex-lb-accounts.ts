@@ -16,7 +16,7 @@ function adminLogin(text: string): CodexLbLogin | undefined {
   const file = parseLoginFile(text, ["username", "password"]);
   return file && { path: CODEX_LB_ROUTES.passwordLogin,
     body: JSON.stringify({ username: file.username, password: file.password }),
-    secret: file.password, accepts: (role) => role !== "guest" };
+    secrets: [file.password, file.username], confirmServer: true, accepts: (role) => role !== "guest" };
 }
 
 function currentIdentity(path: string): string | undefined {

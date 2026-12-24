@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { providerAccountsResultSchema } from "@cairn/contract";
+import { providerAccountOptions } from "../src/bin.ts";
 import { fileIdentity } from "../src/model-gateway/client-key.ts";
 import { createCodexLbAccounts } from "../src/uplink/codex-lb-accounts.ts";
 
@@ -15,19 +16,35 @@ const password = "sentinel-password";
 const cookie = "codex_lb_dashboard_session=sentinel-cookie";
 
 /** A codex-lb on loopback that answers like the pinned one, and an admin login file held in memory. */
-async function gateway(context: TestContext, { loginStatus = 200, accounts = [] as object[] } = {}) {
+async function gateway(context: TestContext, {
+  loginStatus = 200, role = "operator", accounts = [] as object[], onLogin = undefined as undefined | (() => Promise<void>),
+  listHeld = false, session = undefined as object | undefined,
+} = {}) {
   const requests: string[] = [];
+  const cookies: (string | undefined)[] = [];
+  let logins = 0;
+  let abandoned: () => void = () => undefined;
+  const dropped = new Promise<void>((resolve) => { abandoned = resolve; });
+  let held: () => void = () => undefined;
+  const listing = new Promise<void>((resolve) => { held = resolve; });
   const messages: string[] = [];
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk: Buffer) => { body += chunk.toString(); });
     request.on("end", (): void => {
+      if (request.url === "/api/dashboard-auth/session") { response.end(JSON.stringify(session ?? { authenticated: false, passwordRequired: true, totpRequiredOnLogin: false, guestAccessEnabled: false })); return; }
       requests.push(`${request.method} ${request.url} ${body}`.trim());
+      cookies.push(request.headers.cookie);
       if (request.method === "POST") {
-        response.writeHead(loginStatus, { "set-cookie": [`${cookie}; HttpOnly; Path=/`] });
-        response.end(JSON.stringify({ authenticated: true, role: "operator" }));
+        logins += 1;
+        const value = logins === 1 ? cookie : `${cookie}-${logins}`;
+        void (onLogin?.() ?? Promise.resolve()).then(() => {
+          response.writeHead(loginStatus, { "set-cookie": [`${value}; HttpOnly; Path=/`] });
+          response.end(JSON.stringify({ authenticated: true, role }));
+        });
         return;
       }
+      if (listHeld) { response.on("close", () => abandoned()); held(); return; }
       response.end(JSON.stringify({ accounts }));
     });
   });
@@ -44,15 +61,16 @@ async function gateway(context: TestContext, { loginStatus = 200, accounts = [] 
       ? { kind: "unusable", reason: "gateway-key-missing" }
       : { kind: "read", key: JSON.stringify({ username, password }), identity: "first" }),
   });
-  return { requests, messages, open, port: address.port };
+  return { requests, cookies, dropped, listing, messages, open, port: address.port };
 }
 
 const row = (accountId: string, alias: string | null, status = "active") =>
   ({ accountId, alias, status, email: `${accountId}@example.invalid` });
 
 void test("the admin login lists each account under its own handle and leaks no identity", async (context) => {
-  const { requests, messages, open } = await gateway(context, {
-    accounts: [row("acct_first", "Work"), row("acct_second", "Work"), row("acct_third", null, "reauth_required")],
+  const { requests, cookies, messages, open } = await gateway(context, {
+    accounts: [row("acct_first", "Work"), row("acct_second", "Work"), row("acct_third", null, "reauth_required"),
+      row("acct_fourth", `Team ${password}`), row("acct_fifth", `${username} main`)],
   });
   const accounts = open();
   const first = await accounts.list(signal);
@@ -60,8 +78,9 @@ void test("the admin login lists each account under its own handle and leaks no 
   assert.ok(first.status === "available");
   assert.deepEqual(requests, [`POST /api/dashboard-auth/password/login ${JSON.stringify({ username, password })}`, "GET /api/accounts"]);
   assert.deepEqual(first.accounts.map((account) => [account.displayLabel, account.accountState]),
-    [["Work", "active"], ["Work", "active"], [null, "sign-in-required"]]);
-  assert.equal(new Set(first.accounts.map((account) => account.handle)).size, 3);
+    [["Work", "active"], ["Work", "active"], [null, "sign-in-required"], [null, "active"], [null, "active"]]);
+  assert.deepEqual(cookies, [undefined, cookie], "the list read carries the session cookie");
+  assert.equal(new Set(first.accounts.map((account) => account.handle)).size, 5);
   // A new connector process makes new handles, so none is computed from the account id alone.
   const restarted = await open().list(signal);
   assert.ok(restarted.status === "available");
@@ -115,4 +134,73 @@ void test("an unchanged login file is checked once, and a changed one again", as
   writeFileSync(path, "second version");
   await accounts.list(signal);
   assert.equal(checks, 2);
+});
+
+void test("a guest session is not accepted as the admin", async (context) => {
+  const { requests, open } = await gateway(context, { role: "guest", accounts: [row("acct_first", "Work")] });
+  assert.deepEqual(await open().list(signal), { status: "unavailable", reason: "authentication-failed" });
+  assert.equal(requests.some((entry) => entry.startsWith("GET /api/accounts")), false);
+});
+
+void test("no password goes to a program that does not answer as codex-lb", async (context) => {
+  for (const session of [{}, { authenticated: false }, { status: "ok" }]) {
+    const { requests, open } = await gateway(context, { session });
+    assert.deepEqual(await open().list(signal), { status: "unavailable", reason: "not-codex-lb" });
+    assert.deepEqual(requests, []);
+  }
+});
+
+void test("a login file replaced during a read publishes nothing", async (context) => {
+  const { port } = await gateway(context, { accounts: [row("acct_first", "Work")] });
+  let reads = 0;
+  const accounts = createCodexLbAccounts({ installedPort: port, usagePort: undefined, adminLoginPath: "admin-login", onDiagnostic: () => undefined,
+    readKey: () => Promise.resolve({ kind: "read", key: JSON.stringify({ username, password }), identity: (reads += 1) < 3 ? "first" : "second" }) });
+  assert.deepEqual(await accounts.list(signal), { status: "unavailable", reason: "read-failed" });
+});
+
+void test("a login under way for a replaced file never writes into the new login's session", async (context) => {
+  let release: () => void = () => undefined;
+  let arrived: () => void = () => undefined;
+  const first = new Promise<void>((resolve) => { arrived = resolve; });
+  let held = false;
+  const { requests, cookies, port } = await gateway(context, { onLogin: () => {
+    if (held) return Promise.resolve();
+    held = true;
+    arrived();
+    return new Promise<void>((resolve) => { release = resolve; });
+  } });
+  let current = password;
+  const accounts = createCodexLbAccounts({ installedPort: port, usagePort: undefined, adminLoginPath: "admin-login", onDiagnostic: () => undefined,
+    readKey: () => Promise.resolve({ kind: "read", key: JSON.stringify({ username, password: current }), identity: current }) });
+  const old = accounts.list(signal);
+  await first;
+  current = "sentinel-second";
+  const next = await accounts.list(signal);
+  release();
+  await old;
+  requests.length = 0;
+  cookies.length = 0;
+  const after = await accounts.list(signal);
+  assert.equal(next.status, "available");
+  assert.equal(after.status, "available");
+  assert.deepEqual(cookies, [`${cookie}-2`], "only the new login's cookie is sent");
+});
+
+void test("a cancelled read stops the HTTP call", async (context) => {
+  const { open, dropped, listing } = await gateway(context, { listHeld: true });
+  const cancel = new AbortController();
+  const reading = open().list(cancel.signal);
+  await listing;
+  cancel.abort();
+  await dropped;
+  assert.deepEqual(await reading, { status: "unavailable", reason: "read-failed" });
+});
+
+void test("the accounts reader is built from the gateway's installed codex-lb port", () => {
+  const opened: unknown[] = [];
+  const config = { connector: { modelGateway: { mode: "gateway", codex: { port: 2455 } },
+    providerUsage: { codex: { port: 2460, adminLoginPath: "admin-login" } } } } as unknown as Parameters<typeof providerAccountOptions>[0];
+  providerAccountOptions(config, () => undefined, (options) => { opened.push(options); return { list: () => Promise.reject(new Error("unused")) }; });
+  assert.deepEqual(opened.map((options) => ({ ...(options as object), onDiagnostic: undefined })),
+    [{ installedPort: 2455, usagePort: 2460, adminLoginPath: "admin-login", onDiagnostic: undefined }]);
 });

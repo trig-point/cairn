@@ -1412,7 +1412,7 @@ export class ActionExecutor {
         return await this.executeGatewayKeyAction(entry.request, entry);
       case "balancer.accounts":
         if (this.providerAccounts === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no balancer accounts");
-        return await this.providerAccounts.list(AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs()))));
+        return await this.providerAccounts.list(AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]));
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
   }

@@ -17,7 +17,7 @@ Every program that runs as your user on the gateway machine can read it, agents 
 Do this on the gateway machine. Codex usage must already be configured there (`connector.providerUsage.codex`).
 
 1. In the codex-lb dashboard, create a user with the Operator role.
-2. Save that user in a file only you can read. It is one line, and neither value may contain spaces:
+2. Save that user in a file only you can read. The whole file is one line of plain ASCII with no space anywhere in it, at most 1,024 characters:
 
    ```json
    {"username":"<name>","password":"<password>"}
@@ -31,3 +31,7 @@ Then open Settings, Providers, signed in through Cloudflare Access.
 ## What you see
 
 The Codex row lists each account with its state and usage. When the live list cannot be read, the row says why and shows what the Usage page shows.
+
+## Before you go back to an older release
+
+Remove `connector.providerUsage.codex.adminLoginPath` from the Cairn config on the gateway machine, then install the older release.

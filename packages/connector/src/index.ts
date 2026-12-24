@@ -70,6 +70,7 @@ export {
   type ConnectorAgentIdentities,
 } from "./agent-identity-runtime.ts";
 export { AgentProcessReader } from "./agent-process-reader.ts";
+export { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
 export { CAIRN_CODEX_SESSION_LINE, CodexThreadError, openCodexThread, type OpenCodexThread } from "./codex-thread.ts";
 export type { AgentIdentityPort } from "./actions/executor.ts";
 export type {

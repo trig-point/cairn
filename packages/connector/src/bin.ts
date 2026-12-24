@@ -173,17 +173,19 @@ export function createTrustSeeder(
   };
 }
 
-/** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
 /** Only the gateway machine of a codex-lb serves its accounts, and always on the port it installed. */
-function providerAccountOptions(config: CairnConfig, onDiagnostic: (message: string) => void) {
+export function providerAccountOptions(
+  config: CairnConfig, onDiagnostic: (message: string) => void, open: typeof createCodexLbAccounts = createCodexLbAccounts,
+) {
   const gateway = config.connector?.modelGateway;
   if (gateway?.mode !== "gateway" || gateway.codex === undefined) return {};
   const usage = config.connector?.providerUsage?.codex;
-  return { providerAccounts: createCodexLbAccounts({
+  return { providerAccounts: open({
     installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic,
   }) };
 }
 
+/** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
 async function seedInheritedClaudeTrust(options: ClaudeTrustSeedOptions): Promise<TrustSeedOutcome> {
   const configDirectory = process.env.CLAUDE_CONFIG_DIR || undefined;
   return await seedClaudeTrust(configDirectory === undefined ? options : { ...options, configDirectory });

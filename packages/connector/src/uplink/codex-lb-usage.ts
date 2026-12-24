@@ -24,6 +24,7 @@ export const CODEX_LB_ROUTES = {
   guestLogin: "/api/dashboard-auth/guest/login",
   passwordLogin: "/api/dashboard-auth/password/login",
   accounts: "/api/accounts",
+  session: "/api/dashboard-auth/session",
 } as const;
 const header = { provider: "codex", version: PROVIDER_USAGE_VERSION } as const;
 const unavailableWindow = { status: "unavailable" } as const;
@@ -33,10 +34,10 @@ type Session = {
   body?: string; identity?: string; cookie?: string | undefined; refusals: number; blockedUntil: number;
 };
 
-/** How one login file signs in: `secret` must never reach a label. */
+/** How one login file signs in: no `secrets` value may reach a label. `confirmServer` asks who listens first. */
 export type CodexLbLogin = Readonly<{
   path: typeof CODEX_LB_ROUTES.guestLogin | typeof CODEX_LB_ROUTES.passwordLogin;
-  body: string; secret: string; accepts(role: unknown): boolean;
+  body: string; secrets: readonly string[]; confirmServer: boolean; accepts(role: unknown): boolean;
 }>;
 
 type Poll = Readonly<{
@@ -46,6 +47,8 @@ type Poll = Readonly<{
 export type CodexLbInventory = Readonly<{
   accounts: readonly Record<string, unknown>[]; observedAt: string; secrets: readonly string[];
 }>;
+
+type NotCodexLb = Readonly<{ status: "unavailable"; reason: "not-codex-lb" }>;
 
 type ReaderDependencies = Readonly<{
   now?: () => number; wallClock?: () => number; readKey?: typeof readPrivateClientKey;
@@ -70,7 +73,7 @@ export function parseLoginFile<Field extends string>(text: string, fields: reado
 function guestLogin(text: string): CodexLbLogin | undefined {
   const file = parseLoginFile(text, ["password"]);
   return file && { path: CODEX_LB_ROUTES.guestLogin, body: JSON.stringify({ password: file.password }),
-    secret: file.password, accepts: (role) => role === "guest" };
+    secrets: [file.password], confirmServer: false, accepts: (role) => role === "guest" };
 }
 
 function unquoted(cookie: string): string {
@@ -94,9 +97,24 @@ function refuse(session: Session, poll: Poll, headers: IncomingHttpHeaders): Fai
   return unavailable("authentication-failed");
 }
 
+/** Asks without a login, so that no password reaches another program that holds codex-lb's port. */
+async function confirmCodexLb(poll: Poll): Promise<Failure | NotCodexLb | undefined> {
+  const reply = await requestUsageJson({
+    port: poll.port, path: CODEX_LB_ROUTES.session, headers: {}, maxBytes: MAX_LOGIN_BYTES, signal: poll.signal,
+  });
+  if (poll.signal.aborted || reply.status === undefined) return unavailable("read-failed");
+  const session = reply.ok ? record(reply.body) : undefined;
+  const fields = ["authenticated", "passwordRequired", "totpRequiredOnLogin", "guestAccessEnabled"];
+  return fields.every((field) => typeof session?.[field] === "boolean") ? undefined : { status: "unavailable", reason: "not-codex-lb" };
+}
+
 /** Returns the session cookie and keeps it, or returns why there is none. */
-async function logIn(session: Session, poll: Poll): Promise<Failure | string> {
+async function logIn(session: Session, poll: Poll): Promise<Failure | NotCodexLb | string> {
   const { path, body } = poll.login;
+  if (poll.login.confirmServer) {
+    const stranger = await confirmCodexLb(poll);
+    if (stranger !== undefined) return stranger;
+  }
   const reply = await requestUsageJson({
     port: poll.port, path, body, maxBytes: MAX_LOGIN_BYTES, signal: poll.signal,
     headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) },
@@ -160,10 +178,10 @@ function inventory(body: unknown, poll: Poll, cookie: string): CodexLbInventory 
     if (typeof account?.accountId !== "string") return unavailable("invalid-inventory");
     accounts.push(account);
   }
-  return { accounts, observedAt: new Date(poll.wallClock()).toISOString(), secrets: [poll.login.secret, unquoted(cookie)] };
+  return { accounts, observedAt: new Date(poll.wallClock()).toISOString(), secrets: [...poll.login.secrets, unquoted(cookie)] };
 }
 
-async function readInventory(session: Session, poll: Poll): Promise<CodexLbInventory | Failure> {
+async function readInventory(session: Session, poll: Poll): Promise<CodexLbInventory | Failure | NotCodexLb> {
   let loggedIn = false;
   for (;;) {
     let cookie = session.cookie;
@@ -196,7 +214,7 @@ async function readInventory(session: Session, poll: Poll): Promise<CodexLbInven
 export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLogin | undefined, {
   now = () => performance.now(), wallClock = Date.now, readKey = readPrivateClientKey,
 }: ReaderDependencies = {}) {
-  const session: Session = { refusals: 0, blockedUntil: 0 };
+  let session: Session = { refusals: 0, blockedUntil: 0 };
   return async (port: number, loginPath: string, signal: AbortSignal) => {
     if (signal.aborted) return undefined;
     const startedAt = now();
@@ -208,17 +226,18 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
       session.cookie = undefined;
       return undefined;
     }
-    if (login.body !== session.body) Object.assign(session, { cookie: undefined, refusals: 0, blockedUntil: 0 });
+    // A new login gets a new object, so a login still under way for the old one writes nowhere that is read again.
+    if (login.body !== session.body) session = { body: login.body, refusals: 0, blockedUntil: 0 };
     else if (file.identity !== session.identity) session.cookie = undefined;
-    session.body = login.body;
     session.identity = file.identity;
+    const current = session;
     return {
       isCurrent: file.isCurrent,
-      async read(requestSignal: AbortSignal): Promise<CodexLbInventory | Failure> {
+      async read(requestSignal: AbortSignal): Promise<CodexLbInventory | Failure | NotCodexLb> {
         if (!await file.requireCurrent(requestSignal) || transportDebugEnabled()) return unavailable("read-failed");
-        if (now() < session.blockedUntil) return unavailable("authentication-failed");
+        if (now() < current.blockedUntil) return unavailable("authentication-failed");
         return await withUsageDeadline(requestSignal, (limit) =>
-          readInventory(session, { port, login, startedAt, signal: limit, now, wallClock }));
+          readInventory(current, { port, login, startedAt, signal: limit, now, wallClock }));
       },
     };
   };
@@ -238,6 +257,7 @@ export function createCodexLbUsageReader(dependencies: ReaderDependencies = {}) 
       isCurrent: witness.isCurrent,
       async read(requestSignal: AbortSignal): Promise<ProviderUsageUpdate> {
         const read = await witness.read(requestSignal);
+        if ("status" in read && read.reason === "not-codex-lb") return unavailable("read-failed");
         return "status" in read ? read : usageUpdate(read);
       },
     };

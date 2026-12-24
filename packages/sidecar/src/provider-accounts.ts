@@ -18,14 +18,15 @@ export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
 /** Sends a request to the gateway machine's connector; undefined when the operator's session ended before the send. */
-export function createProviderAccountsDispatch({ gatewayNodeId, usage, authority, uplink }: Readonly<{
-  gatewayNodeId: string | undefined;
+export function createProviderAccountsDispatch({ relay, usage, authority, uplink }: Readonly<{
+  relay: CairnConfig["modelRelay"];
   usage: NonNullable<CairnConfig["sidecar"]["providerUsage"]>["codex"];
   authority: () => MachineAuthorityRegistry;
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
 }>): ProviderAccountsDispatch {
   return async (request, live) => {
-    if (gatewayNodeId === undefined) return unavailable("not-configured");
+    if (relay === undefined || !relay.balancers.includes("codex")) return unavailable("not-configured");
+    const { gatewayNodeId } = relay;
     if (usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
     // A machine that is away advertises nothing at all.

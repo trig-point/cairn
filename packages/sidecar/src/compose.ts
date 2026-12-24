@@ -1883,7 +1883,7 @@ async function composeStartedSidecar(
       providerSettingsPaths: options.providerSettingsPaths,
       providerAccounts: {
         dispatch: createProviderAccountsDispatch({
-          gatewayNodeId: config.modelRelay?.gatewayNodeId,
+          relay: config.modelRelay,
           usage: config.sidecar.providerUsage?.codex,
           authority: () => machineAuthority,
           uplink: () => uplink,

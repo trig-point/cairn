@@ -14,6 +14,7 @@ const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "invalid-inventory": "unexpected reply",
   unreachable: "gateway machine unreachable",
   unsupported: "gateway machine needs an update",
+  "not-codex-lb": "codex-lb not on its port",
 };
 
 /** Rows that share a label, or have none, get a number, so each one can be told apart. */
@@ -26,19 +27,28 @@ function labels(accounts: readonly ProviderAccount[]): readonly string[] {
   });
 }
 
+/** A window whose reset has passed no longer describes the account, as on the Usage page. */
+function shown(window: ProviderAccount["fiveHour"], now: number) {
+  return window.status === "available" ? { ...window, stale: window.resetAt !== null && Date.parse(window.resetAt) <= now } : window;
+}
+
 /** codex-lb's own list where this operator can read it, else the rows the Usage page shows. */
-export function CodexAccounts({ snapshot, listLabel }: {
+export function CodexAccounts({ snapshot, listLabel, operator }: {
   readonly snapshot: UsageProviderState | undefined;
   readonly listLabel: string;
+  /** Only an Access operator may ask; any other host shows the Usage rows alone. */
+  readonly operator: boolean;
 }): React.JSX.Element {
   const live = useQuery({
     queryKey: ["settings", "provider-accounts", "codex"],
     queryFn: ({ signal }) => requestProviderAccounts({ balancer: "codex", op: "list" }, signal),
+    enabled: operator,
     retry: false,
     gcTime: 0,
     refetchInterval: 60_000,
   });
   const read = live.isError ? undefined : live.data;
+  const now = Date.now();
   if (read?.status === "available") {
     const names = labels(read.accounts);
     if (read.accounts.length === 0) return <p role="status" className="m-0 text-ink-2">No accounts</p>;
@@ -47,8 +57,7 @@ export function CodexAccounts({ snapshot, listLabel }: {
         {read.accounts.map(({ handle, fiveHour, weekly, accountState }, index) => (
           <AccountRow key={handle} account={{
             provider: "codex", observedAt: read.observedAt, accountState, displayLabel: names[index] ?? null,
-            fiveHour: fiveHour.status === "available" ? { ...fiveHour, stale: false } : fiveHour,
-            weekly: weekly.status === "available" ? { ...weekly, stale: false } : weekly,
+            fiveHour: shown(fiveHour, now), weekly: shown(weekly, now),
           }} />
         ))}
       </ul>

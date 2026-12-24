@@ -53,14 +53,15 @@ void test("a bearer token is refused on a host without an Access verifier", asyn
   assert.deepEqual(reached, []);
 });
 
-void test("nothing is sent for another machine, an older connector or an ended session", async () => {
+void test("nothing is sent without codex-lb, to another machine, to an older connector or after sign-out", async () => {
   const sent: string[] = [];
-  const dispatch = (usageNodeId: string | undefined, capabilities: readonly string[]) => createProviderAccountsDispatch({
-    gatewayNodeId: "gateway-node", usage: usageNodeId === undefined ? undefined : { mode: "explicit", nodeId: usageNodeId },
+  const dispatch = (usageNodeId: string | undefined, capabilities: readonly string[], balancers = ["codex"]) => createProviderAccountsDispatch({
+    relay: { gatewayNodeId: "gateway-node", balancers } as never, usage: usageNodeId === undefined ? undefined : { mode: "explicit", nodeId: usageNodeId },
     authority: () => ({ dispatch: (nodeId: string) => { sent.push(nodeId); throw new Error("unexpected send"); } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
   const request = { balancer: "codex", op: "list" } as const;
+  assert.deepEqual(await dispatch(undefined, ["pane.read"], ["claude"])(request, () => true), { status: "unavailable", reason: "not-configured" });
   assert.deepEqual(await dispatch("other-node", ["balancer.accounts"])(request, () => true), { status: "unavailable", reason: "wrong-machine" });
   assert.deepEqual(await dispatch(undefined, ["pane.read"])(request, () => true), { status: "unavailable", reason: "unsupported" });
   assert.deepEqual(await dispatch(undefined, [])(request, () => true), { status: "unavailable", reason: "unreachable" });
