@@ -15,6 +15,7 @@ import { checkoutGit, reviewLauncherFingerprint } from "../src/index.ts";
 import { DRAIN_PROBE_MS, preparationGroupGone, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
 import { claudeProbeFixture, traceText, readTraceRows } from "./fixtures/claude-trace.mts";
+import type { SubscriptionRound } from "../src/judge-execution.ts";
 
 const subscriptionModel = "claude-sonnet-5-6";
 const scoreInit = { type: "system", subtype: "init", model: subscriptionModel, tools: [], mcp_servers: [], plugins: [], skills: [] };
@@ -70,6 +71,7 @@ interface SeatScript {
   readonly flood?: true;
   readonly changeLauncher?: true;
   readonly email?: string;
+  readonly authMethod?: string;
 }
 
 async function subscriptionRig(context: TestContext) {
@@ -87,7 +89,7 @@ async function subscriptionRig(context: TestContext) {
     process.stdin.resume();
     process.stdin.on("end", () => {
       if (options[0] === "--version") { console.log(control.version); process.exitCode = control.versionExit; return; }
-      if (call === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty", email: control.email}));
+      if (call === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:control.authMethod ?? ["claude","ai"].join("."), apiProvider:"firstParty", email: control.email}));
       if (control.flood) {
         const block = "x".repeat(1 << 22);
         const pump = () => { while (process.stdout.write(block)); process.stdout.once("drain", pump); };
@@ -103,8 +105,8 @@ async function subscriptionRig(context: TestContext) {
   const round = { roundKey: "versions", targetRef: revision,
     findings: [{ id: "one", summary: "finding-one", severity: "high" as const, locations: ["evidence.txt:1"] }] };
   function prepare(seat: SeatScript) {
-    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher, email } = seat;
-    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood, email }));
+    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher, email, authMethod } = seat;
+    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood, email, authMethod }));
     writeFileSync(trace, "");
     writeFileSync(`${trace}.env`, "");
     return {
@@ -130,6 +132,8 @@ async function subscriptionRig(context: TestContext) {
     launched,
     environments,
     prepare,
+    repo,
+    recordedRound: round,
     /** One probe pair and one score, without an evidence checkout. */
     async score(seat: SeatScript) {
       try {
@@ -781,4 +785,79 @@ void test("native judge applies the machine policy rule to the folder it really 
     assert.deepEqual(judge.launched(), [], name);
     rmSync(join(judge.profile, name));
   }
+});
+
+// Claude Code 2.1.358 on a pool with no account left, as TeamClaude 1.1.37 words it; IDs and unread fields dropped.
+const poolRefusal = "API Error: Request rejected (429) · No account can serve this request for claude-sonnet-5-6: all 3 accounts are at their quota or rate limit. Quota resets in 1h.";
+const usedUpStream = [JSON.stringify(scoreInit),
+  JSON.stringify({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: poolRefusal }] }, error: "rate_limit" }),
+  JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 429, result: poolRefusal })];
+const route = { env: { ANTHROPIC_AUTH_TOKEN: "stand-in-route-token", HTTPS_PROXY: "http://127.0.0.1:1" } };
+
+async function pooledRig(context: TestContext) {
+  const rig = await subscriptionRig(context);
+  const { withPooledSeat } = await import("../src/judge-subscription-seat.ts");
+  async function score(seat: SeatScript) {
+    const { fixture, ...work } = rig.prepare({ authMethod: "oauth_token", ...seat });
+    try {
+      return await withPooledSeat(work, { command: realpathSync(process.execPath), prefix: [fixture.script], check() {} }, route, 1,
+        async run => ({ answer: await run("prompt") }));
+    } catch (error) {
+      const { code, message } = error as { code?: string; message: string };
+      return { code, message };
+    }
+  }
+  return { ...rig, score };
+}
+
+void test("the pooled Claude judge scores with the route's environment in a scratch home that is gone afterwards",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await pooledRig(context);
+    assert.deepEqual(await judge.score({}), { answer: '{"arrival":"19:04"}' });
+    assert.deepEqual(judge.launched(), ["--version", "auth", "-p"]);
+    for (const { env } of judge.environments()) {
+      assert.equal(env.CLAUDE_CONFIG_DIR, env.HOME);
+      assert.ok(env.HOME!.includes("cairn-judge-"));
+      assert.equal(env.ANTHROPIC_AUTH_TOKEN, route.env.ANTHROPIC_AUTH_TOKEN);
+      assert.equal(env.HTTPS_PROXY, route.env.HTTPS_PROXY);
+      assert.equal(env.USER, undefined);
+      assert.ok(!existsSync(env.HOME!));
+    }
+  });
+
+void test("the pooled Claude judge refuses a seat that reports a machine login", { skip: process.platform === "win32" }, async context => {
+  const judge = await pooledRig(context);
+  const result = await judge.score({ authMethod: ["claude", "ai"].join(".") });
+  assert.deepEqual(result, { code: "transport_failed", message: "Subscription judge seat unavailable" });
+  assert.deepEqual(judge.launched(), ["--version", "auth"]);
+});
+
+void test("the pooled Claude judge names a used-up pool a usage limit, and no other seat or throttle is read so",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await pooledRig(context);
+    const reason = async (lines: readonly string[]) => (await judge.score({ lines, exit: 1 }) as { message: string }).message;
+    assert.equal(await reason(usedUpStream), "Claude usage limit reached");
+    const throttled = usedUpStream.map(line => line.replaceAll("Request rejected (429)",
+      "Server is temporarily limiting requests (not your usage limit)"));
+    assert.equal(await reason(throttled), "Subscription judge child failed");
+    const { captureScore } = await import("../src/judge-subscription-seat.ts");
+    const own = captureScore();
+    for (const line of usedUpStream) own.record(line);
+    assert.deepEqual(own.finish({ code: 1, diagnostic: "", droppedRow: false }),
+      { status: "unavailable", reason: "Subscription judge child failed" });
+  });
+
+void test("a round the pooled Claude seat scores carries the Sonnet judge's version", { skip: process.platform === "win32" }, async context => {
+  const judge = await pooledRig(context);
+  const { withPooledSeat } = await import("../src/judge-subscription-seat.ts");
+  const { nativeJudgeIdentity, withQualifiedPooledJudge } = await import("../src/judge-execution.ts");
+  const { fixture, gate, unverifiedDrain, ...work } = judge.prepare({ authMethod: "oauth_token", lines: scoreStream });
+  const permit = { supervise: (run: (...args: unknown[]) => unknown) => run(gate, unverifiedDrain, context.signal, () => {}) };
+  const result = await withQualifiedPooledJudge<Awaited<ReturnType<SubscriptionRound>>>(
+    permit as unknown as Parameters<typeof withQualifiedPooledJudge>[0], work, { command: "/unused", registryPath: "/unused" }, route, 1,
+    execute => execute(judge.recordedRound, judge.repo, () => "2026-12-24T00:00:00.000Z"),
+    (permitted, _launcher, gateway, count, score) => withPooledSeat(permitted,
+      { command: realpathSync(process.execPath), prefix: [fixture.script], check() {} }, gateway, count, score));
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(result.decision.judgeVersion, nativeJudgeIdentity.judgeVersion);
 });

@@ -64,7 +64,7 @@ export function reviewCliQualification(binary: Exclude<Binary, "muse">, version:
 }
 
 // The pool's placeholder token and the machine's own login report different methods; neither passes for the other.
-function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
+export function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
   if (binary === "codex") return output.split(/\r?\n/u).includes("Logged in using ChatGPT") ? "signed-in" : "unqualified";
   if (binary !== "claude") return "unknown";
   try {

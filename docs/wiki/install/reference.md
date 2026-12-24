@@ -271,10 +271,13 @@ something to remove by hand, remove that first, then run the same install again.
 ## Review judge on a member
 
 A member can score the findings of a recorded review round with its own judge. Set one of these
-two in the member config under `reviewHistory`, with absolute paths. The data host takes neither,
-and a config that sets both is refused.
+three in the member config under `reviewHistory`, with absolute paths. The data host takes none,
+and a config that sets more than one is refused. Take `claudeJudge` when the machine reaches Claude
+through the model gateway, and `subscriptionJudge` when it has its own Claude sign-in.
 
 - `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+- `claudeJudge`: Claude Code through the Claude gateway route on that machine (`command`, `registryPath`).
+  It needs no Claude sign-in; the gateway picks the account.
 - `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
   It needs no Codex sign-in; the gateway picks the account.
 

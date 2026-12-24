@@ -443,15 +443,15 @@ export const webhookSettingsSchema = zod.object({
   }).strict().optional(),
 }).strict();
 
-function validateReviewJudges(judges: { subscriptionJudge?: unknown; codexJudge?: unknown }, isDataHost: boolean,
+function validateReviewJudges(judges: { subscriptionJudge?: unknown; codexJudge?: unknown; claudeJudge?: unknown }, isDataHost: boolean,
   context: zod.RefinementCtx): void {
-  const set = (["subscriptionJudge", "codexJudge"] as const).filter((key) => judges[key] !== undefined);
+  const set = (["subscriptionJudge", "codexJudge", "claudeJudge"] as const).filter((key) => judges[key] !== undefined);
   for (const key of isDataHost ? set : []) {
     context.addIssue({ code: "custom", path: ["reviewHistory", key], message: "Subscription judging requires a separate executor" });
   }
   if (set.length > 1) {
-    context.addIssue({ code: "custom", path: ["reviewHistory", "codexJudge"],
-      message: "Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge" });
+    context.addIssue({ code: "custom", path: ["reviewHistory", set[1]!],
+      message: `Set only one of ${set.map((key) => `reviewHistory.${key}`).join(" and ")}` });
   }
 }
 
@@ -941,6 +941,10 @@ export const configSchemaForHome = (home?: string) => zod
         account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
       }).optional(),
       codexJudge: zod.strictObject({
+        command: zod.string().refine(isAbsoluteLocalFilePath),
+        registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+      }).optional(),
+      claudeJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
       }).optional(),
