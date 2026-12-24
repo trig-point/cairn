@@ -7,3 +7,4 @@
 - 2026-12-24 | 12.47 | added | other | Lane starts on a busy Mac were refused after two seconds, and the start then worked.
 - 2026-12-24 | 12.48 | added | split | 12.39 was too large for one review, so the connector part became its own pull request.
 - 2026-12-24 | 12.39 | dependency | split | It needs the connector part, which is now 12.48.
+- 2026-12-24 | 12.49 | added | bug | Each new agent on the host took over 1 GB for a search index that it mostly never uses.

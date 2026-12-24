@@ -556,7 +556,7 @@ void test("reclaims a dead reservation and retains an unresolved launch", posix,
   await admission.reserve("after-reclaim", "unknown", signal);
   await admission.launch("after-reclaim", signal, () => {});
   identity = "another-successor";
-  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /ownership unknown/u);
+  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /^Error: Review held by run after-reclaim \(process \d+\); restart this machine to clear it$/u);
 });
 
 void test("retains calibration exclusivity through stop and recovery", posix, async context => {
@@ -755,9 +755,9 @@ void test("an unaccounted run stops new starts and leaves a panel under way", po
   await admission.reserve("granted", "seats-two", signal);
   database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
   await launch("under-way");
-  await assert.rejects(launch("granted"), /Review ownership unknown/u);
+  await assert.rejects(launch("granted"), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   admission.enqueue("new", "seats-three");
-  await assert.rejects(admission.grant("new", signal), /Review ownership unknown/u);
+  await assert.rejects(admission.grant("new", signal), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
 });
 
@@ -1727,6 +1727,16 @@ void test("a seat launch that cannot be recorded stops the round", posix, async 
       () => action(() => { throw new Error("Review ownership unknown"); }), role, seat),
   });
   const stop = "Launch refused for seat qwen3.8-gw: Review ownership unknown";
+  assertStopped(round, stop, { "qwen3.8-gw": stop });
+});
+
+void test("a launch refused by a held machine stops the round with the holding run", posix, async context => {
+  const held = "Review held by run approach-1234 (process 4242); restart this machine to clear it";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
+      () => action(() => { throw new Error(held); }), role, seat),
+  });
+  const stop = `Launch refused for seat qwen3.8-gw: ${held}`;
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 
