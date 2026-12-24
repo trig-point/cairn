@@ -13,3 +13,5 @@
 - 2026-12-24 | 12.14 | stalled | other | The change is merged; what is left is a count after two real lanes on the Windows host.
 - 2026-12-24 | 12.22 | stalled | other | It starts only if the design check of 12.21 picks the macOS way.
 - 2026-12-24 | 12.11, 12.12 | stalled | operator | Checked on the M1 today: both need something only the operator can give, so they are not ready.
+- 2026-12-24 | 12.51 | added | split | 12.39 was too large for one review seat, so its wire contract became its own pull request.
+- 2026-12-24 | 12.39 | dependency | split | It needs the wire contract, which is now 12.51.
