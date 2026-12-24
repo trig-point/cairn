@@ -1,3 +1,4 @@
+import { ConnectorFence } from "../src/actions/fence.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Duplex } from "node:stream";
@@ -407,6 +408,58 @@ void test("a prompt admitted while the same pane is resizing reads the screen on
   assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"]);
 });
 
+void test("a command admitted while its pane is resizing reads the screen only after the resize settles", hang, async () => {
+  const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
+  daemon.status = "idle";
+  let finishResize = (): void => undefined;
+  let readsDuringResize = -1;
+  const reply = await sendPrompt(daemon, false, {
+    commandProof: PROOF, requireIdleEmpty: SESSION_ID, budgetMs: 1998,
+    resizePane: () => new Promise((resolve) => {
+      finishResize = () => resolve({ kind: "applied", geometry: { columns: 109, rows: 20 } });
+    }),
+    beforePrompt: async (executor, link) => {
+      executor.receive({
+        type: "connector.action.request", requestId: "resize-1", nodeId: NODE_ID, budgetMs: 5000, fence: 3, daemonGeneration: 7,
+        action: "pane.resize", payload: { paneId: PANE_ID, columns: 109, rows: 20, occupant: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+      }, link);
+      await settle();
+    },
+    afterPrompt: async () => {
+      await settle();
+      readsDuringResize = daemon.methods().filter((method) => method === "pane.read").length;
+      daemon.screen = IDLE_SCREEN;
+      finishResize();
+    },
+  });
+  assert.equal(readsDuringResize, 0);
+  assert.equal(reply.outcome, "ok");
+});
+
+void test("a fence raised while a command's proof waits neither refuses it nor loses its answer", hang, async () => {
+  const time = new SteppedTime();
+  const frames: string[] = [];
+  const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  let wrote = false;
+  const executor = new ActionExecutor({ nodeId: NODE_ID, platform: "linux", clock: time.clock, timer: time.timer,
+    client: new GuardDaemon("claude", IDLE_SCREEN), maxBudgetMilliseconds: 60_000, maxOutstandingActions: 4,
+    isCurrentLink: (candidate) => candidate === link,
+    commandProof: { ...PROOF, read: () => Promise.resolve(wrote ? { state: "done", entryId: "entry" } : undefined) } });
+  const fence = new ConnectorFence({ outstanding: executor.fenceOutstandingSet, currentLink: () => link, sendAck: () => true, legId: () => "leg" });
+  executor.setFence(fence);
+  fence.daemonGenerationChanged(7);
+  fence.fenceReceived(link, { type: "connector.fence", nodeId: NODE_ID, fence: 3 });
+  executor.receive({ type: "connector.action.request", requestId: "proof-1", nodeId: NODE_ID, budgetMs: 45_000, fence: 3,
+    daemonGeneration: 7, action: "agent.command.proof",
+    payload: { claudeSessionId: SESSION_ID, command: "reconnect-tools", from: 0 } }, link);
+  await settle();
+  fence.fenceReceived(link, { type: "connector.fence", nodeId: NODE_ID, fence: 4 });
+  wrote = true;
+  while (frames.length === 0 && time.step()) await settle();
+  const reply = JSON.parse(frames[0] ?? "{}") as ConnectorActionReplyFrame;
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { state: "done", entryId: "entry" });
+});
+
 void test("a guard refusal logs one line with the request, the composer reading, the refusal code and the budget, never the prompt", hang, async () => {
   const diagnostics: string[] = [];
   await sendPrompt(new GuardDaemon("claude", NO_COMPOSER_SCREEN), true, { diagnostics });
@@ -553,6 +606,12 @@ void test("a prompt that requires an idle empty composer types once over one, an
   const reply = await sendPrompt(typed, false, { commandProof: PROOF, requireIdleEmpty: SESSION_ID });
   assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { accepted: true, transcriptMark: 42 });
   assert.deepEqual(typed.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+  // Dim text is what tells a suggestion from a draft, so the read keeps the colour codes.
+  assert.equal(typed.calls.find((call) => call.method === "pane.read")?.params.format, "ansi");
+  const checked = new GuardDaemon("claude", IDLE_SCREEN);
+  checked.status = "idle";
+  const marked = await sendPrompt(checked, false, { commandProof: PROOF, requireIdleEmpty: SESSION_ID, verifySubmission: true });
+  assert.equal(marked.outcome === "ok" && "transcriptMark" in marked.result ? marked.result.transcriptMark : undefined, 42, "a checked send keeps its mark");
   for (const [kind, status, screen, session, reader] of [
     ["codex", "idle", IDLE_SCREEN, SESSION_ID, PROOF],
     ["claude", "idle", IDLE_SCREEN, "another-session", PROOF],

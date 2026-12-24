@@ -192,6 +192,11 @@ void test("a command's proof is the one later entry whose own output says it wor
   }
   assert.deepEqual(await after([...reconnect("Reconnected to cairn-corpus"), ...reconnect("Reconnected to cairn-corpus")]),
     { state: "not-confirmed", reason: "the command appears twice" });
+  // The reason is the first line with words, and an output with none gives no reason.
+  assert.deepEqual(await after(reconnect("\nfailed")), { state: "not-confirmed", entryId: "n1", reason: "failed" });
+  assert.deepEqual(await after(reconnect("")), { state: "not-confirmed", entryId: "n1" });
+  // Success words under another entry are not this command's output.
+  assert.equal(await after([command("mcp", "reconnect cairn-corpus"), { ...output("Reconnected to cairn-corpus"), parentUuid: "another" }]), undefined);
   // Another server's reconnect, typed by the operator in the same seconds, proves nothing.
   assert.equal(await after([command("mcp", "reconnect other"), output("Reconnected to cairn-corpus")]), undefined);
 });

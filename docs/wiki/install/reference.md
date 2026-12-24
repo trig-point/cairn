@@ -271,10 +271,16 @@ something to remove by hand, remove that first, then run the same install again.
 ## Review judge on a member
 
 A member can score the findings of a recorded review round with its own judge. Set one of these
-two in the member config under `reviewHistory`, with absolute paths. The data host takes neither,
-and a config that sets both is refused.
+three in the member config under `reviewHistory`, with absolute paths. The data host takes none,
+and a config that sets more than one is refused. Take `claudeJudge` when the machine reaches Claude
+through the model gateway, and `subscriptionJudge` when it has its own Claude sign-in. Keep `subscriptionJudge` with
+`account` where findings must be scored on one account only. Take `codexJudge` when the findings may go to the shared
+Codex accounts and the Claude pool is short.
 
 - `subscriptionJudge`: Claude Code, signed in on that machine (`command`, `profile`, `registryPath`).
+  Set `account` to the Claude email address the judge must be signed in to; `profile` must then be a folder of its own, not your everyday Claude folder. To see how that folder is signed in, run `claude auth status --json` with `CLAUDE_CONFIG_DIR` set to it. Check that its `orgId` is the approved organization before copying it into `organization` (which requires `account`); the judge refuses to score on any other sign-in. After saving these settings, run `cairn-connector restart` on that machine; until then the running connector uses the settings it read at its start. While `account` is set, paid rounds are off.
+- `claudeJudge`: Claude Code through the Claude gateway route on that machine (`command`, `registryPath`).
+  It needs no Claude sign-in; the gateway picks the account.
 - `codexJudge`: the Codex CLI through the Codex gateway route on that machine (`command`, `registryPath`).
   It needs no Codex sign-in; the gateway picks the account.
 

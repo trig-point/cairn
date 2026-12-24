@@ -100,8 +100,9 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   const content = composer.contentLines.join("\n").trim();
   // Queued messages are painted dim like a suggestion, so they are refused by their words first.
   if (QUEUED_MESSAGES.test(content)) return "queued";
-  const empty = content === "" || (composer.contentLines.length === 1
-    && dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
+  // A draft of nothing but line breaks trims to empty, so the box must also be one line high.
+  const empty = composer.contentLines.length === 1
+    && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
   return empty ? "ready" : "draft";
 }
 

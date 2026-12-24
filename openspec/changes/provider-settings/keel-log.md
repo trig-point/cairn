@@ -22,3 +22,19 @@
 - 2026-12-24 | 7.5 | dependency | missed | The operator sees every Codex account only after 7.35.
 - 2026-12-24 | 7.37 | added | missed | The dashboard's sign-in form asks for a name too once 7.35 adds a second user.
 - 2026-12-24 | 7.35 | dependency | missed | It adds the second user, so 7.37 has to come first.
+- 2026-12-24 | 7.38 | added | operator | He wants paid Claude keys with a place in Settings.
+- 2026-12-24 | 7.39 | added | operator | He wants paid OpenAI keys with a place in Settings.
+- 2026-12-24 | 7.40 | added | operator | He wants Claude agents to work with an API key too.
+- 2026-12-24 | 7.41 | added | operator | He wants Codex agents to work with an API key too.
+- 2026-12-24 | 7.42 | added | split | The gate of 7.39 moved the ties of client keys out of it.
+- 2026-12-24 | 7.41 | dependency | split | A paid source may be switched on only after 7.42.
+- 2026-12-24 | 7.39 | dependency | missed | Settings reaches the live codex-lb only after 7.35.
+- 2026-12-24 | 4.48 | dependency | missed | The Usage page shows what 7.34 reads from the balancer.
+- 2026-12-24 | 7.42 | removed | split | The paid OpenAI key went into the Gemini balancer, so no client key has to be tied.
+- 2026-12-24 | 7.43 | added | split | The connector's part of 7.40 became its own task.
+- 2026-12-24 | 7.44 | added | split | The connector's part of 7.41 became its own task.
+- 2026-12-24 | 7.45 | added | split | The gate of 7.40 moved the end of the "API" choice out of it.
+- 2026-12-24 | 7.46 | added | operator | He named it as an idea for later.
+- 2026-12-24 | 7.39 | dependency | split | The key goes into the balancer of 7.34 and no longer needs 7.35.
+- 2026-12-24 | 7.40 | dependency | split | It starts after 7.43, its connector part.
+- 2026-12-24 | 7.41 | dependency | split | It starts after 7.44, its connector part, and no longer needs 7.42.

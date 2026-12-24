@@ -74,10 +74,11 @@ class ResumeDaemon {
   workspaceId: string | undefined;
   agyArgv: readonly string[] | undefined;
   shellChildren: readonly string[] = [];
+  shellName = "bash";
   readonly prompts: unknown[] = [];
 
   private processInfo() {
-    const [pid, only] = this.agyArgv === undefined ? [4242, { name: "bash" }] as const : [5151, { argv: this.agyArgv }] as const;
+    const [pid, only] = this.agyArgv === undefined ? [4242, { name: this.shellName }] as const : [5151, { argv: this.agyArgv }] as const;
     return { type: "pane_process_info", process_info: {
       shell_pid: 4242, foreground_process_group_id: pid, foreground_processes: [{ pid, ...only }],
     } };
@@ -201,6 +202,19 @@ function admission(options: Readonly<{ admitted?: true; startAttempts?: true }>,
   return { isAdmittedLink: unanswered, ...(options.startAttempts === true ? { fence } : {}) };
 }
 
+/** The executor's clock and timers, stepped by hand. */
+function steppedClock(timers: Map<() => void, number>, now: () => number, move: (stepMs: number) => void) {
+  return {
+    now,
+    /** True once the executor is parked on a timer that falls due within the step. */
+    parked: (stepMs: number) => [...timers.values()].some(dueMs => dueMs <= now() + stepMs),
+    advance: (stepMs: number) => {
+      move(stepMs);
+      for (const [fire, dueMs] of [...timers]) if (dueMs <= now() && timers.delete(fire)) fire();
+    },
+  };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -226,6 +240,7 @@ async function world(t: test.TestContext, options: Readonly<{
   sessionSettings?: SessionSettingsReader;
   budgetMs?: number;
   consumedBeforeStartMs?: number;
+  windowsLane?: typeof windowsLaneOptions;
   recordRoster?: boolean;
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
@@ -244,7 +259,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const diagnostics: string[] = [];
   const daemon = new ResumeDaemon(log);
   const laneBin = join(directory, "lane-bin");
-  if (options.githubLane === true) await mkdir(laneBin);
+  if (options.githubLane ?? options.windowsLane !== undefined) await mkdir(laneBin);
   const finds: Array<Readonly<{ kind: string; sessionId: string; resolvedDirectory: string; aliases: readonly string[] }>> = [];
   const identities: AgentIdentityPort = {
     herdrSession: "default",
@@ -307,7 +322,7 @@ async function world(t: test.TestContext, options: Readonly<{
   };
   const frames: string[] = [];
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
-  const timers = new Set<() => void>();
+  const timers = new Map<() => void, number>();
   const relayUrl = "wss://localhost";
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
@@ -343,6 +358,7 @@ async function world(t: test.TestContext, options: Readonly<{
       }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...options.windowsLane?.(laneBin),
     currentLaunchConnection: () => ({ link, generation: 0 }),
     agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
     onDiagnostic: (message, error) => diagnostics.push(error === undefined ? message : `${message}: ${inspect(error)}`),
@@ -359,7 +375,7 @@ async function world(t: test.TestContext, options: Readonly<{
     isCurrentLink: (candidate) => options.staleLeg !== true && candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
     ...admission(options, () => frames.length === 0),
-    timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
+    timer: (callback, delayMs) => { timers.set(callback, nowMs + delayMs); return () => timers.delete(callback); },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
@@ -393,9 +409,10 @@ async function world(t: test.TestContext, options: Readonly<{
     const read = await readAgentIdentities(path);
     return read.kind === "ok" ? read.records : [];
   };
-  const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers]) fire(); };
+  const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers.keys()]) fire(); };
+  const clock = steppedClock(timers, () => nowMs, stepMs => { nowMs += stepMs; });
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
-  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
+  return { clock, directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -1984,6 +2001,16 @@ void test("a local resume Herdr refused without effect counts as unwritten and p
   }
 });
 
+void test("a resume Herdr refused keeps the plain refusal text, not the Herdr cause", async context => {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("invalid_agent_argument", "refused"));
+
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0),
+    { message: "Session resume refused (daemon-refused)." });
+});
+
 void test("a restart start refused as busy once is made again and succeeds", async (context) => {
   const harness = await world(context, { ownLogins: true, trustWorkspace: true });
     harness.daemon.cwd = harness.directory;
@@ -2101,4 +2128,177 @@ void test("a resume in a pane takes the session's change over the settings it re
     sessionSettings: () => Promise.resolve({ effort: "max" }) }, paneSettings, { launchedAtMs: 1 });
   assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
   assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
+});
+
+/** An idle PowerShell pane, as the connector sees one on Windows. */
+function windowsLaneOptions(laneBin: string) {
+  return { githubLaneCommands: laneBin, platform: "win32" as const, supportsStartRefusalCause: () => true,
+    processTable: { platform: "windows" as const, identityPlatform: "windows" as const, maxBufferBytes: 4 * 1024 * 1024,
+      read: () => Promise.resolve({ kind: "ok" as const, durationMs: 0, rows: [
+        { kind: "valid" as const, pid: 4242, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
+      ] }) } };
+}
+
+const SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
+const POLL_STEP_MS = 50;
+
+/** A pane whose shell takes the setup line and writes its marker only when the test does. */
+async function slowShell(context: test.TestContext, lane: "githubLane" | "windowsLane",
+  recorded: (directory: string) => Partial<AgentIdentityRecord> = () => ({})) {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true, budgetMs: 60_000,
+    ...(lane === "windowsLane" ? { windowsLane: windowsLaneOptions } : { githubLane: true }) });
+  harness.daemon.cwd = harness.directory;
+  if (lane === "windowsLane") harness.daemon.shellName = "powershell.exe";
+  await recordAgentIdentity(harness.path, { ...keptIdentity("claude", previousPane), ...recorded(harness.directory) }, []);
+  harness.daemon.runShellSetup = () => Promise.resolve();
+  const marker = (index = 0) => /'([^']+[\\/]ready)'/u.exec(harness.daemon.shellInputs[index] ?? "")?.[1] ?? assert.fail("No setup was typed");
+  context.after(async () => {
+    for (let index = 0; index < harness.daemon.shellInputs.length; index++) await rm(join(marker(index), ".."), { recursive: true, force: true });
+  });
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  const resume = () => {
+    const state: { done: boolean; error?: unknown } = { done: false };
+    const finished = harness.resume(target, 0).then(() => { state.done = true; }, (error: unknown) => { state.done = true; state.error = error; });
+    return { state, finished };
+  };
+  /** Steps the clock to `untilMs`, one launch poll at a time, or until `done`. */
+  const stepTo = async (untilMs: number, done: () => boolean) => {
+    while (!done() && harness.clock.now() < untilMs) {
+      await until(() => done() || harness.clock.parked(POLL_STEP_MS), "the next poll");
+      if (!done()) harness.clock.advance(POLL_STEP_MS);
+    }
+  };
+  return { harness, marker, resume, stepTo };
+}
+
+type Lane = "githubLane" | "windowsLane";
+
+async function assertResumeWaits(context: test.TestContext, lane: Lane): Promise<void> {
+  const { harness, marker, resume, stepTo } = await slowShell(context, lane);
+  const asked = resume();
+
+  await stepTo(17_000, () => asked.state.done);
+  assert.equal(asked.state.done, false, String(asked.state.error));
+  await writeFile(marker(), "");
+  await stepTo(20_000, () => asked.state.done);
+  await asked.finished;
+
+  assert.equal(asked.state.error, undefined);
+  assert.equal(harness.daemon.starts.length, 1);
+}
+
+async function assertSilentResumeRefused(context: test.TestContext, lane: Lane): Promise<void> {
+  const { harness, resume, stepTo } = await slowShell(context, lane);
+  const asked = resume();
+
+  await stepTo(60_000, () => asked.state.done);
+  await asked.finished;
+
+  assert.equal(asked.state.error instanceof LocalResumeRefusal ? asked.state.error.message : asked.state.error, SHELL_UNCONFIRMED);
+  assert.ok(harness.clock.now() >= 40_000 && harness.clock.now() < 60_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
+}
+
+async function assertSilentStartRefused(context: test.TestContext, lane: Lane): Promise<void> {
+  const { harness, stepTo } = await slowShell(context, lane);
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+
+  await stepTo(17_000, () => harness.frames.length > 0);
+
+  const reason = harness.reply().reason ?? assert.fail("no refusal");
+  assert.equal("cause" in reason ? reason.cause : reason.code, SHELL_UNCONFIRMED, harness.diagnostics.join("\n"));
+  assert.ok(harness.clock.now() >= 10_000 && harness.clock.now() < 11_000, String(harness.clock.now()));
+}
+
+void test("a macOS and Linux resume waits for a shell that confirms after 17 s", async context => {
+  await assertResumeWaits(context, "githubLane");
+});
+
+void test("a Windows resume waits for a shell that confirms after 17 s", async context => {
+  await assertResumeWaits(context, "windowsLane");
+});
+
+void test("a macOS and Linux resume whose shell never confirms is refused inside its budget and names the shell", async context => {
+  await assertSilentResumeRefused(context, "githubLane");
+});
+
+void test("a Windows resume whose shell never confirms is refused inside its budget and names the shell", async context => {
+  await assertSilentResumeRefused(context, "windowsLane");
+});
+
+void test("a macOS and Linux new start with a silent shell is still refused after 10 s", async context => {
+  await assertSilentStartRefused(context, "githubLane");
+});
+
+void test("a Windows new start with a silent shell is still refused after 10 s", async context => {
+  await assertSilentStartRefused(context, "windowsLane");
+});
+
+void test("a Windows resume whose preparation is slow still leaves 20 s of its budget", async context => {
+  const { harness, resume, stepTo } = await slowShell(context, "windowsLane");
+  // The setup line leaves late: 35 of the 60 s are gone when the wait for its marker starts.
+  harness.daemon.beforeShellSetup = () => { harness.clock.advance(35_000); };
+  const asked = resume();
+
+  await stepTo(60_000, () => asked.state.done);
+  await asked.finished;
+
+  assert.ok(harness.clock.now() >= 40_000 && harness.clock.now() < 41_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+void test("an aborted resume stops waiting for its shell", async context => {
+  const { harness, resume, stepTo } = await slowShell(context, "githubLane");
+  const asked = resume();
+  await stepTo(2_000, () => asked.state.done);
+  const refused = () => harness.diagnostics.some(line => line.startsWith("GitHub lane shell setup refused"));
+
+  harness.executor.stop();
+  await stepTo(60_000, refused);
+  // The resume answers only once its undoing has finished, and the folder cannot be removed before that.
+  await asked.finished;
+
+  assert.ok(harness.clock.now() < 3_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+void test("the restart sweep's resume waits for a slow shell as the command line's does", async context => {
+  const { harness, marker, stepTo } = await slowShell(context, "githubLane", directory => ({ lastBoundTerminalId: "term-gone", lastBoundPaneId: "w1:p1",
+    lastName: "resume-claude", launchSettings: { permissionMode: "default" }, attached: { cwd: directory } }));
+  let writes = Promise.resolve();
+  const run = new HerdrRun();
+  const stored = await readAgentIdentities(harness.path);
+  assert.ok(stored.kind === "ok");
+  const sweep = new RestartSweep({
+    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    run,
+    claudeSessions: () => Promise.resolve(new Map()),
+    herdrSession: "default",
+    read: async () => await readAgentIdentities(harness.path),
+    write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
+    idle: async () => await writes,
+    ready: () => true,
+    resume: async (target) => await harness.resume(target, 0),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh" }] }),
+    processTable: () => assert.fail("not Windows"),
+    checkProfile: () => Promise.resolve(),
+    folderExists: () => Promise.resolve(true),
+    allowBypass: false,
+    platform: "darwin",
+    now: () => 0,
+    log: (message) => { harness.diagnostics.push(message); },
+  });
+  const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
+  run.observe(lists.generation, lists.panes, stored.records, lists.agents);
+  sweep.listed(lists);
+  let settled = false;
+  const finished = sweep.settled().then(() => { settled = true; });
+
+  await stepTo(17_000, () => settled);
+  assert.equal(settled, false, harness.diagnostics.join("\n"));
+  await writeFile(marker(), "");
+  await stepTo(20_000, () => settled);
+  await finished;
+
+  assert.equal(harness.daemon.starts.length, 1);
 });

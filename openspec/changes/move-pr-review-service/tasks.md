@@ -270,9 +270,13 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - After 10.29 and 10.97. The director sees the switch before it is made.
 - [x] 10.100 agent-config: a full review builds its search index only when the disk has room, and the index no longer makes the checkout count as changed (CAI-6896, agent-config #755 merged, a6fb811cf)
 - [ ] 10.101 agent-config: the search index of a review checkout stays at a size that fits a review, and goes away with the checkout (CAI-6899)
-- [ ] 10.102 The Claude review judge can run on the gateway's shared accounts, not only on the machine's own login (CAI-6901)
-- [ ] 10.103 The review judge's setting also names the Claude organization, and the judge refuses another one (CAI-6909)
-- [ ] 10.104 The review judge and the Claude review seats work on a Team account, where Claude Code always loads its own guard plugin (CAI-6910)
+- [x] 10.102 The Claude review judge can run on the gateway's shared accounts, not only on the machine's own login (CAI-6901, #734 merged, 416765013)
+- [x] 10.103 The review judge's setting also names the Claude organization, and the judge refuses another one (CAI-6909, #737 merged, ef901dc8c)
+- [x] 10.104 The review judge and the Claude review seats work on a Team account, where Claude Code always loads its own guard plugin (CAI-6910, #736 merged, e229d84b)
+- [x] 10.105 agent-config: the review launcher removes run folders older than 14 days, so the round gate stops timing out on the pile (CAI-6936, agent-config #761 merged, 92ee6b8c)
+- [ ] 10.106 A review round that was judged on a named account is never judged again on another one (CAI-6937)
+- [ ] 10.107 On Windows, a broken-off review round frees the machine's review place once all its programs are gone, without a restart (CAI-6939)
+- [ ] 10.108 A Windows review seat whose exit could not be verified says why, in the seat's reason and on stderr (CAI-6945)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.79, then 10.45, 2.1 and 3.2. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -418,7 +422,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.47", "ticket": "CAI-4854", "noPr": null, "dependsOn": ["10.41"], "waitsFor": "A Cairn review seat with a finished answer ends only at its 20-minute silence limit.", "complexity": "standard", "gate": "none"},
     {"task": "10.48", "ticket": "CAI-4987", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.49", "ticket": "CAI-6184", "noPr": null, "dependsOn": ["10.50"], "complexity": "judgment", "gate": "none"},
-    {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "waitsFor": "The operator says whether the Windows machines get the review gateway key.", "complexity": "judgment", "gate": "none"},
+    {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41", "10.78"], "waitsFor": "The relay's list of review machines contains the Windows host; the next fleet update adds it.", "complexity": "judgment", "gate": "none"},
     {"task": "10.51", "ticket": "CAI-2718", "noPr": null, "dependsOn": ["10.41", "10.42"], "complexity": "judgment", "gate": "none"},
     {"task": "10.52", "ticket": "CAI-6010", "noPr": null, "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"},
     {"task": "10.53", "ticket": "CAI-6632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
@@ -472,7 +476,11 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.101", "ticket": "CAI-6899", "noPr": null, "dependsOn": ["10.100"], "complexity": "standard", "gate": "none"},
     {"task": "10.102", "ticket": "CAI-6901", "noPr": null, "dependsOn": ["10.29"], "complexity": "judgment", "gate": "none"},
     {"task": "10.103", "ticket": "CAI-6909", "noPr": null, "dependsOn": ["10.66"], "complexity": "standard", "gate": "none"},
-    {"task": "10.104", "ticket": "CAI-6910", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.104", "ticket": "CAI-6910", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.105", "ticket": "CAI-6936", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.106", "ticket": "CAI-6937", "noPr": null, "dependsOn": [], "waitsFor": "A second machine with a judge setting holds a checkout of a repository whose findings may go to one account only.", "complexity": "standard", "gate": "none"},
+    {"task": "10.107", "ticket": "CAI-6939", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.108", "ticket": "CAI-6945", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```

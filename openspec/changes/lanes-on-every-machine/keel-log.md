@@ -24,3 +24,11 @@
 - 2026-12-24 | 12.6 | dependency | bug | It resumes agents the same way, so it waits for 12.55.
 - 2026-12-24 | 12.56 | added | operator | Four crews needed one reconnect line, and typed by an agent it looks like the operator's.
 - 2026-12-24 | 12.57 | added | bug | A permission switch closed an agent on jetragon and did not start it again.
+- 2026-12-24 | 12.58 | added | split | The connector's part of 12.56, which came to about 700 lines.
+- 2026-12-24 | 12.56 | dependency | split | It builds on 12.58.
+- 2026-12-24 | 12.59 | added | split | The MCP tool and the visible sender of 12.56.
+- 2026-12-24 | 12.60 | added | split | The second rule of CAI-6911.
+- 2026-12-24 | 12.61 | added | split | The fourth rule of CAI-6911.
+- 2026-12-24 | 12.62 | added | split | The third rule of CAI-6911.
+- 2026-12-24 | 12.63 | added | split | What 12.57 leaves open, for the day it is seen.
+- 2026-12-24 | 12.64 | added | split | The older ways to send a slash command, once 12.56 is in use.
