@@ -258,7 +258,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.3", "ticket": "CAI-5400", "noPr": null, "dependsOn": ["3.1", "5.1", "5.2"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.1", "ticket": "CAI-5430", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
-    { "task": "6.2", "ticket": "CAI-5431", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.2", "ticket": "CAI-5431", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5432 is wanted: lane-start refuses a ticket that is not in its project's plan.", "complexity": "judgment", "gate": "mutation" },
     { "task": "6.3", "ticket": "CAI-5427", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.4", "ticket": "CAI-5428", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4", "3.26", "3.28"], "waitsFor": "The first Linear mirror is about to be set up, or the operator says the counts on the board do not tell enough.", "complexity": "judgment", "gate": "mutation" },

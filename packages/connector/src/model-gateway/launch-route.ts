@@ -40,6 +40,7 @@ export type ReviewCodexRoute =
   | Readonly<{ route: CodexGatewayRoute; release: () => void }>
   | Readonly<{ refusal: string }>;
 
+const UNSAFE_REVIEW_KEY = "The pool route is unusable: gateway-key-unsafe";
 export const CODEX_ROUTE_STOPPED = "The round stopped before the Codex gateway answered";
 
 /** For a local seat: the login route alone, opened only once the gateway accepts this machine's key. */
@@ -49,9 +50,11 @@ export async function openReviewCodexRoute(
 ): Promise<ReviewCodexRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.codex === undefined) return { refusal: "This machine's config has no Codex gateway route" };
+  const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
+    ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
     ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath,
-    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform: options.platform ?? process.platform,
+    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewCodexRoute(options);
 }
 
@@ -302,7 +305,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   public async openLocalReviewCodexRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewCodexRoute> {
-    if (this.gatewayPlatform === "win32") return { refusal: "Pool review seats are unavailable on Windows" };
+    if (await this.reviewKeyFileIsUnsafe()) return { refusal: UNSAFE_REVIEW_KEY };
     const target = this.codexReviewTarget();
     if ("refusal" in target) return target;
     // Asked of the gateway itself: the seat's own listener answers 403 outside the seat's path. No model request is made.
@@ -320,7 +323,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
     }
     const key = this.ingressKey();
-    return key === undefined ? { refusal: "The pool route is unusable: gateway-key-unsafe" } : { upstreamPort, key };
+    return key === undefined ? { refusal: UNSAFE_REVIEW_KEY } : { upstreamPort, key };
   }
 
   private async openCodexReviewListener(upstreamPort: number): Promise<ReviewCodexRoute> {
@@ -340,11 +343,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (upstreamPort === undefined || unusable !== undefined) {
       return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
     }
-    // The listener hands out the key only once a verdict is cached, so judge the file before the tunnel is tried.
-    const key = this.readKey(this.gatewayOptions.clientKeyPath);
-    if (key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity)) {
-      return { refusal: "The pool route is unusable: gateway-key-unsafe" };
-    }
+    if (await this.reviewKeyFileIsUnsafe()) return { refusal: UNSAFE_REVIEW_KEY };
     let ingress: LaneIngress;
     let unreachable = false;
     try { ingress = await this.openIngress(upstreamPort, undefined, () => { unreachable = true; }); }
@@ -355,6 +354,12 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (reply === 200) return { env, release: ingress.close };
     ingress.close();
     return { refusal: unreachable ? "This machine's gateway listener is not reachable" : tunnelRefusal(reply) };
+  }
+
+  /** The key is handed out only once a verdict is cached, so a review route judges the file before any use of it. */
+  private async reviewKeyFileIsUnsafe(): Promise<boolean> {
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
   }
 
   private async listenForCodex(upstreamPort: number): Promise<LaneIngress> {

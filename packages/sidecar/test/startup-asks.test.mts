@@ -737,6 +737,23 @@ void test("a lane first seen ready because Herdr calls it done gets no notice", 
   assert.deepEqual(live.notices, []);
 });
 
+// A Codex row: a Claude one is read again at this change, which publishes it.
+void test("a turn that ends between two readings, which publishes no row, gives no notice", async context => {
+  const live = await world(context, { feedScreen: CODEX_EMPTY_PROMPT_SCREEN });
+  const prompted = stuck({ agent: "codex", agent_status: "idle", interactive_ready: true, agent_session: session("session-first") });
+  live.list(stuck({ agent: "codex" }));
+  live.briefLost("started-not-delivered");
+  live.show(CODEX_EMPTY_PROMPT_SCREEN);
+  live.hideParent();
+  live.list(prompted);
+  await live.pass(0);
+  assert.equal(live.state(), "waiting");
+  live.list({ ...prompted, agent_status: "done" });
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+});
+
 void test("of two stored asks for one terminal, the newer is kept", async context => {
   const live = await world(context);
   live.list(stuck());
