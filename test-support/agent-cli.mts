@@ -1,8 +1,29 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TestContext } from "node:test";
 
 export function writeFixtureLoginShell(path: string, profile = ""): Promise<void> {
   return writeFile(path, `#!/bin/sh\n${profile}\nexec /bin/bash --noprofile --norc "$@"\n`, { mode: 0o755 });
+}
+
+/** A login shell that starts a worker holding stdout, then exits fatally. */
+export async function fatalShellHoldingStdout(context: TestContext, home: string, shell: string) {
+  const own = await mkdtemp(join(tmpdir(), "cairn-worker-"));
+  const gate = join(own, "gate");
+  await writeFile(shell, `#!/bin/sh\n/usr/bin/mkfifo "${gate}" || exit 3\n/bin/cat "${gate}" &\nprintf '%s' "$!" > "${gate}.pid"\nexit 2\n`, { mode: 0o755 });
+  const worker = async () => {
+    const pid = Number(await readFile(`${gate}.pid`, "utf8"));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    return pid;
+  };
+  context.after(async () => {
+    try { process.kill(await worker(), "SIGKILL"); }
+    catch (error) { if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
+    await rm(own, { recursive: true, force: true });
+  });
+  return { environment: { HOME: home, SHELL: shell, PATH: home }, worker };
 }
 
 export async function loginShellAgent(home: string, agent: "claude" | "codex", source: string) {

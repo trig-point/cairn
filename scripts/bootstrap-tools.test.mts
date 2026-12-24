@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { legacyCorpusHostname } from "../packages/cli/src/corpus-older-install.ts";
 import { dirname, join, resolve, sep } from "node:path";
@@ -189,6 +189,7 @@ function fixture(context: { after: (cleanup: () => void) => void }, platform = "
     },
     download: (): Promise<Buffer> => Promise.reject(new Error("Unexpected network call")),
     now: () => clock, wait: () => { clock += 900_000; return Promise.resolve(); }, say: () => {},
+    signal: new AbortController().signal, log: (() => {}) as (line: string) => void,
   };
   return { root, calls, runtime, defaults, helpers: (value: string) => { helpers = value; }, status: (value: Result) => { status = value; }, respond: (handler: typeof answer) => { answer = handler; } };
 }
@@ -217,6 +218,25 @@ void test("bootstrap runs the Codex shim from the login shell PATH", { skip: pro
     return result;
   } });
   assert.equal(version, "codex-cli 0.171.0");
+});
+
+void test("an interrupt stops the bootstrap's login shell and the lookup is timed", { skip: process.platform === "win32" }, async context => {
+  const { root, runtime } = fixture(context);
+  const SHELL = join(root, "login-shell"), ready = join(root, "ready");
+  writeFileSync(SHELL, `#!/bin/sh\n: > '${ready}'\nexec /bin/cat\n`, { mode: 0o755 });
+  const started = Promise.withResolvers<void>();
+  const watcher = watch(root, () => { if (existsSync(ready)) started.resolve(); });
+  context.after(() => watcher.close());
+  const environment = { ...runtime.environment, SHELL, PATH: root };
+  const interrupt = new AbortController();
+  const lines: string[] = [];
+  const rejected = assert.rejects(provisionTools({ ...runtime, selection: { ...runtime.selection, agents: ["codex" as const] },
+    environment, signal: interrupt.signal, log: line => lines.push(line) }),
+    /login-shell lookup failed: lookup cancelled/u);
+  await started.promise;
+  interrupt.abort("SIGINT");
+  await rejected;
+  assert.match(lines.join("\n"), /^\[timing\] \S+ exit=1 ms=\d+ login-shell -l$/u);
 });
 
 void test("fresh sign-in hands over the terminal and verifies auth and git configuration", async (context) => {
