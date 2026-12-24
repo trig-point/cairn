@@ -420,22 +420,7 @@ export class MachineAuthorityRegistry {
   public observeLeases(leases: LeaseEventSource): () => void {
     return leases.onLeaseEvent((event) => {
       if (event.kind === "transferred") {
-        const { fromKey, toKey, ownerId, epoch } = event;
-        this.stateOf(fromKey.nodeId).holders.delete(fromKey.sessionId);
-        this.stateOf(toKey.nodeId).holders.set(toKey.sessionId, { sessionId: toKey.sessionId, ownerId, epoch });
-        const left: KeyChange = { sessionId: fromKey.sessionId, kind: "moved" };
-        const taken: KeyChange = { sessionId: toKey.sessionId, kind: "granted", holder: { ownerId, epoch } };
-        const sameNode = fromKey.nodeId === toKey.nodeId;
-        const fromWrite = this.dependentWrite(fromKey.nodeId, left);
-        if (!sameNode && fromWrite !== undefined) {
-          this.raise(fromKey.nodeId, "lease-transferred", "transfer", fromKey.sessionId, { write: fromWrite });
-        }
-        const toWrite = this.dependentWrite(toKey.nodeId, taken);
-        const write = toWrite ?? (sameNode ? fromWrite : undefined);
-        if (write !== undefined) {
-          this.raise(toKey.nodeId, "lease-transferred", "transfer",
-            toWrite === undefined ? fromKey.sessionId : toKey.sessionId, { write });
-        }
+        this.observeTransfer(event);
         return;
       }
       const { nodeId, sessionId } = event.key;
@@ -461,6 +446,24 @@ export class MachineAuthorityRegistry {
       const detail = event.reason === "expired" ? "expired" : clean ? "unresolved-write" : "mismatch";
       this.raise(nodeId, detail === "expired" ? "lease-expired" : "lease-released", detail, sessionId, { write });
     });
+  }
+
+  private observeTransfer({ fromKey, toKey, ownerId, epoch }: Extract<LeaseTransition, { kind: "transferred" }>): void {
+      this.stateOf(fromKey.nodeId).holders.delete(fromKey.sessionId);
+      this.stateOf(toKey.nodeId).holders.set(toKey.sessionId, { sessionId: toKey.sessionId, ownerId, epoch });
+      const left: KeyChange = { sessionId: fromKey.sessionId, kind: "moved" };
+      const taken: KeyChange = { sessionId: toKey.sessionId, kind: "granted", holder: { ownerId, epoch } };
+      const sameNode = fromKey.nodeId === toKey.nodeId;
+      const fromWrite = this.dependentWrite(fromKey.nodeId, left);
+      if (!sameNode && fromWrite !== undefined) {
+        this.raise(fromKey.nodeId, "lease-transferred", "transfer", fromKey.sessionId, { write: fromWrite });
+      }
+      const toWrite = this.dependentWrite(toKey.nodeId, taken);
+      const write = toWrite ?? (sameNode ? fromWrite : undefined);
+      if (write !== undefined) {
+        this.raise(toKey.nodeId, "lease-transferred", "transfer",
+          toWrite === undefined ? fromKey.sessionId : toKey.sessionId, { write });
+      }
   }
 
   private dependentWrite(nodeId: string, change: KeyChange): UnresolvedWrite | undefined {
@@ -1029,11 +1032,9 @@ function mutationLeaseAuthority(
   const own = { sessionId: caller.sessionKey.sessionId || undefined, holder: { ownerId: caller.ownerId, epoch: caller.epoch } };
   if (action !== "pane.close") return { keys: [own] };
   const held = state.holders.get(caller.sessionKey.sessionId);
-  // A pane with no session key yet, or one nobody named, may be taken under a key this close never saw.
-  const unnamed = holderKeys === undefined
-    ? held?.ownerId !== caller.ownerId || held.epoch !== caller.epoch
-    : checked.every(({ sessionId }) => sessionId === undefined || isOccurrenceKey(sessionId));
-  return { keys: [own, ...checked, ...(unnamed ? [{ sessionId: undefined, holder: undefined }] : [])] };
+  // Without its own lease a close cannot tell which key the pane will be taken under next.
+  const holdsOwn = held?.ownerId === caller.ownerId && held.epoch === caller.epoch;
+  return { keys: [own, ...checked, ...(holdsOwn ? [] : [{ sessionId: undefined, holder: undefined }])] };
 }
 
 function isOccurrenceKey(sessionId: string): boolean {
@@ -1045,7 +1046,8 @@ function writeDependsOn({ action, leaseAuthority }: UnresolvedWrite, change: Key
   if (leaseAuthority === undefined) return false;
   if (leaseAuthority.keys.length === 0) return true;
   return leaseAuthority.keys.some(({ sessionId, holder }) => {
-    if (sessionId === undefined) return true;
+    // A release elsewhere cannot take the pane a close is aimed at.
+    if (sessionId === undefined) return action !== "pane.close" || change.kind !== "released";
     if (sessionId !== change.sessionId) return false;
     // The session's own end releases its key while the close is still running. An occurrence key
     // gets no such pass: its pane can be taken again under a session key.

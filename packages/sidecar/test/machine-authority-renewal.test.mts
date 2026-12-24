@@ -187,25 +187,30 @@ const ALWAYS = [true, true, true, true, true, true];
 const NEVER = [false, false, false, false, false, false];
 const OWN_CLOSE = [true, false, false, true, true, true];
 
-void test("a lease event raises the fence only when an unresolved write depends on its key", () => {
+void test("a lease event raises the fence only when an unresolved write depends on its key", async () => {
   assert.deepEqual(Object.keys(RECORDS).sort(),
     Object.entries(ACTION_AUTHORITY_TABLE).filter(([, rule]) => rule.mutation).map(([action]) => action).sort());
   for (const [name, records] of Object.entries(RECORDS)) {
     const action = name as keyof typeof RECORDS;
     for (const which of ["own", "other", "unknown"] as const) {
-      const expected = records === "none" || which === "other" ? NEVER
-        : records === "close" && which === "own" ? OWN_CLOSE : ALWAYS;
-      EVENTS.forEach((event: LeaseEventCase, index) => {
+      // A close that holds no lease of its own has the unknown key, which only a grant or a move matches.
+      const expected = records === "none" || which === "other" ? NEVER : records === "close" ? OWN_CLOSE : ALWAYS;
+      for (const [index, event] of EVENTS.entries()) {
         const world = writeWorld();
+        const unheldClose = records === "close" && which === "unknown";
         const written = which === "unknown" && records !== "close" ? "" : "written";
         const changed = which === "own" ? written : "changed";
         if (changed !== written) world.grant(changed, "other", 1);
         const holder = changed === written ? "writer" : "other";
-        world.grant(written, "writer", 1);
+        if (!unheldClose) world.grant(written, "writer", 1);
         world.acknowledge();
+        if (unheldClose) {
+          const created = world.send(world.caller(written), "workspace.create");
+          if (created.kind === "dispatched") await created.settled;
+        }
         world.send(world.caller(written), action, {
           ...(records === "view" ? { holderKeys: [written] } : {}),
-          ...(records === "close" && which === "unknown" ? { holderKeys: [] } : {}),
+          ...(unheldClose ? { holderKeys: [] } : {}),
           ...(action === "terminal.open" || action === "terminal.close" || action === "terminal.run" ? { operatorGrant: () => true } : {}),
         });
         const acts: Readonly<Record<LeaseEventCase, () => void>> = {
@@ -217,7 +222,7 @@ void test("a lease event raises the fence only when an unresolved write depends 
           "moved onto": () => world.emit({ fromKey: world.key("elsewhere"), toKey: world.key(changed), kind: "transferred", ownerId: "taker", epoch: 2 }),
         };
         assert.equal(world.raisedBy(acts[event]), expected[index], `${action}, ${which} key, ${event}`);
-      });
+      }
     }
   }
 });
@@ -244,9 +249,19 @@ void test("a spawn cleanup's close is voided when a key of its pane is granted",
   const spawner = world.caller("spawn:cleanup", "spawner", 0);
   const created = world.send(spawner, "workspace.create");
   if (created.kind === "dispatched") await created.settled;
+  world.grant("director", "delivery", 1);
   world.send(spawner, "pane.close", { holderKeys: [OCCURRENCE, "session-of-pane"] });
-  assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
+  assert.equal(world.raisedBy(() => world.release("director", "delivery", 1)), false);
   assert.equal(world.raisedBy(() => world.grant("session-of-pane", "taker", 1)), true);
+});
+
+void test("a spawn cleanup's close is voided when its pane's session changes and the new one is taken", async () => {
+  const world = writeWorld();
+  const spawner = world.caller("spawn:cleanup", "spawner", 0);
+  const created = world.send(spawner, "workspace.create");
+  if (created.kind === "dispatched") await created.settled;
+  world.send(spawner, "pane.close", { holderKeys: [OCCURRENCE, "session-before-clear"] });
+  assert.equal(world.raisedBy(() => world.grant("session-after-clear", "taker", 1)), true);
 });
 
 void test("a close under an occurrence key is voided at that key's release, before a session can take the pane", () => {
