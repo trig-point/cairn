@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import type { AgentRestartsResultMessage } from "@cairn/contract";
+import { AGENT_RESTARTS_REQUEST_MILLISECONDS, type AgentRestartsResultMessage } from "@cairn/contract";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { LANE_EXIT, messageOf, type LaneCommandRuntime } from "./lane-target.ts";
@@ -9,7 +9,6 @@ export const LANE_NOT_BACK_USAGE = "  cairn lane not-back [--machine <node> | --
   + "  cairn lane not-back dismiss <agent id> [--machine <node>]\n"
   + "  Lists the agents a Herdr restart did not bring back, on this machine unless one is named.\n"
   + "  Exit: 0 every asked machine answered, 1 one did not or refused, 2 usage.";
-const BUDGET_MILLISECONDS = 30_000;
 
 type Machine = AgentRestartsResultMessage["machines"][number];
 type Command = Readonly<{ machine: string | undefined; all: boolean; dismiss: string | undefined }>;
@@ -44,7 +43,7 @@ function describeMachine(machine: Machine): readonly string[] {
 }
 
 async function ask(command: Command, runtime: LaneCommandRuntime): Promise<number> {
-  const budget = AbortSignal.timeout(BUDGET_MILLISECONDS);
+  const budget = AbortSignal.timeout(AGENT_RESTARTS_REQUEST_MILLISECONDS);
   const signal = runtime.signal === undefined ? budget : AbortSignal.any([runtime.signal, budget]);
   const progress = { ...runtime, elapsed: true };
   const { plane, nodeId } = await installWait(progress, "connecting to the plane", installProgressClock,

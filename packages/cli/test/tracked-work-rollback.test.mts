@@ -223,6 +223,16 @@ void test("guarded restore names a rulings table created after backup", async (c
   assert.deepEqual([...live(), sha256(rulingsPath)], before);
 });
 
+void test("CAI-6891: guarded restore accepts an asks store whose directed list nobody changed", async (context) => {
+  const { run, asksPath, folder } = await fixture(context);
+  // The store as the previous release left it.
+  withDatabase(asksPath, database => database.exec("DROP TABLE directed_crews"));
+  assert.equal((await run("backup", folder)).code, 0);
+  const asks = operatorAskDisposition(asksPath, undefined, true, undefined, undefined, undefined, undefined, { configured: ["build"] });
+  try { assert.deepEqual(asks.readDirectedCrews(), ["build"]); } finally { asks.close(); }
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+});
+
 void test("guarded restore replaces a missing live store from the backup", async (context) => {
   const { run, asksPath, folder } = await fixture(context);
   assert.equal((await run("backup", folder)).code, 0);

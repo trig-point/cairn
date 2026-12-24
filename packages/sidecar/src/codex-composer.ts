@@ -15,18 +15,25 @@ export function lastCodexPromptRow(texts: readonly string[], from: number, depth
   return undefined;
 }
 
-/**
- * The rows of the draft in Codex's ruled box (rule, prompt row, wraps, rule, status row), or undefined
- * without that layout. Rows keep their indent: only a glyph or rule in the first column is the box's.
- */
-export function codexRuledDraftRows(paintedRows: readonly string[]): readonly string[] | undefined {
+/** Where Codex's ruled box (rule, prompt row, wraps, rule, status row) stands, if the screen's tail has one. */
+export function codexRuledBox(paintedRows: readonly string[]): Readonly<{ promptRow: number; lowerRule: number }> | undefined {
   const rows = paintedRows.map((row) => row.trimEnd());
   const bottom = rows.findLastIndex((row) => row !== "");
   const lowerRule = rows.findLastIndex((row) => PLAIN_RULE_PATTERN.test(row));
   if (lowerRule <= bottom - CODEX_TAIL_ROWS || !CODEX_STATUS_ROW_PATTERN.test(rows[lowerRule + 1] ?? "")) return undefined;
   const prompt = lastCodexPromptRow(rows, lowerRule - 1, lowerRule);
-  if (prompt?.hasUpperRule !== true) return undefined;
-  return [(rows[prompt.index] ?? "").slice(CODEX_PROMPT_GLYPH.length), ...rows.slice(prompt.index + 1, lowerRule)];
+  return prompt?.hasUpperRule === true ? { promptRow: prompt.index, lowerRule } : undefined;
+}
+
+/**
+ * The rows of the draft in Codex's ruled box (rule, prompt row, wraps, rule, status row), or undefined
+ * without that layout. Rows keep their indent: only a glyph or rule in the first column is the box's.
+ */
+export function codexRuledDraftRows(paintedRows: readonly string[]): readonly string[] | undefined {
+  const box = codexRuledBox(paintedRows);
+  if (box === undefined) return undefined;
+  const rows = paintedRows.map((row) => row.trimEnd());
+  return [(rows[box.promptRow] ?? "").slice(CODEX_PROMPT_GLYPH.length), ...rows.slice(box.promptRow + 1, box.lowerRule)];
 }
 
 /**

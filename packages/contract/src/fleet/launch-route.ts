@@ -30,6 +30,9 @@ export type LaunchRoute =
   | Readonly<{ route: "configured"; label: string }>
   | Readonly<{ route: "unusable"; reason: string }>;
 
+/** The label of a machine's Cairn gateway route, which tells it apart from a route the operator configured. */
+export const GATEWAY_ROUTE_LABEL = "model gateway";
+
 export type LaunchRoutes = Readonly<Partial<Record<SupportedAgentKind, LaunchRoute>>>;
 
 export const LAUNCH_ROUTE_LABEL_PATTERN = /^[A-Za-z0-9 ._-]{1,40}$/u;

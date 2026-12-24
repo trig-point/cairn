@@ -35,7 +35,7 @@ Tickets in Todo, Backlog or triage that no lane claims get no row in the lane se
 
 A keel task whose row has `waitsFor` waits for something that is not a ticket. While its ticket is open and not started, the task is **Waiting**, even when its prerequisites are done; a ticket with no known status makes it **Not read** or **Not found** instead (`planKeel`, `packages/contract/src/keel-plan.ts`).
 
-- **What the page shows.** `Waits for: <event>`, on the task's row, in its panel, on its Map card and in the list of unlinked tasks. The waiting list under "Blocked by" also shows the open prerequisites (`BlockedBy`, `IssuesBottom.tsx`). `cairn tracked-work show` prints one line for each task that has an event and is not in flight.
+- **What the page shows.** `Waits for: <event>`, on the task's row, in its panel, on its Map card, in its box under **All sections and waves** and in the list of unlinked tasks. The waiting list under "Blocked by" also shows the open prerequisites (`BlockedBy`, `IssuesBottom.tsx`). `cairn tracked-work show` prints one line for each task that has an event and is not in flight.
 - **Next step.** The next step skips the task's ticket until it is started, and reads "No next step" when every open ticket is skipped (`work`, `packages/sidecar/src/tracked-work-attention.ts`).
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
@@ -44,11 +44,12 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:", and is sent as one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
 
-- **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour.
+- **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour; the crew's message and the director's copy of the same round count as one.
 - **What it names.** Up to 40 tickets, the first 10 with their titles. "and 5 more" counts the rest, which come in the next message. Tickets in triage are not named.
 - **What counts as told.** Only a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
 - **A new orchestrator.** When you name another orchestrator for the project, the new one is told of every ticket again.
-- **The director.** The director hears of a ticket once, without the 6 hours, when the project has no orchestrator or its named one is not running or not unique. That goes only for a project of a crew the director directs, and only for tickets no crew was told of.
+- **The director.** The director hears of a ticket once, a day after the crew was told, if it is still outside the plan. This holds only for a project of a crew the director directs.
+- **No orchestrator to reach.** The director hears in the next round, without the 6 hours, of the tickets no crew was told of and of those told a day ago or more. The message says that the orchestrator "could not be reached" and why: it is not running, more than one agent has its name, or it had no session in two rounds. While Cairn cannot tell, the message waits. An orchestrator that comes back still gets every ticket it never heard of.
 - **How to end it.** Add the ticket to the plan, close it or move it to another project.
 
 ## Ready tickets with nobody on them

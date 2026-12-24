@@ -215,6 +215,27 @@ void test("subscription judge names the first reason a score was refused", { ski
   assert.deepEqual(await judge.score({ changeLauncher: true }), { code: "transport_failed", message: "Review launcher changed" });
 });
 
+void test("a judge start may list only the account guard plugin", async () => {
+  const { captureScore } = await import("../src/judge-subscription-seat.ts");
+  const guard = { name: "cc-plugin-sec-default", source: "cc-plugin-sec-default@builtin" };
+  const refused = "Subscription judge output was invalid: plugins not empty at start";
+  for (const [name, plugins, reason] of [
+    ["no plugin", [], undefined],
+    ["the guard", [guard], undefined],
+    ["another plugin", [{ name: "other", source: "other@builtin" }], refused],
+    ["the guard and a second plugin", [guard, { name: "other", source: "other@builtin" }], refused],
+    ["the guard twice", [guard, guard], refused],
+    ["its name from another source", [{ name: guard.name, source: "cc-plugin-sec-default@market" }], refused],
+    ["its name without a source", [{ name: guard.name }], refused],
+    ["no list", guard, refused],
+  ] as const) {
+    const capture = captureScore();
+    for (const line of [JSON.stringify({ ...scoreInit, plugins }), ...scoreStream.slice(1)]) capture.record(line);
+    const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+    assert.equal("reason" in outcome ? outcome.reason : undefined, reason, name);
+  }
+});
+
 void test("subscription judge reports a reached usage limit over any other reason", { skip: process.platform === "win32" }, async context => {
   const judge = await subscriptionRig(context);
   const [start] = currentStream;

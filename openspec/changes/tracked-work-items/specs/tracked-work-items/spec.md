@@ -387,7 +387,7 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 | Unknown | The fleet could not be read, or no agent has the name while a connected machine has no current roster. |
 | Not running | No agent has the name otherwise, an offline machine's agents included. |
 
-A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown or it has no session, and go to the director when it is not running or ambiguous, naming it and the reason. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
+A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
 The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
 
@@ -396,6 +396,11 @@ The name SHALL stay until the operator or the named director clears it or the pr
 - **WHEN** the operator named an orchestrator, no agent has that name, every connected machine has a current roster, and another orchestrator's lane works on the project
 - **THEN** the page and the CLI show the stored name as not running, and the lane shows its own orchestrator
 - **AND** a notice about the project goes to the director and names the stored orchestrator
+
+#### Scenario: A crew leaves a ticket outside the plan for a day
+
+- **WHEN** the running orchestrator of a directed crew was told of a ticket a day ago and the ticket is still outside the plan
+- **THEN** the director gets one copy that names the ticket, and no other copy while the ticket waits
 
 #### Scenario: The operator clears the name
 

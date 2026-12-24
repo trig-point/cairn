@@ -147,7 +147,7 @@ void test("a port mismatch, a missing login file or no admin login reads nothing
   const { requests, open, port } = await gateway(context);
   for (const [overrides, reason] of [
     [{ usagePort: port + 1 }, "port-mismatch"],
-    [{ adminLoginPath: undefined }, "not-configured"],
+    [{ adminLoginPath: undefined }, "no-login"],
     [{ filePresent: false }, "login-file-unusable"],
   ] as const) {
     assert.deepEqual(await open(overrides).list(signal), { status: "unavailable", reason });
@@ -349,7 +349,7 @@ void test("a name the label check hides is refused before the write", async (con
 void test("without an admin login every write is refused", async (context) => {
   const { requests, open } = await gateway(context, { accounts: [row("acct_first", "Work")] });
   for (const change of [remove("a".repeat(43)), rename("a".repeat(43), "Office")]) {
-    assert.deepEqual(await open({ adminLoginPath: undefined }).write(change, signal), { status: "unavailable", reason: "not-configured" });
+    assert.deepEqual(await open({ adminLoginPath: undefined }).write(change, signal), { status: "unavailable", reason: "no-login" });
   }
   assert.deepEqual(requests, []);
 });

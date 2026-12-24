@@ -111,6 +111,46 @@ void test("a Claude list that cannot be read says why and keeps the Usage rows, 
   assert.match(claudeRow("not-configured"), />Work</u);
 });
 
+void test("a Settings row with no account to show says which case applies", () => {
+  const waiting = { status: "unavailable", reason: "waiting-for-observation", lastObservedAt: null } as const;
+  const unconfigured = { status: "unconfigured" } as const;
+  const stale = { status: "unavailable", reason: "stale", lastObservedAt: observedAt } as const;
+  const rowsFor = (usage: typeof waiting | typeof unconfigured | typeof stale, list?: ProviderAccountsResult, accessSession = true) => {
+    const client = new QueryClient();
+    if (list !== undefined) for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], list);
+    return providerRows(settingsMarkup({ kind: "ready", providers: { claude: usage, codex: usage } }, undefined, client, accessSession)).slice(0, 2);
+  };
+  const lines = (row: string) => [...row.matchAll(/<(?:p|div) role="status"[^>]*>([^<]*)/gu)].map((match) => match[1]);
+  const empty: ProviderAccountsResult = { status: "available", observedAt, accounts: [] };
+  for (const [usage, list, codexLines, claudeLines] of [
+    [waiting, empty, ["No accounts"], ["No accounts"]],
+    [unconfigured, { status: "unavailable", reason: "not-configured" },
+      ["Codex gateway not installed", "Setup: docs/codex-accounts-in-settings.md"],
+      ["Claude gateway not installed", "Setup: docs/claude-accounts-in-settings.md"]],
+    [waiting, undefined, ["Waiting for usage"], ["Waiting for usage"]],
+    [stale, undefined, ["Usage stale"], ["Usage stale"]],
+    [unconfigured, { status: "unavailable", reason: "unreachable" },
+      ["Live list unavailable: gateway machine unreachable", "Usage not configured"],
+      ["Live list unavailable: gateway machine unreachable", "Usage not configured"]],
+  ] as const) {
+    const [claudeRow = "", codexRow = ""] = rowsFor(usage, list);
+    assert.deepEqual(lines(claudeRow), claudeLines);
+    assert.deepEqual(lines(codexRow), codexLines);
+    assert.equal(claudeRow.includes(">Add account<"), list?.status === "available");
+  }
+  const client = new QueryClient();
+  client.setQueryData(["settings", "provider-accounts", "claude"], { status: "unavailable", reason: "not-configured" });
+  const listed = providerRows(settingsMarkup({ kind: "ready", providers: {
+    claude: { status: "fresh", observedAt, accounts: [account("Work", "active")] }, codex: unconfigured } }, undefined, client))[0] ?? "";
+  assert.doesNotMatch(listed, /gateway not installed/u);
+  const noLogin = rowsFor(unconfigured, { status: "unavailable", reason: "no-login" })[1] ?? "";
+  assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn", "Setup: docs/codex-accounts-in-settings.md"]);
+  for (const row of rowsFor(waiting, undefined, false)) {
+    assert.deepEqual(lines(row), ["Waiting for usage"]);
+    assert.doesNotMatch(row, /<button/u);
+  }
+});
+
 void test("a window measured too long ago is marked stale in the live Codex list", () => {
   const window = (measuredAt: string) => ({ status: "available", percentUsed: 40, resetAt: null, measuredAt }) as const;
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } },
@@ -397,6 +437,52 @@ void test("the Claude sign-in form outlives a failed list read and closes only w
   await field.fill("again");
   await page.getByRole("button", { name: "Send code" }).click();
   await field.waitFor({ state: "detached" });
+});
+
+void test("No accounts stays away until the read after a change lists the accounts", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const attemptId = "1".repeat(22);
+  const url = `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=one`;
+  for (const [mount, steps, added] of [
+    ["mountClaudeAccounts", ["Add account", "Show link", "Send code"], { status: "link", attemptId, url, wrongAccount: false }],
+    ["mountCodexAccounts", ["Add account", "Show code"], { status: "code", url: "https://auth.openai.com/codex/device", attemptId, code: "CODE-00001" }],
+  ] as const) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    let lists = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/settings/provider-accounts", async (route) => {
+      const { op } = route.request().postDataJSON() as { op: string };
+      if (op === "add") return route.fulfill({ json: added });
+      if (op !== "list") return route.fulfill({ json: { status: "done", handle: "b".repeat(43) } });
+      lists += 1;
+      if (lists === 1) return route.fulfill({ json: { status: "available", observedAt, accounts: [] } });
+      await held;
+      return route.fulfill({ json: { status: "unavailable", reason: "read-failed" } });
+    });
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async ({ origin, name, reading }) => {
+      const harness = await import(`${origin}/codex-accounts-browser-harness.js`) as Record<string, (container: Element, snapshot: unknown) => void>;
+      const container = document.createElement("div");
+      document.body.replaceChildren(container);
+      harness[name]?.(container, reading);
+    }, { origin: sharedWebTestServerUrl(), name: mount, reading: { status: "fresh", observedAt, accounts: [] } });
+    const none = page.getByText(/^No accounts/u);
+    await none.waitFor();
+    for (const name of steps) {
+      if (name === "Send code") await page.getByLabel("Code").fill("made-up#one");
+      await page.getByRole("button", { name }).click();
+    }
+    await page.getByText("Added", { exact: true }).waitFor();
+    assert.equal(await none.count(), 0, `${mount}: while the list is read`);
+    release();
+    await page.getByText("Live list unavailable: read failed").waitFor();
+    assert.equal(await none.count(), 0, `${mount}: after the read failed`);
+    await page.close();
+  }
 });
 
 void test("a poll with no answer says so, and the page stops after the longest a code lives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
