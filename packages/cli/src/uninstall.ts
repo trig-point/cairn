@@ -672,7 +672,7 @@ export async function runUninstallCommand(argumentsList: readonly string[], cont
   let attempted = false;
   try {
     return await withOutsideCommands(context, () => withUninstallCommandContext(context,
-      () => withLoggedServiceCommands(uninstallCommandContext(), () => uninstallWithCommands(argumentsList, context))),
+      () => withLoggedServiceCommands(uninstallCommandContext(), () => settled(context, (removal, locks) => uninstallWithCommands(argumentsList, context, removal, locks)))),
       { path, recordReceipt: false, report: message => { attempted = true; context.print(message); } });
   } finally {
     const written = await lstat(path).then(entry => entry.isFile(), () => false);
@@ -720,7 +720,18 @@ async function takeMacUninstallLocks(context: UninstallContext): Promise<(() => 
   }
 }
 
-async function uninstallWithCommands(argumentsList: readonly string[], context: UninstallContext): Promise<number> {
+type UninstallLocks = { release?: (() => void) | undefined };
+
+/** Settles what a begun removal left while the locks are still held; `run` prints its own failure and returns the exit code. */
+async function settled(context: UninstallContext, run: (removal: Removal, locks: UninstallLocks) => Promise<number>): Promise<number> {
+  const removal: Removal = {}, locks: UninstallLocks = {};
+  try {
+    const code = await run(removal, locks);
+    return await settleCodexLogins(removal, context) ? code : 1;
+  } finally { locks.release?.(); }
+}
+
+async function uninstallWithCommands(argumentsList: readonly string[], context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
   if (!usageValid(argumentsList)) { context.print(UNINSTALL_USAGE); return 2; }
   const confirmed = argumentsList.includes("--yes");
   const removeAgentClis = argumentsList.includes("--remove-agent-clis");
@@ -728,17 +739,6 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     context.print("Linux uninstall refuses before changing anything; host installation is unqualified.");
     return 1;
   }
-  const removal: Removal = {}, locks: UninstallLocks = {};
-  try {
-    const code = await uninstallUnderLocks(confirmed, removeAgentClis, context, removal, locks);
-    return await settleCodexLogins(removal, context) ? code : 1;
-  } finally { locks.release?.(); }
-}
-
-type UninstallLocks = { release?: (() => void) | undefined };
-
-/** Prints any failure and returns the exit code, so what a begun removal left can still be settled under the locks. */
-async function uninstallUnderLocks(confirmed: boolean, removeAgentClis: boolean, context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
   try {
     await requireNoMemberHandoff(context.environment);
     if (confirmed || context.ask !== undefined) locks.release = await takeMacUninstallLocks(context);
