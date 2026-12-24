@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { test, type TestContext } from "node:test";
 import { parseProviderUsageUpdate } from "@cairn/contract/fleet";
-import { createCodexLbUsageReader } from "../src/uplink/codex-lb-usage.ts";
+import { CODEX_LB_ROUTES, createCodexLbUsageReader } from "../src/uplink/codex-lb-usage.ts";
 
 const signal = new AbortController().signal;
 const observedAt = "2026-12-23T06:00:00.000Z";
@@ -248,4 +248,13 @@ void test("names the state of each codex-lb account", async (context) => {
   assert.ok(reading?.status === "available");
   assert.deepEqual(new Map(reading.accounts.map((account) => [account.displayLabel, account.accountState])),
     new Map(table.map(([, state], index) => [`row ${index}`, state])));
+});
+
+void test("the codex-lb route table holds exactly the four routes Cairn calls", () => {
+  assert.deepEqual(CODEX_LB_ROUTES, {
+    guestLogin: "/api/dashboard-auth/guest/login",
+    passwordLogin: "/api/dashboard-auth/password/login",
+    accounts: "/api/accounts",
+    session: "/api/dashboard-auth/session",
+  });
 });

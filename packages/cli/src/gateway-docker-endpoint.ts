@@ -17,6 +17,14 @@ export function configuredGatewayDockerEndpoint(environment: NodeJS.ProcessEnv):
   return parsed.data;
 }
 
+/** Where this machine's gateway key lives (connector.modelGateway.clientKeyPath), when the config names a place. */
+export function configuredGatewayClientKeyPath(environment: ConfigEnvironment): string | undefined {
+  const text = readConfigText(environment, "the gateway key path");
+  if (text === undefined) return undefined;
+  const path = (JSON.parse(text) as { connector?: { modelGateway?: { clientKeyPath?: unknown } } }).connector?.modelGateway?.clientKeyPath;
+  return typeof path === "string" ? path : undefined;
+}
+
 export class GatewayImageUnreadable extends Error {}
 
 /** The codex-lb image this gateway's owner named (connector.codexGatewayImage). A config that does not parse throws, so it never counts as none named. */

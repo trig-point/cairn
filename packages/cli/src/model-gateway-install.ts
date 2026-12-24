@@ -15,7 +15,7 @@ import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
-import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -219,11 +219,11 @@ try {
 const TEAMCLAUDE_CA_CERTIFICATE_PATTERN = new RegExp(
   ["-----BEGIN", "CERTIFICATE-----"].join(" ") + "\\r?\\n([A-Za-z0-9+/=\\r\\n]+?)"
     + ["-----END", "CERTIFICATE-----"].join(" ") + "\\r?\\n?", "y");
-const TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS = 60_000;
+export const TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS = 60_000;
 const TEAMCLAUDE_CODE_ACCEPTANCE_MILLISECONDS = 60_000;
 const TEAMCLAUDE_HEALTH_POLL_MILLISECONDS = 500;
 const GATEWAY_LOGIN_ATTEMPTS = 3;
-const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+export const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
   now: () => Number(process.hrtime.bigint()) / 1_000_000,
   wait: (milliseconds) => new Promise<void>((resolveWait) => setTimeout(resolveWait, milliseconds)),
@@ -241,8 +241,11 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let selection: Promise<DockerCommandResult> | undefined;
   let unavailableReason: string | undefined;
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
-  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture"));
-  const select = (): Promise<DockerCommandResult> => selection ??= (async () => {
+  // The first call's limit ends the check too, or a hung Docker would hold that call's lock.
+  let checkSignal: AbortSignal | undefined;
+  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
+  const select = (signal?: AbortSignal): Promise<DockerCommandResult> => selection ??= (async () => {
+    checkSignal = signal;
     const chosen = await chooseBackend();
     backend = chosen.backend;
     if (backend === undefined && chosen.wsl !== undefined) {
@@ -269,7 +272,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         }
         return result;
       }
-      const result = await select();
+      const result = await select(signal);
       if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
         && argumentsList[2] === "{{.ServerVersion}}") return result;
       if (backend === undefined) throw new Error(unavailableReason);
@@ -394,7 +397,8 @@ export async function installModelGateway(inputs: Readonly<{
   try {
     const clock = inputs.clock ?? admissionClock;
     const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
-    const problem = await installModelGatewayResources({ ...inputs, clock, healthPolling });
+    // Nothing may touch Docker beside an unfinished update.
+    const problem = openGatewayMove(inputs.record.modelGateway) ? GATEWAY_MOVE_OPEN : await installModelGatewayResources({ ...inputs, clock, healthPolling });
     exitCode = problem === undefined ? 0 : 1;
     return problem;
   } finally {
@@ -481,24 +485,35 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   if (starting.length === 0) return;
   const gone = selectedContainers(plan).filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.name);
   const gateway: ModelGatewayInstallRecord = { resources: [], publicCaPath: plan.publicCaPath, ...inputs.record.modelGateway };
-  const { codexOnboarding, ...rest } = gateway;
   const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
+  // A login helper is left out: its entry can be stale, and must not replace the server's version.
+  const { codexOnboarding, ...rest } = selectedContainers(plan).reduce((saved, container) => {
+    const kind = BALANCER_OF[container.kind];
+    const entry = dropped.find((candidate) => candidate.name === container.name);
+    if (entry?.kind !== "container") return saved;
+    // An owner's codex-lb may run their own image, though its entry names Cairn's pin.
+    const ran = findGatewayPin(kind, entry.image) !== undefined && (kind !== "codex" || entry.created);
+    return withMissingImage(saved, kind, ran ? entry.image : undefined);
+  }, gateway);
   // The volume an owner's container leaves behind holds the owner's data.
-  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created
-    && (entry.containerId !== undefined || rememberedPin(entry).length === 0) ? [entry.volume] : []);
+  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
   inputs.record.modelGateway = { ...rest, ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
-    resources: gateway.resources.flatMap((entry) => dropped.includes(entry) ? rememberedPin(entry) : [entry])
+    resources: gateway.resources.filter((entry) => !dropped.includes(entry))
       .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry),
     unfinished: MODEL_BALANCER_IDS.filter((kind) => starting.includes(kind) || gateway.unfinished?.includes(kind)) };
   await inputs.persist();
 }
 
-/** Only its entry records an earlier pin, so that stays until a replacement is recorded. It says which version, never that a container is Cairn's. */
-function rememberedPin(entry: ModelGatewayResourceRecord): ModelGatewayResourceRecord[] {
-  if (entry.kind !== "container" || !MODEL_BALANCER_IDS.some((kind) => earlierGatewayPinLine(kind, entry.image) !== undefined)) return [];
-  const remembered = { ...entry, created: false };
-  delete remembered.containerId;
-  return [remembered];
+/** The kind of a server container; a login helper publishes no port. */
+function serverKind(container: ContainerPlan): ModelBalancerId | undefined {
+  return container.ports.length === 0 ? undefined : BALANCER_OF[container.kind];
+}
+
+function withMissingImage(gateway: ModelGatewayInstallRecord, kind: ModelBalancerId, image?: string): ModelGatewayInstallRecord {
+  const { missingImages, ...rest } = gateway;
+  const others = Object.entries(missingImages ?? {}).filter(([name]) => name !== kind);
+  const saved = Object.fromEntries(image === undefined ? others : [...others, [kind, image]]);
+  return Object.keys(saved).length === 0 ? rest : { ...rest, missingImages: saved };
 }
 
 function withoutUnfinished(gateway: ModelGatewayInstallRecord, kind: ModelBalancerId): ModelGatewayInstallRecord {
@@ -535,6 +550,7 @@ export async function inspectGatewayContainers(inputs: Readonly<{ adapter: Model
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.kinds);
   if (plan === undefined) return { state: "unknown", reason: "Model gateway settings are invalid." };
   const containers = selectedContainers(plan);
+  if (inputs.kinds.includes("claude") && openGatewayMove(inputs.record.modelGateway)) return { state: "unknown", reason: GATEWAY_MOVE_OPEN };
   if (!containers.every((container) => findResource(inputs.record, "container", container.name) !== undefined)) return { state: "absent" };
   const clock = inputs.clock ?? admissionClock;
   try {
@@ -560,7 +576,10 @@ async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: 
   const named = recordedGemini(inputs.record, plan);
   if (plan.balancers.includes("gemini")) return undefined;
   if (named.container === undefined && named.volume === undefined) {
-    await recordFinished(inputs, "gemini");
+    const gateway = inputs.record.modelGateway;
+    if (gateway?.missingImages?.gemini !== undefined) inputs.record.modelGateway = withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini");
+    if (inputs.record.modelGateway === gateway) await recordFinished(inputs, "gemini");
+    else await inputs.persist();
     return undefined;
   }
   const stop = await installWait(inputs, "removing Gemini gateway", inputs.clock ?? admissionClock, async (endLine) => {
@@ -631,7 +650,7 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
   if (state.volumeExists) await removeVolume(inputs.adapter, plan.cliproxy.volume, print, problems);
   if (problems[0] !== undefined) return volumeRemovalStop(inputs.adapter, plan.cliproxy.volume, problems[0]);
   const gateway = inputs.record.modelGateway!;
-  inputs.record.modelGateway = { ...withoutUnfinished(gateway, "gemini"), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
+  inputs.record.modelGateway = { ...withMissingImage(withoutUnfinished(gateway, "gemini"), "gemini"), resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
   await inputs.persist();
   return undefined;
 }
@@ -652,7 +671,7 @@ async function volumeRemovalStop(adapter: ModelGatewayDockerAdapter, name: strin
  * Records each Docker object just before the command that creates it; a temporary `--rm` container is never kept. An image is
  * recorded before its pull and given the ID Docker reports after it, and only an image install found missing is ever pulled.
  */
-function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite): ModelGatewayDockerAdapter {
+export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite): ModelGatewayDockerAdapter {
   const run: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
     const item = createdDockerObject(argumentsList);
     if (item !== undefined) await recordInstallWrite(receipt, item, "created");
@@ -1430,6 +1449,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
   } };
   try {
     inputs.signal.throwIfAborted();
+    if (inputs.balancer === "claude" && openGatewayMove(inputs.record.modelGateway)) return { state: "conflicting", reason: GATEWAY_MOVE_OPEN };
     const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, [inputs.balancer]);
     if (plan === undefined) return unavailable;
     if (inputs.record.modelGateway?.publicCaPath !== plan.publicCaPath) return { state: "conflicting", reason: "Gateway certificate path differs." };
@@ -1519,6 +1539,7 @@ type GatewayResourceCheckInputs = GatewayPreflightInputs & Pick<ModelGatewayReso
 
 /** The balancer install's own preflight, run without writing before a host that adds its own gateway writes anything (CAI-4404). */
 export async function checkModelGatewayResources(inputs: GatewayResourceCheckInputs): Promise<string | undefined> {
+  if (openGatewayMove(inputs.record.modelGateway)) return GATEWAY_MOVE_OPEN;
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.balancers ?? DEFAULT_MODEL_BALANCER_IDS, inputs.sidecarPort);
   if (plan === undefined) return "Model gateway settings are invalid.";
   const checked = { ...inputs, record: structuredClone(inputs.record) };
@@ -1564,7 +1585,7 @@ async function adoptUnrecordedContainers(inputs: Pick<ModelGatewayResourceInputs
       const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
       if (!await resolveInstalledGemini({ resources: [resource] }, inputs.adapter, cliproxyDeadline(inputs.signal), container.name)) continue;
     }
-    upsertResource(inputs.record, resource, inputs.record.modelGateway?.publicCaPath ?? plan.publicCaPath);
+    upsertResource(inputs.record, resource, inputs.record.modelGateway?.publicCaPath ?? plan.publicCaPath, serverKind(container));
   }
 }
 
@@ -1584,7 +1605,7 @@ async function inspectPlannedContainers(inputs: GatewayPreflightInputs, plan: Mo
     existingContainers.set(container.name, inspected);
     const recorded = findResource(inputs.record, "container", container.name);
     if (inspected.exists && recorded?.kind === "container" && recorded.containerId !== inspected.id) {
-      upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath);
+      upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath, serverKind(container));
     }
   }
   const { balancers, starting } = await balancersToProvision(inputs, plan, existingContainers, check);
@@ -1740,7 +1761,7 @@ async function volumeCarriesLabel(adapter: ModelGatewayDockerAdapter, name: stri
   return await volumeLabelState(adapter, name) === "cairn";
 }
 
-async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string): Promise<"cairn" | "other" | "unread"> {
+export async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string): Promise<"cairn" | "other" | "unread"> {
   const [key = "", value = ""] = CAIRN_CREATED_LABEL.split("=");
   try {
     const result = await adapter.run(["volume", "inspect", "--format", `{{index .Labels "${key}"}}`, name], "capture");
@@ -1759,7 +1780,7 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
     await recordInstallWrite(inputs.receipt, { kind: "docker", object: "container", name: container.name }, creation.created ? "created" : "pre-existing");
   }
   const previous = inputs.record.modelGateway;
-  upsertResource(inputs.record, containerRecord(container, creation.created, creation.id), publicCaPath);
+  upsertResource(inputs.record, containerRecord(container, creation.created, creation.id), publicCaPath, serverKind(container));
   try { await inputs.persist(); }
   catch (error) {
     // An unconfirmed record may already name this container, so it stays.
@@ -1864,7 +1885,7 @@ async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, 
   if (!stopped.exists || stopped.running || stopped.settings.restarting) {
     return `TeamClaude server ${plan.teamClaude.name} is still running without an account.`;
   }
-  upsertResource(inputs.record, containerRecord(plan.teamClaude, true, current.settings.id), plan.publicCaPath);
+  upsertResource(inputs.record, containerRecord(plan.teamClaude, true, current.settings.id), plan.publicCaPath, serverKind(plan.teamClaude));
   await inputs.persist();
   return undefined;
 }
@@ -1922,7 +1943,7 @@ async function createOrStartContainer({ adapter, record }: Pick<ModelGatewayReso
     : { reason: `Docker could not start container ${container.name}.` };
 }
 
-async function readTeamClaudeCa(adapter: ModelGatewayDockerAdapter, teamClaudeId: string,
+export async function readTeamClaudeCa(adapter: ModelGatewayDockerAdapter, teamClaudeId: string,
   healthPolling: ModelGatewayHealthPolling | undefined, initializeMissing: boolean,
   context: Pick<ModelGatewayResourceInputs, "clock" | "progress"> = {}): Promise<TeamClaudeCaResult> {
   const healthProblem = healthPolling === undefined ? undefined : await installWait(context, "waiting for model gateway", context.clock ?? admissionClock,
@@ -2035,7 +2056,7 @@ async function checkCaPath(path: string, owned: boolean): Promise<string | undef
   return undefined;
 }
 
-function buildPlan(stateDirectory: string, override: ModelGatewayPlanOverride | undefined, balancers: readonly ModelBalancerId[], sidecarPort?: number): ModelGatewayPlan | undefined {
+export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOverride | undefined, balancers: readonly ModelBalancerId[], sidecarPort?: number): ModelGatewayPlan | undefined {
   const teamClaude: ContainerPlan = {
     kind: "teamclaude",
     name: override?.teamClaudeName ?? MODEL_GATEWAY_CONTAINER_NAMES.claude,
@@ -2101,7 +2122,7 @@ function pinImage(kind: ContainerPlan["kind"], pin: Readonly<{ reference: string
 }
 
 /** The container's plan on the pin `image` names, or as it was when `image` is no pin. */
-function onPin(container: ContainerPlan, image: string | undefined): ContainerPlan {
+export function onPin(container: ContainerPlan, image: string | undefined): ContainerPlan {
   const pin = findGatewayPin(BALANCER_OF[container.kind], image);
   return pin === undefined ? container : { ...container, image: pinImage(container.kind, pin) };
 }
@@ -2116,9 +2137,14 @@ async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter
     }
     // An owner's named image is no pin, whatever the record holds for it.
     if (kind === "codex" && inputs.codexGatewayImage !== undefined) return containers[0].image;
-    const recorded = containers.map((container) => findResource(inputs.record, "container", container.name))
-      .find((entry) => entry?.kind === "container" && findGatewayPin(kind, entry.image) !== undefined);
-    return recorded?.kind === "container" ? recorded.image : containers[0].image;
+    const [server, ...helpers] = containers.map((container) => {
+      const entry = findResource(inputs.record, "container", container.name);
+      return entry?.kind === "container" ? entry.image : undefined;
+    });
+    // The server's saved version outranks a login helper's entry, which can be older.
+    const recorded = [server, inputs.record.modelGateway?.missingImages?.[kind], ...helpers]
+      .find((image) => findGatewayPin(kind, image) !== undefined);
+    return recorded ?? containers[0].image;
   };
   let resolved = plan;
   if (plan.balancers.includes("claude")) {
@@ -2144,6 +2170,7 @@ function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, pla
 export async function earlierGatewayPinLines(adapter: ModelGatewayDockerAdapter, record: InstallRecord, clock: AdmissionClock): Promise<string[]> {
   const containers = (record.modelGateway?.resources ?? []).filter((entry) => entry.kind === "container");
   if (containers.length === 0) return [];
+  if (openGatewayMove(record.modelGateway)) return [GATEWAY_MOVE_OPEN];
   const [read] = await Promise.allSettled([withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
     const found = new Set<string>();
     for (const { name, image } of containers) {
@@ -2163,7 +2190,7 @@ function selectedContainers(plan: ModelGatewayPlan, login = false): ContainerPla
     ...(plan.balancers.includes("codex") ? [plan.codexLb] : []), ...(plan.balancers.includes("gemini") ? [plan.cliproxy] : []) ];
 }
 
-async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, signal?: AbortSignal): Promise<
+export async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, signal?: AbortSignal): Promise<
   | Readonly<{ exists: false }>
   | Readonly<{ exists: true; running: boolean; settings: ContainerSettings }>
   | Readonly<{ reason: string }>
@@ -2180,7 +2207,7 @@ async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan: Contai
   return { exists: true, running: settings.running, settings };
 }
 
-async function inspectContainerById(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, id: string): Promise<
+export async function inspectContainerById(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, id: string): Promise<
   | Readonly<{ exists: false }>
   | Readonly<{ exists: true; running: boolean; settings: ContainerSettings }>
   | Readonly<{ reason: string }>
@@ -2307,7 +2334,7 @@ function parseNullableStringArray(value: string): readonly string[] | null | und
   return Array.isArray(parsed) && parsed.every((argument) => typeof argument === "string") ? parsed : undefined;
 }
 
-async function inspectImageSettings(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<ImageSettings | Readonly<{ reason: string }>> {
+export async function inspectImageSettings(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<ImageSettings | Readonly<{ reason: string }>> {
   const inspect = () => adapter.run(["image", "inspect", "--format", IMAGE_INSPECT_FORMAT, image], "capture");
   let result: DockerCommandResult;
   try {
@@ -2340,7 +2367,7 @@ async function pullPinnedImage(adapter: ModelGatewayDockerAdapter, image: string
   }
 }
 
-async function verifyPinnedImageDigest(adapter: ModelGatewayDockerAdapter, image: string, absentPasses = false): Promise<string | undefined> {
+export async function verifyPinnedImageDigest(adapter: ModelGatewayDockerAdapter, image: string, absentPasses = false): Promise<string | undefined> {
   const pin = MODEL_BALANCER_IDS.map((kind) => findGatewayPin(kind, image)).find((found) => found !== undefined);
   const refusal = `Pinned image ${image} does not match its pinned digest.`;
   if (pin === undefined) return refusal;
@@ -2462,7 +2489,7 @@ async function runPinnedContainer(adapter: ModelGatewayDockerAdapter, plan: Cont
   return "reason" in result ? { reason: `Docker could not create container ${plan.name}.` } : result;
 }
 
-function createContainerArguments(plan: ContainerPlan, autoRemove: boolean): readonly string[] {
+export function createContainerArguments(plan: ContainerPlan, autoRemove: boolean): readonly string[] {
   return [
     ...(plan.kind === "cliproxyapi" ? ["create"] : ["run", "--detach"]), ...(autoRemove ? ["--rm"] : []),
     "--name", plan.name, "--label", CAIRN_CREATED_LABEL, "--restart", plan.restartPolicy, "--network", "bridge",
@@ -2481,7 +2508,8 @@ function containerRecord(plan: ContainerPlan, created: boolean, id: string): Mod
     ports: plan.ports.map((port) => port.hostPort), containerId: id, created };
 }
 
-function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string): void {
+/** `server` is set when a server container is saved, which ends that kind's missing version. */
+function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string, server?: ModelBalancerId): void {
   const resources = record.modelGateway?.resources ?? [];
   const replaced = resources.find((entry) => resourceKey(entry) === resourceKey(resource));
   const updated = resources.some((entry) => resourceKey(entry) === resourceKey(resource))
@@ -2491,7 +2519,7 @@ function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRec
   const moved = replaced?.kind === "container" && !replaced.created && replaced.containerId === confirmed?.containerId
     && resource.kind === "container" && !resource.created ? resource.containerId : undefined;
   const onboarding = confirmed === undefined || moved === undefined ? confirmed : { ...confirmed, containerId: moved };
-  const previous = { ...record.modelGateway };
+  const previous = { ...(server === undefined || record.modelGateway === undefined ? record.modelGateway : withMissingImage(record.modelGateway, server)) };
   delete previous.codexOnboarding;
   record.modelGateway = { ...previous, resources: updated, publicCaPath,
     ...(onboarding !== undefined && updated.some((entry) => entry.kind === "container"
@@ -2748,7 +2776,7 @@ function parseCodexBootstrap(output: string): string | undefined {
   return token !== undefined && Buffer.from(token, "base64url").toString("base64url") === token ? token : undefined;
 }
 
-function normalizePublicCertificateBundle(value: string): string | undefined {
+export function normalizePublicCertificateBundle(value: string): string | undefined {
   const certificates: string[] = [];
   let offset = 0;
   while (offset < value.length) {

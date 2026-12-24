@@ -15,12 +15,12 @@ const platform = process.platform;
 const windowsRoot = process.env.SystemRoot ?? "C:\\Windows";
 const invoke = (command: string, args: readonly string[], environment = process.env, timeout = 30_000) =>
   spawnSync(command, [...args], { env: environment, encoding: "utf8", timeout, windowsHide: true });
-const resolveAgentCli = createAgentCliResolver(platform, (program, args, environment) => {
+const resolveAgentCli = createAgentCliResolver(platform, { windows: (program, args, environment) => {
   const executable = platform === "win32" ? join(windowsRoot, "System32", "WindowsPowerShell", "v1.0", program) : program;
   const result = invoke(executable, args, environment);
   if (result.error !== undefined) throw result.error;
   return Promise.resolve({ exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr });
-}, process.env, process.argv.includes("--check") ? "provided-path" : "login");
+} }, process.env, process.argv.includes("--check") ? "provided-path" : "login");
 const tool = async (name: string, args: string[]) => {
   if (name !== "claude" && name !== "codex") return invoke(name, args);
   const lookup = await resolveAgentCli(name);

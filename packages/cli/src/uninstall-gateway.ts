@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
-import { dockerAvailable, teamClaudeCaPath } from "./model-gateway-install.ts";
-import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, leftoverDockerLine, removeContainer, removeVolume } from "./uninstall-docker.ts";
+import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gateway-install.ts";
+import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, foreignVolumeLine, leftoverDockerLine, removeContainer, removeVolume } from "./uninstall-docker.ts";
 import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
 
@@ -19,17 +19,19 @@ function cairnImage(image: string, reference: string): boolean {
   return image.startsWith(`${repository}:`) || image.startsWith(`${repository}@`);
 }
 
+const dockerCommand = (adapter: ModelGatewayDockerAdapter): string => adapter.commandPrefix ?? "docker";
+
 /** One balancer container by name: its record when it runs a Cairn image, with the volumes it mounts. */
 async function discoverContainer(adapter: ModelGatewayDockerAdapter, name: string, balancer: (typeof BALANCERS)[number], left: string[], problems: string[]) {
   const inspected = await adapter.run(["container", "inspect", "--format", "{{.Id}} {{.Config.Image}} {{range .Mounts}}{{.Name}} {{end}}", name]);
   if (inspected.exitCode !== 0) {
     const listing = await adapter.run(["container", "ls", "--all", "--quiet", "--filter", `name=^${name}$`]);
-    if (listing.exitCode !== 0 || listing.stdout.trim() !== "") problems.push(`Docker container ${name} could not be inspected; check it with: docker container inspect ${name}`);
+    if (listing.exitCode !== 0 || listing.stdout.trim() !== "") problems.push(`Docker container ${name} could not be inspected; check it with: ${dockerCommand(adapter)} container inspect ${name}`);
     return undefined;
   }
   const [containerId = "", image = "", ...mounts] = inspected.stdout.trim().split(/\s+/u);
   if (!cairnImage(image, balancer.image)) {
-    left.push(`Left Docker container ${name}: it runs ${image}, not a Cairn balancer image. Remove it with: docker container rm --force ${name}`);
+    left.push(`Left Docker container ${name}: it runs ${image}, not a Cairn balancer image. Remove it with: ${dockerCommand(adapter)} container rm --force ${name}`);
     return undefined;
   }
   return { record: { kind: "container", name, image, volume: balancer.volume, ports: [], containerId, created: true } satisfies ModelGatewayContainerRecord, mounts };
@@ -56,7 +58,7 @@ export async function discoverGateway(cairnState: string, adapter: ModelGatewayD
     for (const name of balancer.containers) containers.push(await discoverContainer(adapter, name, balancer, left, problems));
     resources.push(...containers.flatMap((container) => container === undefined ? [] : [container.record]));
     const volumes = await adapter.run(["volume", "ls", "--quiet", "--filter", `name=^${balancer.volume}$`]);
-    if (volumes.exitCode !== 0) problems.push(`Docker volume ${balancer.volume} could not be listed; check it with: docker volume ls`);
+    if (volumes.exitCode !== 0) problems.push(`Docker volume ${balancer.volume} could not be listed; check it with: ${dockerCommand(adapter)} volume ls`);
     else if (volumes.stdout.trim() === balancer.volume && containers.some((container) => container?.mounts.includes(balancer.volume))) resources.push({ kind: "volume", name: balancer.volume, created: true });
   }
   const gateway = resources.length === 0 ? undefined : { resources, publicCaPath: teamClaudeCaPath(cairnState) };
@@ -87,17 +89,17 @@ async function unusedBalancerLeftovers(adapter: ModelGatewayDockerAdapter, gatew
     }
     for (const image of images.stdout.split(/\r?\n/u).filter((line) => line !== "" && !line.endsWith(":<none>") && !removing.has(line))) {
       const idle = await unused(adapter, `ancestor=${image}`);
-      if (idle === undefined) remaining.push(`Docker could not list the containers using ${image}; check them with: docker container ls --all --filter ancestor=${image}`);
-      else if (idle) remaining.push(`Left Docker image ${image}: no container uses it. Remove it with: docker image rm ${image}`);
+      if (idle === undefined) remaining.push(`Docker could not list the containers using ${image}; check them with: ${dockerCommand(adapter)} container ls --all --filter ancestor=${image}`);
+      else if (idle) remaining.push(`Left Docker image ${image}: no container uses it. Remove it with: ${dockerCommand(adapter)} image rm ${image}`);
     }
   }
 }
 
 async function nameVolumeLeftover(adapter: ModelGatewayDockerAdapter, volume: string, remaining: string[]): Promise<void> {
   const idle = await unused(adapter, `volume=${volume}`);
-  if (idle === undefined) remaining.push(`Docker could not list the containers using ${volume}; check them with: docker container ls --all --filter volume=${volume}`);
-  else if (idle) remaining.push(`Left Docker volume ${volume}: no container uses it. Remove it with: docker volume rm ${volume}`);
-  else remaining.push(`Left Docker volume ${volume}: a container uses it. Check with: docker container ls --all --filter volume=${volume}`);
+  if (idle === undefined) remaining.push(`Docker could not list the containers using ${volume}; check them with: ${dockerCommand(adapter)} container ls --all --filter volume=${volume}`);
+  else if (idle) remaining.push(`Left Docker volume ${volume}: no container uses it. Remove it with: ${dockerCommand(adapter)} volume rm ${volume}`);
+  else remaining.push(`Left Docker volume ${volume}: a container uses it. Check with: ${dockerCommand(adapter)} container ls --all --filter volume=${volume}`);
 }
 
 /** The key file goes with the rest of the state; its registration lives on the host until the host revokes this machine. */
@@ -114,21 +116,68 @@ function volumesByOwner(gateway: ModelGatewayInstallRecord, foreign: ReadonlySet
   return { ours: names.filter((name) => !kept.has(name)), left: names.filter((name) => kept.has(name)) };
 }
 
+/** The live volume under a recorded name: a person may have made it since, so only its label makes it Cairn's. */
+async function findRecordedVolume(adapter: ModelGatewayDockerAdapter, name: string): Promise<"ours" | "absent" | "foreign" | "unchecked"> {
+  const label = await volumeLabelState(adapter, name);
+  if (label !== "unread") return label === "cairn" ? "ours" : "foreign";
+  const listing = await adapter.run(["volume", "ls", "--quiet", "--filter", `name=^${name}$`]);
+  return listing.exitCode === 0 && listing.stdout.trim() === "" ? "absent" : "unchecked";
+}
+
+/** What the preview and the run both say about a volume that is not removed. */
+function keptVolumeLine(adapter: ModelGatewayDockerAdapter, name: string, found: "absent" | "foreign" | "unchecked"): string {
+  const docker = adapter.commandPrefix ?? "docker";
+  if (found === "absent") return `Already absent: Docker volume ${name}.`;
+  if (found === "foreign") return foreignVolumeLine(name, docker);
+  return `Left Docker volume ${name}: Docker could not read its label. Check it with: ${docker} volume inspect ${name}`;
+}
+
+/** The preview's line for each recorded volume that will not be removed. */
+async function keptVolumes(adapter: ModelGatewayDockerAdapter, names: readonly string[]): Promise<Map<string, string>> {
+  const kept = new Map<string, string>();
+  for (const name of names) {
+    const found = await findRecordedVolume(adapter, name);
+    if (found !== "ours") kept.set(name, keptVolumeLine(adapter, name, found));
+  }
+  return kept;
+}
+
+/** True when a removal was tried on a volume with Cairn's label. */
+async function removeRecordedVolumes(adapter: ModelGatewayDockerAdapter, names: readonly string[], print: (line: string) => void, problems: string[]): Promise<boolean> {
+  let tried = false;
+  for (const name of names) {
+    const found = await findRecordedVolume(adapter, name);
+    if (found === "ours") {
+      await removeVolume(adapter, name, print, problems);
+      tried = true;
+    } else if (found === "unchecked") problems.push(keptVolumeLine(adapter, name, found));
+    else print(keptVolumeLine(adapter, name, found));
+  }
+  return tried;
+}
+
 /** Preview lines for the balancer containers, volumes and images the install record says it created. */
 export async function previewGateway(gateway: ModelGatewayInstallRecord | undefined, adapter: ModelGatewayDockerAdapter): Promise<string[]> {
   if (gateway === undefined) return [];
   const foreign = new Set<string>();
-  if (await dockerAvailable(adapter)) for (const resource of gateway.resources) {
+  const available = await dockerAvailable(adapter);
+  const moved = available && gateway.move !== undefined ? await moveContainers(adapter, gateway.move) : undefined;
+  const resources = gateway.resources.filter((resource) => !ofMove(resource, moved));
+  if (available) for (const resource of resources) {
     if (resource.kind === "container" && resource.created && (await findRecordedContainer(adapter, resource)).found === "foreign") foreign.add(resource.name);
   }
   const { ours, left } = volumesByOwner(gateway, foreign);
-  const lines = gateway.resources.map((resource) => left.includes(resource.name) ? leftVolumeLine(adapter, resource.name)
+  const kept = available ? await keptVolumes(adapter, ours) : new Map<string, string>();
+  const lines = resources.map((resource) => left.includes(resource.name) ? leftVolumeLine(adapter, resource.name)
+    : resource.kind === "volume" && kept.has(resource.name) ? kept.get(resource.name)!
     : foreign.has(resource.name) ? foreignContainerLine(resource.name) : resource.created
     ? `Would remove Docker ${resource.kind} ${resource.name}.`
     : `Left Docker ${resource.kind} ${resource.name}: it existed before the install. Remove it with: ${adapter.commandPrefix ?? "docker"} ${resource.kind} rm ${resource.kind === "container" ? "--force " : ""}${resource.name}`);
+  if (gateway.move !== undefined && available && moved === undefined) lines.push(MOVE_UNLISTED);
+  lines.unshift(...moved?.present.map((id) => `Would remove Docker container ${id.slice(0, 12)}.`) ?? []);
   for (const image of createdImages(gateway)) lines.push(`Would remove Docker image ${image}.`);
-  if (ours.length > 0) lines.push(BALANCER_SIGN_OUT);
-  const endpoints = await recordedEndpointLine(gateway, ours, adapter);
+  if (ours.length > kept.size) lines.push(BALANCER_SIGN_OUT);
+  const endpoints = await recordedEndpointLine(gateway, ours.filter((name) => !kept.has(name)), adapter);
   if (endpoints !== undefined) lines.push(endpoints);
   return lines;
 }
@@ -139,9 +188,16 @@ async function recordedEndpointLine(gateway: ModelGatewayInstallRecord, ours: re
   return geminiVolumeEndpointLine(adapter, container?.kind === "container" ? container.image : undefined);
 }
 
+// A Gemini volume that stays takes no endpoints with it.
+async function goingVolumes(gateway: ModelGatewayInstallRecord, adapter: ModelGatewayDockerAdapter): Promise<readonly string[]> {
+  const { ours } = volumesByOwner(gateway);
+  return ours.includes(GEMINI_VOLUME) && await findRecordedVolume(adapter, GEMINI_VOLUME) === "ours" ? ours : [];
+}
+
 function createdImages(gateway: ModelGatewayInstallRecord): string[] {
-  return [...new Set(gateway.resources.flatMap((resource) => resource.kind === "container" && resource.created
-    && findGatewayPin("gemini", resource.image) === undefined ? [resource.image] : []))];
+  return [...new Set([...gateway.resources.flatMap((resource) => resource.kind === "container" && resource.created
+    && findGatewayPin("gemini", resource.image) === undefined ? [resource.image] : []),
+  ...gateway.move === undefined ? [] : [gateway.move.newImage]])];
 }
 
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,
@@ -153,8 +209,51 @@ function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: Dock
   }
   // The install record can still name leftovers when Docker cannot list them.
   const leftovers = gateway.resources.filter((resource) => resource.created).map(({ kind, name }) => leftoverDockerLine(kind, name));
+  const { move } = gateway;
+  if (move !== undefined) {
+    const server = gateway.resources.find((resource) => resource.kind === "container" && (resource.containerId === move.oldId || resource.containerId === move.newId));
+    const names = [...server === undefined ? [] : [previousGatewayName(server.name)], move.oldId, ...move.newId === undefined ? [] : [move.newId]];
+    leftovers.push(...names.map((name) => leftoverDockerLine("container", name)));
+  }
   leftovers.push(...createdImages(gateway).map((image) => leftoverDockerLine("image", image)));
   for (const line of new Set(leftovers)) { reported.add(line); print(line); }
+}
+
+const MOVE_UNLISTED = "Docker could not list the TeamClaude update's containers";
+
+type MoveContainers = Readonly<{ all: readonly string[]; present: readonly string[] }>;
+
+/** An unfinished update's containers, for the preview and the removal: neither has a name that says which one it is. */
+async function moveContainers(adapter: ModelGatewayDockerAdapter, move: GatewayMove): Promise<MoveContainers | undefined> {
+  const list = async (filter: string) => {
+    const result = await adapter.run(["container", "ls", "--all", "--no-trunc", "--quiet", "--filter", filter]);
+    return result.exitCode === 0 ? result.stdout.split(/\s+/u).filter((id) => id !== "") : undefined;
+  };
+  const labelled = await list(`label=${GATEWAY_MOVE_LABEL}=${move.oldId}`);
+  if (labelled === undefined) return undefined;
+  const all = [...new Set([move.oldId, ...(move.newId === undefined ? [] : [move.newId]), ...labelled])];
+  const present: string[] = [];
+  for (const id of all) {
+    const found = await list(`id=${id}`);
+    if (found === undefined) return undefined;
+    if (found.length > 0) present.push(id);
+  }
+  return { all, present };
+}
+
+const ofMove = (resource: ModelGatewayResourceRecord, moved: MoveContainers | undefined) =>
+  resource.kind === "container" && moved?.all.includes(resource.containerId ?? "") === true;
+
+/** By ID. One that is already gone is not reported as removed. */
+async function removeMoveContainers(adapter: ModelGatewayDockerAdapter, move: GatewayMove, print: (line: string) => void, problems: string[]): Promise<MoveContainers | undefined> {
+  const moved = await moveContainers(adapter, move);
+  if (moved === undefined) problems.push(MOVE_UNLISTED);
+  for (const id of moved?.present ?? []) {
+    const removed = await adapter.run(["container", "rm", "--force", id]);
+    if (removed.exitCode !== 0) problems.push(`Docker container ${id} removal failed`);
+    else print(`Removed Docker container ${id.slice(0, 12)}.`);
+  }
+  return moved;
 }
 
 export async function removeGateway(gateway: ModelGatewayInstallRecord | undefined, adapter: ModelGatewayDockerAdapter,
@@ -168,19 +267,21 @@ export async function removeGateway(gateway: ModelGatewayInstallRecord | undefin
     return;
   }
   const before = problems.length;
-  const endpoints = await recordedEndpointLine(gateway, volumesByOwner(gateway).ours, adapter);
+  const endpoints = await recordedEndpointLine(gateway, await goingVolumes(gateway, adapter), adapter);
   if (endpoints !== undefined) print(endpoints);
   const foreign = new Set<string>();
+  const moved = gateway.move === undefined ? undefined : await removeMoveContainers(adapter, gateway.move, print, problems);
   for (const resource of gateway.resources) {
+    if (ofMove(resource, moved)) continue;
     if (resource.kind === "container" && resource.created && !await removeContainer(adapter, resource, print, problems)) foreign.add(resource.name);
   }
   if (problems.length > before) return;
   const { ours, left } = volumesByOwner(gateway, foreign);
-  for (const name of ours) await removeVolume(adapter, name, print, problems);
+  const signedOut = await removeRecordedVolumes(adapter, ours, print, problems);
   for (const name of left) print(leftVolumeLine(adapter, name));
-  if (ours.length > 0) print(BALANCER_SIGN_OUT);
+  if (signedOut) print(BALANCER_SIGN_OUT);
   for (const image of createdImages(gateway)) {
     const removed = await adapter.run(["image", "rm", image]);
-    print(removed.exitCode === 0 ? `Removed Docker image ${image}.` : `Left Docker image ${image}: Docker refused to remove it. Remove it with: docker image rm ${image}`);
+    print(removed.exitCode === 0 ? `Removed Docker image ${image}.` : `Left Docker image ${image}: Docker refused to remove it. Remove it with: ${dockerCommand(adapter)} image rm ${image}`);
   }
 }

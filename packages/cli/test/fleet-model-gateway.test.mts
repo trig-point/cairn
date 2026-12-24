@@ -30,6 +30,8 @@ import { runInstall, runMemberInstall, type InstallContext, type InstallRequest 
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
 import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 
+const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
+
 const CA = await readFile(new URL("./fixtures/gateway-ca.pem", import.meta.url), "utf8");
 const LEAF = await readFile(new URL("./fixtures/gateway-leaf.pem", import.meta.url), "utf8");
 function normalizedCaBundle(pem: string): string {
@@ -159,7 +161,7 @@ async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] 
   const context = stopsAt === undefined ? host.context : onHostGateway(host);
   const lines: string[] = [];
   let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
-  const exit = await runSetupCommand(["install", ...argumentsList], { docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install", ...argumentsList], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => { lines.push(`? ${question}`); return Promise.resolve(Object.entries({ ...typed, ...replies }).find(([start]) => question.startsWith(start))?.[1] ?? ""); },
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
@@ -324,7 +326,7 @@ void test("setup install runs the host install again and fails while gemini is m
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;
-  const exit = await runSetupCommand(["install"], { docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install"], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
@@ -369,7 +371,7 @@ void test("setup stops and keeps the saved answers when other kinds are installe
   const path = await saveAnswers(host, [], undefined, ownLoginsAnswers());
   const saved = await readFile(path, "utf8");
   const lines: string[] = [];
-  const exit = await runSetupCommand(["install"], { docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install"], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries({ ...typed, ...NO_GATEWAY_REPLIES }).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [] });
