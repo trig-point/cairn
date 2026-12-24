@@ -65,3 +65,7 @@ The requirement above that a stopped stream keeps the last output and offers Ret
 - **WHEN** the stream stops and the run is still going
 - **THEN** the card says once that the machine is offline
 
+
+### Requirement: Throwaway requirement without a scenario
+
+This line makes the spec check fail on purpose. It is never merged.
