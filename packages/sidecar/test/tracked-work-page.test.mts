@@ -472,6 +472,12 @@ void test("CAI-6173: with lane data unknown, a started task keeps the open-prere
   assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [], false), ["in-flight", undefined]);
 });
 
+void test("a connected machine without a current list of lanes keeps a started task from claiming that it has no lane", () => {
+  const warned = (reason: NotReportingReason) => detail(buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel([member("CAI-1", "done"), member("CAI-2", "doing")]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, notReporting: [{ machine: "mini", reason }] })).keel?.tasks.find(({ task }) => task === "1.2")?.warning;
+  assert.deepEqual([warned("roster-stale"), warned("roster-not-sent"), warned("offline")], [undefined, undefined, { reason: "no-lane-or-pr" }]);
+});
+
 void test("CAI-6173: a prerequisite whose ticket state cannot be read is not named as open", () => {
   assert.deepEqual(warningOf([member("CAI-2", "doing")], [laneOn("CAI-2")]), ["in-flight", undefined]);
 });

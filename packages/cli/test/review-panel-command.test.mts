@@ -308,6 +308,18 @@ void test("a start that admission refuses has still removed an ended panel's sea
   assert.equal(existsSync(ended), false);
 });
 
+void test("a panel on a machine never activated prints the command that sets it up", posix, async context => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-panel-unset-")));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const prompt = join(base, "prompt.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const messages: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
+  const args = ["--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
+  assert.equal(await runReviewPanelCommand(args, () => {}, { openAdmission: () => ReviewAdmission.open(join(base, "admission")) }), 2);
+  assert.deepEqual(messages, ["cairn review-panel: Review admission is not set up on this machine; run cairn review-panel activate\n"]);
+});
+
 void test("rejects an API stage outside the credential budget and invalid seat IDs", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "options-check", "--include", "qwen3.8,musewonder-1.0"];
   const options = parseReviewPanelOptions(args);
