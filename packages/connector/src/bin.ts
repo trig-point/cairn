@@ -25,7 +25,6 @@ import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVers
 import { SlashCommandReader } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
-import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
@@ -88,12 +87,9 @@ import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts
 import { createSessionLister } from "./sessions/index.ts";
 import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
-import { LaunchReadback } from "./launch-readback.ts";
-import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
-import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
-import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
+import { createPaneReaders } from "./agent-readings.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
-import { hasClaudeProfileSession, prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
+import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
 import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
@@ -764,12 +760,6 @@ export async function buildConnector(
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
     },
-    livePermissionMode: new LivePermissionModeReader({
-      readClaude: (sessionId) => claudeReader.readPermissionMode(sessionId),
-      codex: new CodexPermissionModeReader(sharedCodexAppServer, resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path),
-      readGeminiProcessInfo: readPaneProcessInfo,
-      onDiagnostic,
-    }),
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
@@ -783,29 +773,13 @@ export async function buildConnector(
     maxOutstandingActions: connectorConfig.uplink.maxOutstandingActions,
     maxObservationActions: connectorConfig.uplink.maxObservationActions,
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
-    launchReadback: new LaunchReadback({
+    ...createPaneReaders({
+      transcript: connectorConfig.transcript,
+      stateRoot: connectorConfig.paths.stateRoot,
+      nodeId: credential.nodeId,
+      claudeReader,
+      codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
-      readProfilePin: (sessionId) => hasClaudeProfileSession(connectorConfig.paths.stateRoot, credential.nodeId, sessionId),
-      readSessionLaunch: (target) => readClaudeSessionLaunch(target, {
-        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      }),
-      readSessionVersion: (target) => readClaudeSessionVersion(target, {
-        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      }),
-      readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, {
-        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-        onDiagnostic,
-      }),
-      readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, {
-        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
-      }),
-      readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, {
-        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
-      }),
-      readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, {
-        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
-        onDiagnostic,
-      }),
       onDiagnostic,
     }),
     ...claudeSessionStatusOption(claudeSessionStatusReaderFor({
