@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { providerAccountsResultSchema } from "@cairn/contract";
+import { fileIdentity } from "../src/model-gateway/client-key.ts";
 import { createCodexLbAccounts } from "../src/uplink/codex-lb-accounts.ts";
 
 const signal = new AbortController().signal;
@@ -91,4 +95,24 @@ void test("a refused admin login is not tried again during its cooldown", async 
     assert.deepEqual(await accounts.list(signal), { status: "unavailable", reason: "authentication-failed" });
   }
   assert.equal(requests.length, 1);
+});
+
+void test("an unchanged login file is checked once, and a changed one again", async (context) => {
+  const { port } = await gateway(context);
+  const folder = mkdtempSync(join(tmpdir(), "cairn-codex-login-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, "login.json");
+  writeFileSync(path, "first");
+  let checks = 0;
+  const accounts = createCodexLbAccounts({ installedPort: port, usagePort: undefined, adminLoginPath: path, onDiagnostic: () => undefined,
+    readKey: () => {
+      checks += 1;
+      return Promise.resolve({ kind: "read", key: JSON.stringify({ username, password }), identity: fileIdentity(lstatSync(path, { bigint: true })) });
+    } });
+  await accounts.list(signal);
+  await accounts.list(signal);
+  assert.equal(checks, 1);
+  writeFileSync(path, "second version");
+  await accounts.list(signal);
+  assert.equal(checks, 2);
 });

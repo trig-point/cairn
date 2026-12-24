@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import type { ProviderAccountsResult, ProviderAccountsUnavailable } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
+import { fileIdentity, readPrivateClientKey } from "../model-gateway/client-key.ts";
 import {
   CODEX_LB_ROUTES, codexLbAccountRow, createCodexLbInventoryReader, parseLoginFile, type CodexLbLogin,
 } from "./codex-lb-usage.ts";
@@ -17,15 +19,30 @@ function adminLogin(text: string): CodexLbLogin | undefined {
     secret: file.password, accepts: (role) => role !== "guest" };
 }
 
+function currentIdentity(path: string): string | undefined {
+  try { return fileIdentity(lstatSync(path, { bigint: true })); } catch { return undefined; }
+}
+
+/** The private-file check starts PowerShell on Windows, so it runs again only when the file has changed. */
+function checkedOnChange(read: typeof readPrivateClientKey): typeof readPrivateClientKey {
+  let last: Readonly<{ path: string; result: Awaited<ReturnType<typeof readPrivateClientKey>> }> | undefined;
+  return async (path, signal) => {
+    if (!signal.aborted && last?.path === path && last.result.kind === "read" && last.result.identity === currentIdentity(path)) return last.result;
+    const result = await read(path, signal);
+    last = { path, result };
+    return result;
+  };
+}
+
 /**
  * The accounts of the codex-lb this machine's gateway installed, read as the admin in the private login file. A handle
  * is an HMAC under a key that lives as long as this process, because codex-lb's account id embeds the upstream one.
  */
-export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath, onDiagnostic, ...dependencies }: Readonly<{
+export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath, onDiagnostic, readKey = readPrivateClientKey, ...dependencies }: Readonly<{
   installedPort: number; usagePort: number | undefined; adminLoginPath: string | undefined;
   onDiagnostic: (message: string) => void;
 }> & NonNullable<Parameters<typeof createCodexLbInventoryReader>[1]>): ProviderAccountsPort {
-  const open = createCodexLbInventoryReader(adminLogin, dependencies);
+  const open = createCodexLbInventoryReader(adminLogin, { ...dependencies, readKey: checkedOnChange(readKey) });
   const handleKey = randomBytes(32);
   const handle = (accountId: string) => createHmac("sha256", handleKey).update(accountId).digest("base64url");
 
