@@ -95,8 +95,12 @@ void test("a project's row counts its waiting tickets with the oldest time, and 
   const sample = page.rail[0] ?? assert.fail("the sample has a rail");
   const lines = (readyWaits: typeof sample.readyWaits) => renderToStaticMarkup(createElement(ProjectRail, { page: { ...page, rail: [{ ...sample, readyWaits }] }, selectedId: null, onSelect: () => {} }))
     .replace(/<[^>]+>/gu, "\n").split("\n").filter((line) => /ready, no lane|Cannot tell|not connected/u.test(line));
-  assert.deepEqual(lines({ waiting: 3, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 2, notConnected: ["mini", "win"] }),
+  assert.deepEqual(lines({ waiting: 3, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 2, notConnected: ["mini", "win"], judged: "yes" }),
     ["3 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if waiting: 2 tickets", "mini, win not connected"]);
-  assert.deepEqual(lines({ waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }), ["Cannot tell if waiting: 1 ticket"]);
-  assert.deepEqual([lines({ waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] }), lines(undefined)], [[], []]);
+  assert.deepEqual(lines({ waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "yes" }), ["Cannot tell if waiting: 1 ticket"]);
+  const none = { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] };
+  assert.deepEqual(lines({ ...none, judged: "readiness-not-confirmed" }), ["Cannot tell if tickets wait: plan or tickets not up to date"]);
+  assert.deepEqual(lines({ ...none, waiting: 1, longestSince: "2026-12-22T12:00:00.000Z", judged: "readiness-not-confirmed" }),
+    ["1 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if other tickets wait: plan or tickets not up to date"]);
+  assert.deepEqual([lines({ ...none, judged: "yes" }), lines({ ...none, judged: "no-plan" }), lines(undefined)], [[], [], []]);
 });

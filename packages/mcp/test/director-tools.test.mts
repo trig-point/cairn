@@ -293,13 +293,15 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 });
 
 const issue = (identifier: string) => ({issueRef: {connectionId: "linear", externalId: `internal-${identifier}`}, identifier, task: null});
-/** The board as the host sends it: the first project has waits, the second only doubt, the third is empty, and the last was never read. */
+/** The board as the host sends it: the first project has waits, the second only doubt, the third has a plan with nothing ready, the fourth no plan, and the last an old plan. */
 const board = (project: string | null, lanes = true) => {
 	const {rail, selection, ...page} = trackedWorkSamplePage(project);
-	const waits = [{waiting: 2, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"]}, {waiting: 0, longestSince: null, cannotTell: 2, notConnected: []}];
+	const none = {waiting: 0, longestSince: null, cannotTell: 0, notConnected: [], judged: "yes"};
+	const waits = [{waiting: 2, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"], judged: "yes"}, {...none, cannotTell: 2},
+		none, {...none, judged: "no-plan"}, {...none, judged: "readiness-not-confirmed"}];
 	const detail = selection.kind === "project" ? selection.detail : assert.fail(selection.kind);
 	return {type: "tracked-work.summary.snapshot", version: "1", summary: JSON.stringify(trackedWorkSummarySchema.parse({...page,
-		rail: rail.map((entry, index) => ({...entry, ...(lanes ? {readyWaits: waits[index] ?? {waiting: 0, longestSince: null, cannotTell: 0, notConnected: []}} : {})})),
+		rail: rail.map((entry, index) => ({...entry, ...(lanes ? {readyWaits: waits[index]} : {})})),
 		selection: {kind: "project", detail: {...detail, members: detail.members, completed: null, pullRequests: null, notes: [], keelNotes: {notInKeel: 0}, readyTickets: [
 			{...issue("CAI-5412"), since: "2026-12-22T12:00:00.000Z"}, {...issue("CAI-9"), since: "2026-12-23T12:00:00.000Z"}, {...issue("CAI-5410"), reason: "lanes-not-read"}]}}}))};
 };
@@ -312,9 +314,9 @@ void test("the ready tickets read counts every project in one read, and one that
 	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
 		{project: "Sample tracker", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
 		{project: "Sample review-service", waits: ["Cannot tell if waiting: 2 tickets"]},
-		{project: "Sample installer", waits: ["None seen, or its plan was not read"]},
-		{project: "Sample antigravity", waits: ["None seen, or its plan was not read"]},
-		{project: "Sample project muse", waits: ["Cannot tell: project not read yet"]},
+		{project: "Sample installer", waits: ["No ready ticket seen waiting"]},
+		{project: "Sample antigravity", waits: ["Cairn has no plan for this project"]},
+		{project: "Sample project muse", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
 	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
 	const bare = await host(context, () => board(null, false));
@@ -327,12 +329,12 @@ void test("a named project gives its ready tickets in the host's order, those th
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready("sample TRACKER"));
 	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker",
-		waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected", "Cairn has no plan for this project"],
+		waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"],
 		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
 		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]);
 	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
-	const none = await call(ready("Sample installer"));
-	assert.deepEqual((JSON.parse(none.text) as {projects: {waits: string[]}[]}).projects[0]?.waits, ["No ready ticket seen waiting", "Cairn has no plan for this project"]);
+	const old = await call(ready("Sample project muse"));
+	assert.deepEqual((JSON.parse(old.text) as {projects: {waits: string[]}[]}).projects[0]?.waits, ["Cannot tell if tickets wait: plan or tickets not up to date"]);
 });
 
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
