@@ -774,7 +774,7 @@ void test("tunnel routing is persisted, identical reruns change no byte or job, 
     const repository = MODEL_GATEWAY_IMAGES.claude.reference.split(":")[0]!;
     const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
     const earlier = MODEL_GATEWAY_IMAGES.claude.earlier as (typeof pin)[];
-    earlier.push(pin);
+    const added = earlier.push(pin) - 1;
     const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
     await writeFile(fixture.paths.recordPath, JSON.stringify({ ...record, modelGateway: { publicCaPath: join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem"),
       resources: [{ kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], created: true }] } }));
@@ -785,7 +785,7 @@ void test("tunnel routing is persisted, identical reruns change no byte or job, 
         await installed({ ...fixture, context: { ...fixture.context, docker: { ...fixture.context.docker, run } } }, rerun);
         assert.deepEqual(gatewayLines(), expected);
       }
-    } finally { earlier.length = 0; }
+    } finally { earlier.splice(added, 1); }
     const before = await treeBytes(fixture.root);
     fixture.launchctl.calls.length = 0;
     const taskCount = fixture.scheduler?.operations.length;

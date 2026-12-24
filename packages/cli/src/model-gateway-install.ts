@@ -433,7 +433,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     return prepareModelGatewayInstall(inputs, plan);
   });
   if ("reason" in preflight) return preflight.reason;
-  printEarlierPins(inputs, plan, preflight.existingContainers);
+  printEarlierPins(inputs, plan);
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
     if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => kind !== "gemini" && !balancers.includes(kind)
       && findGatewayPin(kind, resource.image) !== undefined)) inputs.print(`Left Docker container ${resource.name} unchanged.`);
@@ -2157,10 +2157,8 @@ async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter
   return resolved;
 }
 
-function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, plan: ModelGatewayPlan,
-  existingContainers: ReadonlyMap<string, ExistingContainer>): void {
+function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, plan: ModelGatewayPlan): void {
   for (const container of selectedContainers(plan)) {
-    if (!existingContainers.get(container.name)?.exists) continue;
     const line = earlierGatewayPinLine(BALANCER_OF[container.kind], container.image);
     if (line !== undefined) inputs.print(line);
   }

@@ -322,7 +322,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Reuse the operator action path from 7.2 and the native TeamClaude admin API. Add via dashboard sign-in with agent-browser where qualified. Enable remove and re-login after the owner API can target and verify the exact account. TeamClaude 1.1.33 and later sign one named account in again and refuse a different one (CAI-5013), so 7.4 comes first. Tests: disposable add, exact-target remove and re-login, mismatched login leaves the account intact and a client key cannot manage accounts. Operator check: exercise the qualified actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
 
-- [ ] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
+- [x] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
 
   Only the pin; the old one moves to the list of earlier versions from 7.26. Starts after 7.24, which can replace the container, and 7.27. The quota probe is 7.25. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 7.24 makes no copy.
 
