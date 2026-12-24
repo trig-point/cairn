@@ -1204,7 +1204,7 @@ void test("a start seen while the Enter waits for the port presses nothing", asy
 });
 
 void test("a transcript read open when the check ends and then failing does not end the watch", async () => {
-  let failCheck = (_error: Error): void => undefined;
+  let failCheck: (error: Error) => void = () => undefined;
   // Read 2 is the check's first and read 3 the first look for the start.
   const { response } = await confirmOnSteppedClock(nowMs => nowMs < 500 ? emptyBox : submitted, {
     read: (_nowMs, call) => {
