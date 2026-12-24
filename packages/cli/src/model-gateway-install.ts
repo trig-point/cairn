@@ -18,7 +18,7 @@ import { memberGatewayRerunCommand } from "./install-command.ts";
 import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
-import { CodexLoginsProblem, ensureCodexLogins } from "./codex-lb-logins.ts";
+import { CODEX_LB_CONTAINER_PORT, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
 import { removeContainer, removeVolume } from "./uninstall-docker.ts";
@@ -2095,7 +2095,7 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     volume: override?.codexLbVolume ?? "codex-lb-data",
     mountPath: "/var/lib/codex-lb",
     ports: [
-      { hostPort: override?.codexDashboardHostPort ?? CODEX_LB_HOST_PORT, containerPort: 2455 },
+      { hostPort: override?.codexDashboardHostPort ?? CODEX_LB_HOST_PORT, containerPort: CODEX_LB_CONTAINER_PORT },
       { hostPort: override?.codexOAuthHostPort ?? CODEX_LB_OAUTH_HOST_PORT, containerPort: 1455 },
     ],
     command: [],
@@ -2623,7 +2623,7 @@ async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPor
 }
 
 async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
-  const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === 2455)?.hostPort;
+  const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === CODEX_LB_CONTAINER_PORT)?.hostPort;
   if (dashboardPort === undefined) return "codex-lb dashboard unavailable.";
   const interruption = new AbortController();
   const { signal } = interruption;
@@ -2636,7 +2636,7 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
     let readiness = await confirmedCodexLoginReady(inputs, outcome.kind, dashboardPort, containerId, signal);
     const signIn = readiness === "not-ready" && canConfirmCodexLogin(outcome.kind);
     await installWait({ ...inputs, signal }, "opening codex-lb dashboard", inputs.clock ?? admissionClock, () => showCodexDashboard(inputs, dashboardPort, signIn && printsToTerminal(inputs), signal));
-    printCodexSteps(inputs, outcome, signIn, logins.operatorFile);
+    printCodexSteps(inputs, outcome, signIn, codexSignInStep(logins.signIn));
     if (signIn) {
       const prompt = "Finished codex-lb sign-in? [Y/n] ";
       const confirm = (outcome.kind === "token-found" || logins.firstPassword ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
@@ -2662,18 +2662,18 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
 
 /** Only a codex-lb that Cairn created, on this Cairn's own pin, gets Cairn's logins. */
 async function provisionCodexLogins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string, dashboardPort: number,
-  signal: AbortSignal): Promise<Readonly<{ operatorFile?: string | undefined; firstPassword: boolean }>> {
+  signal: AbortSignal): Promise<Readonly<{ signIn?: CodexSignIn | undefined; firstPassword: boolean }>> {
   if (inputs.codexGatewayImage !== undefined || earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined
-    || !containerWasCreatedByCairn(inputs.record, plan.codexLb.name, containerId)) return { firstPassword: false };
+    || !containerWasCreatedByCairn(inputs.record, plan.codexLb.name, containerId)) return { signIn: untriedCodexSignIn(inputs.stateDirectory), firstPassword: false };
   const clock = inputs.clock ?? admissionClock;
   const { receipt } = inputs;
   return installWait({ ...inputs, signal }, "setting up codex-lb logins", clock, async () => {
     const passwordSet = await waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal) === "configured";
-    const operatorFile = await ensureCodexLogins({ adapter: inputs.adapter, containerId, stateDirectory: inputs.stateDirectory, platform: inputs.platform,
+    const codexSignIn = await ensureCodexLogins({ adapter: inputs.adapter, containerId, stateDirectory: inputs.stateDirectory, platform: inputs.platform,
       passwordSet, clock, signal, print: inputs.print, writeOperations: inputs.writeOperations,
       makeFolderPrivate: () => createCaDirectory(inputs, plan.publicCaPath),
       recordFile: async (path) => { if (receipt !== undefined) await recordInstallWrite(receipt, { kind: "file", path }, "created"); } });
-    return { operatorFile, firstPassword: !passwordSet };
+    return { signIn: codexSignIn, firstPassword: !passwordSet };
   });
 }
 
@@ -2738,8 +2738,7 @@ function showCodexDashboard(inputs: ModelGatewayResourceInputs, dashboardPort: n
   return showBrowserPage(page, inputs.dashboardBrowser, inputs.print, signal);
 }
 
-function printCodexSteps(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome, signIn: boolean, operatorFile: string | undefined): void {
-  const known = operatorFile === undefined ? "Sign in with your dashboard password." : `Sign in with the user name and password in ${operatorFile}.`;
+function printCodexSteps(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome, signIn: boolean, known: string): void {
   if (outcome.kind === "nonterminal") inputs.print("Bootstrap token is shown only in a terminal.");
   if (!signIn) {
     if (outcome.kind === "configured") inputs.print(known);

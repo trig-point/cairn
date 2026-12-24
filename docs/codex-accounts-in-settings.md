@@ -16,7 +16,11 @@ Sign in to the codex-lb dashboard with the user name and password from `codex-lb
 
 If the install stops halfway, run it again: it finishes these logins with the same passwords. Keep `codex-lb-logins.json`, because the rerun needs it. If you change the `admin` password before the logins are finished, Cairn cannot finish them.
 
-Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below. Uninstalling Cairn deletes the three files.
+At each run the installer tries the Operator's password and names a file whose password still works. If it cannot check, it says to try the file. It never changes a password you have changed.
+
+Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below.
+
+Uninstalling Cairn deletes the three files together with codex-lb's Docker volume. If the volume stays, for example because Docker is stopped, uninstall keeps `codex-lb-logins.json` and names it: without it nobody can sign in to that codex-lb again. A later install uses the same file. Once the volume is gone, the next uninstall deletes the file.
 
 ## Who can read the login files
 

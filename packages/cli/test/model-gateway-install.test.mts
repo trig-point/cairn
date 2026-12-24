@@ -223,17 +223,20 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public runWithInput = async (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal = new AbortController().signal,
     output: (chunk: string, stream: "stdout" | "stderr") => void = () => undefined): Promise<DockerCommandResult> => {
     this.calls.push({ argumentsList: [...argumentsList], outputMode: "capture" });
-    this.codexLoginSetups += 1;
-    const given = JSON.parse(await input(signal)) as Record<"admin" | "operator" | "guest", { password: string }> & { missing: readonly ("operator" | "guest")[] };
+    const given = JSON.parse(await input(signal)) as Partial<Record<"check" | "admin" | "operator" | "guest", { password: string }>> & { missing: readonly ("operator" | "guest")[] };
+    if (given.admin !== undefined) this.codexLoginSetups += 1;
     const answer = this.codexLoginAnswers.shift();
     if (answer instanceof Error) throw answer;
     const state = (who: "admin" | "operator" | "guest") => {
-      if (!this.codexPasswords.has(who)) this.codexPasswords.set(who, given[who].password);
-      return this.codexPasswords.get(who) === given[who].password ? "ok" : "refused";
+      if (!this.codexPasswords.has(who)) this.codexPasswords.set(who, given[who]!.password);
+      return this.codexPasswords.get(who) === given[who]!.password ? "ok" : "refused";
     };
-    const admin = answer ?? { admin: state("admin") };
+    const said: Record<string, unknown> = { ...answer };
+    if (answer === undefined && given.check !== undefined) said.operator = this.codexPasswords.get("operator") === given.check.password ? "ok" : "refused";
+    if (answer === undefined && given.admin !== undefined) said.admin = state("admin");
+    if (answer === undefined && said.admin === "ok") for (const who of given.missing) said[who] = state(who);
     if (this.codexPasswords.has("admin")) this.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
-    output(JSON.stringify(admin.admin !== "ok" || answer !== undefined ? admin : { ...admin, ...Object.fromEntries(given.missing.map((who) => [who, state(who)])) }), "stdout");
+    output(JSON.stringify(said), "stdout");
     return { exitCode: 0, stdout: "" };
   };
 
@@ -3955,6 +3958,7 @@ for (const [stopped, answer, reached] of [["after the passwords are saved", new 
       return text;
     }, signal, output);
     assert.equal(await gateway.run(), "codex-lb login incomplete.");
+    if (answer instanceof Error) assert.ok(gateway.output.includes(`Missing: Operator and guest logins (no answer). Cairn's passwords are in ${gateway.paths.saved}.`), gateway.output.join("\n"));
     const saved = await gateway.passwords();
     assert.equal(saved.length, 3);
     assert.deepEqual(await gateway.held(), reached.filter((who) => who !== "admin"));
@@ -3998,7 +4002,7 @@ void test("Cairn waits as long as codex-lb asks after refused logins, once", asy
   gateway.adapter.codexLoginAnswers.push({ admin: "ok", wait: 30 }, { wait: 30 });
   assert.equal(await gateway.run({ everyKind: true }), "codex-lb login incomplete.");
   assert.equal(gateway.adapter.codexLoginSetups, 4);
-  assert.ok(gateway.output.includes("codex-lb still limits logins. Try again in a few minutes."));
+  assert.ok(gateway.output.includes(`Missing: guest login (codex-lb still limits logins, try again in a few minutes). Cairn's passwords are in ${gateway.paths.saved}.`), gateway.output.join("\n"));
 }));
 
 void test("a password somebody changed is tried once and left, and the sign-in goes on", async () => withTemporaryDirectory(async (directory) => {
@@ -4009,10 +4013,58 @@ void test("a password somebody changed is tried once and left, and the sign-in g
   gateway.adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
   assert.equal(await gateway.run(), undefined);
   assert.equal(gateway.adapter.codexLoginSetups, 2);
-  assert.ok(gateway.output.includes("codex-lb refused Cairn's saved password. That user was left unchanged."));
+  assert.ok(gateway.output.includes("codex-lb refused Cairn's saved admin password. Missing: Operator and guest logins."));
   assert.ok(gateway.output.includes("1. Sign in with your dashboard password."));
   assert.deepEqual([gateway.adapter.codexPasswords.get("admin"), await gateway.held()], ["changed by a person", []]);
 }));
+
+for (const [step, answer, missing, refused] of [
+  ["the Operator", { admin: "ok", failed: "users 500" }, "Operator and guest logins (users 500)", undefined],
+  ["the guest", { admin: "ok", operator: "ok", failed: "settings 500" }, "guest login (settings 500)", undefined],
+  ["the guest, with the Operator refused,", { admin: "ok", operator: "refused", failed: "settings 500" }, "guest login (settings 500)", "codex-lb refused Cairn's saved Operator password. Missing: Operator login."],
+] as const) void test(`a codex-lb setup that fails at ${step} names each missing login and the file with a password that works, then the retry`, async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  gateway.adapter.codexLoginAnswers.push(answer);
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  const expected = [`Missing: ${missing}. Sign in with the admin user name and password in ${gateway.paths.saved}.`, "Retry: cairn model-gateway login"];
+  assert.deepEqual(gateway.output.slice(-2), expected);
+  if (refused !== undefined) assert.equal(gateway.output.at(-3), refused);
+}));
+
+for (const [state, arrange, step, refused] of [
+  ["the Operator password was changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed"); }, "Sign in with the admin user name and password in SAVED.", true],
+  ["both passwords were changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed").set("admin", "changed"); }, "Sign in with your dashboard password.", true],
+  ["the Operator password was changed and the saved file deleted", async ({ adapter, paths }) => { adapter.codexPasswords.set("operator", "changed"); await rm(paths.saved); }, "Sign in with your dashboard password.", true],
+  ["only the saved file was deleted", ({ paths }) => rm(paths.saved), "Sign in with the user name and password in OPERATOR.", false],
+  ["codex-lb limits logins", ({ adapter }) => { adapter.codexLoginAnswers.push({ wait: 30 }); }, "Sign in with your dashboard password, or try the one in OPERATOR.", false],
+  ["the install record no longer names the container as Cairn's", ({ adapter, record }) => { delete record.modelGateway; adapter.labelled.clear(); }, "Sign in with your dashboard password, or try the one in OPERATOR.", false],
+] as readonly (readonly [string, (gateway: ReturnType<typeof codexGateway>) => unknown, string, boolean])[]) void test(`after ${state}, the sign-in step names only a password that works`, async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  assert.equal(await gateway.run(), undefined);
+  await arrange(gateway);
+  const before = [await readFile(gateway.paths.operator, "utf8"), await readFile(gateway.paths.guest, "utf8"), new Map(gateway.adapter.codexPasswords)];
+  assert.equal(await gateway.run({ everyKind: true }), undefined, gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((line) => line.includes("Sign in with")).map((line) => line.replace(/^1\. /u, "")), [step.replace("SAVED", gateway.paths.saved).replace("OPERATOR", gateway.paths.operator)]);
+  assert.equal(gateway.output.includes(`codex-lb refused the password in ${gateway.paths.operator}.`), refused);
+  assert.deepEqual([await readFile(gateway.paths.operator, "utf8"), await readFile(gateway.paths.guest, "utf8"), gateway.adapter.codexPasswords], before);
+}));
+
+void test("a reinstall over a codex-lb volume that uninstall left signs in with the saved file", async () => {
+  for (const container of ["kept", "gone", "changed"] as const) await withTemporaryDirectory(async (directory) => {
+    const gateway = codexGateway(directory), { adapter, paths } = gateway;
+    assert.equal(await gateway.run(), undefined);
+    const saved = await gateway.passwords();
+    // What that uninstall leaves: the volume, the saved file, and with Docker stopped the container too.
+    delete gateway.record.modelGateway;
+    for (const path of [paths.operator, paths.guest]) await rm(path);
+    if (container === "gone") adapter.containers.clear();
+    if (container === "changed") adapter.labelled.clear();
+    assert.equal(await gateway.run(), undefined, container);
+    assert.deepEqual(await gateway.passwords(), saved);
+    assert.deepEqual(await gateway.held(), container === "changed" ? [] : ["operator", "guest"], container);
+    assert.ok(gateway.output.some((line) => line.endsWith(container === "changed" ? `or try the one in ${paths.saved}.` : `user name and password in ${paths.operator}.`)), gateway.output.join("\n"));
+  });
+});
 
 void test("a codex-lb made again without its data gets its logins again", async () => withTemporaryDirectory(async (directory) => {
   const gateway = codexGateway(directory);
@@ -4024,6 +4076,16 @@ void test("a codex-lb made again without its data gets its logins again", async 
   assert.equal(await gateway.run(), "codex-lb login incomplete.");
   assert.deepEqual(await gateway.held(), [], "a login file of the old codex-lb stayed");
   assert.equal(await gateway.run(), undefined);
+  assert.deepEqual(await gateway.held(), ["operator", "guest"]);
+}));
+
+void test("an unreadable saved file costs no finished login file", async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  assert.equal(await gateway.run(), undefined);
+  await writeFile(gateway.paths.saved, "{");
+  gateway.adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false };
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  assert.ok(gateway.output.includes(`${gateway.paths.saved} cannot be read.`));
   assert.deepEqual(await gateway.held(), ["operator", "guest"]);
 }));
 

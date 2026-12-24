@@ -7,6 +7,8 @@ import type { AdmissionClock } from "./admission-probe.ts";
 import { withinGatewayReadiness } from "./model-gateway-dashboard.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
+/** Where codex-lb listens inside its container; the host's port can differ. */
+export const CODEX_LB_CONTAINER_PORT = 2455;
 const LOGIN_SETUP_MILLISECONDS = 60_000;
 /** codex-lb counts refused logins over one minute, so a longer answer is not its limit. */
 const LONGEST_LOGIN_WAIT_SECONDS = 120;
@@ -14,7 +16,9 @@ const LONGEST_LOGIN_WAIT_SECONDS = 120;
 type UserLogin = Readonly<{ username: string; password: string }>;
 type SavedLogins = Readonly<{ admin: UserLogin; operator: UserLogin; guest: Readonly<{ password: string }> }>;
 type LoginState = "ok" | "refused";
-type LoginReply = Readonly<{ admin?: LoginState; operator?: LoginState; guest?: LoginState; wait?: number; failed?: string }>;
+/** `check` only tries an Operator login that is already made; `admin` sets up codex-lb and makes the `missing` logins. */
+type LoginRequest = Partial<SavedLogins> & Readonly<{ check?: UserLogin | undefined; missing: readonly ("operator" | "guest")[] }>;
+type LoginReply = Readonly<{ admin?: LoginState; operator?: LoginState; guest?: LoginState; wait?: number; failed?: string; cause?: unknown }>;
 
 /** Its message is safe to print: it never holds a password or a codex-lb reply. */
 export class CodexLoginsProblem extends Error {}
@@ -39,7 +43,7 @@ def client():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 def call(session, method, path, body=None):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request("http://127.0.0.1:2455/api/" + path, method=method, data=data, headers={"content-type": "application/json"})
+    request = urllib.request.Request("http://127.0.0.1:${CODEX_LB_CONTAINER_PORT}/api/" + path, method=method, data=data, headers={"content-type": "application/json"})
     try:
         with session.open(request, timeout=20) as reply:
             raw = reply.read()
@@ -79,7 +83,7 @@ def make_guest(admin):
         need("guest password", call(admin, "POST", "dashboard-auth/guest/password", given["guest"]))
         need("guest access", call(admin, "PUT", "settings", {"guestAccessEnabled": True}))
     login("guest", "guest/login", given["guest"])
-try:
+def set_up():
     first = client()
     if need("session", call(first, "GET", "dashboard-auth/session"))["localPasswordConfigured"] is False:
         reply = call(first, "POST", "dashboard-auth/password/setup", {"password": given["admin"]["password"]})
@@ -91,6 +95,11 @@ try:
             make_operator(admin)
         if "guest" in given["missing"]:
             make_guest(admin)
+try:
+    if "check" in given:
+        login("operator", "password/login", given["check"])
+    if "admin" in given:
+        set_up()
 except Stop:
     pass
 except Exception as error:
@@ -103,18 +112,46 @@ function makeLogins(): SavedLogins {
   return { admin: { username: "admin", password: password() }, operator: { username: "cairn-settings", password: password() }, guest: { password: password() } };
 }
 
-async function readSavedLogins(path: string, platform: NodeJS.Platform): Promise<SavedLogins | undefined> {
-  if (!existsSync(path)) return undefined;
+async function readPrivateJson(path: string, platform: NodeJS.Platform): Promise<unknown> {
   const entry = await lstat(path);
   // On Windows the folder, made private before this read, decides who can open the file.
   const open = platform !== "win32" && ((entry.mode & 0o077) !== 0 || entry.uid !== process.getuid?.());
   if (!entry.isFile() || open) throw new CodexLoginsProblem(`${path} is not private to this user.`);
-  let saved: Partial<SavedLogins> | null;
-  try { saved = JSON.parse(await readFile(path, "utf8")) as Partial<SavedLogins> | null; }
+  try { return JSON.parse(await readFile(path, "utf8")) as unknown; }
   catch (cause) { throw new CodexLoginsProblem(`${path} cannot be read.`, { cause: (cause as NodeJS.ErrnoException).code }); }
-  const fields = [saved?.admin?.username, saved?.admin?.password, saved?.operator?.username, saved?.operator?.password, saved?.guest?.password];
+}
+
+function requireText(path: string, fields: readonly unknown[]): void {
   if (!fields.every((field) => typeof field === "string" && field !== "")) throw new CodexLoginsProblem(`${path} cannot be read.`);
+}
+
+async function readSavedLogins(path: string, platform: NodeJS.Platform): Promise<SavedLogins | undefined> {
+  if (!existsSync(path)) return undefined;
+  const saved = await readPrivateJson(path, platform) as Partial<SavedLogins> | null;
+  requireText(path, [saved?.admin?.username, saved?.admin?.password, saved?.operator?.username, saved?.operator?.password, saved?.guest?.password]);
   return saved as SavedLogins;
+}
+
+async function readOperatorLogin(path: string, platform: NodeJS.Platform): Promise<UserLogin | undefined> {
+  if (!existsSync(path)) return undefined;
+  const login = await readPrivateJson(path, platform) as Partial<UserLogin> | null;
+  requireText(path, [login?.username, login?.password]);
+  return login as UserLogin;
+}
+
+/** A file with a login for codex-lb. `tried` says whose login just worked; without it nobody tried. */
+export type CodexSignIn = Readonly<{ file: string; tried?: "Operator" | "admin" }>;
+
+/** For a codex-lb that Cairn does not sign in to: a file it may still accept. */
+export function untriedCodexSignIn(stateDirectory: string): CodexSignIn | undefined {
+  const { operator, saved } = codexLoginPaths(stateDirectory);
+  const file = [operator, saved].find((path) => existsSync(path));
+  return file === undefined ? undefined : { file };
+}
+
+export function codexSignInStep(signIn: CodexSignIn | undefined): string {
+  if (signIn?.tried === undefined) return `Sign in with your dashboard password${signIn === undefined ? "" : `, or try the one in ${signIn.file}`}.`;
+  return `Sign in with the ${signIn.tried === "admin" ? "admin " : ""}user name and password in ${signIn.file}.`;
 }
 
 type CodexLoginInputs = Readonly<{
@@ -133,31 +170,26 @@ type CodexLoginInputs = Readonly<{
 }>;
 
 /**
- * Makes Cairn's logins in a codex-lb that Cairn created, or finishes them after a stop. A login whose file exists is done
- * and never touched again. A password Cairn did not save is a person's, so that codex-lb stays as it is. Returns the
- * Operator's file once it exists.
+ * Makes Cairn's logins in a codex-lb that Cairn created, or finishes them after a stop. A login whose file exists is never
+ * made again. A password Cairn did not save is a person's, so that codex-lb stays as it is. Returns a login that works now.
  */
-export async function ensureCodexLogins(inputs: CodexLoginInputs): Promise<string | undefined> {
+export async function ensureCodexLogins(inputs: CodexLoginInputs): Promise<CodexSignIn | undefined> {
   const paths = codexLoginPaths(inputs.stateDirectory);
   const missing = () => (["operator", "guest"] as const).filter((who) => !existsSync(paths[who]));
-  if (inputs.passwordSet && !existsSync(paths.saved)) return undefined;
-  if (inputs.passwordSet && missing().length === 0) return paths.operator;
+  if (inputs.passwordSet && (missing().length === 0 || !existsSync(paths.saved))) return tryFinishedLogins(inputs, paths);
   const folderProblem = await inputs.makeFolderPrivate();
   if (folderProblem !== undefined) throw new CodexLoginsProblem(folderProblem);
   const save = async (path: string, login: object) => {
     await inputs.recordFile(path);
     await writeConfigFileAtomically(path, `${JSON.stringify(login)}\n`, { replaceExisting: true }, inputs.writeOperations);
   };
+  const found = await readSavedLogins(paths.saved, inputs.platform);
   // Without a password, this is a different codex-lb from the one these files were written for.
   if (!inputs.passwordSet) for (const path of [paths.operator, paths.guest]) await rm(path, { force: true });
-  let logins = await readSavedLogins(paths.saved, inputs.platform);
-  if (logins === undefined) {
-    logins = makeLogins();
-    await save(paths.saved, logins);
-  }
-  const saved = logins;
+  const saved = found ?? makeLogins();
+  if (found === undefined) await save(paths.saved, saved);
   const attempt = async () => {
-    const reply = await setUpLogins(inputs, saved, missing());
+    const reply = await askCodexLb(inputs, { ...saved, check: await readOperatorLogin(paths.operator, inputs.platform), missing: missing() });
     for (const who of missing()) if (reply[who] === "ok") await save(paths[who], saved[who]);
     return reply;
   };
@@ -166,10 +198,46 @@ export async function ensureCodexLogins(inputs: CodexLoginInputs): Promise<strin
     await waitForLoginLimit(inputs, reply.wait);
     reply = await attempt();
   }
-  if (reply.wait !== undefined) throw new CodexLoginsProblem("codex-lb still limits logins. Try again in a few minutes.");
-  if ([reply.admin, reply.operator, reply.guest].includes("refused")) inputs.print("codex-lb refused Cairn's saved password. That user was left unchanged.");
-  else if (missing().length > 0) throw new CodexLoginsProblem(`codex-lb logins could not be made (${reply.failed ?? "no answer"}).`);
-  return existsSync(paths.operator) ? paths.operator : undefined;
+  reportMissing(inputs, paths, reply, missing());
+  if (reply.operator === "ok") return { file: paths.operator, tried: "Operator" };
+  return reply.admin === "ok" ? { file: paths.saved, tried: "admin" } : undefined;
+}
+
+type CodexLoginPaths = ReturnType<typeof codexLoginPaths>;
+
+const refusedFile = (path: string): string => `codex-lb refused the password in ${path}.`;
+
+/** Logins made earlier: a person may have changed a password since, so only an answer from codex-lb says which file still works. */
+async function tryFinishedLogins(inputs: CodexLoginInputs, paths: CodexLoginPaths): Promise<CodexSignIn | undefined> {
+  const check = await readOperatorLogin(paths.operator, inputs.platform);
+  if (check === undefined) return undefined;
+  const { operator } = await askCodexLb(inputs, { check, missing: [] });
+  if (operator === "ok") return { file: paths.operator, tried: "Operator" };
+  if (operator === undefined) return { file: paths.operator };
+  inputs.print(refusedFile(paths.operator));
+  const saved = await readSavedLogins(paths.saved, inputs.platform);
+  if (saved === undefined) return undefined;
+  const { admin } = await askCodexLb(inputs, { admin: saved.admin, missing: [] });
+  if (admin === "refused") return undefined;
+  return admin === "ok" ? { file: paths.saved, tried: "admin" } : { file: paths.saved };
+}
+
+const missingLogins = (logins: readonly ("operator" | "guest")[]): string =>
+  `Missing: ${logins.map((who) => who === "operator" ? "Operator" : who).join(" and ")} login${logins.length === 1 ? "" : "s"}`;
+
+/** A refusal is a person's change, so it is named and the install goes on. Any other missing login stops this step. */
+function reportMissing(inputs: CodexLoginInputs, paths: CodexLoginPaths, reply: LoginReply, missing: readonly ("operator" | "guest")[]): void {
+  if (reply.operator === "refused" && !missing.includes("operator")) inputs.print(refusedFile(paths.operator));
+  const refused = missing.filter((who) => reply.admin === "refused" || reply[who] === "refused");
+  for (const who of reply.admin === "refused" ? ["admin"] as const : refused) {
+    const without = who === "admin" ? refused : [who];
+    inputs.print(`codex-lb refused Cairn's saved ${who === "operator" ? "Operator" : who} password. ${missingLogins(without)}.`);
+  }
+  const failed = missing.filter((who) => !refused.includes(who));
+  if (failed.length === 0) return;
+  const reason = reply.wait === undefined ? reply.failed ?? "no answer" : "codex-lb still limits logins, try again in a few minutes";
+  const next = reply.admin === "ok" ? codexSignInStep({ file: paths.saved, tried: "admin" }) : `Cairn's passwords are in ${paths.saved}.`;
+  throw new CodexLoginsProblem(`${missingLogins(failed)} (${reason}). ${next}`, { cause: reply.cause });
 }
 
 /** codex-lb rounds its answer down, so its limit ends within the second after it. */
@@ -179,13 +247,17 @@ async function waitForLoginLimit({ clock, print, signal }: CodexLoginInputs, ask
   signal.throwIfAborted();
 }
 
-async function setUpLogins({ adapter, containerId, clock, signal }: CodexLoginInputs, logins: SavedLogins, missing: readonly string[]): Promise<LoginReply> {
+async function askCodexLb({ adapter, containerId, clock, signal }: CodexLoginInputs, request: LoginRequest): Promise<LoginReply> {
   if (adapter.runWithInput === undefined) throw new Error("This Docker adapter cannot pass a login over standard input.");
   let answer = "";
-  const result = await withinGatewayReadiness(clock, clock.now() + LOGIN_SETUP_MILLISECONDS, (operationSignal) =>
-    adapter.runWithInput!(["exec", "-i", containerId, "python3", "-c", CODEX_LOGINS_SCRIPT], () => Promise.resolve(JSON.stringify({ ...logins, missing })),
-      operationSignal, (chunk, stream) => { if (stream === "stdout") answer += chunk; }), true, signal);
-  if (result.exitCode !== 0) return { failed: `exit ${result.exitCode}` };
-  try { return JSON.parse(answer) as LoginReply; }
-  catch (error) { return { failed: error instanceof Error ? error.name : "no answer" }; }
+  try {
+    const result = await withinGatewayReadiness(clock, clock.now() + LOGIN_SETUP_MILLISECONDS, (operationSignal) =>
+      adapter.runWithInput!(["exec", "-i", containerId, "python3", "-c", CODEX_LOGINS_SCRIPT], () => Promise.resolve(JSON.stringify(request)),
+        operationSignal, (chunk, stream) => { if (stream === "stdout") answer += chunk; }), true, signal);
+    if (result.exitCode !== 0) return { failed: `exit ${result.exitCode}` };
+    return JSON.parse(answer) as LoginReply;
+  } catch (error) {
+    signal.throwIfAborted();
+    return { failed: "no answer", cause: error };
+  }
 }
