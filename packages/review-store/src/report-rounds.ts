@@ -106,8 +106,11 @@ function reportSeat(outcome: Record<string, unknown>): ReportSeat {
 /** Every selected or recorded seat, and every judge run that was not skipped. */
 function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: readonly Run[]): TokenRun[] {
   const outcomes = new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), entry.outcome]));
-  const seats = [...new Set([...selected, ...outcomes.keys()])].map((seat) => seatRun(seat, outcomes.get(seat)));
-  return [...seats, ...judges.filter((run) => run.status !== "skipped").map(judgeRun)];
+  // A caller's own review is counted only when its tokens were recorded.
+  const seats = [...new Set([...selected, ...outcomes.keys()])]
+    .filter((seat) => !seat.startsWith("caller:") || Boolean(outcomes.get(seat)?.usage))
+    .map((seat) => seatRun(seat, outcomes.get(seat)));
+  return [...seats, ...judges.filter((run) => run.status !== "skipped").flatMap((run) => judgeRun(run) ?? [])];
 }
 
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {

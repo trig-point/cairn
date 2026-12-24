@@ -188,7 +188,7 @@ function proposals(week: WindowMetrics, previous: WindowMetrics, cost: string | 
   for (const { seat, other } of failing) {
     items.push(`${seat.seat}: no review in ${other} of ${seat.selected} rounds, not for quota. Most frequent reason: ${shortReason(String(seat.topOtherReason))}`);
   }
-  const kept = cost === null ? items.slice(0, maximumProposals) : [...items.slice(0, maximumProposals - 1), cost];
+  const kept = [...items, ...cost === null ? [] : [cost]].slice(0, maximumProposals);
   const status = kept.length > 0 ? "proposals" : enoughPrs || rated.length > 0 ? "no proposal" : "not enough data";
   return { status, items: kept };
 }
@@ -214,7 +214,8 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
     week,
     previousWeek,
     comparable: comparable(week) && comparable({ ...previous, pullRequests }),
-    proposals: proposals(week, { ...previous, pullRequests }, costProposal(tokens, reportLimits.minimumCases)),
+    proposals: proposals(week, { ...previous, pullRequests },
+      comparable(day) ? costProposal(tokens, reportLimits.minimumCases) : null),
   };
 }
 

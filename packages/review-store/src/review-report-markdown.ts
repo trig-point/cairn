@@ -58,8 +58,10 @@ function pullRequestLines(metrics: Section): string[] {
     ...list.map((entry) => `| ${cell(entry.repo)}#${entry.pr} | ${entry.rounds} | ${entry.commits} | ${entry.results.join(", ")} |`)];
 }
 
+const shownRounds = 20;
+
 const sumCells = (sum: TokenSum) => {
-  const shown = (tokens: number) => sum.knownRuns === 0 ? "unknown" : `${sum.lowerBound ? "at least " : ""}${tokens}`;
+  const shown = (tokens: number | null) => tokens === null ? "unknown" : `${sum.lowerBound ? "at least " : ""}${tokens}`;
   return [sum.billing, shown(sum.input), shown(sum.cached), shown(sum.output), sum.unknownRuns];
 };
 
@@ -68,8 +70,8 @@ type TokenRow = { cells: (string | number)[]; sums: TokenSum[]; after?: string }
 function tokenTable(title: string, names: string[], rows: TokenRow[], after?: string): string[] {
   const head = [...names, "Billing", "Input", "Of it cached", "Output", "Runs with unknown tokens", ...(after === undefined ? [] : [after])];
   const line = (cells: (string | number)[]) => `| ${cells.join(" | ")} |`;
-  return ["", `### ${title}`, "", line(head), line(head.map(() => "---")), ...rows.flatMap((row) => row.sums.map((sum) =>
-    line([...row.cells, ...sumCells(sum), ...(row.after === undefined ? [] : [row.after])])))];
+  return ["", `### ${title}`, "", line(head), line(head.map(() => "---")), ...rows.flatMap((row) => row.sums.map((sum, index) =>
+    line([...row.cells, ...sumCells(sum), ...(row.after === undefined ? [] : [index === 0 ? row.after : ""])])))];
 }
 
 function tokenLines({ day }: ReviewReport): string[] {
@@ -81,15 +83,31 @@ function tokenLines({ day }: ReviewReport): string[] {
     "",
     "## Tokens of the day",
     "",
-    unknown === "" ? "Every run has known tokens." : `Tokens are unknown for these runs, so the totals are too low: ${unknown}.`,
+    unknown === "" ? "Every run has known tokens." : `Tokens are unknown for these runs, so the totals may be too low: ${unknown}.`,
     "Claude cache writes are not stored. Each billing is summed apart.",
     ...tokenTable("Total", [], [{ cells: [], sums: tokens.total }]),
-    ...tokenTable("Per seat and model", ["Seat", "Model"], tokens.seats.map((entry) => ({ cells: [cell(entry.seat), cell(entry.model)],
-      sums: entry.sums, after: findings.get(entry.seat) ?? "not counted" })), "Findings accepted by the recorder (seat)"),
+    ...tokenTable("Per seat and model", ["Seat", "Model"], tokens.seats.map((entry, index) => ({
+      cells: [cell(entry.seat), cell(entry.model)], sums: entry.sums,
+      after: tokens.seats[index - 1]?.seat === entry.seat ? "" : findings.get(entry.seat) ?? "not counted",
+    })), "Findings accepted by the recorder (seat)"),
     ...tokenTable("Per pull request", ["Pull request", "Rounds"], tokens.pullRequests.map((entry) =>
       ({ cells: [cell(entry.name ?? "no PR number"), entry.rounds], sums: entry.sums }))),
-    ...tokenTable("Per round", ["Round", "Commit"], tokens.rounds.map((entry) => ({ cells: [
-      `${cell(entry.repo)}${entry.pr === null ? "" : `#${entry.pr}`}, ${at(entry.at)}`, cell(entry.commit.slice(0, 9))], sums: entry.sums }))),
+  ];
+}
+
+const roundSize = (round: { sums: TokenSum[] }) => round.sums.reduce((total, sum) => total + (sum.input ?? 0) + (sum.output ?? 0), 0);
+
+/** The text lists the biggest rounds only; the data keeps them all. */
+function roundTokenLines({ day }: ReviewReport): string[] {
+  const { rounds } = day.tokens;
+  if (rounds.length === 0) return [];
+  const biggest = [...rounds].sort((left, right) => roundSize(right) - roundSize(left)).slice(0, shownRounds);
+  const left = rounds.length - biggest.length;
+  return ["", "## Tokens per round of the day",
+    ...(left === 0 ? [] : ["", `The ${shownRounds} rounds with the most tokens. Rounds left out: ${left}.`]),
+    ...tokenTable("Per round", ["Round", "Commit"], biggest.map((entry) => ({ cells: [
+      `${cell(entry.repo)}${entry.pr === null ? "" : `#${entry.pr}`}, ${at(entry.at)}`,
+      cell(entry.commit.slice(entry.commit.lastIndexOf("@") + 1).slice(0, 9))], sums: entry.sums }))),
   ];
 }
 
@@ -114,6 +132,7 @@ function reportMarkdown(report: ReviewReport): string {
     ...tokenLines(report),
     ...section("Last 7 days", report.week),
     ...section("7 days before", report.previousWeek),
+    ...roundTokenLines(report),
     "",
   ].join("\n");
 }
