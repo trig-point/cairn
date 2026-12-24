@@ -3,7 +3,7 @@ import { get } from "node:http";
 import { join, resolve } from "node:path";
 import { configSchema } from "@cairn/contract/config";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
-import { editCodexDefault, writeCodexDefault, type CodexDefault } from "@cairn/connector";
+import { editCodexDefault, readCodexConfig, writeCodexDefault, type CodexDefault } from "@cairn/connector";
 import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 import { installWait } from "./install-progress.ts";
@@ -76,6 +76,14 @@ async function saveConfigPath(plan: MemberConfigPlan, context: CodexDefaultConte
   await writeInstallRecord(plan.paths.recordPath, record, context.writeOperations);
 }
 
+/** Why the file is left alone, so no port is waited for where the person already chose. */
+async function leftAlone(config: string, node: string, entry: string): Promise<string | undefined> {
+  const file = await readCodexConfig(config);
+  if ("skipped" in file) return file.skipped;
+  const edit = editCodexDefault(file.source, { port: 1, node, entry });
+  return "skipped" in edit ? edit.skipped : undefined;
+}
+
 /** Writes Codex's gateway block, or removes it once Codex has no gateway. Returns why the install is refused. */
 export async function applyMemberCodexDefault(plan: MemberConfigPlan, context: CodexDefaultContext): Promise<string | undefined> {
   const { stateRoot, entry, config } = settings(plan, context);
@@ -87,15 +95,21 @@ export async function applyMemberCodexDefault(plan: MemberConfigPlan, context: C
   }
   let value: CodexDefault | undefined;
   if (stateRoot !== undefined) {
+    const node = context.nodeProgram ?? process.execPath;
+    const reason = await leftAlone(config, node, entry);
+    if (reason !== undefined) {
+      print(`Codex gateway default not changed: ${config}, ${reason}.`);
+      return undefined;
+    }
     const port = await waitForPort(stateRoot, context);
     if (port === undefined) return "Codex gateway port did not answer; rerun the member install.";
-    value = { port, node: context.nodeProgram ?? process.execPath, entry };
+    value = { port, node, entry };
   }
   // Recorded before the write, so uninstall knows the file even if this run stops here.
   if (value !== undefined) await saveConfigPath(plan, context, config);
   const written = await writeCodexDefault(config, value).catch((error: unknown) =>
-    ({ failed: publicSetupFailureReason(error, `Cannot write ${config}; rerun the member install.`) }));
-  if (typeof written === "object" && "failed" in written) return written.failed;
+    ({ failed: publicSetupFailureReason(error, "rerun the member install") }));
+  if (typeof written === "object" && "failed" in written) return `Cannot write ${config}: ${written.failed}.`;
   if (typeof written === "object") {
     print(`Codex gateway default not changed: ${config}, ${written.skipped}.`);
     return undefined;
@@ -108,22 +122,24 @@ export async function applyMemberCodexDefault(plan: MemberConfigPlan, context: C
 export async function memberCodexDefaultCurrent(plan: MemberConfigPlan, context: CodexDefaultContext): Promise<boolean> {
   const { stateRoot, entry, config } = settings(plan, context);
   if (context.platform === "linux" || (stateRoot === undefined && plan.record.codexDefaultConfig === undefined)) return true;
+  const node = context.nodeProgram ?? process.execPath;
+  const file = await readCodexConfig(config);
+  if ("skipped" in file) return true;
+  if (stateRoot !== undefined && "skipped" in editCodexDefault(file.source, { port: 1, node, entry })) return true;
   let value: CodexDefault | undefined;
   if (stateRoot !== undefined) {
     const port = await (context.codexPort ?? livePort)(stateRoot);
     if (port === undefined) return false;
-    value = { port, node: context.nodeProgram ?? process.execPath, entry };
+    value = { port, node, entry };
   }
-  const source = await readFile(config, "utf8").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "" : error);
-  if (typeof source !== "string") return true;
-  const next = editCodexDefault(source, value);
-  return "skipped" in next || next.text === source;
+  const next = editCodexDefault(file.source, value);
+  return "skipped" in next || next.text === file.source;
 }
 
 /** Uninstall takes the block out of the recorded config and leaves every other line. */
 export async function removeMemberCodexDefault(recordPath: string, print: (line: string) => void): Promise<void> {
   const path = (await readInstallRecord(recordPath, [])).codexDefaultConfig;
   if (path === undefined) return;
-  const removed = await writeCodexDefault(path, undefined).catch((error: unknown) => ({ skipped: publicSetupFailureReason(error, "it cannot be written") }));
-  if (typeof removed === "object") print(`Delete Cairn's block from ${path} by hand: ${removed.skipped}.`);
+  const removed = await writeCodexDefault(path, undefined).catch((error: unknown) => ({ failed: publicSetupFailureReason(error, "it cannot be written") }));
+  if (typeof removed === "object") print(`Delete Cairn's block from ${path} by hand: ${"failed" in removed ? removed.failed : removed.skipped}.`);
 }

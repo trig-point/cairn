@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:net";
 import type WebSocket from "ws";
-import { access, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { fleetGatewayCaPath, fleetModeRecordPath } from "@cairn/sidecar/registry-install";
@@ -486,6 +486,33 @@ await test("member setup refuses a gateway port it has no route for when the hos
   assert.deepEqual(await checkSetupMember({ ...memberRequest, gatewayClientPorts: { codex: 23_456 } }, guided, signal()),
     { state: "conflicting", reason: "Gateway port 23456 not applied: the host names no gateway. Run cairn setup on the host, then rerun here." });
 });
+
+await test("a member install leaves a person's own choice and a linked config alone, waits for no port, and counts them done",
+  { ...options, skip: process.platform === "win32" }, async context => {
+    const input = await memberFixture("darwin");
+    context.after(() => input.close());
+    // No connector answers, so a pass that waited for the port would refuse.
+    input.context = { ...input.context, member: { ...input.context.member, codexPort: () => Promise.resolve(undefined) } };
+    input.control.admission = { kind: "admitted", nodeId: answers.nodeId,
+      modelGateway: { mode: "gateway", gatewayNodeId: "host", relayUrl: "wss://relay.example.test", balancers: ["codex"] } };
+    const request = { ...memberRequest, gatewayClientPorts: { codex: await freePort() } };
+    const folder = join(input.context.environment.HOME!, ".codex");
+    const config = join(folder, "config.toml");
+    await mkdir(folder, { recursive: true });
+    const leftAlone = async (content: string, reason: string) => {
+      const outcome = await runMemberInstall(request, input.context);
+      assert.equal(outcome.status, "written", JSON.stringify(outcome));
+      assert.equal(await readFile(config, "utf8"), content);
+      assert.ok(input.output.includes(`Codex gateway default not changed: ${config}, ${reason}.`), input.output.join("\n"));
+      assert.equal((await checkSetupMember(request, input.context, signal())).state, "done-and-ours");
+    };
+    await writeFile(config, "model_provider = \"openai\"\n");
+    await leftAlone("model_provider = \"openai\"\n", "it already sets model_provider");
+    await writeFile(join(folder, "mine.toml"), "model = 'mine'\n");
+    await rm(config);
+    await symlink(join(folder, "mine.toml"), config);
+    await leftAlone("model = 'mine'\n", "it is not a regular file");
+  });
 
 await test("member setup accepts its own macOS connector holding the planned port", { ...options, skip: process.platform !== "darwin" }, async context => {
   const input = await memberFixture("darwin");

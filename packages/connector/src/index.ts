@@ -276,7 +276,7 @@ export { herdrHookSequence } from "./actions/executor.ts";
 export { listedTupleOfAgentRecord, prepareLaunchIdentity, type LaunchIdentity, type LaunchIdentityRequest } from "./launch-identity.ts";
 export { LaunchRouteTable } from "./launch-routes.ts";
 export { launchArgsWith } from "./model-gateway/index.ts";
-export { editCodexDefault, writeCodexDefault, type CodexDefault } from "./model-gateway/codex-default.ts";
+export { editCodexDefault, readCodexConfig, codexDefaultsToCairn, writeCodexDefault, type CodexDefault } from "./model-gateway/codex-default.ts";
 export { buildLaunchFlags, geminiSettingsFlags, type LaunchRouteOutcome } from "./actions/launch-flags.ts";
 export { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 export { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";

@@ -160,7 +160,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. A Codex started by hand on a member calls the port with no secret (4.29), so it needs one too. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes.
 
-- [x] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
+- [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
 
   The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead, and reads its number from the file of 4.49. Starts after 4.22 and 4.49.
 

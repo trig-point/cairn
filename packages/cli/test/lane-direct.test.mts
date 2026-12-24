@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
+import { codexDefaultsToCairn, writeCodexDefault, readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
 import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runLaneDirectCommand } from "../src/lane-direct.ts";
 import { directRoute } from "../src/lane-direct-runtime.ts";
@@ -239,7 +239,16 @@ for (const [scenario, warning] of registerRefusals) {
   });
 }
 
-void test("a direct local-login Codex lane names the openai provider over a machine gateway default", () => {
+void test("a direct local-login Codex lane names the openai provider only over Cairn's block", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-direct-block-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const config = join(folder, "config.toml");
   const connector = { modelGateway: { codex: { port: 1 } } } as unknown as Parameters<typeof directRoute>[0];
-  assert.deepEqual(directRoute(connector, "codex", () => undefined).route, { accepted: true, flags: ["-c", "model_provider='openai'"] });
+  const flags = async () => directRoute(connector, "codex", () => undefined, await codexDefaultsToCairn(config)).route;
+  assert.deepEqual(await flags(), { accepted: true, flags: [] }, "no block");
+  await writeFile(config, "model_provider = 'mine'\n");
+  assert.deepEqual(await flags(), { accepted: true, flags: [] }, "the person's own provider");
+  await writeFile(config, "");
+  await writeCodexDefault(config, { port: 1, node: "/node", entry: "/bin.js" });
+  assert.deepEqual(await flags(), { accepted: true, flags: ["-c", "model_provider='openai'"] }, "the block");
 });

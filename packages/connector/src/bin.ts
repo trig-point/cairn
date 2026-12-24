@@ -93,7 +93,7 @@ import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropCodexDefaultWithoutGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
@@ -1090,6 +1090,8 @@ async function runConnector(
     });
     if (!stopAnnounced) {
       try {
+        await dropCodexDefaultWithoutGateway({ codex: listenerConfig.modelGateway?.codex, stateRoot: listenerConfig.paths.stateRoot,
+          nodeId: credential.nodeId, onDiagnostic: writeDiagnostic });
         await modelGateway?.start(localStarting.signal);
       } catch (error) {
         if (!localStarting.signal.aborted || error !== localStarting.signal.reason) throw error;

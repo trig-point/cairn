@@ -79,7 +79,7 @@ function scoped(options: SignInOptions) {
 }
 
 /** A member install's gateway default, and nothing but Cairn's own keys between its marks. */
-const gatewayBlock = /# >>> cairn model gateway >>>\r?\n(?:(?:model_provider='cairn-gateway'|model_providers\.cairn-gateway\.[\w.]+=.*)\r?\n)+# <<< cairn model gateway <<<\r?\n/u;
+const gatewayBlock = /# >>> cairn model gateway >>>\r?\n(?:(?:model_provider='cairn-gateway-default'|model_providers\.cairn-gateway-default\.(?:name|base_url|wire_api|supports_websockets|auth\.command|auth\.args)=.*)\r?\n)+# <<< cairn model gateway <<<\r?\n/u;
 
 async function assertRealFiles(options: SignInOptions, paths: ReturnType<typeof scoped>, files: readonly (Buffer | null)[]) {
   const texts = files.map(bytes => bytes?.toString("utf8") ?? "");

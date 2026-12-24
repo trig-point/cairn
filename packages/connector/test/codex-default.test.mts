@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "smol-toml";
 import { checkCodexGateway } from "../src/model-gateway/codex-gateway-check.ts";
-import { codexProviderSettings, editCodexDefault, repairCodexDefault, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
+import { codexDefaultsToCairn, codexProviderSettings, editCodexDefault, repairCodexDefault, writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 
 const value = { port: 4545, node: "/opt/node/bin/node", entry: "/srv/o'neil/release/bin.js" };
 const posix = { skip: process.platform === "win32" };
@@ -31,9 +31,9 @@ void test("the block sits above the first table and leaves every other byte", ()
     assert.ok(written.replace("\uFEFF", "").startsWith("# >>> cairn model gateway >>>"), source);
     const parsed = parse(written.replace("\uFEFF", "")) as { model_provider?: string;
       model_providers?: Record<string, { base_url?: string; auth?: { command?: string; args?: string[] } }> };
-    assert.equal(parsed.model_provider, "cairn-gateway");
-    assert.equal(parsed.model_providers?.["cairn-gateway"]?.base_url, "http://127.0.0.1:4545/backend-api/codex");
-    assert.deepEqual({ ...parsed.model_providers?.["cairn-gateway"]?.auth },
+    assert.equal(parsed.model_provider, "cairn-gateway-default");
+    assert.equal(parsed.model_providers?.["cairn-gateway-default"]?.base_url, "http://127.0.0.1:4545/backend-api/codex");
+    assert.deepEqual({ ...parsed.model_providers?.["cairn-gateway-default"]?.auth },
       { command: value.node, args: [value.entry, "codex-gateway-check", "4545"] });
     assert.equal(text(written, "remove"), source, "removal restores the file");
     assert.equal(text(written), written, "a second pass changes nothing");
@@ -46,15 +46,52 @@ void test("a key Codex saved inside the block survives a rerun and a removal", (
   assert.equal(text(saved, "remove"), "model = \"gpt\"\n[t]\nk = 1\n");
 });
 
+void test("a person's line inside the marks stays through a repair and a removal, whatever it mentions", async () => scratch(async (path) => {
+  const theirs = "model_provider = \"openai\" # not cairn-gateway-default\n";
+  await writeFile(path, text("").replace("model_provider='cairn-gateway-default'\n", theirs));
+  assert.deepEqual(await repairCodexDefault(path, { ...value, port: 9 }), { skipped: "it already sets model_provider" });
+  assert.equal(text(await readFile(path, "utf8"), "remove"), theirs);
+  const under = text("").replace("# <<<", "[model_providers.cairn-gateway-default.extra]\nname = 'kept'\n# <<<");
+  assert.equal(text(under, "remove"), "[model_providers.cairn-gateway-default.extra]\nname = 'kept'\n");
+}));
+
+void test("an in-place write keeps a copy until the new text is in, and names it when the write fails", posix, async () => scratch(async (path, folder) => {
+  await writeFile(path, "model = 'a'\n");
+  assert.equal(await writeCodexDefault(path, value, "win32"), "written");
+  assert.deepEqual(await readdir(folder), ["config.toml"]);
+  const written = await readFile(path, "utf8");
+  await chmod(path, 0o400);
+  const failed = await writeCodexDefault(path, undefined, "win32");
+  const copy = (await readdir(folder)).find((name) => name !== "config.toml")!;
+  assert.deepEqual(failed, { failed: `it could not be written (EACCES); a copy is at ${join(folder, copy)}` });
+  assert.equal(await readFile(join(folder, copy), "utf8"), written);
+  assert.equal(await readFile(path, "utf8"), written);
+}));
+
+void test("a config defaults to Cairn's block only while its own choice does not win", async () => scratch(async (path) => {
+  assert.equal(await codexDefaultsToCairn(path), false);
+  for (const [source, expected] of [
+    ["model_provider = 'codex-lb'\n", false],
+    ["model = 'a'\n", false],
+    [text(""), true],
+    [`${text("")}profile = 'work'\n[profiles.work]\nmodel_provider = 'openai'\n`, false],
+  ] as const) {
+    await writeFile(path, source);
+    assert.equal(await codexDefaultsToCairn(path), expected, source);
+  }
+}));
+
 void test("a config that chooses its own provider or profile is left alone and named", () => {
   for (const [source, reason] of [
     ["model_provider = 'codex-lb'\n", "it already sets model_provider"],
     ["profile = 'work'\n", "it already sets profile"],
-    ["[model_providers.cairn-gateway]\nname = 'mine'\n", "it already sets cairn-gateway"],
+    ["[model_providers.cairn-gateway-default]\nname = 'mine'\n", "it already sets cairn-gateway-default"],
+    ["model_provider = \"openai\"\n", "it already sets model_provider"],
+    ["openai_base_url = '/mine/v1'\n", "it already sets openai_base_url"],
     ["[model_providers]\n", "it cannot hold the block"],
     ["not toml =\n", "it is not valid TOML"],
     ["# >>> cairn model gateway >>>\n", "its Cairn markers are unpaired"],
-    [text("").replace("model_provider='cairn-gateway'", "model_provider = \"openai\""), "it already sets model_provider"],
+    [text("").replace("model_provider='cairn-gateway-default'", "model_provider = \"openai\""), "it already sets model_provider"],
   ] as const) assert.deepEqual(editCodexDefault(source, value), { skipped: reason }, source);
 });
 
@@ -81,9 +118,13 @@ void test("a port repair moves only an existing block", async () => scratch(asyn
   assert.equal(await readFile(path, "utf8"), text("model = 'a'\n", { ...value, port: 7 }));
 }));
 
-void test("the flags and the block carry the same provider values", () => {
+void test("the block carries the lane flags' provider values under an id of its own", () => {
   const written = text("");
-  for (const [key, setting] of codexProviderSettings(value.port)) assert.ok(written.includes(`\n${key}=${setting}\n`), key);
+  for (const [key, setting] of codexProviderSettings(value.port)) {
+    const own = [key, setting].map((part) => part.replace(/cairn-gateway/u, "cairn-gateway-default"));
+    assert.ok(written.includes(`\n${own.join("=")}\n`), key);
+    if (key !== "model_provider") assert.ok(!written.includes(`${key}=`), `shared key ${key}`);
+  }
 });
 
 void test("the check prints only for a gateway that answers, and names it otherwise", async () => {
