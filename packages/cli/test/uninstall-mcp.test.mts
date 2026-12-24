@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
+import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { SESSION_ENVIRONMENT } from "../src/corpus-launch.ts";
 import { readMcp, runAgentMcp } from "../src/uninstall-mcp.ts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { withUninstallCommandContext } from "../src/uninstall-command.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { type Fixture, sandbox, uninstallContext, uninstall, put, windowsServices } from "./support/uninstall-fixture.mts";
+import { type Fixture, sandbox, uninstallContext, uninstall, put, windowsServices, fakeDocker } from "./support/uninstall-fixture.mts";
 
 const MCP_REMOVE = { claude: "claude mcp remove --scope user cairn-corpus", codex: "codex mcp remove cairn-corpus" } as const;
 
@@ -108,6 +109,18 @@ void test("CAI-3188: a rerun after config and the install record are gone still 
   assert.deepEqual(cli.calls, [MCP_REMOVE.codex]);
   assert.deepEqual(mcpLines(fixture), ["Removed the cairn-corpus MCP server from codex."]);
   assert.equal(fixture.output.includes("Nothing to remove."), false);
+}));
+
+for (const volume of ["gone", "there"] as const) void test(`an unconfirmed uninstall with codex-lb's volume ${volume} accounts for its saved logins once`, async () => sandbox(async (fixture) => {
+  await registerClaude(fixture, muxEntry(fixture));
+  const { saved } = codexLoginPaths(fixture.paths.cairnState), cli = fakeAgentCli(fixture, "keeps");
+  await put(saved, "synthetic saved logins\n");
+  // The plan still sees the volume; "gone" removes it while the run is under way.
+  const volumes = new Set(["codex-lb-data"]);
+  const agentMcp: typeof cli.agentMcp = (...call) => { if (volume === "gone") volumes.clear(); return cli.agentMcp(...call); };
+  assert.equal(await uninstall(fixture, { agentMcp, docker: fakeDocker(new Map(), volumes, new Set()) }), 1, fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("Cairn uninstall incomplete: the cairn-corpus MCP server is unconfirmed in claude."), fixture.output.join("\n"));
+  assert.deepEqual(fixture.output.filter((line) => line.includes(saved)), [volume === "gone" ? `Removed ${saved}.` : `Kept ${saved}: it holds the password for Docker volume codex-lb-data.`]);
 }));
 
 void test("CAI-3188 win32: a server setup registered is named with its removal command and the CLI is never run", async () => sandbox(async (fixture) => {

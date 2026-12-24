@@ -234,7 +234,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     const said = new Map<string, unknown>(Object.entries(answer ?? {}));
     if (answer === undefined && given.check !== undefined) said.set("operator", this.codexPasswords.get("operator") === given.check.password ? "ok" : "refused");
     if (answer === undefined && given.admin !== undefined) said.set("admin", state("admin"));
-    if (answer === undefined && said.get("admin") === "ok") for (const who of given.missing) said.set(who, state(who));
+    const holds = (who: "operator" | "guest") => this.codexPasswords.get(who) === given[who]!.password ? "ok" : "refused";
+    if (answer === undefined && given.admin !== undefined) for (const who of given.missing) said.set(who, said.get("admin") === "ok" ? state(who) : holds(who));
     if (this.codexPasswords.has("admin")) this.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
     output(JSON.stringify(Object.fromEntries(said)), "stdout");
     return { exitCode: 0, stdout: "" };
@@ -4023,13 +4024,13 @@ for (const [step, answer, missing, refused] of [
   const gateway = codexGateway(directory);
   gateway.adapter.codexLoginAnswers.push(answer);
   assert.equal(await gateway.run(), "codex-lb login incomplete.");
-  const expected = [`Missing: ${missing}. Sign in with the admin user name and password in ${gateway.paths.saved}.`, "Retry: cairn model-gateway login"];
+  const expected = [`Missing: ${missing}. Sign in with the user name and password under "admin" in ${gateway.paths.saved}.`, "Retry: cairn model-gateway login"];
   assert.deepEqual(gateway.output.slice(-2), expected);
   if (refused !== undefined) assert.equal(gateway.output.at(-3), refused);
 }));
 
 for (const [state, arrange, step, refused] of [
-  ["the Operator password was changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed"); }, "Sign in with the admin user name and password in SAVED.", true],
+  ["the Operator password was changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed"); }, 'Sign in with the user name and password under "admin" in SAVED.', true],
   ["both passwords were changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed").set("admin", "changed"); }, "Sign in with your dashboard password.", true],
   ["the Operator password was changed and the saved file deleted", async ({ adapter, paths }) => { adapter.codexPasswords.set("operator", "changed"); await rm(paths.saved); }, "Sign in with your dashboard password.", true],
   ["only the saved file was deleted", ({ paths }) => rm(paths.saved), "Sign in with the user name and password in OPERATOR.", false],
@@ -4047,7 +4048,7 @@ for (const [state, arrange, step, refused] of [
 }));
 
 void test("a reinstall over a codex-lb volume that uninstall left signs in with the saved file", async () => {
-  for (const container of ["kept", "gone", "changed"] as const) await withTemporaryDirectory(async (directory) => {
+  for (const container of ["kept", "gone", "changed", "with a new admin password"] as const) await withTemporaryDirectory(async (directory) => {
     const gateway = codexGateway(directory), { adapter, paths } = gateway;
     assert.equal(await gateway.run(), undefined);
     const saved = await gateway.passwords();
@@ -4056,10 +4057,12 @@ void test("a reinstall over a codex-lb volume that uninstall left signs in with 
     for (const path of [paths.operator, paths.guest]) await rm(path);
     if (container === "gone") adapter.containers.clear();
     if (container === "changed") adapter.labelled.clear();
+    if (container === "with a new admin password") adapter.codexPasswords.set("admin", "changed");
     assert.equal(await gateway.run(), undefined, container);
     assert.deepEqual(await gateway.passwords(), saved);
     assert.deepEqual(await gateway.held(), container === "changed" ? [] : ["operator", "guest"], container);
-    assert.ok(gateway.output.some((line) => line.endsWith(container === "changed" ? `or try the one in ${paths.saved}.` : `user name and password in ${paths.operator}.`)), gateway.output.join("\n"));
+    assert.ok(gateway.output.some((line) => line.endsWith(container === "changed" ? `or try the one under "admin" in ${paths.saved}.` : `user name and password in ${paths.operator}.`)), gateway.output.join("\n"));
+    assert.equal(gateway.output.some((line) => /missing|refused/iu.test(line)), false, gateway.output.join("\n"));
   });
 });
 

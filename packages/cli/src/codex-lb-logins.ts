@@ -90,11 +90,12 @@ def set_up():
         if reply[0] != 409:
             need("first password", reply)
     admin = login("admin", "password/login", given["admin"])
-    if result["admin"] == "ok":
-        if "operator" in given["missing"]:
-            make_operator(admin)
-        if "guest" in given["missing"]:
-            make_guest(admin)
+    for who, make, path in (("operator", make_operator, "password/login"), ("guest", make_guest, "guest/login")):
+        if who in given["missing"]:
+            if result["admin"] == "ok":
+                make(admin)
+            else:
+                login(who, path, given[who])
 try:
     if "check" in given:
         login("operator", "password/login", given["check"])
@@ -140,19 +141,20 @@ async function readOperatorLogin(path: string): Promise<UserLogin | undefined> {
   return login as UserLogin;
 }
 
-/** A file with a login for codex-lb. `tried` says whose login just worked; without it nobody tried. */
-export type CodexSignIn = Readonly<{ file: string; tried?: "Operator" | "admin" }>;
+/** A login file for a person to use, and the entry in it when it holds more than one. `works` is true only when codex-lb just accepted it. */
+export type CodexSignIn = Readonly<{ file: string; entry?: "admin"; works: boolean }>;
 
 /** For a codex-lb that Cairn does not sign in to: a file it may still accept. */
 export function untriedCodexSignIn(stateDirectory: string): CodexSignIn | undefined {
   const { operator, saved } = codexLoginPaths(stateDirectory);
-  const file = [operator, saved].find((path) => existsSync(path));
-  return file === undefined ? undefined : { file };
+  if (existsSync(operator)) return { file: operator, works: false };
+  return existsSync(saved) ? { file: saved, entry: "admin", works: false } : undefined;
 }
 
 export function codexSignInStep(signIn: CodexSignIn | undefined): string {
-  if (signIn?.tried === undefined) return `Sign in with your dashboard password${signIn === undefined ? "" : `, or try the one in ${signIn.file}`}.`;
-  return `Sign in with the ${signIn.tried === "admin" ? "admin " : ""}user name and password in ${signIn.file}.`;
+  if (signIn === undefined) return "Sign in with your dashboard password.";
+  const place = `${signIn.entry === undefined ? "" : `under "${signIn.entry}" `}in ${signIn.file}`;
+  return signIn.works ? `Sign in with the user name and password ${place}.` : `Sign in with your dashboard password, or try the one ${place}.`;
 }
 
 type CodexLoginInputs = Readonly<{
@@ -171,7 +173,8 @@ type CodexLoginInputs = Readonly<{
 
 /**
  * Makes Cairn's logins in a codex-lb that Cairn created, or finishes them after a stop. A login whose file exists is never
- * made again. A password Cairn did not save is a person's, so that codex-lb stays as it is. Returns a login that works now.
+ * made again. A password Cairn did not save is a person's, so that codex-lb stays as it is. Returns the login for
+ * the person: one codex-lb just accepted, one it could not be asked about, or none.
  */
 export async function ensureCodexLogins(inputs: CodexLoginInputs): Promise<CodexSignIn | undefined> {
   const paths = codexLoginPaths(inputs.stateDirectory);
@@ -199,8 +202,8 @@ export async function ensureCodexLogins(inputs: CodexLoginInputs): Promise<Codex
     reply = await attempt();
   }
   reportMissing(inputs, paths, reply, missing());
-  if (reply.operator === "ok") return { file: paths.operator, tried: "Operator" };
-  return reply.admin === "ok" ? { file: paths.saved, tried: "admin" } : undefined;
+  if (reply.operator === "ok") return { file: paths.operator, works: true };
+  return reply.admin === "ok" ? { file: paths.saved, entry: "admin", works: true } : undefined;
 }
 
 type CodexLoginPaths = ReturnType<typeof codexLoginPaths>;
@@ -212,14 +215,12 @@ async function tryFinishedLogins(inputs: CodexLoginInputs, paths: CodexLoginPath
   const check = await readOperatorLogin(paths.operator);
   if (check === undefined) return undefined;
   const { operator } = await askCodexLb(inputs, { check, missing: [] });
-  if (operator === "ok") return { file: paths.operator, tried: "Operator" };
-  if (operator === undefined) return { file: paths.operator };
+  if (operator !== "refused") return { file: paths.operator, works: operator === "ok" };
   inputs.print(refusedFile(paths.operator));
   const saved = await readSavedLogins(paths.saved);
   if (saved === undefined) return undefined;
   const { admin } = await askCodexLb(inputs, { admin: saved.admin, missing: [] });
-  if (admin === "refused") return undefined;
-  return admin === "ok" ? { file: paths.saved, tried: "admin" } : { file: paths.saved };
+  return admin === "refused" ? undefined : { file: paths.saved, entry: "admin", works: admin === "ok" };
 }
 
 const missingLogins = (logins: readonly ("operator" | "guest")[]): string =>
@@ -229,14 +230,14 @@ const missingLogins = (logins: readonly ("operator" | "guest")[]): string =>
 function reportMissing(inputs: CodexLoginInputs, paths: CodexLoginPaths, reply: LoginReply, missing: readonly ("operator" | "guest")[]): void {
   if (reply.operator === "refused" && !missing.includes("operator")) inputs.print(refusedFile(paths.operator));
   const refused = missing.filter((who) => reply.admin === "refused" || reply[who] === "refused");
-  for (const who of reply.admin === "refused" ? ["admin"] as const : refused) {
+  for (const who of reply.admin === "refused" && refused.length > 0 ? ["admin"] as const : refused) {
     const without = who === "admin" ? refused : [who];
     inputs.print(`codex-lb refused Cairn's saved ${who === "operator" ? "Operator" : who} password. ${missingLogins(without)}.`);
   }
   const failed = missing.filter((who) => !refused.includes(who));
   if (failed.length === 0) return;
   const reason = reply.wait === undefined ? reply.failed ?? "no answer" : "codex-lb still limits logins, try again in a few minutes";
-  const next = reply.admin === "ok" ? codexSignInStep({ file: paths.saved, tried: "admin" }) : `Cairn's passwords are in ${paths.saved}.`;
+  const next = reply.admin === "ok" ? codexSignInStep({ file: paths.saved, entry: "admin", works: true }) : `Cairn's passwords are in ${paths.saved}.`;
   throw new CodexLoginsProblem(`${missingLogins(failed)} (${reason}). ${next}`, { cause: reply.cause });
 }
 

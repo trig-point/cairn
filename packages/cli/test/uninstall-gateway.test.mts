@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { recordReceipt } from "@cairn/contract/install-receipt";
+import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
+import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
+import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import type { InstallRecord } from "../src/install-shared-types.ts";
@@ -137,6 +139,49 @@ void test("uninstall removes codex-lb's saved logins after its volume, also when
     assert.equal(await entryAt(dirname(files.saved)), undefined, fixture.output.join("\n"));
   });
 });
+
+for (const [end, code] of [["stops with an error", 1], ["completes", 1]] as const) for (const removable of [true, false]) {
+  if (removable && end === "completes") continue;
+  void test(`an uninstall that ${end} after codex-lb's volume went ${removable ? "removes" : "names"} the saved logins once${removable ? "" : " when they cannot be removed"}`, async () => sandbox(async (fixture) => {
+    const { files, containers, volumes, images } = await savedLoginHost(fixture);
+    const fake = fakeDocker(containers, volumes, images);
+    const docker: ModelGatewayDockerAdapter = { ...fake, run: async (argumentsList) => {
+      if (argumentsList[0] !== "image" || argumentsList[1] !== "rm" || volumes.has("codex-lb-data")) return fake.run(argumentsList);
+      // Uninstall never removes a Git checkout, so one in the file's place makes its removal fail.
+      if (!removable) { await rm(files.saved, { recursive: true, force: true }); await mkdir(join(files.saved, ".git"), { recursive: true }); }
+      if (end === "stops with an error") throw new Error("Docker went away");
+      return fake.run(argumentsList);
+    } };
+    assert.equal(await uninstall(fixture, { docker }), code, fixture.output.join("\n"));
+    const lines = fixture.output.filter((line) => line.includes(files.saved));
+    assert.equal(lines.length, 1, fixture.output.join("\n"));
+    assert.ok(lines[0]!.startsWith(removable ? `Removed ${files.saved}.` : `Could not remove ${files.saved}: `), lines[0]);
+    assert.equal(await entryAt(files.saved) === undefined, removable);
+    const stopped = fixture.output.indexOf("Cairn uninstall incomplete: Docker went away.");
+    if (end === "stops with an error") assert.ok(stopped >= 0 && stopped < fixture.output.indexOf(lines[0]!), fixture.output.join("\n"));
+  }));
+}
+
+void test("codex-lb's saved logins do not change before the person says yes, also when only the after-exit removal is left", async () => scratchHome(async ({ environment: base, root }) => {
+  const environment = { ...base, LOCALAPPDATA: join(root, "local") };
+  const { saved } = codexLoginPaths(join(root, "state", "cairn"));
+  const node = join(dirname(receiptPath(environment, "win32")!), "tools", "node-v22.23.4", "node.exe");
+  for (const path of [saved, node]) await put(path, SAVED_LOGINS);
+  const fake = fakeDocker(new Map(), new Set(["codex-lb-data"]), new Set());
+  let listings = 0, output: string[] = [];
+  const run = (argumentsList: readonly string[], goneAfterPlanning: boolean) => {
+    listings = 0; output = [];
+    const docker: ModelGatewayDockerAdapter = { ...fake, run: (args) => goneAfterPlanning && args[0] === "volume" && args[1] === "ls" && ++listings > 1 ? Promise.resolve({ exitCode: 0, stdout: "" }) : fake.run(args) };
+    return runUninstallCommand(argumentsList, { environment, platform: "win32", manager: absentCorpusSyncServiceManager, discoverLaunchdLabels: NO_LAUNCHD_JOBS, docker, print: (line) => output.push(line),
+      discoverWindowsTasks: (namePrefix) => Promise.resolve({ outcome: "no-matching-tasks", namePrefix, message: "none" }), runningProgram: node, runningProcess: { pid: 4321, parent: 99 }, removeAfterExit: () => Promise.resolve() });
+  };
+  assert.equal(await run([], true), 1, output.join("\n"));
+  assert.ok(output.includes("Uninstall requires --yes; no changes made."), output.join("\n"));
+  assert.deepEqual(output.filter((line) => line.includes(saved)), [`Would remove ${saved} once Docker volume codex-lb-data is gone.`]);
+  assert.equal(await readFile(saved, "utf8"), SAVED_LOGINS);
+  assert.equal(await run(["--yes"], false), 0, output.join("\n"));
+  assert.deepEqual(output.filter((line) => line.includes(saved)), [`Kept ${saved}: it holds the password for Docker volume codex-lb-data.`]);
+}));
 
 void test("CAI-3159: a record-less rerun with no balancer evidence names an unused balancer volume and image until they are gone", async () => sandbox(async (fixture) => {
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));

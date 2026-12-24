@@ -20,8 +20,8 @@ import { loginRoots, planReceiptOnlyUninstall, planUninstall, saveRetainedMember
 import { sameOwnedDefinitions } from "./uninstall-services.ts";
 import { clearTunnelStrays, recordedTunnelLaunchers } from "./tunnel-strays.ts";
 import { installedMember, printMemberRevoke, requestMemberRevoke } from "./member-revoke.ts";
-import { GATEWAY_KEY_NOTICE, previewGateway, removeGateway } from "./uninstall-gateway.ts";
-import { volumeGone } from "./uninstall-docker.ts";
+import { GATEWAY_KEY_NOTICE, heldCodexLogins, previewGateway, removeGateway } from "./uninstall-gateway.ts";
+import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
 import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-bootstrap.ts";
@@ -57,14 +57,32 @@ function printKept(state: StatePlan, context: UninstallContext, afterExit = fals
   for (const kept of state.kept) if (kept.volume === undefined && afterExitKept(state, kept) === afterExit) context.print(keptLine(kept, context.platform));
 }
 
-/** Last, because the receipt can still remove a volume: a file held for one goes with it, or is named as kept. */
-async function settleHeldFiles(plan: UninstallPlan, context: UninstallContext): Promise<void> {
-  const remove = (path: string, folders: readonly string[] = []) => applyState([path], plan.protectedRoots, context.print, folders, plan.retained);
-  for (const kept of plan.state.kept) {
-    if (kept.volume === undefined || await entryAt(kept.path) === undefined) continue;
-    if (!await volumeGone(context.docker, kept.volume)) { context.print(keptLine(kept, context.platform)); continue; }
-    await remove(kept.path);
-    for (const folder of [dirname(kept.path), plan.paths.cairnState]) if ((await readdir(folder)).length > 0) break; else await remove(folder, [folder]);
+function previewHeld(state: StatePlan, print: (line: string) => void): void {
+  for (const { path, volume } of state.kept) if (volume !== undefined) print(`Would remove ${path} once Docker volume ${volume} is gone.`);
+}
+
+/** The plan in use once the removal has begun; until then uninstall has changed nothing. */
+type Removal = { plan?: UninstallPlan };
+
+/**
+ * The one place that accounts for codex-lb's saved logins, however a begun removal ended: they go once the volume is gone,
+ * and are named while it may be there. False when that failed, which is printed here so the run's own error stays.
+ */
+async function settleCodexLogins({ plan }: Removal, context: UninstallContext): Promise<boolean> {
+  if (plan === undefined) return true;
+  const { saved } = codexLoginPaths(plan.paths.cairnState);
+  try {
+    if (await entryAt(saved) === undefined || await plan.retained?.protects(saved) === true) return true;
+    const held = await heldCodexLogins(plan.paths.cairnState, context.docker);
+    held.forEach((kept) => context.print(keptLine(kept, context.platform)));
+    if (held.length > 0) return true;
+    const remove = (path: string, folders: readonly string[] = []) => applyState([path], plan.protectedRoots, context.print, folders, plan.retained);
+    await remove(saved);
+    for (const folder of [dirname(saved), plan.paths.cairnState]) if ((await readdir(folder)).length > 0) break; else await remove(folder, [folder]);
+    return true;
+  } catch (error) {
+    context.print(`Could not remove ${saved}: ${error instanceof Error ? error.message : String(error)}.`);
+    return false;
   }
 }
 
@@ -128,7 +146,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
     for (const key of keys) print(`Would delete GitHub deploy key ${key.title} (id ${String(key.id)}) from ${key.repository}.`);
   }
   printKept(plan.state, context);
-  for (const { path, volume } of plan.state.kept) if (volume !== undefined) print(`Would remove ${path} once Docker volume ${volume} is gone.`);
+  previewHeld(plan.state, print);
   for (const { target } of plan.services) print(`Would remove service ${serviceName(target)}.`);
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
@@ -443,7 +461,7 @@ async function finishApplied(plan: UninstallPlan, registryConfirmed: boolean, co
 async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: UninstallContext): Promise<number> {
   plan.left.forEach(context.print);
   printKept(plan.state, context);
-  await settleHeldFiles(plan, context);
+  if (!confirmed) previewHeld(plan.state, context.print);
   // A rerun must still find the bootstrap's Node while an agent CLI's MCP entry is unaccounted for.
   if (!reportMcp(plan.mcp, context.print)) { printKept(plan.state, context, true); return 1; }
   if (!confirmed) {
@@ -578,7 +596,7 @@ async function reviewPanelsRunning(home: string, platform: NodeJS.Platform): Pro
 }
 
 async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, context: UninstallContext, loaded: LoadedReceipt,
-  removeAgentClis: boolean, interactive: boolean): Promise<ReplayContext | undefined> {
+  removeAgentClis: boolean, interactive: boolean, removal: Removal): Promise<ReplayContext | undefined> {
   if (plan.receiptOnly) return replayContext(context, false, interactive, new Set());
   if (keepOwnershipThroughReplay(plan.record.member)) {
     const current = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
@@ -602,6 +620,7 @@ async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, co
     return undefined;
   }
   await plan.verifyPublisher?.();
+  removal.plan = plan;
   await stopUninstallMux(context.environment, context.platform, context.print, context.muxTools, context.muxNow);
   const tunnels = await deleteRecordedTunnels(loaded, context.deleteTunnel, context.print);
   if (tunnels === undefined) { context.print("Cairn uninstall stopped before removing anything else; rerun it once the tunnel can be deleted."); return undefined; }
@@ -630,7 +649,6 @@ async function idleReplay(initial: UninstallPlan, loaded: LoadedReceipt, context
   initial.left.forEach(context.print);
   printKept(initial.state, context);
   const { code, kept } = await finishReceipt(loaded, initial, context, replay, undefined, lockedReplay);
-  await settleHeldFiles(initial, context);
   // As on the full path, an agent CLI or keychain left unchecked keeps the bootstrap tools for the rerun.
   if (![reportMcp(initial.mcp, context.print), reportHerdrSigning(initial.herdrSigning, context.print)].every(Boolean)) { printKept(initial.state, context, true); return 1; }
   if (initial.state.afterExit !== undefined && !kept) await removeAfterExit(initial, context);
@@ -710,11 +728,21 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     context.print("Linux uninstall refuses before changing anything; host installation is unqualified.");
     return 1;
   }
-  let releaseLocks: (() => void) | undefined;
+  const removal: Removal = {}, locks: UninstallLocks = {};
+  try {
+    const code = await uninstallUnderLocks(confirmed, removeAgentClis, context, removal, locks);
+    return await settleCodexLogins(removal, context) ? code : 1;
+  } finally { locks.release?.(); }
+}
+
+type UninstallLocks = { release?: (() => void) | undefined };
+
+/** Prints any failure and returns the exit code, so what a begun removal left can still be settled under the locks. */
+async function uninstallUnderLocks(confirmed: boolean, removeAgentClis: boolean, context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
   try {
     await requireNoMemberHandoff(context.environment);
-    if (confirmed || context.ask !== undefined) releaseLocks = await takeMacUninstallLocks(context);
-    if (releaseLocks !== undefined) await requireNoMemberHandoff(context.environment);
+    if (confirmed || context.ask !== undefined) locks.release = await takeMacUninstallLocks(context);
+    if (locks.release !== undefined) await requireNoMemberHandoff(context.environment);
     const { loaded, manager, receiptPaths, initial, recordPath } = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
       const paths = resolveHostInstallPaths(context.environment, "");
       const record = await readInstallRecord(paths.recordPath, []);
@@ -742,18 +770,19 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
     if (refused !== undefined) return refused;
     await removeMemberCodexDefault(recordPath, context.print);
-    const lockedReplay = releaseLocks === undefined ? undefined : receiptPlan;
+    const lockedReplay = locks.release === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;
     const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);
+    if (nowIdle && initial.state.afterExit !== undefined) removal.plan = initial;
     if (nowIdle && loaded.receipt === undefined && !replayWork(preview)) return await idleWithoutReplay(initial, loaded, preview, true, removeAgentClis, context);
     const prepare = (plan: UninstallPlan) => installWait(context, "Preparing uninstall", context.clock ?? admissionClock,
-      () => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive), replay => replay !== undefined);
+      () => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), replay => replay !== undefined);
     if (nowIdle) {
       const replay = await prepare(initial);
       return replay === undefined ? 1 : await idleReplay(initial, loaded, context, replay, lockedReplay);
     }
     const apply = () => underInstallLock(initial, context, manager, receiptPaths,
-      plan => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive), lockedReplay);
+      plan => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), lockedReplay);
     const applied = initial.record.member === undefined
       ? await installWait(context, "Removing Cairn artifacts", context.clock ?? admissionClock, apply, result => result?.confirmed === true)
       : await apply();
@@ -761,12 +790,11 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     const { confirmed: registryConfirmed, plan, replay } = applied;
     if (!registryConfirmed) { printKept(plan.state, context, true); return 1; }
     const { code, kept } = applied.receipt ?? await finishReceipt(loaded, plan, context, replay, undefined, lockedReplay);
-    await settleHeldFiles(plan, context);
     if (code === 0) return await finishApplied(plan, registryConfirmed, context);
     if (!kept) await removeAfterExit(plan, context);
     return code;
   } catch (error) {
     context.print(`Cairn uninstall incomplete: ${error instanceof Error ? error.message : "operation failed"}.`);
     return 1;
-  } finally { releaseLocks?.(); }
+  }
 }
