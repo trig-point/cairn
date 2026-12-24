@@ -351,7 +351,7 @@ async function gatewayLaunchArgs(
       reason: `model gateway unreachable: ${reach.hop} (${reach.detail})` };
   }
   const route = await gateway.route.launchArgs(kind, paneId, workingDirectory, profileSettings, managed);
-  return route.accepted ? route : { ...route, code: "gateway-unreachable", gatewayFailure: "configuration" };
+  return route.accepted ? { ...route, gateway: true } : { ...route, code: "gateway-unreachable", gatewayFailure: "configuration" };
 }
 
 export function missingGatewayBalancer(kind: string): string {

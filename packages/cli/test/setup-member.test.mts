@@ -3,7 +3,7 @@ import { EventEmitter, once } from "node:events";
 import { createServer } from "node:net";
 import type WebSocket from "ws";
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fleetGatewayCaPath, fleetModeRecordPath } from "@cairn/sidecar/registry-install";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
@@ -384,6 +384,55 @@ await test("member setup moves off a held saved gateway port to a free override"
   const config = JSON.parse(await readFile(input.paths.configPath, "utf8")) as CairnConfigInput;
   assert.equal(config.connector?.modelGateway?.codex?.port, newAddress.port);
   assert.equal((await checkSetupMember(request, setupContext, signal())).state, "done-and-ours");
+});
+
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  return address.port;
+}
+
+// A host that cannot read its install record admits the member and sends no gateway choice.
+async function memberBesideSilentHost(context: TestContext, installedPort?: number) {
+  const input = await memberFixture("darwin");
+  context.after(() => input.close());
+  const modelGateway = { mode: "gateway" as const, gatewayNodeId: "host", relayUrl: "wss://relay.example.test", balancers: ["codex" as const] };
+  const silent = { kind: "admitted" as const, nodeId: answers.nodeId };
+  input.control.admission = installedPort === undefined ? silent : { ...silent, modelGateway };
+  const installed = installedPort === undefined ? memberRequest : { ...memberRequest, gatewayClientPorts: { codex: installedPort } };
+  assert.equal((await runMemberInstall(installed, input.context)).status, "written");
+  input.control.admission = silent;
+  const guided = { ...input.context,
+    member: { ...input.context.member, guidedSetup: true, qualifyGateway: () => Promise.resolve({ nodeId: answers.nodeId }) } };
+  return { input, guided };
+}
+
+await test("member setup applies a new gateway port when the host names no gateway", { ...options, skip: process.platform === "win32" }, async context => {
+  const [installedPort, askedPort] = [await freePort(), await freePort()];
+  const { input, guided } = await memberBesideSilentHost(context, installedPort);
+  const request = { ...memberRequest, gatewayClientExpected: true, gatewayClientPorts: { codex: askedPort } };
+  assert.deepEqual(await checkSetupMember(request, guided, signal()), { state: "absent" });
+  const outcome = await runMemberInstall(request, guided);
+  assert.equal(outcome.status, "written", JSON.stringify(outcome));
+  const config = JSON.parse(await readFile(input.paths.configPath, "utf8")) as CairnConfigInput;
+  assert.equal(config.connector?.modelGateway?.codex?.port, askedPort);
+  assert.deepEqual(await checkSetupMember(request, guided, signal()), { state: "done-and-ours" });
+});
+
+await test("member setup stays done with the saved gateway port when the host names no gateway", { ...options, skip: process.platform === "win32" }, async context => {
+  const installedPort = await freePort();
+  const { guided } = await memberBesideSilentHost(context, installedPort);
+  assert.deepEqual(await checkSetupMember(memberRequest, guided, signal()), { state: "done-and-ours" });
+  assert.deepEqual(await checkSetupMember({ ...memberRequest, gatewayClientPorts: { codex: installedPort } }, guided, signal()), { state: "done-and-ours" });
+});
+
+await test("member setup refuses a gateway port it has no route for when the host names no gateway", { ...options, skip: process.platform === "win32" }, async context => {
+  const { guided } = await memberBesideSilentHost(context);
+  assert.deepEqual(await checkSetupMember({ ...memberRequest, gatewayClientPorts: { codex: 23_456 } }, guided, signal()),
+    { state: "conflicting", reason: "Gateway port 23456 not applied: the host names no gateway. Run cairn setup on the host, then rerun here." });
 });
 
 await test("member setup accepts its own macOS connector holding the planned port", { ...options, skip: process.platform !== "darwin" }, async context => {

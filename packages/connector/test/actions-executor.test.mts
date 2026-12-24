@@ -16,6 +16,7 @@ import {
   READINESS_STABLE_WINDOW_MS,
 } from "@cairn/contract/config";
 import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
@@ -844,7 +845,8 @@ void test("a PowerShell fallback whose winner has another ending keeps the promp
 const nativeGitHubPane = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 
 function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
-  read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false) {
+  read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false,
+  diagnostics: string[] = []) {
   const client = new FakeDaemonClient();
   const process = { shell_pid: shellPid, foreground_processes: [{ pid: shellPid, name: shell }] };
   for (const reading of [process, process]) client.enqueue("pane.process_info", { result: processInfoResult(reading) });
@@ -853,7 +855,7 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  const world = actionWorld(client, { platform: "win32", maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
+  const world = actionWorld(client, { platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
     list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true),
   }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
@@ -959,16 +961,23 @@ void test("native Windows fallback refuses pane input while the shell has a chil
   }
 });
 
-for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
-  void test(`a Windows GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-    const world = windowsGitHubStart("C:\\private bin", "powershell.exe", undefined, undefined, undefined, 60_000, true);
+for (const [system, shell, scenario] of [
+  ["Windows", "powershell.exe", "confirms after 4 s"], ["Windows", "powershell.exe", "never confirms"],
+  ["macOS", "-zsh", "confirms after 4 s"], ["macOS", "-zsh", "never confirms"],
+] as const) {
+  void test(`a ${system} GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const diagnostics: string[] = [];
+    const world = windowsGitHubStart("C:\\private bin", shell, undefined, undefined, undefined, 60_000, true, diagnostics);
+    const setupLines = () => diagnostics.filter(line => /setup (confirmed|refused)/u.test(line));
     const input = () => world.client.calls.find(call => call.method === "pane.send_input");
     await until(() => input() !== undefined || replies(world.link).length > 0, context.signal);
     const call = input() ?? assert.fail("No shell setup was sent");
     call.admit();
     await until(() => call.written, context.signal);
-    const ready = /WriteAllText\('([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
+    const ready = /(?:WriteAllText\(|: > )'([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
     context.after(() => rmSync(dirname(ready), { recursive: true, force: true }));
+    // Time spent before the marker wait starts, which the logged total must include.
+    world.clock.advance(1_000);
     call.complete({});
     // The executor registers each poll timer only after a real stat settles. Take the next 50 ms step once it has
     // parked on that timer, and stop when it answers, so fake time never outruns the executor.
@@ -986,10 +995,14 @@ for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
       writeFileSync(ready, "");
     }
     await stepUntilReply();
-    if (scenario === "confirms after 4 s") return assert.equal(replies(world.link)[0]?.outcome, "ok");
+    if (scenario === "confirms after 4 s") {
+      assert.equal(replies(world.link)[0]?.outcome, "ok");
+      return assert.deepEqual(setupLines(), [`GitHub lane shell setup confirmed after ${world.clock.nowMs} ms`]);
+    }
+    assert.deepEqual(setupLines(), [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: GitHub lane shell did not confirm setup.`]);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
       { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane shell did not confirm setup." } });
-    assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS.win32, `Refused after ${world.clock.nowMs} ms`);
+    assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS, `Refused after ${world.clock.nowMs} ms`);
     assert.equal(existsSync(dirname(ready)), true, "A late marker write would land on a missing folder");
   });
 }
@@ -1020,7 +1033,8 @@ void test("Windows lane writes refuse when GitHub readiness drops before admissi
 void test("a connector without GitHub lane commands launches no agent", async context => {
   assert.throws(() => windowsGitHubSetupFailure(undefined, () => undefined)(new Error("install failed")), /install failed/u);
   const client = new FakeDaemonClient();
-  const world = actionWorld(client, { platform: "win32", githubLane: {
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { platform: "win32", diagnostics, githubLane: {
     githubLaneReady: windowsGitHubLaneReadiness(windowsGitHubSetupFailure(() => true, () => undefined)(new Error("install failed")), () => true),
     supportsStartRefusalCause: () => true,
   } });
@@ -1029,6 +1043,7 @@ void test("a connector without GitHub lane commands launches no agent", async co
   assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
     { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane commands unavailable." } });
   assert.deepEqual(client.calls.map(call => call.method), []);
+  assert.deepEqual(diagnostics.filter(line => line.startsWith("GitHub lane shell setup")), []);
 });
 
 void test("reserved busy retries only with proof and seals known exhaustion before replying", async context => {
@@ -5319,6 +5334,146 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   const reply = replies(world.link)[1];
   assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
 });
+
+// The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
+const quotedPath = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+const installedShim = (kind: "claude" | "codex") =>
+  `#!/bin/sh\nexec ${quotedPath(process.execPath)} ${quotedPath(`/opt/o'neil/shim/bin/${kind}-launch-shim.mts`)} "$@"\n`;
+const installedUnmarkedClaudeShim = '#!/bin/sh\nexec node "$(dirname "$0")/claude-launch-shim.mts" "$@"\n';
+
+/** A marked start whose pane probes run in a real shell with `folders` first on PATH. */
+async function startThroughShell(context: TestContext, kind: "claude" | "codex",
+  folders: readonly (string | Readonly<{ name: string; script: string }>)[], gateway = true,
+  paneVariables?: Readonly<Record<string, string>>) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-shim-start-")));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const paths = folders.map(folder => {
+    if (typeof folder === "string" && folder !== "real") return folder;
+    const directory = join(root, folder === "real" ? "real" : folder.name);
+    mkdirSync(directory, { recursive: true });
+    const program = join(directory, kind);
+    if (!existsSync(program)) {
+      if (folder === "real") symlinkSync(process.execPath, program);
+      else writeFileSync(program, folder.script, { mode: 0o755 });
+    }
+    return directory;
+  });
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a", cwd: root };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  let started: string | undefined;
+  let childVariables: readonly string[] = [];
+  const seen = join(root, "child-variables.json");
+  const preload = join(root, "report-environment.cjs");
+  // The real program is Node, so a preload stands for Claude and records the names it was started with.
+  writeFileSync(preload, `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env))); process.exit(0);\n`);
+  const shell = systemGitRunner({ HOME: root, PATH: [...paths, "/usr/bin", "/bin"].join(":"),
+    ...(paneVariables === undefined ? {} : { ...paneVariables, HERDR_PANE_ID: "pane-a", NODE_OPTIONS: `--require=${preload}` }) }, "/bin/sh");
+  const type = async () => {
+    const text = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
+    const launcher = /'([^']+\/launch)'$/u.exec(text)?.[1];
+    if (launcher !== undefined) {
+      const link = /^\[ -x '([^']+)' \]/mu.exec(readFileSync(launcher, "utf8"))?.[1] ?? assert.fail("Missing launcher link");
+      const program = realpathSync(link);
+      if (paneVariables !== undefined) {
+        const launch = await shell(root, ["-c", text], context.signal);
+        assert.ok(launch.ok, launch.ok ? undefined : launch.detail);
+        childVariables = JSON.parse(readFileSync(seen, "utf8")) as string[];
+      }
+      started = program;
+      return;
+    }
+    const run = await shell(root, ["-c", text], context.signal);
+    assert.ok(run.ok, run.ok ? undefined : run.detail);
+    // The real program here is Node, so only its reported version is stubbed.
+    // A probe of any other program keeps its own failing answer.
+    if (!text.includes(`$(${quotedPath(realpathSync(process.execPath))} --version </dev/null`)) return;
+    const output = /> '([^']+)'\) 2>\/dev\/null$/u.exec(text)?.[1] ?? assert.fail("Missing version probe");
+    const fields = readFileSync(output, "utf8").split("\0");
+    fields[7] = "0";
+    fields[8] = `codex-cli ${MANAGED_CODEX_VERSION}`;
+    writeFileSync(output, fields.join("\0"));
+  };
+  for (let read = 0; read < 100; read++) {
+    client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  }
+  for (let write = 0; write < 4; write++) client.enqueue("pane.send_input", { afterAdmission: () => {
+    const call = client.calls.findLast(made => made.method === "pane.send_input")!;
+    void type().finally(() => { call.complete({}); });
+  } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, maxBudgetMilliseconds: CONNECTOR_TEST_HANG_CEILING_MS,
+    launchRoute: () => ({ accepted: true, flags: [], ...(gateway ? { gateway: true as const } : {}) }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    isAdmittedLink: () => true,
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind, args: [], workingDirectory: root, attempt },
+    "shim-start", CONNECTOR_TEST_HANG_CEILING_MS), world.link);
+  await until(() => {
+    if (started !== undefined || replies(world.link).length > 0) return true;
+    // Time moves only while the product sleeps on a poll, so its file work cannot use up a probe deadline.
+    if (world.clock.hasTimerWithin(500)) { world.clock.advance(50); world.clock.runDueTimers(); }
+    return false;
+  }, context.signal);
+  return { started, childVariables, diagnostics, reply: JSON.stringify(replies(world.link)[0] ?? null), program: (name: string) => join(root, name, kind) };
+}
+
+const shimFolder = (kind: "claude" | "codex", script = installedShim(kind), name = "shim") => ({ name, script });
+const otherScript = { name: "other", script: "#!/bin/sh\nexit 0\n" };
+
+// Spelled out from agent-config's shim, not read from the product's list.
+const shimRemoves = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+  "TC_ACCT", "TEAMCLAUDE_LAUNCHED_ACCOUNT_PIN", "NODE_TLS_REJECT_UNAUTHORIZED"];
+
+for (const row of [
+  { label: "a start past the shim gives Claude nothing the shim removes", folders: [shimFolder("claude"), "real"], kept: [] },
+  { label: "a start without a shim keeps the pane's variables", folders: ["real"], kept: shimRemoves },
+] as const) {
+  void test(`launch shim environment: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const variables = Object.fromEntries(shimRemoves.map(name => [name, "dummy"]));
+    const { childVariables, reply } = await startThroughShell(context, "claude", row.folders, true, variables);
+    assert.ok(childVariables.includes("HERDR_PANE_ID"), reply);
+    assert.deepEqual(shimRemoves.filter(name => childVariables.includes(name)), row.kept);
+  });
+}
+
+for (const row of [
+  { label: "claude starts the program after the shim", kind: "claude", folders: [shimFolder("claude"), "real"] },
+  { label: "codex starts the program after the shim", kind: "codex", folders: [shimFolder("codex"), "real"] },
+  { label: "claude starts past the shim written without a gateway marker", kind: "claude",
+    folders: [shimFolder("claude", installedUnmarkedClaudeShim), "real"] },
+  { label: "a repeated shim folder and empty or relative entries are skipped", kind: "claude",
+    folders: [shimFolder("claude"), "", "relative", shimFolder("claude"), "real"] },
+] as const) {
+  void test(`launch shim: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const { started, reply } = await startThroughShell(context, row.kind, row.folders);
+    assert.equal(started, realpathSync(process.execPath), reply);
+  });
+}
+
+for (const row of [
+  { label: "only the shim on PATH", folders: [shimFolder("claude")], named: "shim" },
+  { label: "another script first", folders: [otherScript, "real"], named: "other" },
+  { label: "another script after the shim", folders: [shimFolder("claude"), otherScript, "real"], named: "other" },
+  { label: "a second shim after the shim", folders: [shimFolder("claude"), shimFolder("claude", undefined, "second"), "real"], named: "second" },
+  { label: "a shim without a gateway route", folders: [shimFolder("claude"), "real"], named: "shim", gateway: false },
+  { label: "a script one word from the shim", folders: [shimFolder("claude", installedShim("claude").replace("exec ", "command ")), "real"], named: "shim" },
+  { label: "the unmarked text under codex", kind: "codex", folders: [shimFolder("codex", installedUnmarkedClaudeShim), "real"], named: "shim" },
+] as const) {
+  void test(`launch shim refused: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const kind = "kind" in row ? row.kind : "claude";
+    const { started, reply, diagnostics, program } = await startThroughShell(context, kind, row.folders, !("gateway" in row));
+    assert.equal(started, undefined);
+    assert.ok(reply.includes("agent-cli-resolved-to-script"), reply);
+    assert.ok(diagnostics.includes(`Agent CLI resolved to a script: ${program(row.named)}`), diagnostics.join("\n"));
+  });
+}
 
 void test("a Codex profile saved before the pane setting resumes with one --no-daemon and the pane it resumes into", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
