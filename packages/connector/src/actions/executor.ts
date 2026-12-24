@@ -566,9 +566,9 @@ const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
 const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
-// The one ceiling for each GitHub lane shell step: finding the shell, sending its setup, and waiting for the
-// ready marker. Windows PowerShell setup measured 0.7 to 1.4 s, and once took more than 2 s (CAI-5669).
-export const GITHUB_LANE_SHELL_CEILING_MS = { win32: 10_000, posix: 2_000 } as const;
+// Bounds finding the lane shell, sending its setup and waiting for the ready marker (Windows: the wait has its own).
+// Setup measured 0.7 to 1.4 s and once over 2 s on Windows (CAI-5669), 1.7 to 2.4 s in Mac login shells.
+export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -2628,13 +2628,14 @@ export class ActionExecutor {
   ): Promise<PromptSubmission> {
     const nowMs = this.clock();
     const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
-    const insideReplyReserve = nowMs >= replyCutoffMs;
-    // A late daemon reply leaves time for one immediate check before the action expires.
-    const deadline = insideReplyReserve ? entry.deadline
+    const checkDelaysMs = [100, 200, 400] as const;
+    // When the first wait cannot fit before the reply reserve, one immediate check still can before the action expires.
+    const readAtOnce = replyCutoffMs - nowMs <= checkDelaysMs[0];
+    const deadline = readAtOnce ? entry.deadline
       : Deadline.at(Math.min(nowMs + TEXT_PROMPT_VERIFY_LIMIT_MS, replyCutoffMs), this.clock);
     let reading: PromptScreenReading = "unclear";
     try {
-      for (const delayMs of insideReplyReserve ? [0] : [100, 200, 400]) {
+      for (const delayMs of readAtOnce ? [0] : checkDelaysMs) {
         if (deadline.remainingMs() <= delayMs) break;
         if (delayMs > 0) {
           const pauseStarted = this.clock();
@@ -2655,7 +2656,7 @@ export class ActionExecutor {
       this.onDiagnostic("Could not verify text prompt submission", error);
       return "unconfirmed";
     }
-    return !insideReplyReserve && reading === "held" ? "held" : "unconfirmed";
+    return !readAtOnce && reading === "held" ? "held" : "unconfirmed";
   }
 
   /**
@@ -4465,8 +4466,7 @@ export class ActionExecutor {
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
-    const ceilingMs = this.platform === "win32" ? GITHUB_LANE_SHELL_CEILING_MS.win32 : GITHUB_LANE_SHELL_CEILING_MS.posix;
-    const deadline = Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
+    const deadline = Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
@@ -4485,7 +4485,7 @@ export class ActionExecutor {
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
       cause = "GitHub lane shell did not confirm setup.";
       awaitingMarker = true;
-      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
+      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
       while (!readyDeadline.expired()) {
         if (await stat(ready).then(() => true, () => false)) { awaitingMarker = false; return; }
         await this.waitForLaunchPoll(readyDeadline);
