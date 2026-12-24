@@ -15,7 +15,7 @@ import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
-import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
@@ -87,7 +87,6 @@ type ModelGatewayResourceInputs = Readonly<{
   confirmTeamClaudeCompany?: () => Promise<boolean>;
   confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   /** A sign-in that reads ready now counts without a person's saved confirmation. */
-  acceptLiveCodexSignIn?: true;
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   onLoginIncomplete?: () => void;
@@ -415,7 +414,6 @@ export async function installModelGateway(inputs: Readonly<{
   confirmTeamClaudeCompany?: () => Promise<boolean>;
   confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   /** A sign-in that reads ready now counts without a person's saved confirmation. */
-  acceptLiveCodexSignIn?: true;
   confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   onLoginIncomplete?: () => void;
@@ -511,7 +509,7 @@ function printGatewaysRunning(inputs: ModelGatewayResourceInputs, plan: ModelGat
   });
   for (const { name } of stopped) inputs.print(`${name} is stopped. Start it with: ${inputs.adapter.commandPrefix ?? "docker"} container start ${name}`);
   const signIn = plan.balancers.some((kind) => kind !== "gemini") ? "cairn model-gateway login" : "cairn model-gateway login gemini";
-  inputs.print(`${stopped.length === 0 ? "Gateways running" : "Gateways installed"}. Add accounts with: ${signIn}`);
+  inputs.print(`${stopped.length === 0 ? "Gateways running" : "Gateways installed"}${ADD_ACCOUNTS_WITH}${signIn}`);
 }
 
 function printSignInOutcome(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight): void {
@@ -1537,12 +1535,12 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
-  /** A Codex account that needs a new sign-in does not count. */
-  signedInAccountsOnly?: true;
+  /** A host's gateway is ready without an account; a member's is not (CAI-6887). */
+  withoutAccounts?: true;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
-  const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
+  const unavailable = { state: "unknown" as const, reason: "Cannot check the gateway." };
   const adapter: ModelGatewayDockerAdapter = { ...inputs.adapter, run: (args, mode, signal) => {
     inputs.signal.throwIfAborted();
     return inputs.adapter.run(args, mode, signal === undefined ? inputs.signal : AbortSignal.any([signal, inputs.signal]));
@@ -1607,28 +1605,35 @@ async function readGatewayPublicCa(path: string): Promise<string | undefined> {
 }
 
 async function inspectGatewayAccounts(inputs: GatewayInspectionInputs, adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string): Promise<import("./setup-types.ts").SetupCheck> {
-  const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
-  if (inputs.balancer === "claude") return inspectTeamClaudeGateway(adapter, plan, containerId);
+  const unavailable = { state: "unknown" as const, reason: "Cannot check the gateway." };
+  if (inputs.balancer === "claude") return inspectTeamClaudeGateway(adapter, plan, containerId, inputs.withoutAccounts === true);
   const deadline = admissionClock.now() + 5_000;
-  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal, inputs.signedInAccountsOnly);
+  if (inputs.withoutAccounts === true) {
+    const answered = await readCodexDashboardAnswer(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal).then(() => true, () => false);
+    return { state: answered ? "done-and-ours" : "absent" };
+  }
+  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal);
   if (account === "unavailable") return unavailable;
   if (account === "missing") return { state: "absent" };
   const dashboard = await readCodexDashboardSetup(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal);
   return { state: dashboard === "configured" ? "done-and-ours" : "absent" };
 }
 
-async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string): Promise<import("./setup-types.ts").SetupCheck> {
-  const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
+async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string, withoutAccounts: boolean): Promise<import("./setup-types.ts").SetupCheck> {
+  const unavailable = { state: "unknown" as const, reason: "Cannot check the gateway." };
   const certificate = await readGatewayPublicCa(plan.publicCaPath);
   if (certificate === undefined) return { state: "absent" };
   if (normalizePublicCertificateBundle(certificate) === undefined) return unavailable;
-  const account = await inspectTeamClaudeAccountState(adapter, containerId);
-  if (typeof account !== "string") return unavailable;
-  if (account !== "configured") return { state: "absent" };
+  if (!withoutAccounts) {
+    const account = await inspectTeamClaudeAccountState(adapter, containerId);
+    if (typeof account !== "string") return unavailable;
+    if (account !== "configured") return { state: "absent" };
+  }
   const health = await adapter.run(["container", "inspect", "--format", TEAMCLAUDE_HEALTH_INSPECT_FORMAT, containerId], "capture");
   if (health.exitCode !== 0) return unavailable;
   if (!["true|healthy", "true|starting", "true|unhealthy"].includes(health.stdout.trim())) return unavailable;
   if (health.stdout.trim() !== "true|healthy") return { state: "absent" };
+  if (withoutAccounts) return { state: "done-and-ours" };
   const serving = await inspectTeamClaudeServing(adapter, containerId);
   if (typeof serving === "object") return unavailable;
   return { state: serving === "serving" ? "done-and-ours" : "absent" };
@@ -2727,10 +2732,8 @@ async function confirmedCodexLoginReady(inputs: ModelGatewayResourceInputs, outc
   dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
   const onboarding = inputs.record.modelGateway?.codexOnboarding;
   const confirmed = onboarding?.confirmed === true && onboarding.containerId === containerId;
-  if (outcome !== "configured" || !confirmed && inputs.acceptLiveCodexSignIn !== true) return "not-ready";
-  const readiness = await installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
-  if (readiness === "ready" && !confirmed) await saveCodexConfirmation(inputs, containerId, signal);
-  return readiness;
+  if (outcome !== "configured" || !confirmed) return "not-ready";
+  return installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
 }
 
 async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
@@ -2841,11 +2844,10 @@ async function codexLoginReady(inputs: ModelGatewayResourceInputs, dashboardPort
     inputs.print("Dashboard password state could not be checked.");
     return "unverified";
   }
-  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal, inputs.acceptLiveCodexSignIn);
+  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal);
   signal.throwIfAborted();
   if (account === "present") return "ready";
-  const missing = inputs.acceptLiveCodexSignIn === true ? "No signed-in ChatGPT account: add one under Accounts at the top." : "No ChatGPT account yet: add one under Accounts at the top.";
-  inputs.print(account === "missing" ? missing : "codex-lb account state could not be checked.");
+  inputs.print(account === "missing" ? "No ChatGPT account yet: add one under Accounts at the top." : "codex-lb account state could not be checked.");
   return account === "missing" ? "not-ready" : "unverified";
 }
 

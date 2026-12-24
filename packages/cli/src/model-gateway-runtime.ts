@@ -37,9 +37,6 @@ export type ModelGatewayPlanOverride = Readonly<{
 export type ModelGatewayRuntime = Readonly<{
   signal?: AbortSignal;
   loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
-  /** Only setup sets it; a plain host install asks nobody to sign in. */
-  askForSignIn?: true;
-  acceptLiveCodexSignIn?: true;
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
   plan?: ModelGatewayPlanOverride;

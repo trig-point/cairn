@@ -6,25 +6,22 @@ export type { DashboardSessionTransport } from "./model-gateway-runtime.ts";
 type DashboardSetup = "bootstrap-required" | "configured";
 
 // codex-lb 69f128af uses /var/lib/codex-lb/store.db (app/core/config/settings.py) and accounts (app/db/models.py).
-const codexAccountScript = (query: string): string => String.raw`
+const CODEX_ACCOUNT_PRESENCE_SCRIPT = String.raw`
 import sqlite3
 import sys
 try:
     with sqlite3.connect("file:/var/lib/codex-lb/store.db?mode=ro", uri=True) as database:
-        present = database.execute("${query}").fetchone()[0]
+        present = database.execute("select exists(select 1 from accounts)").fetchone()[0]
     print(present)
 except Exception:
     sys.exit(1)
 `;
-const CODEX_ACCOUNT_PRESENCE_SCRIPT = codexAccountScript("select exists(select 1 from accounts)");
-// Paused and rate-limited accounts keep their sign-in; these two states do not.
-const CODEX_SIGNED_IN_ACCOUNT_SCRIPT = codexAccountScript("select exists(select 1 from accounts where status not in ('reauth_required','deactivated'))");
 
 export async function readCodexAccountPresence(adapter: ModelGatewayDockerAdapter, containerId: string,
-  clock: AdmissionClock, deadline: number, signal?: AbortSignal, signedInOnly?: boolean): Promise<"present" | "missing" | "unavailable"> {
+  clock: AdmissionClock, deadline: number, signal?: AbortSignal): Promise<"present" | "missing" | "unavailable"> {
   try {
     const result = await withinGatewayReadiness(clock, deadline,
-      (operationSignal) => adapter.run(["exec", containerId, "python3", "-c", signedInOnly === true ? CODEX_SIGNED_IN_ACCOUNT_SCRIPT : CODEX_ACCOUNT_PRESENCE_SCRIPT], "capture", operationSignal), true, signal);
+      (operationSignal) => adapter.run(["exec", containerId, "python3", "-c", CODEX_ACCOUNT_PRESENCE_SCRIPT], "capture", operationSignal), true, signal);
     if (result.exitCode !== 0) return "unavailable";
     if (["1", "1\n", "1\r\n"].includes(result.stdout)) return "present";
     if (["0", "0\n", "0\r\n"].includes(result.stdout)) return "missing";

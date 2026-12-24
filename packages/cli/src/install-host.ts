@@ -726,7 +726,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   const gatewayProblem = await installModelGateway({
     adapter: context.docker,
     codexGatewayImage: config.connector?.codexGatewayImage,
-    askForSignIn: context.modelGatewayRuntime?.askForSignIn === true,
+    askForSignIn: false,
     sidecarPort: config.sidecar.port,
     ...(context.modelGatewayRuntime?.signal === undefined ? {} : { signal: context.modelGatewayRuntime.signal }),
     stateDirectory: paths.cairnState,
@@ -744,9 +744,6 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     }),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
-    ...(context.modelGatewayRuntime?.loginPrompt === undefined ? {} : { loginPrompt: context.modelGatewayRuntime.loginPrompt }),
-    ...(context.modelGatewayRuntime?.acceptLiveCodexSignIn === undefined ? {} : { acceptLiveCodexSignIn: true as const }),
-    ...(context.modelGatewayRuntime?.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.modelGatewayRuntime.dashboardBrowser }),
     ...(context.progress === undefined ? {} : { progress: context.progress }),
     ...(context.modelGatewayRuntime?.telemetry === undefined ? {} : { telemetry: context.modelGatewayRuntime.telemetry }),
     ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }),

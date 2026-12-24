@@ -7,9 +7,12 @@ export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
 export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
-/** Setup reads these two lines from the install's output. */
+/** A member's setup reads these two lines from the install's output. */
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
+
+/** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
+export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
 
 const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const NOT_CHECKED = ". Not checked: ";

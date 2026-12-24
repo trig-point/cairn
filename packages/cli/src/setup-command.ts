@@ -108,6 +108,14 @@ function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string
   }
   if (retryGateway) options.print(`${options.bootstrap ? "Rerun" : "Run"} ${setupCommandName(options.platform, options.bootstrap)} to continue.`);
 }
+/** Setup's last line about the gateway. Settings is named only once the web address works. */
+function gatewayClosingLine(part: RunnablePart | undefined, answers: SetupAnswers, previous: SetupAnswers | undefined): string | undefined {
+  if (answers.role !== "host" || part === "agents") return undefined;
+  const machine = answers.destination.modelGatewayMachine;
+  if (machine === null) return part === undefined && previous?.role === "host" ? "No model gateway. To add one: cairn setup --add-gateway" : undefined;
+  if (machine !== answers.nodeId) return undefined;
+  return part === "install" ? "Gateways installed. Next: cairn setup connect" : `Gateways ready. Add accounts in Settings: https://${answers.cloudflare!.browserHostname}/settings`;
+}
 function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void): void {
   if (exitCode !== 0 || part === "connect") return;
   if (answers.role === "member") { if (part !== "agents") { print("To finish, run this on the host:"); print(`cairn setup check --machine ${answers.nodeId}`); } return; }
@@ -505,7 +513,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const cloudQuestions = part === undefined || part === "connect" ? cloudflare.questions(options, handoffs) : undefined;
     let succeeded = false;
     let retryGateway = false;
-    let gatewayHint = false;
+    let gatewayLine: string | undefined;
     const herdrResume: HerdrResumeIssue[] = [];
     try {
     const selection = options.adopted !== undefined ? { answers: options.adopted, confirmed: true, machineName: undefined } : await withOutsideCommands(options,
@@ -540,11 +548,11 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
-    gatewayHint = succeeded && part === undefined && previous?.role === "host" && answers.role === "host" && answers.destination.modelGatewayMachine === null;
+    gatewayLine = succeeded ? gatewayClosingLine(part, answers, previous) : undefined;
     return exitCode;
     } finally {
       printSetupCleanup(cloudflare.dispose(succeeded, setupCommandName(options.platform, options.bootstrap, "setup")), options, retryGateway);
-      if (gatewayHint) options.print("No model gateway. To add one: cairn setup --add-gateway");
+      if (gatewayLine !== undefined) options.print(gatewayLine);
       printLeftOut(herdrResume, options.print);
     }
 }

@@ -2,10 +2,10 @@ import { parseArgs } from "node:util";
 import { posix, win32 } from "node:path";
 import type { HostInstallRequest } from "./install-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
-import type { SetupContext, SetupStep } from "./setup-runner.ts";
+import { SETUP_STEP_CEILING_MS, type SetupContext, type SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { HERDR_RESTORE_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
-import { createSetupHostRuntime, HOST_NAME_WAIT_MILLISECONDS } from "./setup-host-runtime.ts";
+import { createSetupHostRuntime, GATEWAY_KEY_WAIT_MILLISECONDS, HOST_NAME_WAIT_MILLISECONDS } from "./setup-host-runtime.ts";
 import { SetupStepFailed, setupCommandName } from "./setup-types.ts";
 import type { SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
@@ -75,53 +75,41 @@ function hostStepParts(options: SetupHostStepOptions) {
     if (current === undefined) { current = (options.runtime ?? ((input) => createSetupHostRuntime({ ...input, docker: options.docker, deferLauncher: options.deferLauncher === true }, options.print, {}, options.legacySetup)))(context); runtimes.set(context, current); }
     return current;
   };
-  const terminal = async (handoffs: SetupHandoffs, operation: () => Promise<void>): Promise<void> => {
-    const instruction = "Complete gateway sign-in in this terminal.";
-    if (handoffs.terminalTask === undefined) throw new HumanStepRequired(instruction);
-    await handoffs.terminalTask(instruction, operation);
-  };
   const applies = ({ answers }: SetupContext<SetupAnswers>) => answers.role === "host";
   const request = async (context: SetupContext<SetupAnswers>, signal: AbortSignal): Promise<HostInstallRequest> => ({
     ...setupHostRequest(context.answers, options.withoutCloudflare === true ? undefined : await options.hostInstallArguments(signal)),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
   });
-  return { runtime, terminal, applies, request, timing: options.timing,
+  return { runtime, applies, request, timing: options.timing,
     ceiling: options.restartHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {} };
 }
 
 function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): SetupStep<SetupAnswers> {
-  const { runtime, terminal, applies, request, timing, ceiling } = parts;
-  // The read-back sees only files and services, so it would pass a refused unattended gateway install.
-  const unattendedFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
+  const { runtime, applies, request, timing, ceiling } = parts;
+  // The read-back sees files, services and containers, so it would pass a gateway install that refused.
+  const gatewayFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
   return {
     id, applies, ...ceiling,
     check: async (context, signal) => {
-      const failure = unattendedFailures.get(context);
+      const failure = gatewayFailures.get(context);
       if (failure !== undefined) throw failure;
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
       return runtime(context).check(await request(context, signal), signal, phases);
     },
     // The runner starts an action only after this step's check read absent, so the action does not check again.
-    action: async (context, handoffs, signal) => {
+    action: async (context, _handoffs, signal) => {
       const host = runtime(context);
       const selected = await request(context, signal);
       signal.throwIfAborted();
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
       let exit = "error";
-      const install = (unattended?: boolean) => host.install(selected, () => { signal.throwIfAborted(); }, signal, phases, unattended);
       try {
-        if (selected.modelGatewayMachine !== selected.nodeId) await install();
-        // Saved answers cannot sign anyone in, so only a live reading of every selected balancer replaces the terminal.
-        else if (handoffs.unattended === true && (await host.gateway?.check(selected, signal, true))?.state === "done-and-ours") {
-          try { await install(true); }
-          catch (error) {
-            const failure = error instanceof Error ? error : new Error("Gateway install did not finish.", { cause: error });
-            unattendedFailures.set(context, failure);
-            throw failure;
-          }
-        }
-        else await terminal(handoffs, () => install());
+        await host.install(selected, () => { signal.throwIfAborted(); }, signal, phases);
         exit = "0";
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error("Host install did not finish.", { cause: error });
+        if (selected.modelGatewayMachine === selected.nodeId) gatewayFailures.set(context, failure);
+        throw failure;
       } finally { phases?.end(exit); }
     },
   };
@@ -153,7 +141,7 @@ function hostConfigStep(parts: ReturnType<typeof hostStepParts>): SetupStep<Setu
  */
 export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (answers: SetupAnswers) => void }): SetupStep<SetupAnswers>[] {
   const parts = hostStepParts(options);
-  const { runtime, terminal, applies, request } = parts;
+  const { runtime, applies, request } = parts;
   // Reachability alone cannot prove repair publication and host installation finished.
   const repairFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
   return [hostInstallStep("host-install", parts), hostInstallStep("host-connect", parts), {
@@ -188,7 +176,7 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
       await handoffs.human("Wait for the host tunnel to connect.", () => host.reachable(context.answers, selected, signal));
     },
   }, {
-    id: "host-gateway", ...parts.ceiling, applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
+    id: "host-gateway", actionCeilingMs: () => (parts.ceiling.actionCeilingMs?.() ?? SETUP_STEP_CEILING_MS) + GATEWAY_KEY_WAIT_MILLISECONDS, applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
     check: async (context, signal) => {
       const host = runtime(context);
       const selected = await request(context, signal);
@@ -199,10 +187,8 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
     action: async (context, handoffs, signal) => {
       const host = runtime(context);
       if (context.answers.destination.modelGatewayMachine === context.answers.nodeId) {
-        await terminal(handoffs, async () => {
-          if (host.gateway === undefined) throw new Error("Cannot resume gateway sign-in.");
-          await host.gateway.login(await request(context, signal), signal);
-        });
+        if (host.gateway === undefined) throw new Error("Cannot check gateway readiness.");
+        await host.gateway.finish(await request(context, signal), signal);
       } else {
         const selected = await request(context, signal);
         options.printJoin(context.answers);

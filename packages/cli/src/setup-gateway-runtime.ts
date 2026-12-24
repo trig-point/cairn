@@ -1,7 +1,7 @@
 import { configSchema } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
-import { probeRelayStream } from "@cairn/connector";
+import { probeRelayStream, readPrivateClientKey, systemKeyVerdictProbes } from "@cairn/connector";
 import { readProtectedText } from "./admission-files.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord } from "./host-install-record.ts";
@@ -15,6 +15,8 @@ import type { HostInstallRequest } from "./install-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupCheck, SetupContext } from "./setup-runner.ts";
 import { publicSetupFailureReason } from "./setup-types.ts";
+
+const KEY_PROBE_MILLISECONDS = 5_000;
 
 /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
 export type SetupDockerContext = SetupContext<SetupAnswers> & Readonly<{ docker: ModelGatewayDockerAdapter }>;
@@ -34,11 +36,27 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
   };
 }
 
+/** Whether every selected gateway accepts this host's client key, which the host's service makes about once a minute. */
+export async function checkHostGatewayKey(context: SetupContext<SetupAnswers>, signal: AbortSignal, probes = systemKeyVerdictProbes): Promise<boolean> {
+  const { configPath } = resolveHostInstallPaths(context.environment, context.answers.nodeId);
+  const text = await readProtectedText(configPath, { platform: context.platform });
+  const gateway = text === undefined ? undefined : configSchema.parse(JSON.parse(text)).connector?.modelGateway;
+  if (gateway?.mode !== "gateway") return false;
+  const reading = await readPrivateClientKey(gateway.clientKeyPath, signal, context.platform);
+  if (reading.kind !== "read") return false;
+  for (const kind of context.answers.gatewayKinds) {
+    signal.throwIfAborted();
+    const port = gateway[kind]?.port;
+    if (port === undefined || await probes[kind](port, reading.key, KEY_PROBE_MILLISECONDS) !== "accepted") return false;
+  }
+  return true;
+}
+
 /** A step gets either its runtime or the Docker adapter the default runtime needs. */
 export type SetupRuntimeChoice<Runtime> = Readonly<{ runtime: (context: SetupContext<SetupAnswers>) => Runtime; docker?: undefined }>
   | Readonly<{ docker: ModelGatewayDockerAdapter; runtime?: undefined }>;
 
-export async function checkSetupGateway(context: SetupDockerContext, request: HostInstallRequest, signal: AbortSignal, unattended?: boolean): Promise<SetupCheck> {
+export async function checkSetupGateway(context: SetupDockerContext, request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> {
   try {
     signal.throwIfAborted();
     const paths = resolveHostInstallPaths(context.environment, request.nodeId);
@@ -53,7 +71,7 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     const codexGatewayImage = configuredCodexGatewayImage(context.environment);
     if (nodeId === request.nodeId) return await checkLocalSetupGateway({ selection, record: record.modelGateway,
       installedHost: { state: "done-and-ours" }, signal,
-      inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), codexGatewayImage, stateDirectory: paths.cairnState, record, balancer, signal, ...(unattended === true ? { signedInAccountsOnly: true as const } : {}) }),
+      inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), codexGatewayImage, stateDirectory: paths.cairnState, record, balancer, signal, ...(context.answers.role === "host" ? { withoutAccounts: true as const } : {}) }),
     });
     const text = await readProtectedText(paths.configPath, { platform: context.platform });
     if (text === undefined) return { state: "unknown", reason: "Cannot read the host configuration." };

@@ -236,7 +236,8 @@ export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts 
 
 export { probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
 export { writeClientKey } from "./model-gateway/key-file.ts";
-export { teamClaudeVerdict, type KeyVerdict } from "./model-gateway/acceptance.ts";
+export { systemKeyVerdictProbes, teamClaudeVerdict, type KeyVerdict } from "./model-gateway/acceptance.ts";
+export { readPrivateClientKey } from "./model-gateway/client-key.ts";
 export type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 export { parseAgentSignIn, type AgentSignIn, type AgentSignInStatus } from "./agent-sign-in.ts";
 export { runLaneBenchmark, type BenchmarkWorkspaces, type LaneBenchmarkRequest, type LaneBenchmarkSession } from "./lane-benchmark/benchmark.ts";
