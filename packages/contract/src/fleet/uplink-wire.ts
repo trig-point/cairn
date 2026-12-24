@@ -1124,7 +1124,7 @@ type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 
 /** One agent that was running and is not back; `command` resumes it by hand on its own machine. */
-export type AgentNotBack = Readonly<{
+type AgentNotBack = Readonly<{
   cairnAgentId: string;
   name?: string;
   kind: string;
@@ -1138,7 +1138,7 @@ export type AgentNotBack = Readonly<{
  * "off": this machine restarts nothing. "waiting": no list worked out from this Herdr yet.
  * `refused` says why a dismissal took nothing away.
  */
-export type AgentRestartsResult = Readonly<{ refused?: string }> & (
+type AgentRestartsResult = Readonly<{ refused?: string }> & (
   | Readonly<{ state: "off" | "waiting" }>
   | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
 
