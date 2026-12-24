@@ -2029,7 +2029,7 @@
   },
   "packages/sidecar/src/spawn-relay.ts": {
     "count": 2,
-    "reason": "startOnly: catch without a binding; startupReason: catch without a binding."
+    "reason": "startOnly: catch without a binding; readStartupScreen: catch without a binding."
   },
   "packages/sidecar/src/spawn/index.ts": {
     "count": 1,
