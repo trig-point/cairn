@@ -80,7 +80,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
 - [ ] 3.29 Settings shows that GitHub rejected a saved key (CAI-6668)
   Settings already says when a key has expired. A key that is revoked still reads "Can read repositories" until it is saved again. Start it when that happens on a host, or with the next change to GitHub keys in Settings. Tests: a rejected key changes its row in Settings; a new key clears it; an owner without a key keeps its line.
-- [ ] 3.31 OPS (no PR): the check status reads are seen live with the saved GitHub key before a label uses them (CAI-6715)
+- [x] 3.31 OPS (no PR): the check status reads are seen live with the saved GitHub key before a label uses them (CAI-6715)
   Three checks after the first install that carries 3.22, read from the host's own results: a pull request that goes from draft to ready on the same commit, a repository the key may not read, and the cost of a call with many pull requests. 3.23 waits for it.
 - [x] 3.30 Projects whose pull request status reads are due together share one GitHub call (CAI-6694)
   Each project sends its own call every 2 minutes, so the share for status reads fits about 3 projects of one owner; the host tracks 13. After that every row reads "unknown" until the hour resets. An approach review comes before the build. Tests: one hour with 13 projects stays inside the share and no row turns unknown; stopping one project leaves the others' read alone; a pull request linked by two projects is read once.
@@ -167,7 +167,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Herdr gives a moved pane a new ID, and the session keeps sending the old one. After a live Herdr update that ID can belong to another pane, and the moved session would count as the agent there. It applies to Claude and Codex, in the MCP server and in `cairn director`. Before anything is sent, the shell that Herdr names for the pane must be a parent of the session; if the check gets no answer, it refuses too. A Codex session on a shared process is refused by the same check. Tests: the moved session is refused by name and nothing is sent; a session that never moved is accepted after the same update.
 - [ ] 6.37 The same check on a Mac that is Cairn's host, where Claude's tools run behind a shared process (CAI-6735)
   Until then such a host keeps the pane ID as its rule, and tools that start an agent or cannot be undone refuse there by name. Tests: two sessions behind the shared process, one of them moved; the moved one is refused and the other is accepted.
-- [ ] 6.38 The host reads the pull requests of ready tickets too, not only of started ones (CAI-6787)
+- [x] 6.38 The host reads the pull requests of ready tickets too, not only of started ones (CAI-6787)
   Not every Linear team moves a ticket to started when its pull request opens, so such work would count as forgotten. It uses the reader and budgets of started tickets, and asks for a ready ticket's links every half hour. Tests: a ready ticket's open pull request is read, a waiting one's is not; one hour with 13 projects stays inside the shares; a refused read is not "none".
 - [ ] 6.39 The host remembers since when a ready ticket has had nobody on it (CAI-6788)
   The time survives a restart and goes only on a confirmed reason, never on a failed or old read. A lane or an open pull request ends the wait, and the old time never comes back. One function gives the waits, the longest first, and what cannot be judged, with the reason; a machine that is switched off does not make every ticket unclear. Tests: a restart keeps the time; blocked and ready again starts a new one; an unknown prerequisite keeps it; each reason for "cannot tell".
@@ -178,13 +178,19 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.42 A tracked project in which nothing can move reads "Blocked" with its reason, on the page and on the command line (CAI-6794)
   The second half of 6.5. A project whose open tickets all wait for another ticket, an outside event or the operator says so instead of "In progress". One function gives the status to the page, the summary and the command line. It never says Blocked on an old or missing read. Tests: pairs of cases that differ in one fact.
 - [ ] 6.43 The map shows which tasks are left: each box names its tasks, and finished groups fold away (CAI-6793)
-  A box names its wave and its open tasks. Finished groups fold into one box that opens on a click. An open task says what it waits for, stands on the map also without links, and the critical path runs through open work only. Page only, no new data. Tests: the folding, and a box with open tasks.
-- [ ] 6.44 A finished ticket of any project counts as finished in a plan, and one that could not be read says so (CAI-6799)
-  The board knows only the tickets of the projects on it, so a finished ticket of another project shows as waiting and holds back what follows it. The host asks Linear for the plan's tickets that no tracked project holds, in one batch, and keeps the answer. Tests: a finished ticket outside the project; one that cannot be read; no arrow from a finished group to an open one that none of its tasks needed.
-- [ ] 6.45 SPIKE (no PR): an audit of every Cairn keel: what it looked like when made, what changed, what was done out of order, what stalled, and why (CAI-6797)
+  A box names its wave and its open tasks. Finished groups fold into one box that opens on a click. An open task says what it waits for, stands on the map also without links, and the critical path runs through open work only. Page only, no new data. Tests: the folding, and a box with open tasks. No arrow says that a finished group needed an open one when no task in it did.
+- [ ] 6.44 Tracked Work counts a finished ticket as finished in a plan, whatever project it is in (CAI-6799)
+  The board knows only the tickets of the projects on it, so a finished ticket of another project shows as waiting and holds back what follows it. After a pass the host asks Linear for the plan's tickets that no tracked project holds, ten in one request, and keeps the answers. Tests: a finished ticket outside the board; a refused read keeps the last answer; an old open answer makes nothing ready.
+- [x] 6.45 SPIKE (no PR): an audit of every Cairn keel: what it looked like when made, what changed, what was done out of order, what stalled, and why (CAI-6797)
   Counted with a script from Git, Linear and GitHub. A reason that no record gives is "not recorded". The report has at most five proposals, each with its number.
 - [ ] 6.46 Every keel keeps a log beside it, and `cairn keel check` refuses a change without its reason (CAI-6798)
   What happened is computed, only the reason is written. The fixed list of reasons comes from the audit. Tests: an added task or a changed dependency without a line is refused; a tick passes; an old keel without a log passes until it changes.
+- [ ] 6.47 SPIKE (no PR): a design for the board doing an orchestrator's routine work, with judgment calls going to one director (CAI-6800)
+  It answers five questions: which step first, how many judgment calls a day, what happens when the script does not know, what it saves, and which project tries it. Nothing is built before the operator says yes.
+- [ ] 6.48 A keel is the one owner of its dependencies: a command writes the missing Linear links and lists every contradiction for the crew that owns the project (CAI-6802)
+  It deletes no link and never settles a contradiction. An approach review comes before the build and asks whether 6.6 makes it unnecessary.
+- [ ] 6.49 The board says when a plan's ticket could not be read or does not exist, instead of showing it as waiting (CAI-6803)
+  Part 2 of 6.44: the two states with their reasons, on the map, in the lists and on the command line.
   6.11 to 6.21, 6.24, 6.27 and 6.41 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -312,10 +318,13 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.40", "ticket": "CAI-6789", "noPr": null, "dependsOn": ["6.22"], "complexity": "standard", "gate": "none" },
     { "task": "6.41", "ticket": "CAI-6792", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.42", "ticket": "CAI-6794", "noPr": null, "dependsOn": ["6.38"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.43", "ticket": "CAI-6793", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.43", "ticket": "CAI-6793", "noPr": null, "dependsOn": ["6.49"], "complexity": "standard", "gate": "none" },
     { "task": "6.44", "ticket": "CAI-6799", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.45", "ticket": "CAI-6797", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.46", "ticket": "CAI-6798", "noPr": null, "dependsOn": ["6.45"], "complexity": "standard", "gate": "none" },
+    { "task": "6.47", "ticket": "CAI-6800", "noPr": "SPIKE", "dependsOn": ["6.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.48", "ticket": "CAI-6802", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.49", "ticket": "CAI-6803", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
