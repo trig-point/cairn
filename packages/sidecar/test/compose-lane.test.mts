@@ -357,42 +357,45 @@ void test("a host naming a gateway machine secures the model-gateway folder unde
   await assert.rejects(fs.stat(gatewayFolder(processStateHome)), { code: "ENOENT" }, "the process state home is left untouched");
 });
 
-void test("a composed host refuses a Claude start while its gateway lists no account", (context) => withSharedPowerShell(async () => {
-  const world = await startWorld(context, { usage: true, gatewayOnLane: true });
-  const frames: Array<Record<string, unknown>> = [];
-  world.control.on("message", (data: RawData) => frames.push(frameOf(data)));
-  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1,
-    providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } } }));
-  const echo = () => frames.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "1");
-  await waitFor(() => echo() !== undefined, "usage grant");
-  const { generation } = (echo()!.providerUsage as { grants: { claude: { generation: number } } }).grants.claude;
-  world.control.send(JSON.stringify({ type: PROVIDER_USAGE_FRAME, provider: "claude", generation, revision: 1, pollNonce: "1",
-    body: JSON.stringify({ version: PROVIDER_USAGE_VERSION, provider: "claude", status: "available", observedAt: new Date().toISOString(), accounts: [] }) }));
-  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
-  const usage = () => browser.messages.filter((message) => message.type === "usage.snapshot").at(-1);
-  browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION }));
-  await waitFor(() => usage() !== undefined, "usage reply");
-  assert.partialDeepStrictEqual(decodeUsageSnapshot(usage()!.snapshot), { providers: { claude: { status: "fresh", accounts: [] } } });
-  browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
-    workingDirectory: "/repo", parentAgentId: null }));
-  const reply = () => browser.messages.find((message) => "requestId" in message && message.requestId === "start" && message.type === "error");
-  await waitFor(() => reply() !== undefined, "start refusal");
-  assert.partialDeepStrictEqual(reply(), { message: "No Claude account on the gateway yet. Add one in Settings, or try again in a minute." });
-  assert.deepEqual(world.actionRequests.filter((request) => String(request.action).startsWith("workspace.")), []);
-}));
+// One PowerShell session for both: the file's Windows start allowance has no room for another.
+void test("a gateway host's usage readings reach its starts and its sockets", (grouped) => withSharedPowerShell(async () => {
+  await grouped.test("a composed host refuses a Claude start while its gateway lists no account", async (context) => {
+    const world = await startWorld(context, { usage: true, gatewayOnLane: true });
+    const frames: Array<Record<string, unknown>> = [];
+    world.control.on("message", (data: RawData) => frames.push(frameOf(data)));
+    world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1,
+      providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { claude: 1234, codex: 2345 } } }));
+    const echo = () => frames.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "1");
+    await waitFor(() => echo() !== undefined, "usage grant");
+    const { generation } = (echo()!.providerUsage as { grants: { claude: { generation: number } } }).grants.claude;
+    world.control.send(JSON.stringify({ type: PROVIDER_USAGE_FRAME, provider: "claude", generation, revision: 1, pollNonce: "1",
+      body: JSON.stringify({ version: PROVIDER_USAGE_VERSION, provider: "claude", status: "available", observedAt: new Date().toISOString(), accounts: [] }) }));
+    const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+    const usage = () => browser.messages.filter((message) => message.type === "usage.snapshot").at(-1);
+    browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION }));
+    await waitFor(() => usage() !== undefined, "usage reply");
+    assert.partialDeepStrictEqual(decodeUsageSnapshot(usage()!.snapshot), { providers: { claude: { status: "fresh", accounts: [] } } });
+    browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
+      workingDirectory: "/repo", parentAgentId: null }));
+    const reply = () => browser.messages.find((message) => "requestId" in message && message.requestId === "start" && message.type === "error");
+    await waitFor(() => reply() !== undefined, "start refusal");
+    assert.partialDeepStrictEqual(reply(), { message: "No Claude account on the gateway yet. Add one in Settings, or try again in a minute." });
+    assert.deepEqual(world.actionRequests.filter((request) => String(request.action).startsWith("workspace.")), []);
+  });
 
-void test("operator and admitted machine WebSockets read the same usage states", (context) => withSharedPowerShell(async () => {
-  const world = await startWorld(context, { usage: true });
-  const request = { type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION };
-  for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
-    const replyToUsage = () => connection.messages.find((message) => "requestId" in message && message.requestId === request.requestId);
-    connection.socket.send(JSON.stringify(request));
-    await waitFor(() => replyToUsage() !== undefined, "usage reply");
-    const reply = replyToUsage();
-    assert.partialDeepStrictEqual(reply?.type === "usage.snapshot" && decodeUsageSnapshot(reply.snapshot), { nextFreshnessInMs: null,
-      providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
-  }
-  assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
+  await grouped.test("operator and admitted machine WebSockets read the same usage states", async (context) => {
+    const world = await startWorld(context, { usage: true });
+    const request = { type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION };
+    for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
+      const replyToUsage = () => connection.messages.find((message) => "requestId" in message && message.requestId === request.requestId);
+      connection.socket.send(JSON.stringify(request));
+      await waitFor(() => replyToUsage() !== undefined, "usage reply");
+      const reply = replyToUsage();
+      assert.partialDeepStrictEqual(reply?.type === "usage.snapshot" && decodeUsageSnapshot(reply.snapshot), { nextFreshnessInMs: null,
+        providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
+    }
+    assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
+  });
 }));
 
 void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", (context) => withSharedPowerShell(async () => {
