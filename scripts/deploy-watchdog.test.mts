@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { parseMachine, runCycle, type AddressReading, type Deps, type HostReading, type Machine } from "./deploy-watchdog.mts";
+import { parseMachine, type Machine } from "./deploy-watchdog-machine.mts";
+import { runCycle, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
 
 const previous = "a".repeat(40);
 const release = "b".repeat(40);

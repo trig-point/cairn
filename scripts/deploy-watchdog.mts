@@ -7,10 +7,11 @@
  */
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { REPOSITORY } from "./archive-names.mts";
+import { lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
 import { heldPath, hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
 import { isMainModule } from "./main-module.mts";
 
@@ -20,7 +21,6 @@ const ADDRESS_TIMEOUT_MS = 15_000;
 const SEND_TIMEOUT_MS = 30_000;
 const REPORTED_KEPT = 50;
 const WAY_BACK = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/blob/main/docs/wiki/install/go-back.md`;
-export type Machine = { sshHost: string; origin: string; stateFile: string; folder: string; alertCommand: string[]; accessFile?: string };
 type Deploy = { release: string; previous: string; mode: string; goDigest?: string; startedAt?: string };
 type State = { expected: string; deploy: Deploy | null };
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
@@ -40,36 +40,10 @@ type Update = { digest: string; release: string };
  * which never come back, `pending` the alerts not yet accepted, and `update` one still without a result.
  */
 type Outbox = { open: string[]; reported: string[]; pending: string[]; update?: Update };
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const isMissing = (error: unknown): boolean => record(error)?.code === "ENOENT";
-
-export function parseMachine(value: unknown): Machine {
-  const fields = record(value) ?? {};
-  const text = (name: string, valid: (found: string) => boolean, shape: string): string => {
-    const found = fields[name];
-    if (typeof found !== "string" || found === "") throw new Error(`machine file is missing ${name}`);
-    if (!valid(found)) throw new Error(`machine file field ${name} must be ${shape}`);
-    return found;
-  };
-  const command = fields.alertCommand;
-  if (command === undefined) throw new Error("machine file is missing alertCommand");
-  if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string" && part !== "")) {
-    throw new Error("machine file field alertCommand must be a list: the program, then its arguments");
-  }
-  return {
-    // A leading dash would reach ssh as an option.
-    sshHost: text("sshHost", (found) => !found.startsWith("-"), "an ssh host name"),
-    origin: text("origin", (found) => URL.parse(found)?.protocol === "https:", "an https address"),
-    stateFile: text("stateFile", isAbsolute, "an absolute path"),
-    folder: text("folder", isAbsolute, "an absolute path"),
-    alertCommand: command as string[],
-    ...(fields.accessFile === undefined ? {} : { accessFile: text("accessFile", isAbsolute, "an absolute path") }),
-  };
-}
 
 function parseState(value: unknown): State {
   const fields = record(value);
@@ -253,7 +227,7 @@ export async function runCycle(machine: Machine, deps: Deps) {
     outbox.pending.shift();
     await writeJson(outboxFile, outbox);
   }
-  await writeJson(join(machine.folder, "last-cycle.json"), { finishedAt: new Date(deps.now()).toISOString() });
+  await writeJson(lastCyclePath(machine.folder), { finishedAt: new Date(deps.now()).toISOString() });
   return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome, unsent: outbox.pending.length, sendFailure };
 }
 
@@ -314,7 +288,7 @@ function sendAlert(command: string[], text: string): Promise<void> {
 async function main(): Promise<number> {
   const { values } = parseArgs({ options: { config: { type: "string" } } });
   if (values.config === undefined) throw new Error("usage: deploy-watchdog.mts --config <machine file>");
-  const machine = parseMachine(JSON.parse(await readFile(values.config, "utf8")));
+  const machine = readMachine(values.config);
   const result = await runCycle(machine, {
     now: Date.now,
     readHost: (digest) => readHost(machine.sshHost, digest),
