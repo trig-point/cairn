@@ -458,10 +458,11 @@ async function finishApplied(plan: UninstallPlan, registryConfirmed: boolean, co
 }
 
 /** A rerun whose only work left is the bootstrap folders this uninstall runs from: preview them, or start their removal. */
-async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: UninstallContext): Promise<number> {
+async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: UninstallContext, removal: Removal): Promise<number> {
   plan.left.forEach(context.print);
   printKept(plan.state, context);
-  if (!confirmed) previewHeld(plan.state, context.print);
+  if (confirmed) removal.plan = plan;
+  else previewHeld(plan.state, context.print);
   // A rerun must still find the bootstrap's Node while an agent CLI's MCP entry is unaccounted for.
   if (!reportMcp(plan.mcp, context.print)) { printKept(plan.state, context, true); return 1; }
   if (!confirmed) {
@@ -634,9 +635,9 @@ const usageValid = (argumentsList: readonly string[]) => argumentsList.every((ar
 
 /** Nothing for today's uninstall or the receipt to do: the idle preview or after-exit start, then the receipt's own lines. */
 async function idleWithoutReplay(initial: UninstallPlan, loaded: LoadedReceipt, preview: ReplayPlan, confirmed: boolean, removeAgentClis: boolean,
-  context: UninstallContext): Promise<number> {
-  const code = initial.state.afterExit === undefined ? printNothingLeft(initial, context) : await (confirmed ? onlyAfterExit(initial, confirmed, context)
-    : installWait(context, "Previewing uninstall", context.clock ?? admissionClock, () => onlyAfterExit(initial, confirmed, context), code => code === 0));
+  context: UninstallContext, removal: Removal = {}): Promise<number> {
+  const code = initial.state.afterExit === undefined ? printNothingLeft(initial, context) : await (confirmed ? onlyAfterExit(initial, confirmed, context, removal)
+    : installWait(context, "Previewing uninstall", context.clock ?? admissionClock, () => onlyAfterExit(initial, confirmed, context, removal), code => code === 0));
   if (!confirmed) {
     [...previewReplay(preview, removeAgentClis), ...loaded.problems].forEach(context.print);
     return loaded.problems.length > 0 ? 1 : code;
@@ -773,8 +774,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     const lockedReplay = locks.release === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;
     const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);
-    if (nowIdle && initial.state.afterExit !== undefined) removal.plan = initial;
-    if (nowIdle && loaded.receipt === undefined && !replayWork(preview)) return await idleWithoutReplay(initial, loaded, preview, true, removeAgentClis, context);
+    if (nowIdle && loaded.receipt === undefined && !replayWork(preview)) return await idleWithoutReplay(initial, loaded, preview, true, removeAgentClis, context, removal);
     const prepare = (plan: UninstallPlan) => installWait(context, "Preparing uninstall", context.clock ?? admissionClock,
       () => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), replay => replay !== undefined);
     if (nowIdle) {
