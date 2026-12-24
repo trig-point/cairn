@@ -62,7 +62,8 @@ interface ChatHarness {
   timerDue(milliseconds: number): boolean;
   advance(milliseconds: number): Promise<void>;
   /** Answers the read in flight, after the agent wrote this many more messages. */
-  answer(newMessages?: number): Promise<void>;
+  /** `next` arrives with the page, as a receipt does. */
+  answer(newMessages?: number, next?: Partial<ChatProps>): Promise<void>;
   /** Changes what the agent page passes; an inactive chat is hidden. Returns once the browser has painted it. */
   change(next: Partial<ChatProps>): Promise<void>;
   /** Sets the height of the chat's own scroll area. */
@@ -872,7 +873,7 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
         }
         now = end;
       }),
-      answer: (newMessages = 0) => settled(() => {
+      answer: (newMessages = 0, next = {}) => settled(() => {
         if (inFlight === null) throw new Error("no read is in flight");
         const { cursor, before, settle } = inFlight;
         inFlight = null;
@@ -883,6 +884,7 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
         } else {
           settle({ kind: "page", items: messages(cursor === undefined ? newest - pageSize : at - 1, newest), cursor: String(newest), reachedEnd: false });
         }
+        render(next);
       }),
       change: async (next) => {
         await settled(() => render(next));
@@ -927,7 +929,7 @@ const chat = {
   advance: (page: Page, milliseconds: number) => page.evaluate((step) => window.chatHarness.advance(step), milliseconds),
   /** Waits until something is scheduled for exactly this long from now. */
   timerDue: (page: Page, milliseconds: number) => page.waitForFunction((wait) => window.chatHarness.timerDue(wait), milliseconds),
-  answer: (page: Page, newMessages = 0) => page.evaluate((count) => window.chatHarness.answer(count), newMessages),
+  answer: (page: Page, newMessages = 0, next: Partial<ChatProps> = {}) => page.evaluate(([count, props]) => window.chatHarness.answer(count, props), [newMessages, next] as const),
   change: (page: Page, next: Partial<ChatProps>) => page.evaluate((props) => window.chatHarness.change(props), next),
   olderReads: (page: Page) => page.evaluate(() => window.chatHarness.sent.filter((read) => /^before \d/u.test(read))),
   scrollTo: (page: Page, top: number) => page.evaluate((to) => window.chatHarness.scrolledBy(() => {
@@ -1229,15 +1231,15 @@ void test("a picture opens full size and its address is released only when its a
 }));
 
 const SENT = { sendId: "send-1", text: "Look.", sentAt: "2026-01-01T00:00:00.000Z", images: [`data:image/png;base64,${PNG.toString("base64")}`, `data:image/png;base64,${PNG.toString("base64")}`.replace(";base64", ";copy=2;base64")] };
-const RECORD = { 400: { text: "Look.", images: [sentImage("one"), sentImage("two")] } };
+const RECORD = { 400: { text: "Look.", images: [sentImage("send-1-1"), sentImage("send-1-2")] } };
 const copiesDrawn = (page: Page) => page.locator("img[src^='data:']").count();
 
-/** Sends the prompt, then brings its record with the next read. */
+/** Sends the prompt, then brings its record and its receipt with the next read. */
 async function echoed(page: Page, between: () => Promise<void> = () => Promise.resolve(), sent = SENT): Promise<void> {
   await chat.change(page, { sentPrompts: [sent] });
   await between();
   await chat.advance(page, 60_000);
-  await chat.answer(page, 1);
+  await chat.answer(page, 1, { sentPrompts: [] });
 }
 
 /** Where the message's picture boxes are, and a check that they are still there. */
@@ -1279,12 +1281,12 @@ void test("an echo shows the browser's pictures, and its record takes the boxes 
   });
   assert.equal(await page.locator("[data-chat-echo]").count(), 0);
   await unmoved(before);
-  for (const id of ["one", "two"]) {
+  for (const id of ["send-1-1", "send-1-2"]) {
     await (await request()).fulfill({ body: PNG });
     await picture(page, id).waitFor();
   }
   await chat.reading(page);
-  assert.deepEqual(asked, ["one", "two"]);
+  assert.deepEqual(asked, ["send-1-1", "send-1-2"]);
   await unmoved(before);
   assert.equal(await page.evaluate(() => document.documentElement.dataset["blankBoxes"]), "0");
   assert.equal(await copiesDrawn(page), 0);
@@ -1296,7 +1298,7 @@ void test("an echo shows the browser's pictures, and its record takes the boxes 
 
 // One picture and no words: the narrowest message, in a chat that does not scroll.
 void test("in a chat of one message, the picture does not move when the record takes over", () => withSentImages(
-  { 400: { text: "", images: [sentImage("one")] } },
+  { 400: { text: "", images: [sentImage("send-1-1")] } },
   async (page) => {
     // The largest chat text, so the echo's header is wider than the picture, in a log tall enough to hold it all.
     await page.evaluate(() => {
@@ -1323,13 +1325,13 @@ void test("a record's copies outlast an agent switch and go when the pane has an
   await echoed(page);
   assert.equal(await copiesDrawn(page), 2);
   await chat.change(page, { paneId: "other", sentPrompts: [] });
-  await chat.change(page, { paneId: "pane", sentPrompts: [SENT] });
+  await chat.change(page, { paneId: "pane", sentPrompts: [] });
   assert.equal(await copiesDrawn(page), 2, "back on the agent, its boxes still have them");
   // A new session repeats the item IDs, so a copy that was kept would show in its boxes.
   await chat.change(page, { sessionId: "session-b" });
   await chat.answer(page);
   await chat.change(page, { paneId: "other", sentPrompts: [] });
-  await chat.change(page, { paneId: "pane", sentPrompts: [SENT] });
+  await chat.change(page, { paneId: "pane", sentPrompts: [] });
   assert.equal(await copiesDrawn(page), 0);
 }));
 
