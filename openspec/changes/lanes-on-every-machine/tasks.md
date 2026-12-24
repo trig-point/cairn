@@ -480,10 +480,13 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
 - [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31)
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
+  - The director tool is 12.43.
 - [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
   - Reaches the machines together with 12.31 or before it, never after it.
 - [ ] 12.41 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
 - [ ] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
+- [ ] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
+  - Split from 12.39 for size.
 
 ## Keel
 
@@ -559,7 +562,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "1.80", "ticket": "CAI-5958", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.81", "ticket": "CAI-5959", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5718", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1"], "waitsFor": "Someone signs in to the Antigravity CLI on M5, M1 and member-b.", "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-5658", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.4", "ticket": "CAI-5609", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.5", "ticket": "CAI-5121", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -693,7 +696,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" },
     { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.41", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.43", "ticket": "CAI-6804", "noPr": null, "dependsOn": ["12.39"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
