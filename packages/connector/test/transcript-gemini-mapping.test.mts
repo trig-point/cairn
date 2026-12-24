@@ -268,3 +268,18 @@ void test("readGeminiSessionAfter rejects null and non-object cursors as invalid
     );
   }
 });
+
+void test("an agy prompt names its sent IDs from the whole record, and a dropped one that holds an ID is counted", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    const sent = "[cairn-sender: operator id=0123456789abcdef]";
+    const input = (step: number, source: string, text: string) => ({ step_index: step, type: "USER_INPUT", source, content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+    const filePath = await writeTranscript(geminiHome, [input(0, "USER_EXPLICIT", `typed text ${sent}`), input(1, "SYSTEM", sent)]);
+    const diagnostics: string[] = [];
+    const reader = new GeminiTranscriptReader({ geminiHome, inlineClipBytes: 8, onDiagnostic: (message) => diagnostics.push(message) });
+    assert.deepEqual((await itemsOf(reader)).map((item) => item.kind === "you" ? item.sentIds : null), [[{ id: "0123456789abcdef", offset: 12 }]]);
+    await appendFile(filePath, `${JSON.stringify(input(2, "SYSTEM", sent))}\n`, "utf8");
+    await itemsOf(reader);
+    assert.deepEqual(diagnostics.slice(1), [1, 2].map((count) =>
+      `gemini transcript ${SESSION_ID}: prompt records with a sender ID problem: dropped-with-readable-id (gemini unknown)=${String(count)}`));
+  });
+});

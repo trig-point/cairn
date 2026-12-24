@@ -67,7 +67,11 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 - [x] 3.18 CAI-6753 Flake: the ask-reply test "a terminal that mounts under an open reply keyboard" sees 3 scrolls instead of 1
   Tests: the same test waits for the browser's own resize event before it moves the focus.
 - [ ] 3.19 CAI-6768 OPS (no PR): Herdr answers some requests 100 to 250 ms late, so typing stutters; report it to Herdr
-  The report is public, so posting it waits for the operator's yes.
+  Reported on Dec 23. It stays open until Herdr answers.
+- [ ] 3.20 CAI-6814 SPIKE (no PR): does one held Herdr control connection remove the typing stutter in a plain terminal
+  Yes on macOS. Windows is measured before 3.21 merges.
+- [ ] 3.21 CAI-6829 Typing in a plain terminal no longer stutters: Cairn holds one Herdr stream while the web terminal has focus
+  Tests: a held stream carries the input; a break in the middle of a word doubles no key; a refused stream falls back; an agent pane never gets one.
 
 ## Keel
 
@@ -103,7 +107,9 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.16", "ticket": "CAI-6682", "noPr": null, "dependsOn": ["3.12"], "complexity": "standard", "gate": "none" },
     { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" },
     { "task": "3.18", "ticket": "CAI-6753", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" },
-    { "task": "3.19", "ticket": "CAI-6768", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator says yes to the text for Herdr.", "complexity": "mechanical", "gate": "none" }
+    { "task": "3.19", "ticket": "CAI-6768", "noPr": "OPS", "dependsOn": [], "waitsFor": "Herdr answers the report.", "complexity": "mechanical", "gate": "none" },
+    { "task": "3.20", "ticket": "CAI-6814", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.21", "ticket": "CAI-6829", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

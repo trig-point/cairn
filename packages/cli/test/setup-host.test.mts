@@ -247,7 +247,7 @@ await test("answers mode stops before signing in to an installed gateway that re
       if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: "teamclaude" });
       if (args[0] === "container" && args[1] === "inspect") {
         return Promise.resolve({ exitCode: 0, stdout: [containerId, TEAMCLAUDE_IMAGE, "unless-stopped", "bridge", ports, mounts,
-          "true", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`].join("|") });
+          "true", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null"].join("|") });
       }
       if (args[0] === "image" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: `${entrypoint}|${command}|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` });
       assert.fail(`Unexpected Docker call: ${args.join(" ")}`);

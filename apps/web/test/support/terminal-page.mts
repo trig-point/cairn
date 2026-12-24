@@ -1,0 +1,150 @@
+import type { Page } from "playwright";
+import type { TerminalListMessage } from "@cairn/contract";
+
+import type { FleetSnapshot, MachineFeed } from "../../src/shared/fleet/model.ts";
+import { browser } from "./launched-browser.mts";
+import { sharedWebTestServerUrl } from "./shared-web-test-server.mts";
+
+export const ROW = { id: "one", nodeId: "mac", folder: "/work/build", label: "build", openedAt: 1, state: "open",
+  paneId: "p1", terminalId: "t1" } as const;
+
+export type TerminalRows = TerminalListMessage["terminals"];
+export type Wire = Readonly<{ type: string; requestId: string; [field: string]: unknown }>;
+declare global {
+  interface Window {
+    terminalAskedRows?: number;
+    terminalPage: Readonly<{
+      sent: Wire[];
+      closed: () => number;
+      asked: () => boolean;
+      drop: () => void;
+      reconnect: () => void;
+      machine: (fields: Partial<MachineFeed>) => void;
+      emit: (message: Record<string, unknown>) => void;
+      list: (...terminals: unknown[]) => void;
+      deny: () => void;
+    }>;
+  }
+}
+
+/** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
+export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
+  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 } }:
+    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
+  const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async ({ origin, feedFields, path, touch }) => {
+    const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
+    const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
+      LeaseStateStore: typeof import("../../src/features/lease/index.ts").LeaseStateStore;
+      createElement: typeof import("react").createElement;
+      createRoot: typeof import("react-dom/client").createRoot;
+      createPageStory: typeof import("../../src/app/pages/storySupport.tsx").createPageStory;
+    }>;
+    const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../../src/app/pages/storySupport.tsx");
+    const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../../src/features/transport/terminals.ts");
+    const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../../src/shared/fleet/fixtureSource.ts");
+    const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../../src/shared/fleet/terminals.ts");
+    const { installFakePaneSocket } = await load("/test/support/fake-pane-socket.mts") as typeof import("./fake-pane-socket.mts");
+    const socket = installFakePaneSocket();
+    const sent: Wire[] = socket.sent;
+    let listRequestId = "";
+    const transport = createTerminalTransport((text: string) => {
+      const message = JSON.parse(text) as Wire;
+      if (message.type === "terminal.list.subscribe") listRequestId = message.requestId;
+      if (message.type === "terminal.recent.read") {
+        sent.push(message);
+        const text = Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n");
+        queueMicrotask(() => transport.receive({ type: "terminal.recent", requestId: message.requestId, id: "one", text, truncated: false }));
+      }
+      return true;
+    });
+    transport.connect();
+    const fleetWith = (fields: Partial<MachineFeed>): FleetSnapshot => ({ agents: [], departures: [],
+      transport: { state: "live", since: null, reason: null },
+      feeds: [{ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields }] });
+    const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
+      ...createFixtureSnapshot("allLive"),
+      // Kill names the launch it ends, so the agent needs one.
+      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
+    });
+    window.terminalPage = {
+      reconnect: () => { transport.disconnect(); transport.connect(); },
+      machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
+      sent,
+      closed: socket.closed,
+      asked: () => listRequestId !== "",
+      drop: socket.drop,
+      emit: socket.emit,
+      list: (...terminals) => {
+        transport.receive({ type: "terminal.list", requestId: listRequestId, terminals: terminals as TerminalRows });
+      },
+      deny: () => { transport.receive({ type: "error", requestId: listRequestId, code: "unauthorized", message: "Operator sign-in required" }); },
+    };
+    const host = document.createElement("div");
+    // A fixed desktop box; a touch screen is as wide as it is, so nothing overflows it.
+    host.style.cssText = touch ? "height:100vh" : "height:600px;width:1000px";
+    document.body.append(host);
+    // The agent page offers Kill only to the holder of the agent's lease.
+    const leases = new LeaseStateStore();
+    leases.setConnectionIdentity("operator");
+    const key = { nodeId: "orbit", sessionId: "session-invoice-retry" };
+    leases.beginClaim(key, "claim-1");
+    leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
+    createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
+      fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      paneRecentTransport: answeringRecentTransport(() => {
+        sent.push({ type: "agent.recent", requestId: "" });
+        return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
+      }),
+      // An agent's keys leave through the send path, not the pane's socket.
+      sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
+        sent.push({ type: "agent.keys", requestId: "", keys });
+        return true;
+      }, sendInput: (...input: unknown[]) => {
+        sent.push({ type: "agent.paste", requestId: "", input });
+        return true;
+      } },
+    })));
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch });
+  // The page asks for the list once it has rendered; an answer before that is ignored.
+  await page.waitForFunction(() => window.terminalPage.asked());
+  return page;
+}
+
+export const sentOf = (page: Page, type: string) => page.evaluate((wanted) => window.terminalPage.sent.filter((message) => message.type === wanted), type);
+export const nthSent = async (page: Page, type: string, count: number): Promise<Wire> => {
+  await page.waitForFunction(({ wanted, needed }) => window.terminalPage.sent.filter((message) => message.type === wanted).length >= needed,
+    { wanted: type, needed: count });
+  return (await sentOf(page, type))[count - 1] as Wire;
+};
+export const emit = (page: Page, message: Record<string, unknown>) => page.evaluate((reply) => window.terminalPage.emit(reply), message);
+
+/** Answers the page's nth attach the way the sidecar does, with a screen that reads `text`. */
+export async function answerAttach(page: Page, nth: number, text = "ready", width = 80, height = 24): Promise<Wire> {
+  const attach = await nthSent(page, "pane.attach", nth);
+  await emit(page, { type: "pane.attached", requestId: attach.requestId, operatorTerminalId: "one", sequence: 1 });
+  await emit(page, { type: "pane.snapshot", requestId: attach.requestId, operatorTerminalId: "one", epoch: nth, sequence: 1,
+    truncated: false, full: true, epochReason: "resubscribe", geometry: { width, height }, data: Buffer.from(text).toString("base64") });
+  await page.getByText(text.split("\r\n").at(-1) as string).first().waitFor();
+  return attach;
+}
+
+export async function attachedPage(): Promise<Page> {
+  const page = await mountTerminalPage();
+  await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  await answerAttach(page, 1);
+  return page;
+}
+
+export const answerResize = (page: Page, resize: Wire) => emit(page,
+  { type: "pane.resized", requestId: resize.requestId, operatorTerminalId: "one", outcome: "applied", geometry: resize.geometry });
+export const typedOf = async (page: Page): Promise<unknown[]> => (await sentOf(page, "terminal.keys")).map((message) => message.data);
+/** An attached page with the terminal's own text box focused, as a click leaves it. */
+export async function typingPage(): Promise<Page> {
+  const page = await attachedPage();
+  await answerResize(page, await nthSent(page, "pane.resize", 1));
+  await page.locator(".xterm-helper-textarea").focus();
+  return page;
+}

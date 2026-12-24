@@ -101,3 +101,59 @@ Host setup SHALL initialize policy once per deployment, preserving verified incu
 #### Scenario: Rollback would lose enforcement
 - **WHEN** a rollback would start a build that cannot enforce saved policy
 - **THEN** managed launch services remain stopped across restart until compatible recovery
+
+### Requirement: The gateway stores OpenAI-compatible endpoints in the Gemini balancer
+
+A command on the gateway machine SHALL add, change, turn off, turn on, list and remove endpoints while the balancer runs. An endpoint SHALL have a name, a base URL, a key and at least one model. The name SHALL be lowercase letters, digits and hyphens, unique among endpoints, and none of `gemini`, `claude`, `codex`, `models` or a Gemini model name the gateway serves. No model of an endpoint SHALL equal the endpoint's name, because the balancer serves that one without a prefix. The base URL SHALL be an HTTP or HTTPS address without user information, query or fragment. Cairn SHALL refuse an incomplete or duplicate endpoint itself, because the balancer accepts some of them.
+
+#### Scenario: An endpoint is added while the gateway runs
+- **WHEN** the operator adds an endpoint with a name, base URL, key and model
+- **THEN** the balancer serves it without a restart
+
+#### Scenario: An endpoint is incomplete or its name is taken
+- **WHEN** a field is missing or the name is reserved, malformed or already used
+- **THEN** the command refuses and writes nothing
+
+### Requirement: A request reaches an endpoint only by the endpoint's name
+
+Every endpoint SHALL have its name as its model prefix, and the balancer SHALL have `force-model-prefix` on in its `routing` settings before an endpoint is written. A caller SHALL name an endpoint's model as `name/model`. A model name without a prefix SHALL not reach an endpoint, including after a Gemini request fails. The one exception is the balancer's own `auto`, which asks it to pick any model it serves, endpoints included; lane ingress SHALL refuse it. Lane ingress SHALL keep passing Gemini model paths only. A machine's client key reaches every endpoint, because the balancer cannot limit a client key. An endpoint's models SHALL never make Gemini read as ready.
+
+#### Scenario: Endpoints exist and the Gemini pool is empty
+- **WHEN** the model list holds only endpoint models
+- **THEN** Gemini reads as having no upstream credential
+
+#### Scenario: An endpoint offers a Gemini model name
+- **WHEN** an endpoint lists a model that the Gemini pool also serves and a caller asks for it without a prefix
+- **THEN** only the Gemini pool serves the request
+
+### Requirement: Endpoint writes keep what they do not change
+
+The balancer writes the endpoint list only as a whole. Every write SHALL carry `If-Match`, and a conflict SHALL leave the other writer's list in place and be reported. A change to one endpoint SHALL keep every other endpoint and its stored key as they are. Adding, failing or removing an endpoint SHALL leave the Gemini keys and their limits unchanged, and Gemini key changes SHALL leave endpoints unchanged. A write whose reply is lost SHALL be read back, and reported as unknown when it cannot be read.
+
+#### Scenario: Another write came first
+- **WHEN** the list changes between the read and the write
+- **THEN** the balancer refuses the write and the command says to run it again
+
+### Requirement: Endpoint keys stay on the gateway machine
+
+An endpoint key SHALL be entered and replaced only through the command on the gateway machine, at a hidden prompt. It SHALL never appear in arguments, output, errors, logs or any list that leaves the machine. A change of base URL SHALL ask for the key again, so a stored key is never sent to a new address. A gateway that names a Docker endpoint over SSH counts that Docker host as part of the gateway machine. Refusals SHALL not repeat a rejected value. A change that carries no key SHALL keep the stored key.
+
+#### Scenario: The endpoints are listed
+- **WHEN** the endpoint list is read
+- **THEN** each entry carries its name, base URL, models and whether it is on, and no key
+
+### Requirement: A failing endpoint is not locked
+
+Cairn SHALL turn the balancer's cooldown off for every endpoint. A refused key or a failing server SHALL reach the caller as that error on each request, and SHALL not stop later requests.
+
+#### Scenario: The endpoint refuses its key
+- **WHEN** an endpoint answers 401 and the operator then replaces the key
+- **THEN** the next request reaches the endpoint with the new key without waiting
+
+### Requirement: Removing Gemini names the endpoints it deletes
+
+Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key with it. The line printed before the removal SHALL name the endpoints, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and their keys are deleted. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
+
+#### Scenario: The operator takes Gemini out
+- **WHEN** a host install deselects `gemini` while endpoints are stored
+- **THEN** it prints their names before it removes the container and volume

@@ -263,6 +263,8 @@ const sentImagesField = {
     },
   },
 } as const;
+// The operator's own web sends that this prompt's record holds, each checked against its saved delivery; named only to the operator.
+const operatorSendsField = { kind: "array", optional: true, items: nonEmptyStringField } as const;
 const agentRoleEntryField = {
   kind: "object",
   fields: { ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField },
@@ -851,7 +853,7 @@ const transcriptItemField = {
   kind: "union",
   discriminator: "kind",
   variants: {
-    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField },
+    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField },
     agent: transcriptMessageItemFields,
     tool: {
       ...transcriptItemBaseFields,
