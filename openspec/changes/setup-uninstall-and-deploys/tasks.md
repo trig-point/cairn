@@ -46,7 +46,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.14 CAI-6845 Copying the build to the host has its own time limit, instead of stopping after 2 minutes with no reason
   - Seen on Dec 24: the update stopped with 219.6 of 222.1 MB copied.
 - [ ] 2.15 CAI-5889 Herdr's service is not restarted by a change to a neighbouring Windows task or to an agent's CLI
-  - First show which of the two really restarts it.
+  - Built for Macs; waits for the next fleet update to confirm it.
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 
 ## 3. Setup and install say what is wrong
