@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -18,7 +18,7 @@ import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admissi
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
-import { DRAIN_MS, preparationGroupGone, runSeatCli } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, preparationGroupGone, runSeatCli, stopReviewGroup } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
@@ -1050,3 +1050,17 @@ for (const path of ["scorer transport", "unsupervised transport"] as const) {
     assert.deepEqual([connections, requests], [1, ["/probe"]]);
   });
 }
+
+void test("a review group that ignores SIGTERM is killed", { skip: process.platform === "win32", timeout: readTestTimeout() }, async context => {
+  const child = spawn(process.execPath, ["-e", `process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 60_000);`],
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  context.after(() => child.kill("SIGKILL"));
+  const exited = once(child, "exit");
+  await once(child.stdout, "data");
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const cancel = stopReviewGroup(child.pid!);
+  context.after(cancel);
+  context.mock.timers.tick(DRAIN_MS);
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
+  assert.equal(preparationGroupGone(child.pid!), true);
+});
