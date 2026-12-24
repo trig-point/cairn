@@ -138,7 +138,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
   Split after the approach review of Dec 23, 2026: 6.38 reads, 6.39 remembers and judges, this task shows. The ticket says "Ready, no lane" with the time it was first seen so; the project's row says how many and the longest wait; `cairn tracked-work show` prints the same. Tickets that cannot be judged stand apart from none, and a machine that is switched off is named beside the count. Tests: the line and its time; the count; "cannot tell" is not none; the command and the page agree; a started ticket is not counted.
 - [ ] 6.23 Specify how work without a Linear ticket starts, ships and is recorded through a Markdown file (CAI-4714)
-  Moved here on Dec 22, 2026. Placed, not started. It is a spec change and needs an approach review.
+  After Web V1: until then, tracked work requires a Linear ticket. A reviewed design exists in the closed pull request #544; no build tasks are planned from it.
 - [x] 6.24 agent-config: the keel reader accepts `waitsFor`, and the ready notice leaves such a task out (CAI-6655) (merged: agent-config #694)
   Same accept and reject cases as 3.26; the two may land in either order. The keel skills say: `dependsOn` for a row in the same plan, `waitsFor` for everything else.
 - [x] 6.25 Cairn's plans record what a task waits for in `waitsFor` instead of stand-in rows and prose (CAI-6657) (merged: #512, #514, #533)
@@ -300,7 +300,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.20", "ticket": "CAI-5792", "noPr": null, "dependsOn": ["3.5"], "complexity": "mechanical", "gate": "mutation" },
     { "task": "6.21", "ticket": "CAI-6620", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.22", "ticket": "CAI-6627", "noPr": null, "dependsOn": ["6.25", "6.39"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.23", "ticket": "CAI-4714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.23", "ticket": "CAI-4714", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 has shipped and work without a Linear ticket is wanted again.", "complexity": "judgment", "gate": "none" },
     { "task": "6.24", "ticket": "CAI-6655", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.25", "ticket": "CAI-6657", "noPr": null, "dependsOn": ["3.26", "6.24", "6.27"], "complexity": "standard", "gate": "none" },
     { "task": "6.26", "ticket": "CAI-6660", "noPr": null, "dependsOn": ["6.28", "6.29"], "complexity": "judgment", "gate": "none" },
