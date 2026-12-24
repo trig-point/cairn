@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
@@ -118,14 +119,27 @@ void test("tracked-work prints one line for a too-soon reply and for a host with
   assert.equal(plane.received.filter(message => message.type.startsWith("tracked-work.")).length, 1, "no read on an unsupported host");
 });
 
+/** The address of a door to the host on `port` that drops its first connection, as a restarting host does. */
+async function behindRestart(context: TestContext, port: number): Promise<string> {
+  let restarting = true;
+  const door = createServer(socket => {
+    socket.on("error", () => undefined);
+    if (restarting) { restarting = false; socket.destroy(); return; }
+    socket.pipe(connect(port, "127.0.0.1").on("error", () => undefined)).pipe(socket);
+  });
+  await new Promise<void>(listening => door.listen(0, "127.0.0.1", listening));
+  context.after(() => door.close());
+  return `ws://127.0.0.1:${String((door.address() as AddressInfo).port)}`;
+}
+
 /** Runs may-start against a fake host that gives these replies in turn, on a clock the test owns. */
-async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], closeAfterReplies = false) {
+async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], closeAfterReplies = false, dropsFirst = false) {
   const secret = randomBytes(32).toString("base64url");
   const left = [...replies];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
     trackedWorkReplies: (message: ClientMessage) => { const reply = left.shift(); if (closeAfterReplies && left.length === 0) setImmediate(() => plane.closePeers()); return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage]; } });
   context.after(plane.close);
-  const { environment } = await member(context, plane.endpoint.url, secret);
+  const { environment } = await member(context, dropsFirst ? await behindRestart(context, Number(new URL(plane.endpoint.url).port)) : plane.endpoint.url, secret);
   const out: string[] = [];
   const waits: number[] = [];
   const code = await runTrackedWorkItems(["may-start", "cai-1", ...args], { environment, progress: undefined, print: line => out.push(line), warn: () => undefined },
@@ -162,6 +176,20 @@ void test("tracked-work may-start asks again once after too-soon, and an older h
   assert.deepEqual(kindOf(await mayStart(context, [{ type: "error", code: "unknown-message-type", message: "Unknown message type" }], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
   // The deadline never passes here: the host sends the unknown kind and then closes, so the command has read it before it gives up.
   assert.deepEqual(kindOf(await mayStart(context, [answered({ kind: "added-later" })], ["--json"], true)), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
+});
+
+// Purpose: a host that restarts for a few seconds costs a wait, not the answer, as in the MCP tool.
+void test("tracked-work may-start connects again when the host drops its first connection", SOCKET, async context => {
+  const run = await mayStart(context, [answered({ kind: "ready" })], ["--json"], false, true);
+  assert.deepEqual([run.code, run.out, run.asked, run.waits.length], [0, ['{"key":"CAI-1","kind":"ready"}'], ["CAI-1"], 1]);
+});
+
+// Purpose: a JSON error quotes the text it could not parse, and this file holds the machine's secret.
+void test("tracked-work may-start prints nothing from a damaged credential file", SOCKET, async context => {
+  const cairn = await member(context, "ws://127.0.0.1:1", "unused");
+  const config = JSON.parse(await readFile(resolveConfigFilePath(cairn.environment), "utf8")) as { connector: { uplink: { credentialPath: string } } };
+  await writeFile(config.connector.uplink.credentialPath, "made-up text that is not JSON", { mode: 0o600 });
+  assert.deepEqual(await cairn("may-start", "CAI-1", "--json"), { code: MAY_START_NOT_READ_EXIT, out: ['{"key":"CAI-1","kind":"not-read","reason":"Cannot reach the host"}'], err: ["cairn tracked-work: Could not load the Cairn connection"] });
 });
 
 // Purpose: a member's question crosses the real lane uplink and router to the host's handler.

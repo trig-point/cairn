@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { askMayStart, MAY_START_DEADLINE_MS, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
+import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
@@ -8,7 +8,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait, type PlaneConnection } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, sendAndWait, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
@@ -37,13 +37,16 @@ function readSummary(context: ItemsContext, project: string | null): Promise<Tra
   return waiting(context, "Reading tracked work", () => fetchSummary(context, project));
 }
 
+/** The cause is left out: a JSON error can quote the credential file. */
+function loadEndpoint(environment: NodeJS.ProcessEnv, signal: AbortSignal, maxReplyBytes: number): Promise<PlaneEndpoint> {
+  return loadLanePlaneEndpoint(environment, signal, maxReplyBytes).catch(() => { throw new Error("Could not load the Cairn connection"); });
+}
+
 async function fetchSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
   const request = encodeTrackedWorkPageRequest({ directors: { scope: "all" }, project });
   if (!request.ok) throw new Error("Invalid item id");
   const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-  const endpoint = await loadLanePlaneEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES)
-    .catch(() => { throw new Error("Could not load the Cairn connection"); });
-  const plane = await openPlaneConnection(endpoint, signal);
+  const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
   try {
     const ack = plane.history().find(message => message.type === "hello.ack");
     if (ack?.type !== "hello.ack" || !ack.capabilities.includes(TRACKED_WORK_SLICES_CAPABILITY)) throw new Error("Host does not support tracked work reads");
@@ -128,13 +131,17 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
 
 async function readMayStart({ environment, warn }: ItemsContext, key: string, clock: MayStartClock): Promise<MayStartAnswer> {
   const signal = clock.deadline(MAY_START_DEADLINE_MS);
-  let plane: PlaneConnection | undefined;
+  const report = (error: unknown) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); };
+  let plane: PlaneConnection;
   try {
-    return await askMayStart(async () => {
-      plane ??= await openPlaneConnection(await loadLanePlaneEndpoint(environment, signal, MAY_START_MAX_REPLY_BYTES), signal);
-      return sendAndWait(plane, { type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key }, signal);
-    }, clock.wait, signal, (error) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); });
-  } finally { plane?.close("terminate"); }
+    plane = await openPlaneConnectionWithRetry(await loadEndpoint(environment, signal, MAY_START_MAX_REPLY_BYTES), signal, { clock: { now: () => admissionClock.now(), wait: clock.wait } });
+  } catch (error) {
+    report(error);
+    return MAY_START_UNREACHABLE;
+  }
+  try {
+    return await askMayStart(() => sendAndWait(plane, { type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key }, signal), clock.wait, signal, report);
+  } finally { plane.close("terminate"); }
 }
 
 function mayStartText(answer: MayStartAnswer): string {
