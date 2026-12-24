@@ -46,10 +46,10 @@ A ready ticket waits when no lane and no open pull request is on it. The host st
 
 - **The ticket.** `Ready, no lane, seen since <time>`, with its key, on its task's row in "Other open issues" and as "Lane" in its panel.
 - **The project.** Its row in the project list says how many tickets wait and the oldest time: `3 ready, no lane, oldest seen <time>`. A started ticket is never counted.
-- **Cannot tell.** The project's row says `Cannot tell if waiting: 2 tickets`, apart from the count. The ticket says `Cannot tell if waiting:` with a reason from the table below.
+- **Cannot tell.** The project's row says `Cannot tell if waiting: 2 tickets`, apart from the count. The ticket says `Cannot tell if waiting:` with a reason from the table below. When a ticket may be missing from both numbers, because the plan, the tickets or one task could not be read, the project's row also says `Cannot tell if tickets wait:` with the reason, or `Cannot tell if other tickets wait:` beside a count. `--json` carries this as `judged` in `readyWaits`: `yes`, `no-plan` or the reason.
 - **No row of its own.** A counted ticket that no other row shows is listed under "Other ready tickets", for example one that started or finished while the plan could not be read. A ticket that left the tracked projects goes by the key the plan last used.
 - **Not connected.** `<machines> not connected` names the machines whose lanes nobody can see now. It shows only beside a count or a "Cannot tell". A lane on such a machine that Cairn never saw does not stop a wait.
-- **Nothing at all.** No ready ticket waits, or lanes were never set up.
+- **Nothing at all.** No ready ticket waits, the project has no plan, or lanes were never set up.
 - **When a wait ends.** A lane on the ticket or an open pull request ends it, and so does a ticket that is no longer ready. A new time starts only when Cairn has confirmed that both the lane and the pull request are gone. The old time never comes back.
 
 | Reason | What to do |
@@ -119,6 +119,21 @@ A keel task can name a ticket that another project holds. Its row, its panel and
 - **In flight.** A started task is listed under "Other open issues" in "In flight" (`inFlightElsewhere`, `issuesBottomModel.ts`). Its row has no lane text, and its panel says `See <project>` for the lane, because the lane belongs to the other project. While Cairn cannot tell whether the ticket waits, both say `Cannot tell if waiting:` with the reason instead.
 - **Canceled.** A canceled ticket finishes its task, and the status still reads Canceled.
 - **External.** A key that no tracked project holds reads "External" and opens nothing. Cairn asks Linear for such a ticket's status on a refresh, about every 30 minutes at most, so a finished or canceled one still finishes its task (`#askOutsideTickets`, `packages/sidecar/src/tracked-work-refresh.ts`).
+
+## Blocking links the plan does not have
+
+The plan owns the order of its tasks, and nobody copies its dependencies into Linear. A project's Notes list a Linear blocking link only when the plan disagrees with it (`compare`, `packages/sidecar/src/tracked-work-keel-notes.ts`).
+
+| Line | What it means |
+|---|---|
+| `CAI-1 blocks CAI-2 only in Linear` | The plan has no order between the two tickets. It can call CAI-2 ready while the link still holds it. |
+| `CAI-1 blocks CAI-2 in Linear, the plan has the reverse` | In the plan CAI-1 waits for CAI-2, directly or through other tasks. |
+
+- **What to do.** The crew that owns the project decides which side is right: put the dependency into the plan, or remove the link in Linear. Cairn changes neither.
+- **What gives no line.** A dependency that only the plan has, a link the plan already follows through other tasks (one without a ticket counts too), a link with a finished ticket at either end, and a link to a ticket that is not in the plan.
+- **Other projects.** Two tickets of one plan are compared even when another tracked project holds one of them. While the last read of the blocked ticket's project failed or is old, its links give no line.
+- **Whether the blocker is open.** The newest read that knows the blocker decides: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished.
+- **No current read.** While the plan or the project's own issue list has no current read, the Notes say "Keel check skipped" with the reason instead.
 
 ## Delivery stages
 

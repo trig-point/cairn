@@ -460,7 +460,8 @@ export const KEEL_NOTE_CODES = ["keel-check-unavailable", "ticket-not-in-keel", 
 
 /**
  * Where a project's keel and its Linear project disagree, in the EvidenceNote shape. Tasks are keel task numbers and
- * `ticket` and `blocker` are Linear identifiers; `edgeIn` names the side that holds a dependency the other lacks.
+ * `ticket` and `blocker` are Linear identifiers. `dependency-disagrees` is a blocking link that only Linear has;
+ * `planHasReverse` says whether the plan orders the two tickets the other way or not at all.
  */
 export type KeelNote =
   | Readonly<{ code: "keel-check-unavailable"; read: "keel" | "membership"; reason: (typeof KEEL_CHECK_UNAVAILABLE_REASONS)[number]; failure: string | null }>
@@ -468,7 +469,7 @@ export type KeelNote =
   | Readonly<{ code: "task-without-ticket"; task: string }>
   | Readonly<{ code: "keel-ticket-not-member"; task: string; ticket: string }>
   | Readonly<{ code: "task-state-disagrees"; task: string; issueRef: ExternalRef; checked: boolean }>
-  | Readonly<{ code: "dependency-disagrees"; task: string; issueRef: ExternalRef; blocker: string; edgeIn: "keel" | "linear" }>;
+  | Readonly<{ code: "dependency-disagrees"; task: string; ticket: string; blocker: string; planHasReverse: boolean }>;
 
 /** A read the item needs. `inconsistent` means current rows exist but contradict each other. */
 export type RefreshRequest = Readonly<{

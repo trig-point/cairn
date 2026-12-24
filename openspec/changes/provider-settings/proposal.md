@@ -36,4 +36,4 @@ Paid API keys for Claude and OpenAI through a key store, request grants and a fo
 
 ## Out of scope
 
-Review-seat endpoint selection and balancer grants from #2511 groups 1 and 2 are outside this change. Subscription review seats keep their current routes. Review seats and tools using the owner-managed keyed gateway need individual enrollment. A unified encrypted secrets store, including any future Settings key writes for Gemini and other endpoints, or per-request grants, needs a separate design.
+Review-seat endpoint selection and balancer grants from #2511 groups 1 and 2 are outside this change. Subscription review seats keep their current routes. Review seats and tools using the owner-managed keyed gateway need individual enrollment. A unified encrypted secrets store, or per-request grants, needs a separate design. A Gemini key in Settings (7.34) needs no such store.

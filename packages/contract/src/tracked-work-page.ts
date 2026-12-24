@@ -50,7 +50,7 @@ const keelNoteSchemas = [
   zod.object({ code: zod.literal("task-without-ticket"), task: taskNumber }).strict(),
   zod.object({ code: zod.literal("keel-ticket-not-member"), task: taskNumber, ticket: label(200) }).strict(),
   zod.object({ code: zod.literal("task-state-disagrees"), task: taskNumber, subject: externalRefSchema, checked: zod.boolean() }).strict(),
-  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, subject: externalRefSchema, blocker: label(200), edgeIn: zod.enum(["keel", "linear"]) }).strict(),
+  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, ticket: label(200), blocker: label(200), planHasReverse: zod.boolean() }).strict(),
 ] as const;
 
 /** The largest reply the route sends and the browser accepts, in UTF-8 bytes of the JSON text. */
@@ -96,15 +96,20 @@ export const READY_DOUBT_TEXT = {
 } as const;
 export type ReadyDoubt = keyof typeof READY_DOUBT_TEXT;
 
-/** `longestSince` is null while `waiting` is 0. `notConnected` names machines, and is empty unless a ticket waits or cannot be judged. */
-const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, notConnected: zod.array(label(200)) }).strict();
+const readyDoubtSchema = zod.enum(Object.keys(READY_DOUBT_TEXT) as [ReadyDoubt, ...ReadyDoubt[]]);
+/**
+ * `longestSince` is null while `waiting` is 0. `notConnected` names machines, and is empty unless a ticket waits or cannot be judged.
+ * `judged` is a reason when a ticket may be missing from both counts, so two zeros mean that nothing waits only beside "yes".
+ */
+const readyWaitsSchema = zod.object({ waiting: count, longestSince: timestamp.nullable(), cannotTell: count, notConnected: zod.array(label(200)),
+  judged: zod.union([zod.enum(["yes", "no-plan"]), readyDoubtSchema]) }).strict();
 export type ReadyWaitsCount = zod.output<typeof readyWaitsSchema>;
 
 const readyTicketFields = { issueRef: externalRefSchema, identifier: label(200), task: taskNumber.nullable() };
 /** A ready ticket with nobody on it, or one the host cannot judge. `task` is null when the plan on the page does not name it. */
 const readyTicketSchema = zod.union([
   zod.object({ ...readyTicketFields, since: timestamp }).strict(),
-  zod.object({ ...readyTicketFields, reason: zod.enum(Object.keys(READY_DOUBT_TEXT) as [ReadyDoubt, ...ReadyDoubt[]]) }).strict(),
+  zod.object({ ...readyTicketFields, reason: readyDoubtSchema }).strict(),
 ]);
 export type ReadyTicket = zod.output<typeof readyTicketSchema>;
 
@@ -118,6 +123,7 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
     ...(waits.longestSince === null ? [] : [`${waits.waiting} ready, no lane, oldest seen ${formatTime(waits.longestSince)}`]),
     ...(waits.cannotTell === 0 ? [] : [`Cannot tell if waiting: ${waits.cannotTell} ${waits.cannotTell === 1 ? "ticket" : "tickets"}`]),
   ];
+  if (waits.judged !== "yes" && waits.judged !== "no-plan") counts.push(`Cannot tell if ${counts.length === 0 ? "" : "other "}tickets wait: ${READY_DOUBT_TEXT[waits.judged]}`);
   return { counts, machines: waits.notConnected.length === 0 ? [] : [`${waits.notConnected.join(", ")} not connected`] };
 }
 

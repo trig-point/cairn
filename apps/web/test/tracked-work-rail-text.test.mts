@@ -30,11 +30,12 @@ void test("CAI-5415: every read and note code has its own line, written out", ()
     noteText({ code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" }, name),
     noteText({ code: "task-state-disagrees", task: "1.2", subject: issue, checked: true }, name),
     noteText({ code: "task-state-disagrees", task: "1.2", subject: issue, checked: false }, name),
-    noteText({ code: "dependency-disagrees", task: "1.2", subject: issue, blocker: "CAI-2", edgeIn: "linear" }, name),
+    noteText({ code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: false }, name),
+    noteText({ code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: true }, name),
   ], [
     "Review state not set for CAI-1", "Keel check skipped: issue list out of date", "Keel check skipped: keel not read: keel-rejected:duplicate",
     "Task 1.3 has no ticket", "Task 1.4 names CAI-9, not a project issue", "Task 1.2 is ticked but CAI-1 is not done",
-    "Task 1.2 is not ticked but CAI-1 is closed", "Task 1.2: CAI-2 blocks CAI-1 only in Linear",
+    "Task 1.2 is not ticked but CAI-1 is closed", "CAI-1 blocks CAI-2 only in Linear", "CAI-1 blocks CAI-2 in Linear, the plan has the reverse",
   ]);
 });
 
@@ -95,8 +96,12 @@ void test("a project's row counts its waiting tickets with the oldest time, and 
   const sample = page.rail[0] ?? assert.fail("the sample has a rail");
   const lines = (readyWaits: typeof sample.readyWaits) => renderToStaticMarkup(createElement(ProjectRail, { page: { ...page, rail: [{ ...sample, readyWaits }] }, selectedId: null, onSelect: () => {} }))
     .replace(/<[^>]+>/gu, "\n").split("\n").filter((line) => /ready, no lane|Cannot tell|not connected/u.test(line));
-  assert.deepEqual(lines({ waiting: 3, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 2, notConnected: ["mini", "win"] }),
+  assert.deepEqual(lines({ waiting: 3, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 2, notConnected: ["mini", "win"], judged: "yes" }),
     ["3 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if waiting: 2 tickets", "mini, win not connected"]);
-  assert.deepEqual(lines({ waiting: 0, longestSince: null, cannotTell: 1, notConnected: [] }), ["Cannot tell if waiting: 1 ticket"]);
-  assert.deepEqual([lines({ waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] }), lines(undefined)], [[], []]);
+  assert.deepEqual(lines({ waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "yes" }), ["Cannot tell if waiting: 1 ticket"]);
+  const none = { waiting: 0, longestSince: null, cannotTell: 0, notConnected: [] };
+  assert.deepEqual(lines({ ...none, judged: "readiness-not-confirmed" }), ["Cannot tell if tickets wait: plan or tickets not up to date"]);
+  assert.deepEqual(lines({ ...none, waiting: 1, longestSince: "2026-12-22T12:00:00.000Z", judged: "readiness-not-confirmed" }),
+    ["1 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if other tickets wait: plan or tickets not up to date"]);
+  assert.deepEqual([lines({ ...none, judged: "yes" }), lines({ ...none, judged: "no-plan" }), lines(undefined)], [[], [], []]);
 });
