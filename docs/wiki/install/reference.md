@@ -204,7 +204,7 @@ the gateway the default for a `codex` you start yourself. It adds a block betwee
 install leaves it alone and says so. To keep your own sign-in, add `model_provider = "openai"` to
 that file before the install. Once the block is there, change its `model_provider` line to
 `model_provider = "openai"` instead: Codex refuses a file that sets it twice. Start a new conversation afterwards: one you began earlier keeps its
-old sign-in when you resume it. Uninstall removes the block.
+old sign-in when you resume it. Cairn rewrites its own lines inside the marks. Uninstall removes the block.
 
 Gateway Claude agents don't need a local Claude login. Claude Code may ask you to choose a
 theme, read its security notes, set up the terminal, trust the project folder or approve its

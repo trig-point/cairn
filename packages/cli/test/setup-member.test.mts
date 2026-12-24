@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:net";
 import type WebSocket from "ws";
-import { access, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { fleetGatewayCaPath, fleetModeRecordPath } from "@cairn/sidecar/registry-install";
@@ -426,6 +426,16 @@ await test("a member install keeps Codex's gateway block while Codex has a gatew
   await writeFile(config, "model = 'mine'\n");
   assert.equal((await checkSetupMember(request, input.context, signal())).state, "absent");
   await install();
+  // A config that became a link after the install: Codex still follows it to the block.
+  await rename(config, `${config}.real`);
+  await symlink(`${config}.real`, config);
+  assert.deepEqual(await checkSetupMember(request, input.context, signal()),
+    { state: "conflicting", reason: `Codex uses Cairn's block in ${config}, but it is not a regular file.` });
+  await rm(config);
+  await rename(`${config}.real`, config);
+  const elsewhere = { ...input.context, environment: { ...input.context.environment, CODEX_HOME: join(home, "other") } };
+  assert.equal((await runMemberInstall(request, elsewhere)).status, "written");
+  assert.ok(input.output.includes(`Codex gateway default: using ${config}, not CODEX_HOME.`), input.output.join("\n"));
   input.control.admission = { kind: "admitted", nodeId: answers.nodeId, modelGateway: { mode: "own-logins" } };
   assert.equal((await checkSetupMember(request, { ...input.context, member: { ...input.context.member, guidedSetup: true,
     qualifyGateway: () => Promise.resolve({ nodeId: answers.nodeId, modelGateway: { mode: "own-logins" } }) } }, signal())).state, "absent");

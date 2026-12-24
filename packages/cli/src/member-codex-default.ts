@@ -3,13 +3,14 @@ import { get } from "node:http";
 import { join, resolve } from "node:path";
 import { configSchema } from "@cairn/contract/config";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
-import { editCodexDefault, readCodexConfig, writeCodexDefault, type CodexDefault } from "@cairn/connector";
+import { codexDefaultsToCairn, editCodexDefault, readCodexConfig, writeCodexDefault, type CodexDefault } from "@cairn/connector";
 import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 import { installWait } from "./install-progress.ts";
 import { publicSetupFailureReason } from "./setup-types.ts";
 import type { MemberConfigPlan } from "./member-install-config.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
+import type { SetupCheck } from "./setup-types.ts";
 
 type OptionalFields = "codexPort" | "print" | "progress" | "phases" | "signal" | "clock" | "nodeProgram" | "writeOperations";
 type CodexDefaultContext = Pick<ResolvedMemberContext, "environment" | "platform">
@@ -93,6 +94,10 @@ export async function applyMemberCodexDefault(plan: MemberConfigPlan, context: C
     print("Codex gateway default: not written on Linux.");
     return undefined;
   }
+  const named = context.environment.CODEX_HOME;
+  if (plan.record.codexDefaultConfig !== undefined && named && resolve(named, "config.toml") !== config) {
+    print(`Codex gateway default: using ${config}, not CODEX_HOME.`);
+  }
   let value: CodexDefault | undefined;
   if (stateRoot !== undefined) {
     const node = context.nodeProgram ?? process.execPath;
@@ -118,22 +123,27 @@ export async function applyMemberCodexDefault(plan: MemberConfigPlan, context: C
   return undefined;
 }
 
-/** Whether a rerun would leave the Codex config as it is; a file left alone on purpose counts. */
-export async function memberCodexDefaultCurrent(plan: MemberConfigPlan, context: CodexDefaultContext): Promise<boolean> {
+/** Done when a rerun would leave the Codex config as it is; a file left alone counts only while Codex is off Cairn's block. */
+export async function checkMemberCodexDefault(plan: MemberConfigPlan, context: CodexDefaultContext): Promise<SetupCheck> {
   const { stateRoot, entry, config } = settings(plan, context);
-  if (context.platform === "linux" || (stateRoot === undefined && plan.record.codexDefaultConfig === undefined)) return true;
+  const done: SetupCheck = { state: "done-and-ours" };
+  if (context.platform === "linux" || (stateRoot === undefined && plan.record.codexDefaultConfig === undefined)) return done;
+  const leftOpen = async (reason: string): Promise<SetupCheck> => await codexDefaultsToCairn(config)
+    ? { state: "conflicting", reason: `Codex uses Cairn's block in ${config}, but ${reason}.` } : done;
   const node = context.nodeProgram ?? process.execPath;
   const file = await readCodexConfig(config);
-  if ("skipped" in file) return true;
-  if (stateRoot !== undefined && "skipped" in editCodexDefault(file.source, { port: 1, node, entry })) return true;
+  if ("skipped" in file) return await leftOpen(file.skipped);
+  const probe = editCodexDefault(file.source, stateRoot === undefined ? undefined : { port: 1, node, entry });
+  if ("skipped" in probe) return await leftOpen(probe.skipped);
   let value: CodexDefault | undefined;
   if (stateRoot !== undefined) {
     const port = await (context.codexPort ?? livePort)(stateRoot);
-    if (port === undefined) return false;
+    if (port === undefined) return { state: "absent" };
     value = { port, node, entry };
   }
   const next = editCodexDefault(file.source, value);
-  return "skipped" in next || next.text === file.source;
+  if ("skipped" in next) return await leftOpen(next.skipped);
+  return next.text === file.source ? done : { state: "absent" };
 }
 
 /** Uninstall takes the block out of the recorded config and leaves every other line. */

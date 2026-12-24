@@ -49,23 +49,68 @@ void test("a key Codex saved inside the block survives a rerun and a removal", (
 void test("a person's line inside the marks stays through a repair and a removal, whatever it mentions", async () => scratch(async (path) => {
   const theirs = "model_provider = \"openai\" # not cairn-gateway-default\n";
   await writeFile(path, text("").replace("model_provider='cairn-gateway-default'\n", theirs));
-  assert.deepEqual(await repairCodexDefault(path, { ...value, port: 9 }), { skipped: "it already sets model_provider" });
-  assert.equal(text(await readFile(path, "utf8"), "remove"), theirs);
-  const under = text("").replace("# <<<", "[model_providers.cairn-gateway-default.extra]\nname = 'kept'\n# <<<");
-  assert.equal(text(under, "remove"), "[model_providers.cairn-gateway-default.extra]\nname = 'kept'\n");
+  assert.equal(await repairCodexDefault(path, { ...value, port: 9 }), "written");
+  const moved = await readFile(path, "utf8");
+  assert.match(moved, /127\.0\.0\.1:9\//u);
+  assert.ok(!moved.includes("model_provider='"), moved);
+  assert.equal(text(moved, "remove"), theirs);
+  const under = "[profiles.work]\nmodel_provider = 'cairn-gateway-default'\n";
+  assert.equal(text(text("").replace("# <<<", `${under}# <<<`), "remove"), under);
 }));
 
-void test("an in-place write keeps a copy until the new text is in, and names it when the write fails", posix, async () => scratch(async (path, folder) => {
+void test("an existing block follows the port under a person's profile or base URL", async () => scratch(async (path) => {
+  for (const theirs of ["profile = 'work'\n", "openai_base_url = '/mine/v1'\n"]) {
+    await writeFile(path, `${text("")}${theirs}`);
+    assert.equal(await repairCodexDefault(path, { ...value, port: 9 }), "written", theirs);
+    assert.equal(await readFile(path, "utf8"), `${text("", { ...value, port: 9 })}${theirs}`);
+  }
+}));
+
+void test("a block someone commented out stays out", async () => scratch(async (path) => {
+  const commented = text("").split(/(?<=\n)/u).map((line) => `# ${line}`).join("");
+  await writeFile(path, commented);
+  assert.equal(await repairCodexDefault(path, { ...value, port: 9 }), "unchanged");
+  assert.equal(await readFile(path, "utf8"), commented);
+}));
+
+void test("a lone begin mark over Cairn's lines is still the block", async () => scratch(async (path) => {
+  // What Codex leaves after removing the table under the block: no end mark, the next table kept.
+  for (const rest of ["", "\n[mcp_servers.other]\ncommand = \"x\"\n"]) {
+    const lone = text("").replace("# <<< cairn model gateway <<<\n", "") + rest;
+    assert.equal(text(lone, "remove"), rest);
+    assert.equal(text(lone), text("") + rest);
+    await writeFile(path, lone);
+    assert.equal(await repairCodexDefault(path, { ...value, port: 9 }), "written");
+  }
+  assert.deepEqual(editCodexDefault("# >>> cairn model gateway >>>\nmodel = 'mine'\n", value), { skipped: "its Cairn markers are unpaired" });
+}));
+
+void test("a failed write leaves the file as before, or names the copy", async () => scratch(async (path, folder) => {
   await writeFile(path, "model = 'a'\n");
-  assert.equal(await writeCodexDefault(path, value, "win32"), "written");
+  const failing = (times: number) => ({ rm, writeFile: (async (...args: Parameters<typeof writeFile>) => {
+    if (args[0] !== path || times-- <= 0) return await writeFile(...args);
+    await writeFile(path, "");
+    throw Object.assign(new Error("full"), { code: "ENOSPC" });
+  }) as typeof writeFile });
+  assert.deepEqual(await writeCodexDefault(path, value, "win32", failing(1)), { failed: "it could not be written (ENOSPC)" });
+  assert.equal(await readFile(path, "utf8"), "model = 'a'\n");
   assert.deepEqual(await readdir(folder), ["config.toml"]);
+  const failed = await writeCodexDefault(path, value, "win32", failing(2));
+  const copy = (await readdir(folder)).find((name) => name !== "config.toml")!;
+  assert.deepEqual(failed, { failed: `it could not be written (ENOSPC); a copy is at ${join(folder, copy)}` });
+  assert.equal(await readFile(join(folder, copy), "utf8"), "model = 'a'\n");
+}));
+
+void test("an in-place write that cannot open the file, or cannot delete its copy, ends clean", posix, async () => scratch(async (path, folder) => {
+  await writeFile(path, "model = 'a'\n");
+  const kept = { writeFile, rm: () => Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" })) };
+  assert.equal(await writeCodexDefault(path, value, "win32", kept), "written");
+  for (const name of await readdir(folder)) if (name !== "config.toml") await rm(join(folder, name));
   const written = await readFile(path, "utf8");
   await chmod(path, 0o400);
-  const failed = await writeCodexDefault(path, undefined, "win32");
-  const copy = (await readdir(folder)).find((name) => name !== "config.toml")!;
-  assert.deepEqual(failed, { failed: `it could not be written (EACCES); a copy is at ${join(folder, copy)}` });
-  assert.equal(await readFile(join(folder, copy), "utf8"), written);
+  assert.deepEqual(await writeCodexDefault(path, undefined, "win32"), { failed: "it could not be written (EACCES)" });
   assert.equal(await readFile(path, "utf8"), written);
+  assert.deepEqual(await readdir(folder), ["config.toml"]);
 }));
 
 void test("a config defaults to Cairn's block only while its own choice does not win", async () => scratch(async (path) => {
@@ -91,7 +136,6 @@ void test("a config that chooses its own provider or profile is left alone and n
     ["[model_providers]\n", "it cannot hold the block"],
     ["not toml =\n", "it is not valid TOML"],
     ["# >>> cairn model gateway >>>\n", "its Cairn markers are unpaired"],
-    [text("").replace("model_provider='cairn-gateway-default'", "model_provider = \"openai\""), "it already sets model_provider"],
   ] as const) assert.deepEqual(editCodexDefault(source, value), { skipped: reason }, source);
 });
 

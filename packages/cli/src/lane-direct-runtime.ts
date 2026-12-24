@@ -49,8 +49,8 @@ export function directWait<Result>(options: DirectOptions, label: string, operat
   return installWait({ ...options, heartbeat: true }, label, installProgressClock, operation);
 }
 
-export function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig>>["connector"]>,
-  kind: DirectStart["kind"], print: DirectOptions["print"], codexBlock = false) {
+function directRoute(connector: NonNullable<Awaited<ReturnType<typeof loadConfig>>["connector"]>,
+  kind: DirectStart["kind"], print: DirectOptions["print"], codexBlock: boolean) {
   const { modelGateway } = connector;
   const table = new LaunchRouteTable(modelGateway === undefined ? connector.agentRoutes : undefined);
   if (modelGateway === undefined) return { table, route: table.launchArgs(kind) };

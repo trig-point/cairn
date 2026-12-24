@@ -30,8 +30,8 @@ export function codexProviderSettings(port: number, provider: string = LANE_PROV
 export type CodexDefault = Readonly<{ port: number; node: string; entry: string }>;
 
 /** The block also runs a key-free check, so a down gateway is named. */
-function blockLines({ port, node, entry }: CodexDefault): readonly string[] {
-  return [...codexProviderSettings(port, BLOCK_PROVIDER),
+function blockLines({ port, node, entry }: CodexDefault, choose: boolean): readonly string[] {
+  return [...codexProviderSettings(port, BLOCK_PROVIDER).filter(([key]) => choose || key !== "model_provider"),
     [`model_providers.${BLOCK_PROVIDER}.auth.command`, JSON.stringify(node)] as const,
     [`model_providers.${BLOCK_PROVIDER}.auth.args`, JSON.stringify([entry, "codex-gateway-check", String(port)])] as const,
   ].map(([key, value]) => `${key}=${value}`);
@@ -51,11 +51,36 @@ function owned(line: string): boolean {
     && Object.keys((mine.auth as Table | undefined) ?? {}).every((key) => OWNED_AUTH_KEYS.has(key));
 }
 
+const isHeader = (line: string): boolean => /^\s*\[/u.test(line);
+
 /** Cairn writes above the first table header only, so anything under one is someone else's. */
 function keptInside(lines: readonly string[]): string {
-  const header = lines.findIndex((line) => /^\s*\[/u.test(line));
+  const header = lines.findIndex(isHeader);
   const top = header < 0 ? lines.length : header;
   return [...lines.slice(0, top).filter((line) => !owned(line)), ...lines.slice(top)].join("");
+}
+
+const linesOf = (source: string): string[] => source.replace(/^\uFEFF/u, "").split(/(?<=\n)/u);
+/** A marker counts only as a whole line, so a block someone commented out is not one. */
+const marked = (lines: readonly string[], marker: string): number[] => lines.flatMap((line, index) => line.trimEnd() === marker ? [index] : []);
+
+type Span = Readonly<{ begin: number; inner: number; after: number }> | "none" | "unpaired";
+
+/**
+ * Where the block is. Codex drops the end mark when the table under it is removed, so a begin mark
+ * followed by nothing but Cairn's lines up to the next table still counts.
+ */
+function blockSpan(lines: readonly string[]): Span {
+  const [begins, ends] = [marked(lines, BEGIN), marked(lines, END)];
+  if (begins.length === 0 && ends.length === 0) return "none";
+  const begin = begins[0];
+  if (begin === undefined || begins.length !== 1 || ends.length > 1) return "unpaired";
+  if (ends[0] !== undefined) return ends[0] > begin ? { begin, inner: ends[0], after: ends[0] + 1 } : "unpaired";
+  const header = lines.findIndex((line, index) => index > begin && isHeader(line));
+  let end = header < 0 ? lines.length : header;
+  while (end > begin + 1 && lines[end - 1]!.trim() === "") end -= 1;
+  const inside = lines.slice(begin + 1, end).filter((line) => line.trim() !== "");
+  return inside.length > 0 && inside.every(owned) ? { begin, inner: end, after: end } : "unpaired";
 }
 
 export type CodexDefaultEdit = Readonly<{ text: string }> | Readonly<{ skipped: string }>;
@@ -78,23 +103,23 @@ function withoutOurs(parsed: Record<string, unknown>): Record<string, unknown> {
 /** Adds, replaces or (without `value`) removes the block, keeping every line that is not Cairn's. */
 export function editCodexDefault(source: string, value: CodexDefault | undefined): CodexDefaultEdit {
   const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
-  const lines = source.slice(bom.length).split(/(?<=\n)/u);
-  const marked = (marker: string) => lines.flatMap((line, index) => line.trimEnd() === marker ? [index] : []);
-  const [begins, ends] = [marked(BEGIN), marked(END)];
-  const paired = begins.length === 1 && ends.length === 1 && begins[0]! < ends[0]!;
-  if (!paired && begins.length + ends.length > 0) return { skipped: "its Cairn markers are unpaired" };
-  const before = paired ? lines.slice(0, begins[0]).join("") : "";
-  const after = paired ? lines.slice(ends[0]! + 1).join("") : lines.join("");
-  const kept = paired ? keptInside(lines.slice(begins[0]! + 1, ends[0])) : "";
+  const lines = linesOf(source);
+  const found = blockSpan(lines);
+  if (found === "unpaired") return { skipped: "its Cairn markers are unpaired" };
+  const present = found !== "none";
+  const before = present ? lines.slice(0, found.begin).join("") : "";
+  const after = present ? lines.slice(found.after).join("") : lines.join("");
+  const kept = present ? keptInside(lines.slice(found.begin + 1, found.inner)) : "";
   const rest = `${before}${kept}${after}`;
-  if (value === undefined) return { text: paired ? `${bom}${rest}` : source };
+  if (value === undefined) return { text: present ? `${bom}${rest}` : source };
   const theirs = document(rest);
   if (theirs instanceof Error) return { skipped: "it is not valid TOML" };
-  const taken = ["model_provider", "profile", "openai_base_url"].find((key) => theirs[key] !== undefined)
+  // These stop only the first write: an existing block follows the live port and release, or older conversations keep a dead one.
+  const taken = present ? undefined : ["model_provider", "profile", "openai_base_url"].find((key) => theirs[key] !== undefined)
     ?? ((theirs.model_providers as Table | undefined)?.[BLOCK_PROVIDER] === undefined ? undefined : BLOCK_PROVIDER);
   if (taken !== undefined) return { skipped: `it already sets ${taken}` };
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const block = [BEGIN, ...blockLines(value)].map((line) => `${line}${eol}`).join("");
+  const block = [BEGIN, ...blockLines(value, theirs.model_provider === undefined)].map((line) => `${line}${eol}`).join("");
   const text = `${bom}${before}${block}${kept}${END}${eol}${after}`;
   const written = document(text.slice(bom.length));
   if (written instanceof Error || !isDeepStrictEqual(withoutOurs(written), withoutOurs(theirs))) return { skipped: "it cannot hold the block" };
@@ -132,20 +157,43 @@ export async function codexDefaultsToCairn(path: string): Promise<boolean> {
   return (profile?.model_provider ?? parsed.model_provider) === BLOCK_PROVIDER;
 }
 
-/** A write in place empties the file first, so a copy is kept until the new text is in. */
-async function writeInPlace(path: string, previous: string, next: string): Promise<CodexDefaultWrite> {
+type Files = Readonly<{ writeFile: typeof writeFile; rm: typeof rm }>;
+
+async function discard(copy: string, files: Files): Promise<void> {
+  await files.rm(copy, { force: true }).catch((error: unknown) => process.emitWarning(`Cairn could not delete ${copy}: ${errorCode(error)}`));
+}
+
+/** Puts the old text back and reports whether the file reads as it did. */
+async function restored(path: string, previous: string, files: Files): Promise<boolean> {
+  // A file that cannot be opened was never emptied, so the read below decides.
+  await files.writeFile(path, previous).then(() => undefined, (error: unknown) => error);
+  return await readFile(path, "utf8").then((text) => text === previous, (error: unknown) => {
+    process.emitWarning(`Cairn could not read ${path} back: ${errorCode(error)}`);
+    return false;
+  });
+}
+
+/** A write in place empties the file first, so a copy is kept until the file holds the new text or the old. */
+async function writeInPlace(path: string, previous: string, next: string, files: Files): Promise<CodexDefaultWrite> {
   const copy = `${path}.cairn-copy-${randomUUID()}`;
-  await writeFile(copy, previous, { flag: "wx" });
   try {
-    await writeFile(path, next);
+    await files.writeFile(copy, previous, { flag: "wx" });
   } catch (error: unknown) {
-    return { failed: `it could not be written (${errorCode(error)}); a copy is at ${copy}` };
+    return { failed: `it could not be copied first (${errorCode(error)})` };
   }
-  await rm(copy, { force: true });
+  try {
+    await files.writeFile(path, next);
+  } catch (error: unknown) {
+    const failed = `it could not be written (${errorCode(error)})`;
+    if (!await restored(path, previous, files)) return { failed: `${failed}; a copy is at ${copy}` };
+    await discard(copy, files);
+    return { failed };
+  }
+  await discard(copy, files);
   return "written";
 }
 
-async function rewrite(path: string, edit: (source: string) => CodexDefaultEdit, platform: NodeJS.Platform): Promise<CodexDefaultWrite> {
+async function rewrite(path: string, edit: (source: string) => CodexDefaultEdit, platform: NodeJS.Platform, files: Files = { writeFile, rm }): Promise<CodexDefaultWrite> {
   return await serializeByPath(path, async () => {
     const file = await readCodexConfig(path);
     if ("skipped" in file) return file;
@@ -155,7 +203,7 @@ async function rewrite(path: string, edit: (source: string) => CodexDefaultEdit,
     if (next.text === source) return "unchanged";
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     // A rename would drop a Windows file's own access rules, so an existing file is written in place.
-    if (platform === "win32" && mode !== undefined) return await writeInPlace(path, source, next.text);
+    if (platform === "win32" && mode !== undefined) return await writeInPlace(path, source, next.text, files);
     const staging = `${path}.cairn-${process.pid}-${randomUUID()}.tmp`;
     try {
       await writeFile(staging, next.text, { mode: mode ?? 0o600, flag: "wx" });
@@ -168,11 +216,12 @@ async function rewrite(path: string, edit: (source: string) => CodexDefaultEdit,
   });
 }
 
-export async function writeCodexDefault(path: string, value: CodexDefault | undefined, platform = process.platform): Promise<CodexDefaultWrite> {
-  return await rewrite(path, (source) => editCodexDefault(source, value), platform);
+export async function writeCodexDefault(path: string, value: CodexDefault | undefined, platform = process.platform,
+  files?: Files): Promise<CodexDefaultWrite> {
+  return await rewrite(path, (source) => editCodexDefault(source, value), platform, files);
 }
 
 /** Points an existing block at this port and release; a file without one is left alone. */
 export async function repairCodexDefault(path: string, value: CodexDefault): Promise<CodexDefaultWrite> {
-  return await rewrite(path, (source) => source.includes(BEGIN) ? editCodexDefault(source, value) : { text: source }, process.platform);
+  return await rewrite(path, (source) => marked(linesOf(source), BEGIN).length > 0 ? editCodexDefault(source, value) : { text: source }, process.platform);
 }

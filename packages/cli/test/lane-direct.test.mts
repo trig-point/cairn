@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { codexDefaultsToCairn, writeCodexDefault, readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
+import { writeCodexDefault, readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
 import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runLaneDirectCommand } from "../src/lane-direct.ts";
-import { directRoute } from "../src/lane-direct-runtime.ts";
+import { openDirectRuntime } from "../src/lane-direct-runtime.ts";
+import { memberFixture, memberRequest } from "./member-install-fixture.mts";
+import { runMemberInstall } from "./support/isolated-install-commands.mts";
 
 const sessionId = "f6f2e92c-da31-4f0b-8f8b-e2826f65afde";
 const cwd = join(tmpdir(), "cairn-direct-test");
@@ -241,16 +243,27 @@ for (const [scenario, warning] of registerRefusals) {
   });
 }
 
-void test("a direct local-login Codex lane names the openai provider only over Cairn's block", async (context) => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-direct-block-"));
-  context.after(() => rm(folder, { recursive: true, force: true }));
-  const config = join(folder, "config.toml");
-  const connector = { modelGateway: { codex: { port: 1 } } } as unknown as Parameters<typeof directRoute>[0];
-  const flags = async () => directRoute(connector, "codex", () => undefined, await codexDefaultsToCairn(config)).route;
-  assert.deepEqual(await flags(), { accepted: true, flags: [] }, "no block");
+void test("a direct local-login Codex lane names the openai provider only over Cairn's block", { skip: process.platform === "win32" }, async (context) => {
+  const input = await memberFixture("darwin");
+  context.after(() => input.close());
+  input.control.admission = { kind: "admitted", nodeId: memberRequest.nodeId!,
+    modelGateway: { mode: "gateway", gatewayNodeId: "host", relayUrl: "ws://127.0.0.1:9", balancers: ["codex"] } };
+  const installed = await runMemberInstall({ ...memberRequest, gatewayClientPorts: { codex: 23_457 } }, input.context);
+  assert.equal(installed.status, "written", JSON.stringify(installed));
+  const written = JSON.parse(await readFile(input.paths.configPath, "utf8")) as { connector: { transcript?: Record<string, unknown> } };
+  written.connector.transcript = { ...written.connector.transcript, codexExecutablePath: process.execPath };
+  await writeFile(input.paths.configPath, JSON.stringify(written));
+  const codexHome = join(input.root, "lane-codex");
+  await mkdir(codexHome);
+  const config = join(codexHome, "config.toml");
+  const flags = async () => {
+    const runtime = await openDirectRuntime({ environment: { ...input.context.environment, CODEX_HOME: codexHome }, print: () => undefined, warn: () => undefined });
+    return (await runtime.prepareStart({ kind: "codex", name: "direct-test", args: [], bypass: false, flags: [], settings: launchSettings })).routeFlags;
+  };
   await writeFile(config, "model_provider = 'mine'\n");
-  assert.deepEqual(await flags(), { accepted: true, flags: [] }, "the person's own provider");
+  assert.deepEqual(await flags(), [], "the person's own provider");
   await writeFile(config, "");
+  assert.deepEqual(await flags(), [], "no block");
   await writeCodexDefault(config, { port: 1, node: "/node", entry: "/bin.js" });
-  assert.deepEqual(await flags(), { accepted: true, flags: ["-c", "model_provider='openai'"] }, "the block");
+  assert.deepEqual(await flags(), ["-c", "model_provider='openai'"], "the block");
 });
