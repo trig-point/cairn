@@ -7,7 +7,7 @@
 import {readFile} from "node:fs/promises";
 import {isValidSlug, splitFrontmatter, type ParsedTopic} from "@cairn/core";
 import {resolveAidbRoot} from "./aidb-root.ts";
-import {isCorpusLoadFailure, isTopicCoverageFailure, loadCorpus, type Corpus, type CorpusCoverageFailure} from "./corpus.ts";
+import {isCorpusLoadFailure, isTopicCoverageFailure, loadCorpus, loadTopics, type Corpus, type CorpusCoverageFailure} from "./corpus.ts";
 import {formatCorpusCoverageFailures, sanitizeFilesystemRefusalMessage} from "./errors.ts";
 import {withTimeout} from "./embed.ts";
 import {getVecIndex} from "./hybrid.ts";
@@ -208,8 +208,10 @@ async function computeTopicSuggestions(corpus: Corpus, content: string): Promise
 	return {suggestions: computed, failure: null};
 }
 
+type Roster = Readonly<{topics: ParsedTopic[]; failure: string | null}>;
+
 /** Returns null if the staged result already has topic assignments. */
-async function computeTopicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
+async function computeTopicWarningForStage(options: TopicWarningOptions, onRoster: (roster: Roster) => void): Promise<string | null> {
 	let stagedContent: string;
 	try {
 		stagedContent = await readFile(options.stage.absolutePath, "utf8");
@@ -231,6 +233,13 @@ async function computeTopicWarningForStage(options: TopicWarningOptions): Promis
 	let suggestions: SuggestedLabel[] | null = null;
 	let suggestionFailure: string | null;
 	try {
+		// Read apart from the corpus, so the list is at hand if the index or model outlasts the limit.
+		const listed = await loadTopics(options.aidbRoot);
+		if (manifestTopicsForDocument(listed.topics, options.stage.promotesTo).length > 0) return null;
+		if (listed.topics.length > 0) {
+			onRoster({topics: assignableTopics(listed.topics),
+				failure: listed.coverageFailures.length > 0 ? describeCoverageFailures(listed.coverageFailures, listed.root) : null});
+		}
 		const corpus = await loadCorpus(options.aidbRoot === undefined ? {} : {aidbRoot: options.aidbRoot});
 		if (manifestTopicsForDocument(corpus.topics, options.stage.promotesTo).length > 0) return null;
 		const corpusLoadFailures = corpus.coverageFailures.filter((failure) => isCorpusLoadFailure(failure, corpus.root));
@@ -262,13 +271,18 @@ async function computeTopicWarningForStage(options: TopicWarningOptions): Promis
 
 /** Ensures post-stage guidance never strands a successful write behind a stalled read. */
 export async function topicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
+	let roster: Roster | undefined;
 	try {
 		return await withTimeout(
-			computeTopicWarningForStage(options),
+			computeTopicWarningForStage(options, (listed) => { roster = listed; }),
 			TOPIC_WARNING_TIMEOUT_MS,
 			"topic warning",
 		);
 	} catch (error) {
+		if (roster !== undefined) {
+			return formatWarning(options.stage.stagedRelativePath, roster.topics, roster.failure, null,
+				`Topic suggestions were not ready in time (${describeError(error)}).`);
+		}
 		return formatFailureWarning(options.stage.stagedRelativePath, error);
 	}
 }
