@@ -37,12 +37,10 @@ const FINISH_REASONS: ReadonlySet<string> = new Set(["stop", "length", "tool_cal
 const finishReason = (value: unknown): string => FINISH_REASONS.has(string(value)) ? (value as string) : reject();
 const assistantRole = (value: unknown): string => value === "assistant" ? value : reject();
 const pick = (source: Record<string, unknown>, fields: Readonly<Record<string, (value: unknown) => unknown>>): Record<string, unknown> => {
-  const out: Record<string, unknown> = {};
-  for (const [name, check] of Object.entries(fields)) {
+  return Object.fromEntries(Object.entries(fields).flatMap(([name, check]) => {
     const value = optional(source[name], check);
-    if (value !== undefined) out[name] = value;
-  }
-  return out;
+    return value === undefined ? [] : [[name, value]];
+  }));
 };
 // An error member with a value marks an upstream failure even when the status indicates success.
 const noError = (source: Record<string, unknown>): void => { if (source.error !== undefined && source.error !== null) reject(); };
@@ -138,18 +136,18 @@ function rebuildFragment(entry: unknown, place: number, choice: JoinedChoice): R
 }
 
 function rebuildDelta(delta: Record<string, unknown>, choice: JoinedChoice): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out = new Map<string, unknown>();
   const role = optional(delta.role, assistantRole);
-  if (role !== undefined) out.role = role;
+  if (role !== undefined) out.set("role", role);
   for (const field of TEXT_FIELDS) {
     const part = optional(delta[field], string);
     if (part === undefined) continue;
     choice.text[field] = append(choice.text[field], part);
-    out[field] = part;
+    out.set(field, part);
   }
   const fragments = optional(delta.tool_calls, (value) => Array.isArray(value) ? value as unknown[] : reject());
-  if (fragments !== undefined) out.tool_calls = fragments.map((entry, place) => rebuildFragment(entry, place, choice));
-  return out;
+  if (fragments !== undefined) out.set("tool_calls", fragments.map((entry, place) => rebuildFragment(entry, place, choice)));
+  return Object.fromEntries(out);
 }
 
 function normalizeChunk(value: unknown, joined: Joined): { chunk: Record<string, unknown>; finished: boolean } {
@@ -203,9 +201,39 @@ export function judgeBuffered(head: UpstreamHead, body: Uint8Array, limits: Resp
   }
 }
 
-export type SseStep = Readonly<{ frames: string; outcome: "continue" | "complete" | Failure | Abort }>;
+type SseStep = Readonly<{ frames: string; outcome: "continue" | "complete" | Failure | Abort }>;
 export type SseJudge = Readonly<{ push: (bytes: Uint8Array) => SseStep; end: () => SseStep; check: () => SseStep }>;
 export type SseOptions = Readonly<{ now: () => number; idleMilliseconds: number; absoluteMilliseconds: number; limits?: ResponseLimits }>;
+
+type Verdict = Readonly<{ frames: string; finished: boolean; done: boolean }>;
+
+function eventData(lines: readonly string[]): string[] {
+  const data: string[] = [];
+  for (const line of lines) {
+    if (line.includes("\r")) reject();
+    if (line.startsWith(":")) continue;
+    const cut = line.indexOf(":");
+    const field = cut < 0 ? line : line.slice(0, cut);
+    const value = cut < 0 ? "" : line.slice(line[cut + 1] === " " ? cut + 2 : cut + 1);
+    if (field === "data") data.push(value);
+    // Every event field is judged as it is read; a later "message" cannot hide an earlier "error".
+    else if (field === "event") { if (value !== "message") reject(); }
+    else if (field !== "id" && field !== "retry") reject();
+  }
+  return data;
+}
+
+function judgeEvent(lines: readonly string[], joined: Joined, finished: boolean): Verdict {
+  const data = eventData(lines);
+  if (data.length === 0) return { frames: "", finished, done: false };
+  const payload = data.join("\n");
+  if (payload.trim() === "[DONE]") {
+    if (!finished || !joinedMessages(joined).every(isMessage)) reject();
+    return { frames: "data: [DONE]\n\n", finished, done: true };
+  }
+  const parsed = normalizeChunk(JSON.parse(payload), joined);
+  return { frames: `data: ${JSON.stringify(parsed.chunk)}\n\n`, finished: finished || parsed.finished, done: false };
+}
 
 /** Feeds upstream bytes through event boundaries. Frames returned are freshly serialized and safe to send at once. */
 export function createSseJudge(options: SseOptions): SseJudge {
@@ -225,31 +253,6 @@ export function createSseJudge(options: SseOptions): SseJudge {
   const stop = (outcome: SseStep["outcome"], frames = ""): SseStep => { terminal = outcome; return { frames, outcome }; };
   const stopWith = (code: FailureCode, frames = ""): SseStep => stop(sent ? responseAbort(code) : responseFailure(code), frames);
 
-  const event = (lines: readonly string[]): string => {
-    const data: string[] = [];
-    for (const line of lines) {
-      if (line.includes("\r")) reject();
-      if (line.startsWith(":")) continue;
-      const cut = line.indexOf(":");
-      const field = cut < 0 ? line : line.slice(0, cut);
-      const value = cut < 0 ? "" : line.slice(line[cut + 1] === " " ? cut + 2 : cut + 1);
-      if (field === "data") data.push(value);
-      // Every event field is judged as it is read; a later "message" cannot hide an earlier "error".
-      else if (field === "event") { if (value !== "message") reject(); }
-      else if (field !== "id" && field !== "retry") reject();
-    }
-    if (data.length === 0) return "";
-    const payload = data.join("\n");
-    if (payload.trim() === "[DONE]") {
-      if (!finished || !joinedMessages(joined).every(isMessage)) reject();
-      terminal = "complete";
-      return "data: [DONE]\n\n";
-    }
-    const parsed = normalizeChunk(JSON.parse(payload), joined);
-    finished ||= parsed.finished;
-    return `data: ${JSON.stringify(parsed.chunk)}\n\n`;
-  };
-
   // An event is its lines joined by "\n", without carriage returns; a blank line ends it.
   const sizeWith = (extra: number): number => eventSize + (eventLines.length > 0 ? 1 : 0) + extra;
   const line = (tail: Buffer): string => {
@@ -261,7 +264,10 @@ export function createSseJudge(options: SseOptions): SseJudge {
       const lines = eventLines;
       eventLines = [];
       eventSize = 0;
-      return event(lines);
+      const verdict = judgeEvent(lines, joined, finished);
+      finished = verdict.finished;
+      if (verdict.done) terminal = "complete";
+      return verdict.frames;
     }
     if (sizeWith(trimmed.length) > limits.eventBytes) reject();
     eventSize = sizeWith(trimmed.length);

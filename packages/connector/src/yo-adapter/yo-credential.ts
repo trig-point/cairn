@@ -29,7 +29,7 @@ export function createYoCredential(clock: Clock, command = YO_COMMAND) {
     if (stopped || pending !== undefined) return pending;
     let child: ChildProcessByStdio<null, Readable, null>;
     try {
-      child = spawn(command.file, command.args, { detached: true, env: yoEnvironment(), stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(command.file, command.args, { detached: true, env: yoEnvironment(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     } catch {
       return;
     }

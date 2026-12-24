@@ -190,10 +190,10 @@ export function createRequestPolicyServer(config: RequestPolicyConfig, upstream:
   };
   server.on("clientError", (_error, socket) => refuseOrDrop(socket));
   for (const event of ["upgrade", "connect"] as const) {
-    server.on(event, (_request, socket) => refuseOrDrop(socket));
+    server.on(event, (_request: IncomingMessage, socket: Duplex) => refuseOrDrop(socket));
   }
   for (const event of ["checkContinue", "checkExpectation"] as const) {
-    server.on(event, (_request, res) => refuse(res, "refused"));
+    server.on(event, (_request: IncomingMessage, res: ServerResponse) => refuse(res, "refused"));
   }
 
   async function readBody(req: IncomingMessage, res: ServerResponse): Promise<Buffer | undefined> {

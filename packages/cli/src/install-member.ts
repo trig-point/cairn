@@ -458,6 +458,9 @@ function validateRequest(request: MemberInstallRequest, context: ResolvedMemberC
   if (!/^[A-Za-z0-9_.-]+\.$/u.test(context.servicePrefix)) throw new InstallInputError("invalid member service prefix");
 }
 
+/** A retained admission keeps its services as they are, whatever the request says. */
+const replacesServices = (request: MemberInstallRequest, retainedAdmission: boolean): boolean => request.overwrite && !retainedAdmission;
+
 async function installMemberUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, herdr: string, copies: string[], gateway: GatewayPass | undefined, corpusNode: string | undefined,
   folders: readonly (readonly [string, Ownership])[], settleFleetMode?: () => string | undefined): Promise<PreparedMember | InstallOutcome> {
   const problems: string[] = [];
@@ -475,7 +478,8 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const text = renderMemberConfig(plan.config, plan.priorText, plan.paths.configPath);
   const effectiveText = effectiveMemberConfigText(plan.config, plan.paths.configPath);
   const priorAgentKinds = JSON.stringify(plan.record.agentKinds);
-  const services = await installWait(context, "checking services", context.clock ?? admissionClock, () => planMemberServices(plan.config, plan.paths, context, manager, plan.record, herdr, request.overwrite && !retainedAdmission, problems), () => problems.length === 0);
+  const replace = replacesServices(request, retainedAdmission);
+  const services = await installWait(context, "checking services", context.clock ?? admissionClock, () => planMemberServices(plan.config, plan.paths, context, manager, plan.record, herdr, replace, problems), () => problems.length === 0);
   const legacy = await installWait(context, "checking old services", context.clock ?? admissionClock, () => checkPreviousMemberServices(manager, plan.record, services, request.overwrite, problems, [memberSnapshotServiceName(context), yoAdapterServiceName(context)]), () => problems.length === 0);
   // Every pass refuses here, before the prepare hook and before the receipt, config, record or fleet-mode file is written.
   const consent = request.restartHerdr === true;
@@ -559,7 +563,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   recordAntigravityRegistration(plan.record, services);
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
   reportExternalHerdrRegistration(context, plan, services);
-  await reconcileYoAdapter(plan, context, request.overwrite && !retainedAdmission);
+  await reconcileYoAdapter(plan, context, replace);
   winners.forEach((line) => context.print?.(line));
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };

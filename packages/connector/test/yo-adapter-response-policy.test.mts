@@ -357,12 +357,12 @@ type Delta = Record<string, unknown>;
 // Assembled from stream fragments: calls are placed by index, so skipped indices replay as null, as do calls at an index
 // no array can hold (which an array would drop silently). The first id and type win; names and arguments are concatenated.
 function joinFragments(deltas: Delta[]): object {
-  const parts: Record<string, string> = { content: "", reasoning: "", reasoning_content: "" };
+  const parts = new Map([["content", ""], ["reasoning", ""], ["reasoning_content", ""]]);
   const seen = new Set<string>();
   const calls: ({ id?: unknown; type?: unknown; name?: string; arguments: string } | undefined)[] = [];
   let dropped = false;
   for (const delta of deltas) {
-    for (const field of Object.keys(parts)) if (typeof delta[field] === "string") { parts[field] += delta[field]; seen.add(field); }
+    for (const [field, joined] of parts) if (typeof delta[field] === "string") { parts.set(field, joined + delta[field]); seen.add(field); }
     for (const [place, piece] of ((delta.tool_calls ?? []) as { index?: number; id?: unknown; type?: unknown; function?: { name?: string; arguments?: string } }[]).entries()) {
       const slot = piece.index ?? place;
       if (!Number.isInteger(slot) || slot < 0 || slot >= 2 ** 32 - 1) { dropped = true; continue; }
@@ -376,7 +376,7 @@ function joinFragments(deltas: Delta[]): object {
   }
   return {
     role: "assistant",
-    ...Object.fromEntries([...seen].map((field) => [field, parts[field]])),
+    ...Object.fromEntries([...seen].map((field) => [field, parts.get(field)])),
     ...(calls.length === 0 && !dropped ? {} : { tool_calls: [...Array.from(calls, (call) => call === undefined ? null : { id: call.id, type: call.type, function: { name: call.name, arguments: call.arguments } }), ...(dropped ? [null] : [])] }),
   };
 }

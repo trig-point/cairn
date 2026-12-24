@@ -135,7 +135,7 @@ void test("a valid models request and a valid completion each reach yo once, the
   const models = await exchange(port, GET_MODELS);
   assert.equal(statusOf(models), 200);
   assert.match(models, /Connection: close/i);
-  assert.deepEqual(JSON.parse(models.split("\r\n\r\n")[1] ?? "").data.map((entry: { id: string }) => entry.id), [...REVIEW_MODEL_IDS]);
+  assert.deepEqual((JSON.parse(models.split("\r\n\r\n")[1] ?? "") as { data: { id: string }[] }).data.map((entry) => entry.id), [...REVIEW_MODEL_IDS]);
   const completion = await exchange(port, post([JSON_TYPE]));
   assert.equal(statusOf(completion), 200);
   assert.deepEqual(upstream.calls, { models: 1, complete: 1 });
@@ -148,7 +148,7 @@ void test("a listing missing MiniMax keeps the gateway ready for other seats and
   upstream.listing = { data: available.map(id => ({ id })) };
   const models = await exchange(port, GET_MODELS);
   assert.equal(statusOf(models), 200);
-  assert.deepEqual(JSON.parse(models.split("\r\n\r\n")[1] ?? "").data.map(({ id }: { id: string }) => id).sort(), available.toSorted());
+  assert.deepEqual((JSON.parse(models.split("\r\n\r\n")[1] ?? "") as { data: { id: string }[] }).data.map(({ id }) => id).sort(), available.toSorted());
   const payloads = available.map(model => JSON.stringify({ model, messages: [{ role: "user", content: "hello" }] }));
   for (const payload of payloads) {
     assert.equal(statusOf(await exchange(port, post([JSON_TYPE], payload))), 200);
@@ -188,7 +188,7 @@ void test("a request outside the framing, header or credential policy is refused
     "other Expect": post([JSON_TYPE, "Expect: something"]),
     "unlisted header": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "X-Forwarded-For: 127.0.0.1"]),
     "Connection nominating Authorization": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "Connection: Authorization"]),
-    "wrong Host": http("GET /v1/models HTTP/1.1", ["Host: 127.0.0.1:1", AUTH]),
+    "wrong Host": http("GET /v1/models HTTP/1.1", ["Host: [::1]:4242", AUTH]),
     "invalid loopback port": http("GET /v1/models HTTP/1.1", ["Host: 127.0.0.1:65536", AUTH]),
     "header block over 16 KiB": http("GET /v1/models HTTP/1.1", [HOST, AUTH, `User-Agent: ${"a".repeat(17_000)}`]),
     "GET with a Content-Length": http("GET /v1/models HTTP/1.1", [HOST, AUTH, "Content-Length: 0"]),

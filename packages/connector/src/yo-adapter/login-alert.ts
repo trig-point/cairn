@@ -53,12 +53,12 @@ export function createLoginAlert({ statePath, post, check, withdraw, log }: {
       }
       throw error;
     }
-    const state = JSON.parse(text);
+    const state = JSON.parse(text) as Partial<AskState> | null;
     if (typeof state?.id !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(state.id) ||
         typeof state.posted !== "boolean") throw new Error("invalid yo alert state");
     loaded = true;
-    return lastState = state;
+    return lastState = state as AskState;
   }
 
   async function save(state: AskState) {
@@ -71,7 +71,7 @@ export function createLoginAlert({ statePath, post, check, withdraw, log }: {
     } finally { await rm(pending, { force: true }); }
   }
 
-  function enqueue(action: "post" | "withdraw", update: () => Promise<void>) {
+  function enqueue(action: "post" | "withdraw", update: () => Promise<void>): Promise<void> {
     if (lastAction === action) return queue;
     lastAction = action;
     queue = queue.then(update).catch((error: unknown) => {
@@ -140,7 +140,7 @@ function cairn(cliPath: string, args: string[], timeout: number) {
 }
 
 /** This release's own CLI, beside the connector package. */
-export const RELEASE_CLI = fileURLToPath(new URL("../../../cli/dist/bin.js", import.meta.url));
+const RELEASE_CLI = fileURLToPath(new URL("../../../cli/dist/bin.js", import.meta.url));
 
 export function serviceLoginAlert({
   cliPath = RELEASE_CLI, stateDirectory = STATE_DIRECTORY, machine = hostname(), invoke = cairn, log = console.error,
@@ -165,7 +165,7 @@ export function serviceLoginAlert({
     async check(id) {
       try {
         const { stdout } = await invoke(cliPath, ["ask", "get", id], ASK_CHILD_MILLISECONDS);
-        return JSON.parse(stdout).status === "open" ? "open" : "closed";
+        return (JSON.parse(stdout) as { status?: unknown }).status === "open" ? "open" : "closed";
       } catch (error) {
         if (askError(error, "Ask not found")) return "absent";
         throw error;
@@ -174,7 +174,7 @@ export function serviceLoginAlert({
     async withdraw(id) {
       try {
         const { stdout } = await invoke(cliPath, ["ask", "withdraw", id], ASK_CHILD_MILLISECONDS);
-        if (JSON.parse(stdout).status !== "withdrawn") throw new Error("Operator ask withdrawal unconfirmed");
+        if ((JSON.parse(stdout) as { status?: unknown }).status !== "withdrawn") throw new Error("Operator ask withdrawal unconfirmed");
       } catch (error) {
         if (!askError(error, "Ask is closed") && !askError(error, "Ask not found")) throw error;
       }

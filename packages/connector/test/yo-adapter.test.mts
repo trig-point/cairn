@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request, type IncomingMessage, type ServerResponse } from "node:http";
-import { connect, type AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -149,11 +149,11 @@ void test("downstream FIN preserves the response and the absolute deadline over 
   await sample.adapter.start();
   const body = JSON.stringify(COMPLETION_BODY);
   for (const [index, status] of [200, 504].entries()) {
-    const fin = once(sample.adapter.server, "connection").then(([socket]) => once(socket, "end"));
+    const fin = once(sample.adapter.server, "connection").then(([socket]: unknown[]) => once(socket as Socket, "end"));
     const peer = connect(sample.port, "127.0.0.1");
     const closed = once(peer, "close");
     let reply = "";
-    peer.on("data", (chunk) => { reply += chunk; });
+    peer.on("data", (chunk: Buffer) => { reply += chunk.toString(); });
     peer.end(`POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${REVIEW_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
     await fin;
     await Promise.race([sample.reached("upstream", index + 1), closed.then(() => assert.fail("closed after FIN before reaching yo"))]);
@@ -291,7 +291,7 @@ void test("a late 401 from an older credential leaves the recovered ask closed",
 
   sample.upstream[1]!.writeHead(401, expiryHeaders).end(expiredBody);
   assert.equal((await late).status, 503);
-  await Promise.all(expired.mock.calls.map(({ result }) => result));
+  await Promise.all(expired.mock.calls.map(({ result }) => Promise.resolve(result)));
   assert.deepEqual(posted, withdrawn, "the delayed 401 reopened the withdrawn ask");
 });
 
@@ -319,7 +319,7 @@ void test("readiness reports sign-in expiry while a rejected credential refreshe
   const readiness = await sample.models();
   assert.equal(readiness.status, 503);
   assert.deepEqual(await readiness.json(), { error: "yo-login-required" });
-  await Promise.all(expired.mock.calls.map(({ result }) => result));
+  await Promise.all(expired.mock.calls.map(({ result }) => Promise.resolve(result)));
   assert.equal(posted.length, 1);
   assert.equal(sample.upstream.length, 3);
 });
@@ -451,17 +451,17 @@ for (const deadline of ["flush", "absolute"] as const) {
     const queued = once(held, "abort-frame");
     const accepted = once(sample.adapter.server, "request");
     sample.adapter.server.once("request", (_req, downstream) => {
-      const write = downstream.write;
+      const write = downstream.write.bind(downstream) as (...args: unknown[]) => boolean;
       context.mock.method(downstream, "write", (chunk: unknown, ...args: unknown[]) => {
         if (typeof chunk === "string" && chunk.includes('"error":{"code":"yo-response-invalid"}')) {
           held.dispatchEvent(new Event("abort-frame"));
           return true;
         }
-        return Reflect.apply(write, downstream, [chunk, ...args]);
+        return write(chunk, ...args);
       });
     });
     const { res, reader } = await openStream(sample);
-    const [, downstream] = await accepted;
+    const [, downstream] = await accepted as [unknown, ServerResponse];
     if (deadline === "absolute") sample.clock.step(RESPONSE_DEADLINES.absoluteMilliseconds - 1);
     const remaining = Array.from({ length: 7 }, () => sample.models().catch(() => undefined));
     await sample.reached("upstream", 8);

@@ -37,7 +37,7 @@ void test("captured client shapes pass for an active model, and retired model pi
   assert.match(toolRounds[0] ?? "", /"reasoning_content":"[^"]+"[^]*"role":"tool"/);
   assert.match(toolRounds[1] ?? "", /"reasoning":"[^"]+"[^]*"role":"tool"/);
   for (const raw of [...registry, ...toolRounds, ...approach]) {
-    const body = JSON.parse(raw);
+    const body = JSON.parse(raw) as { model: string };
     const retired = body.model === "grok-4.7" || body.model === "kimi-k3";
     if (retired) assert.equal(validateCompletionBody(body), undefined);
     const modelField = `"model":"${body.model}"`;
@@ -156,7 +156,7 @@ void test("the new full-panel requests pass and retired Kimi is refused", () => 
 });
 
 void test("the judge request from Cairn main passes unchanged", () => {
-  const body = JSON.parse(readFileSync(new URL("./fixtures/yo-adapter/judge-body.json", import.meta.url), "utf8"));
+  const body = JSON.parse(readFileSync(new URL("./fixtures/yo-adapter/judge-body.json", import.meta.url), "utf8")) as { model: string };
   assert.equal(validateCompletionBody(body)?.payload, JSON.stringify(body));
   assert.equal(validateCompletionBody({ ...body, model: "unlisted-model" }), undefined);
   assert.equal(validateCompletionBody({ ...body, response_format: { type: "json_object", extra: true } }), undefined);
@@ -179,7 +179,7 @@ void test("Ergo is listed only when the upstream catalog has it, and never decid
 void test("the Ergo seat's first-turn and tool-turn bodies pass unchanged, and an unknown model is refused", () => {
   const bodies = capturedBodies("ergo-bodies.json");
   assert.equal(bodies.length, 2);
-  const toolTurn: { role: string; tool_calls?: { id: string }[]; tool_call_id?: string }[] = JSON.parse(bodies[1] ?? "{}").messages;
+  const { messages: toolTurn } = JSON.parse(bodies[1] ?? "{}") as { messages: { role: string; tool_calls?: { id: string }[]; tool_call_id?: string }[] };
   const callIds = toolTurn.flatMap((message) => message.role === "assistant" ? (message.tool_calls ?? []).map(({ id }) => id) : []);
   assert.ok(callIds.length > 0, "the tool-turn fixture carries no assistant tool call");
   assert.ok(toolTurn.some((message) => message.role === "tool" && callIds.includes(message.tool_call_id ?? "")), "no tool result answers the call");
@@ -194,7 +194,7 @@ const judgeListingPath = process.env["REVIEW_GATEWAY_JUDGE_LISTING"];
 void test("judge catalog probe", { skip: judgeListingPath === undefined }, () => {
   assert.ok(judgeListingPath);
   const listing = normalizeModelListing(JSON.parse(readFileSync(judgeListingPath, "utf8")));
-  const body = JSON.parse(readFileSync(new URL("./fixtures/yo-adapter/judge-body.json", import.meta.url), "utf8"));
+  const body = JSON.parse(readFileSync(new URL("./fixtures/yo-adapter/judge-body.json", import.meta.url), "utf8")) as { model: string };
   assert.ok(listing?.data.some(({ id }) => id === body.model), "judge missing from normalized catalog");
   assert.equal(validateCompletionBody(body)?.payload, JSON.stringify(body), "judge body refused");
 });

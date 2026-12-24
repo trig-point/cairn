@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { request, type IncomingMessage, type ServerResponse } from "node:http";
+import { request, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import type { Socket } from "node:net";
 
 import { createRequestPolicyServer, EXCHANGE_TIMEOUT, GATEWAY_UNAVAILABLE, YO_LOGIN_REQUIRED, type Clock } from "./request-policy.ts";
@@ -63,7 +63,7 @@ async function requiresYoLogin(source: IncomingMessage, clock: Clock) {
   if (!/^application\/json(?:\s*;|$)/iu.test(source.headers["content-type"] ?? "")) return false;
   const cancel = clock.after(1_000, () => source.destroy());
   try {
-    const body = JSON.parse((await readBuffered(source, 4_096)).toString("utf8"));
+    const body = JSON.parse((await readBuffered(source, 4_096)).toString("utf8")) as { code?: unknown; error?: { code?: unknown } } | null;
     return body?.error?.code === "login_required" || body?.code === "login_required";
   } catch {
     return false;
@@ -95,6 +95,119 @@ async function streamCompletion(source: IncomingMessage, response: ServerRespons
   return false;
 }
 
+type Completion = { payload: string; stream: boolean; response: ServerResponse };
+type Upstream = {
+  clock: AdapterClock; upstreamPort: number; upstreamSockets: Set<Socket>;
+  credentials: ReturnType<typeof createYoCredential>; loginAlert: ReturnType<typeof createLoginAlert> | undefined;
+};
+
+/** A model listing is returned to the caller; a completion is written to its response. */
+function answerBuffered(head: { status: number; rawHeaders: string[] }, body: Buffer, accepted: () => void, response: ServerResponse | undefined): unknown {
+  if (!response) {
+    const listing: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
+    if (normalizeModelListing(listing) !== undefined) accepted();
+    return listing;
+  }
+  const answer = judgeBuffered(head, body);
+  if (answer.status === 200) accepted();
+  response.writeHead(answer.status, { Connection: "close", ...answer.headers }).end(answer.body);
+  return undefined;
+}
+
+function exchangeFailure(reason: unknown, source: IncomingMessage | undefined): FailureCode {
+  if (reason === EXCHANGE_TIMEOUT) return "yo-timeout";
+  return source ? "yo-response-invalid" : "yo-refused";
+}
+
+async function exchangeWithYo(
+  { clock, upstreamPort, upstreamSockets, credentials, loginAlert }: Upstream,
+  signal: AbortSignal,
+  completion?: Completion,
+): Promise<unknown> {
+  signal.throwIfAborted();
+  const credential = credentials.get();
+  const timer = new AbortController();
+  const lifetime = AbortSignal.any([signal, timer.signal]);
+  const timeout = () => timer.abort(EXCHANGE_TIMEOUT);
+  let cancel = clock.after(RESPONSE_DEADLINES.headerMilliseconds, timeout);
+  const accept = completion?.stream ? "text/event-stream" : "application/json";
+  const outgoing = request({
+    host: LOOPBACK, port: upstreamPort, path: completion ? "/v1/chat/completions" : "/v1/models",
+    method: completion ? "POST" : "GET", agent: false, insecureHTTPParser: false,
+    maxHeaderSize: RESPONSE_LIMITS.headerBytes, signal: lifetime,
+    headers: {
+      Authorization: `Bearer ${credential.secret}`, Accept: accept, "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(completion?.payload ?? ""), Connection: "close",
+    },
+  });
+  outgoing.on("error", () => undefined);
+  outgoing.once("socket", (socket) => trackSocket(upstreamSockets, socket));
+  const requestClosed = new AbortController();
+  const closed = new Promise<void>((resolve) => outgoing.once("close", () => {
+    requestClosed.abort();
+    resolve();
+  }));
+  let source: IncomingMessage | undefined;
+  try {
+    // An unsupported upgrade can close the request without a response or an error.
+    const response = once(outgoing, "response", { signal: AbortSignal.any([lifetime, requestClosed.signal]) });
+    outgoing.end(completion?.payload);
+    [source] = await response as [IncomingMessage];
+    source.on("error", () => undefined);
+    cancel();
+    if (source.statusCode === 401) {
+      throw await credentials.reject(credential, requiresYoLogin(source, clock), loginAlert?.expired);
+    }
+    const head = { status: source.statusCode ?? 0, rawHeaders: source.rawHeaders };
+    const refused = judgeHead(head, completion?.stream ? "sse" : "json");
+    if (refused) {
+      if (completion) sendFailure(completion.response, refused.code, clock);
+      return undefined;
+    }
+    cancel = clock.after(RESPONSE_DEADLINES.idleMilliseconds, timeout);
+    // Observe network bytes without turning the incoming stream into a flowing stream.
+    source.on("readable", function resetIdle() {
+      cancel();
+      cancel = clock.after(RESPONSE_DEADLINES.idleMilliseconds, timeout);
+    });
+    if (completion?.stream) {
+      if (await streamCompletion(source, completion.response, clock, lifetime) && credentials.accept(credential)) void loginAlert?.recovered();
+      return undefined;
+    }
+    const body = await readBuffered(source);
+    lifetime.throwIfAborted();
+    const accepted = () => { if (credentials.accept(credential)) void loginAlert?.recovered(); };
+    return answerBuffered(head, body, accepted, completion?.response);
+  } catch (error) {
+    if (error === GATEWAY_UNAVAILABLE || error === YO_LOGIN_REQUIRED) throw error;
+    if (completion) {
+      sendFailure(completion.response, exchangeFailure(lifetime.reason, source), clock);
+    }
+  } finally {
+    cancel();
+    outgoing.destroy();
+    await closed;
+  }
+  return undefined;
+}
+
+async function drain(server: Server, credentials: ReturnType<typeof createYoCredential>,
+  { downstreamSockets, upstreamSockets, calls }: { downstreamSockets: Set<Socket>; upstreamSockets: Set<Socket>; calls: Set<Promise<unknown>> }) {
+  const closed = new Promise<void>((resolve, reject) => server.close((error) => {
+    if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
+    else resolve();
+  }));
+  const child = credentials.stop();
+  for (const socket of downstreamSockets) socket.destroy();
+  const drainUpstream = () => [...upstreamSockets].map((socket) => {
+    const closed = new Promise<void>((resolve) => socket.once("close", resolve));
+    socket.destroy();
+    return closed;
+  });
+  await Promise.all([closed, child, Promise.allSettled(calls), ...drainUpstream()]);
+  await Promise.all(drainUpstream());
+}
+
 export function createReviewAdapter(
   config: { listenPort: number; tokenSha256: Buffer },
   { clock = realClock, upstreamPort = YO_PORT, command = YO_COMMAND, loginAlert }: {
@@ -108,86 +221,10 @@ export function createReviewAdapter(
   const calls = new Set<Promise<unknown>>();
   let stopping: Promise<void> | undefined;
 
-  async function exchange(
-    signal: AbortSignal,
-    completion?: { payload: string; stream: boolean; response: ServerResponse },
-  ): Promise<unknown> {
-    signal.throwIfAborted();
-    const credential = credentials.get();
-    const timer = new AbortController();
-    const lifetime = AbortSignal.any([signal, timer.signal]);
-    const timeout = () => timer.abort(EXCHANGE_TIMEOUT);
-    let cancel = clock.after(RESPONSE_DEADLINES.headerMilliseconds, timeout);
-    const accept = completion?.stream ? "text/event-stream" : "application/json";
-    const outgoing = request({
-      host: LOOPBACK, port: upstreamPort, path: completion ? "/v1/chat/completions" : "/v1/models",
-      method: completion ? "POST" : "GET", agent: false, insecureHTTPParser: false,
-      maxHeaderSize: RESPONSE_LIMITS.headerBytes, signal: lifetime,
-      headers: {
-        Authorization: `Bearer ${credential.secret}`, Accept: accept, "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(completion?.payload ?? ""), Connection: "close",
-      },
-    });
-    outgoing.on("error", () => undefined);
-    outgoing.once("socket", (socket) => trackSocket(upstreamSockets, socket));
-    const requestClosed = new AbortController();
-    const closed = new Promise<void>((resolve) => outgoing.once("close", () => {
-      requestClosed.abort();
-      resolve();
-    }));
-    let source: IncomingMessage | undefined;
-    try {
-      // An unsupported upgrade can close the request without a response or an error.
-      const response = once(outgoing, "response", { signal: AbortSignal.any([lifetime, requestClosed.signal]) });
-      outgoing.end(completion?.payload);
-      [source] = await response as [IncomingMessage];
-      source.on("error", () => undefined);
-      cancel();
-      if (source.statusCode === 401) {
-        throw await credentials.reject(credential, requiresYoLogin(source, clock), loginAlert?.expired);
-      }
-      const head = { status: source.statusCode ?? 0, rawHeaders: source.rawHeaders };
-      const refused = judgeHead(head, completion?.stream ? "sse" : "json");
-      if (refused) {
-        if (completion) sendFailure(completion.response, refused.code, clock);
-        return undefined;
-      }
-      cancel = clock.after(RESPONSE_DEADLINES.idleMilliseconds, timeout);
-      // Observe network bytes without turning the incoming stream into a flowing stream.
-      source.on("readable", function resetIdle() {
-        cancel();
-        cancel = clock.after(RESPONSE_DEADLINES.idleMilliseconds, timeout);
-      });
-      if (completion?.stream) {
-        if (await streamCompletion(source, completion.response, clock, lifetime) && credentials.accept(credential)) void loginAlert?.recovered();
-        return undefined;
-      }
-      const body = await readBuffered(source);
-      lifetime.throwIfAborted();
-      if (!completion) {
-        const listing = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
-        if (normalizeModelListing(listing) !== undefined && credentials.accept(credential)) void loginAlert?.recovered();
-        return listing;
-      }
-      const answer = judgeBuffered(head, body);
-      if (answer.status === 200 && credentials.accept(credential)) void loginAlert?.recovered();
-      completion.response.writeHead(answer.status, { Connection: "close", ...answer.headers }).end(answer.body);
-    } catch (error) {
-      if (error === GATEWAY_UNAVAILABLE || error === YO_LOGIN_REQUIRED) throw error;
-      if (completion) {
-        const code = lifetime.reason === EXCHANGE_TIMEOUT ? "yo-timeout" : source ? "yo-response-invalid" : "yo-refused";
-        sendFailure(completion.response, code, clock);
-      }
-    } finally {
-      cancel();
-      outgoing.destroy();
-      await closed;
-    }
-    return undefined;
-  }
+  const upstream: Upstream = { clock, upstreamPort, upstreamSockets, credentials, loginAlert };
 
-  function trackedExchange(signal: AbortSignal, completion?: Parameters<typeof exchange>[1]) {
-    const call = exchange(signal, completion);
+  function trackedExchange(signal: AbortSignal, completion?: Completion) {
+    const call = exchangeWithYo(upstream, signal, completion);
     calls.add(call);
     return call.finally(() => calls.delete(call));
   }
@@ -218,21 +255,7 @@ export function createReviewAdapter(
       const deadline = new Promise<never>((_resolve, reject) => {
         cancel = clock.after(STOP_MILLISECONDS, () => reject(STOP_TIMEOUT));
       });
-      const drained = (async () => {
-        const closed = new Promise<void>((resolve, reject) => server.close((error) => {
-          if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
-          else resolve();
-        }));
-        const child = credentials.stop();
-        for (const socket of downstreamSockets) socket.destroy();
-        const drainUpstream = () => [...upstreamSockets].map((socket) => {
-          const closed = new Promise<void>((resolve) => socket.once("close", resolve));
-          socket.destroy();
-          return closed;
-        });
-        await Promise.all([closed, child, Promise.allSettled(calls), ...drainUpstream()]);
-        await Promise.all(drainUpstream());
-      })();
+      const drained = drain(server, credentials, { downstreamSockets, upstreamSockets, calls });
       stopping = Promise.race([drained, deadline]).finally(() => cancel());
       return stopping;
     },
