@@ -260,6 +260,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.parent.set",
   "agent.ticket.set",
   "agent.sessions.list",
+  "agent.restarts",
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
@@ -1119,6 +1120,28 @@ export type DirectoryResolveActionPayload = Readonly<{
 const SESSION_LIST_KINDS = SUPPORTED_AGENT_KINDS;
 type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 
+/** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
+type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
+
+/** One agent that was running and is not back; `command` resumes it by hand on its own machine. */
+export type AgentNotBack = Readonly<{
+  cairnAgentId: string;
+  name?: string;
+  kind: string;
+  paneId?: string;
+  reason: string;
+  working: boolean;
+  command?: string;
+}>;
+
+/**
+ * "off": this machine restarts nothing. "waiting": no list worked out from this Herdr yet.
+ * `refused` says why a dismissal took nothing away.
+ */
+export type AgentRestartsResult = Readonly<{ refused?: string }> & (
+  | Readonly<{ state: "off" | "waiting" }>
+  | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
+
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
   workingDirectory: string;
@@ -1292,7 +1315,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "process.status"; payload: ProcessStatusActionPayload }>
   | Readonly<{ action: "transcript.read"; payload: TranscriptReadActionPayload }>
   | Readonly<{ action: "transcript.item.read"; payload: TranscriptItemReadActionPayload }>
-  | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>;
+  | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
+  | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
   type: "connector.action.request";
@@ -1707,6 +1731,11 @@ type UplinkSuccessfulActionReply =
       action: "agent.sessions.list";
       outcome: "ok";
       result: AgentSessionsListActionResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.restarts";
+      outcome: "ok";
+      result: AgentRestartsResult;
     }>);
 
 type UplinkRefusedActionReply = UplinkActionReplyBase & Readonly<{
@@ -1795,6 +1824,8 @@ export type ConnectorHelloFrame = Readonly<{
   startLaunchProof?: true;
   agentParentSet?: true;
   agentTicketSet?: true;
+  /** Present when agent.restarts is served; kept out of capabilities like agentRename. */
+  agentRestarts?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -3039,6 +3070,28 @@ function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionP
   };
 }
 
+function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
+  const payload = asRecord(value, "Uplink agent.restarts payload");
+  return payload.dismiss === undefined ? {} : { dismiss: requiredString(payload, "dismiss") };
+}
+
+function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
+  const context = "Uplink agent.restarts result";
+  const result = asRecord(value, context);
+  const state = oneOf(result, "state", ["off", "waiting", "listed"] as const, context);
+  const words = result.refused === undefined ? {} : { refused: requiredString(result, "refused") };
+  if (state !== "listed") return { state, ...words };
+  if (!Array.isArray(result.entries)) throw new UplinkWireError(`${context} field entries must be an array`);
+  const entries = result.entries.map((entryValue) => {
+    const entry = asRecord(entryValue, `${context} entry`);
+    const optional = (field: "name" | "paneId" | "command") =>
+      entry[field] === undefined ? {} : { [field]: requiredString(entry, field) };
+    return { cairnAgentId: requiredString(entry, "cairnAgentId"), ...optional("name"), kind: requiredString(entry, "kind"),
+      ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command") };
+  });
+  return { state, since: requiredString(result, "since"), entries, ...words };
+}
+
 function parseCancelPayload(value: unknown): CancelActionPayload {
   const payload = asRecord(value, "Uplink cancel payload");
   return { targetRequestId: requiredString(payload, "targetRequestId") };
@@ -3507,6 +3560,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseTranscriptItemReadPayload(record.payload) };
     case "agent.sessions.list":
       return { ...base, action, payload: parseAgentSessionsListPayload(record.payload) };
+    case "agent.restarts":
+      return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
     case "gateway.key.issue": {
       const payload = asRecord(record.payload, "Uplink gateway.key.issue payload");
       if (payload.inUseFingerprint !== undefined && !isGatewayKeyFingerprint(payload.inUseFingerprint)) throw new UplinkWireError("Uplink gateway.key.issue in-use fingerprint is invalid");
@@ -5060,6 +5115,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentSessionsListResult(record.result),
         ...replyTiming,
       };
+    case "agent.restarts":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentRestartsResult(record.result),
+        ...replyTiming,
+      };
     case "gateway.key.issue":
       return {
         type: "connector.action.reply",
@@ -5278,6 +5342,7 @@ function parseHelloFrame(
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
+    ...(record.agentRestarts === true ? { agentRestarts: true as const } : {}),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),

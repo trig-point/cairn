@@ -738,6 +738,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "transcript.item.read": new Map(),
   // A list reads session stores, never the daemon.
   "agent.sessions.list": new Map(),
+  // The restart list reads the connector's marks and its last agent list.
+  "agent.restarts": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),

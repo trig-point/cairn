@@ -141,6 +141,8 @@ export {
   UPLINK_ACTION_NAMES,
   UPLINK_REFUSAL_CODES,
   SIGN_IN_START_REFUSALS,
+  type AgentNotBack,
+  type AgentRestartsResult,
   type AgentSessionsListActionResult,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
