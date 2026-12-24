@@ -66,8 +66,8 @@ export interface StoryWire {
   readonly claims: string[];
   /** Agent ids the page sent a restart for, in order. */
   readonly restarts: string[];
-  /** Occurrence ids the page sent a kill for, at a lease it held. */
-  readonly kills: string[];
+  /** Kills the page sent, with the session and occurrence each one named. */
+  readonly kills: { sessionId: string; occurrenceId: string }[];
   readonly keys: SessionKeysMessage[];
   readonly replyToKey: (reply: Record<string, unknown>) => void;
   /** Grants the latest claim on that session. */
@@ -213,7 +213,7 @@ export async function openDashboardPage(
     const restartStore = new restarts.RestartStateStore();
     const killing = await import(`${harnessOrigin}/src/features/kill/index.ts`) as typeof import("../../src/features/kill/index.ts");
     const killStore = new killing.KillStateStore();
-    const sentKills: string[] = [];
+    const sentKills: StoryWire["kills"] = [];
     const leaseStore = new leases.LeaseStateStore();
     leaseStore.setConnectionIdentity("story-operator");
     const claims: string[] = [];
@@ -292,11 +292,12 @@ export async function openDashboardPage(
     const killTransport = wire
       ? {
           store: killStore,
-          sendKill: (key: { nodeId: string; sessionId: string }, epoch: number, target: Parameters<typeof killStore.beginKill>[0]) => {
+          takeoverAvailable: () => true,
+          sendKill: (key: { nodeId: string; sessionId: string }, epoch: number, target: Parameters<typeof killStore.beginKill>[0], takeover = false) => {
             const lease = leaseStore.get(key);
-            if (lease.kind !== "yours" || lease.epoch !== epoch) return false;
+            if (!takeover && (lease.kind !== "yours" || lease.epoch !== epoch)) return false;
             if (!killStore.beginKill({ ...target, ...key, requestId: `story-kill-${String(sentKills.length + 1)}` })) return false;
-            sentKills.push(target.occurrenceId);
+            sentKills.push({ sessionId: key.sessionId, occurrenceId: target.occurrenceId });
             return true;
           },
         }

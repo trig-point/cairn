@@ -319,29 +319,33 @@ void test("an open start-up ask is read again, an ordinary open ask is not", asy
 });
 
 const STARTUP = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
-const stoppable = (occurrenceId: string) => storyFleet((rows) => [...rows,
-  { ...rows[0]!, id: STARTUP.agentId, name: "stuck-lane", machine: STARTUP.nodeId, occurrenceId, sessionId: null, paneId: "pane-stuck" }]);
-const withStartupAsk = (body: (page: Page) => Promise<void>) => withPage(
-  { route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup: STARTUP }], snapshot: stoppable(STARTUP.occurrenceId), wire: true }, body);
+const stoppable = (occurrenceId: string, sessionId: string | null = null) => storyFleet((rows) => [...rows,
+  { ...rows[0]!, id: STARTUP.agentId, name: "stuck-lane", machine: STARTUP.nodeId, occurrenceId, sessionId, paneId: "pane-stuck" }]);
+const withStartupAsk = (body: (page: Page) => Promise<void>, sessionId: string | null = null) => withPage(
+  { route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup: STARTUP }], snapshot: stoppable(STARTUP.occurrenceId, sessionId), wire: true }, body);
 const stopButton = (page: Page) => page.getByRole("button", { name: "Stop the lane" });
 const stopSent = (page: Page) => page.evaluate(() => [window.storyWire!.claims.length, window.storyWire!.kills]);
 
-void test("Stop on a start-up ask sends one kill for its occurrence, only after the confirmation", () =>
-  withStartupAsk(async (page) => {
-    const dialog = page.getByRole("alertdialog", { name: "Stop confirmation" });
-    await stopButton(page).click();
-    await dialog.waitFor();
-    assert.deepEqual(await stopSent(page), [0, []]);
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await dialog.waitFor({ state: "detached" });
-    assert.deepEqual(await stopSent(page), [0, []]);
-    await stopButton(page).click();
-    await dialog.getByRole("button", { name: "Stop", exact: true }).click();
-    await page.waitForFunction(() => window.storyWire!.claims.length === 1);
-    await page.evaluate(() => window.storyWire!.grant(window.storyWire!.claims[0]!));
-    await page.getByRole("button", { name: "Stopping..." }).and(page.locator(":disabled")).waitFor();
-    assert.deepEqual(await stopSent(page), [1, [STARTUP.occurrenceId]]);
-  }));
+// The host takes a kill only under the agent's session when it has one, else under its occurrence.
+for (const [row, sessionId, killedUnder] of [
+  ["without a session", null, "occurrence/occurrence-1"],
+  ["with a session", "session-1", "session-1"],
+] as const) {
+  void test(`Stop on a start-up ask for a row ${row} sends one kill, only after the confirmation`, () =>
+    withStartupAsk(async (page) => {
+      const dialog = page.getByRole("alertdialog", { name: "Stop confirmation" });
+      await stopButton(page).click();
+      await dialog.waitFor();
+      assert.deepEqual(await stopSent(page), [0, []]);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(await stopSent(page), [0, []]);
+      await stopButton(page).click();
+      await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+      await page.getByRole("button", { name: "Stopping..." }).and(page.locator(":disabled")).waitFor();
+      assert.deepEqual(await stopSent(page), [0, [{ sessionId: killedUnder, occurrenceId: STARTUP.occurrenceId }]]);
+    }, sessionId));
+}
 
 void test("a start-up ask whose occurrence is not in the fleet offers the terminal and no Stop", () =>
   withStartupAsk(async (page) => {
