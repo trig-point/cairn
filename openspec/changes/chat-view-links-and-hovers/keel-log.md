@@ -4,3 +4,4 @@
 - 2026-12-23 | 5.22 | added | bug | The same cause has now made six bugs, so the matching is rewritten.
 - 2026-12-23 | 5.23, 5.24 | added | split | The approach review of 5.22 found it too large for one pull request.
 - 2026-12-23 | 5.22 | dependency | split | It uses the ids of 5.23 and needs the proof of 5.24.
+- 2026-12-24 | 5.4 | dependency | missed | It builds on the records that 5.22 rewrites; what it waited for before has merged.
