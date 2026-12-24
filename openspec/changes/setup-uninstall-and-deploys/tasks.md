@@ -110,7 +110,7 @@ Nobody works on these. Each ticket names what has to happen first.
 Most were found by reading code, a few were seen once. Nobody works on these until the trigger on the ticket happens.
 
 - [ ] 7.1 CAI-6481 OPS (no PR): Measure the host deploy's start-only canary on a macOS or Linux host, as the second data point for CANARY_CEILING_MS
-- [ ] 7.2 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
+- [x] 7.2 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
 - [ ] 7.3 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
 - [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
 - [x] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs

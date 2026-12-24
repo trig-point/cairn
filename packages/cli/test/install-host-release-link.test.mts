@@ -8,17 +8,17 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, readlink, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, win32 } from "node:path";
 import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, type CairnConfigInput } from "@cairn/contract/config";
-import { ConfigPublicationError } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { InstallRecord } from "../src/install-shared-types.ts";
-import { flipReleaseLink, readReleaseLink, type RetentionInputs } from "../src/release-link.ts";
+import { flipReleaseLink, readReleaseLink, type ReleaseLinkFileSystem, type RetentionInputs } from "../src/release-link.ts";
 import { LinkedInstall } from "../src/install-release-link.ts";
 import { launcherSource } from "../src/launcher-source.ts";
-import { runHostInstall as hostInstall } from "../src/install-host.ts";
-import { digest } from "../src/host-install-record.ts";
+import { pinInstallRecordWrites, runHostInstall as hostInstall } from "../src/install-host.ts";
+import { applyServicePlan, digest, writeInstallRecord, type ServicePlan } from "../src/host-install-record.ts";
 import { preflightCorpusBootstrapInputs } from "../src/corpus-preflight.ts";
 import { runHostInstall, type HostInstallRequest, type InstallContext } from "./support/isolated-install-commands.mts";
 import { requireIsolatedInstallHome } from "./support/installation-home-guard.mts";
@@ -595,6 +595,112 @@ void test("a readiness failure checks the release the link would go back to befo
   assert.equal(target(fixture), fixture.release("b"), "the link stays on the failed release");
   assert.equal((await fixture.record()).releaseLink?.intended, fixture.release("b"));
 }));
+
+/** A release link held in memory, so these cases run on every platform; `refuse` makes Windows deny a rename. */
+async function memoryLink(persist: (record: InstallRecord) => Promise<void> = () => Promise.resolve()) {
+  const releases = "D:\\host\\Cairn\\tools\\releases", current = `${releases}\\current`;
+  const release = (digit: string) => `${releases}\\cairn-${sha(digit)}`;
+  const key = (path: string) => win32.resolve(path).toLowerCase();
+  const folders = new Set(["a", "b", "c"].map((digit) => key(release(digit))));
+  const links = new Map([[key(current), release("a")]]);
+  const refuse: { rename?: (from: string, to: string) => boolean } = {};
+  const printed: string[] = [];
+  const fs: ReleaseLinkFileSystem = {
+    lstat: (path) => {
+      const link = links.has(key(path));
+      return link || folders.has(key(path)) ? { isSymbolicLink: () => link, isDirectory: () => !link } as ReturnType<ReleaseLinkFileSystem["lstat"]> : undefined;
+    },
+    realpath: (path) => links.get(key(path)) ?? path,
+    readdir: () => [],
+    junction: (to, path) => { links.set(key(path), to); },
+    rename: (from, to) => {
+      if (refuse.rename?.(from, to) === true) throw Object.assign(new Error("rename denied"), { code: "EACCES" });
+      links.set(key(to), links.get(key(from))!);
+      links.delete(key(from));
+    },
+    unlink: (path) => { links.delete(key(path)); },
+    removeTree: () => undefined,
+    readText: () => "",
+  };
+  const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,
+    releaseLink: { lastGood: release("a"), intended: null, launcherPin: null, flips: [{ from: null, to: release("a"), at: new Date().toISOString() }] } };
+  const install = new LinkedInstall({ releases, release: release("b"), current }, record, () => persist(record),
+    { print: (line) => { printed.push(line); }, fs });
+  assert.equal(await install.reconcile(), undefined);
+  install.intend("services");
+  return { install, record, release, releases, current, refuse, printed, target: () => links.get(key(current)) };
+}
+
+const refused = () => ({ status: "refused" });
+
+void test("a restore that starts the old task through the link records the release it started", async (context) => {
+  const steps = await memoryLink();
+  const directory = await privateTempDirectory(join(tmpdir(), "cairn-restored-release-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const name = "cairn.sidecar", spec = { target: { kind: "windows-task" as const, taskName: name }, releaseLink: {} };
+  steps.record.services[name] = { target: spec.target, recorded: null, pending: null, adopted: false, appliedDigest: null, startedRelease: steps.release("c") };
+  await steps.install.flip();
+  const guard = steps.install.restoreGuards(() => () => undefined, () => Promise.resolve(undefined));
+  const plan = steps.install.planned({ operation: "replace", spec, definitions: [], digest: "next", adopted: false } as unknown as ServicePlan);
+  const previous = [{ path: "launcher.ps1", text: `$programArguments = @('${steps.current}\\packages\\sidecar\\dist\\bin.js')` }];
+  const manager = {
+    replace: async (...args: Parameters<Parameters<typeof applyServicePlan>[0]["replace"]>) => {
+      assert.equal(await args[3]?.(previous), undefined);
+      return { outcome: "failed", name, step: "verify", message: "the new task did not start", previousJob: "restored" };
+    },
+    inspect: () => Promise.resolve({ status: "unreadable", name, message: "not read" }),
+  } as unknown as Parameters<typeof applyServicePlan>[0];
+  const path = join(directory, "install-record.json");
+  await assert.rejects(applyServicePlan(manager, plan, steps.record, path, undefined, undefined, {}, undefined, undefined, guard(plan)));
+  assert.equal((JSON.parse(await readFile(path, "utf8")) as InstallRecord).services[name]?.startedRelease, steps.release("a"));
+});
+
+void test("a last good write that lands and then throws leaves the saved record on the release the link goes back to", async (context) => {
+  const directory = await privateTempDirectory(join(tmpdir(), "cairn-landed-write-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "install-record.json");
+  const saved = async () => (JSON.parse(await readFile(path, "utf8")) as InstallRecord).releaseLink!;
+  let failures = 1;
+  // As on Windows: a write over anything but the expected file is refused, and one can land and still throw.
+  const operations: ConfigWriteOperations = { ...nodeConfigWriteOperations, commitReplacing: async (source, target, baseline) => {
+    const found = (await readConfigFileSnapshot(target, () => undefined, nodeConfigWriteOperations)).baseline;
+    if (baseline != null && found?.digest !== baseline.digest) throw new ConfigPublicationError("confirmed-refused", "the record changed");
+    await nodeConfigWriteOperations.commitReplacing(source, target, baseline);
+    if ((await saved()).intended === null && failures-- > 0) throw new ConfigPublicationError("unconfirmed", "backup cleanup failed");
+  } };
+  const pinned = pinInstallRecordWrites(path, null, operations);
+  const steps = await memoryLink((record) => writeInstallRecord(path, record, pinned));
+  await steps.install.flip();
+  await assert.rejects(steps.install.settle({ status: "written" }, () => Promise.resolve(undefined), refused), /backup cleanup failed/u);
+  await steps.install.failed();
+  assert.equal(steps.target(), steps.release("a"));
+  assert.equal((await saved()).lastGood, steps.release("a"));
+  assert.equal((await saved()).flips.at(-1)?.to, steps.release("a"));
+  assert.deepEqual(steps.printed, []);
+});
+
+void test("a refused flip-back leaves the served release to be checked", async () => {
+  const steps = await memoryLink();
+  await steps.install.flip();
+  steps.refuse.rename = () => true;
+  const guard = steps.install.restoreGuards(() => () => undefined, () => Promise.resolve(undefined));
+  const plan = { operation: "replace", spec: { target: { kind: "windows-task", taskName: "cairn.notify" } } } as unknown as ServicePlan;
+  assert.match(await guard(plan)!([]) ?? "", /Could not point the release link back: rename denied/u);
+  let asked = false;
+  const outcome = await steps.install.settle({ status: "written" }, () => { asked = true; return Promise.resolve(undefined); }, refused);
+  assert.deepEqual([asked, outcome.status, steps.target()], [true, "written", steps.release("b")]);
+});
+
+void test("a flip that moved nothing is not pointed back", async () => {
+  const steps = await memoryLink();
+  let denied = 0;
+  steps.refuse.rename = (from) => { if (from !== steps.current) return false; denied += 1; return true; };
+  await assert.rejects(steps.install.flip(), /rename denied/u);
+  await steps.install.failed();
+  assert.equal(denied, 1, "the live link is not renamed a second time");
+  assert.equal(steps.record.releaseLink?.flips.length, 1);
+  assert.deepEqual(steps.printed, []);
+});
 
 const nothingRuns = { releaseProcesses: () => Promise.resolve({ job: "absent" as const }) };
 
