@@ -4281,7 +4281,7 @@ void test("an uninstall with Docker down names both containers of an open update
   const points = await killPoints(gateway, () => undefined);
   await restore(gateway, points.find((point) => point.step === "starting")!);
   const record = await gateway.saved();
-  gateway.adapter.run = () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" });
+  gateway.adapter.run = () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon. Is the docker daemon running?" });
   const lines: string[] = [];
   await removeGateway(record, gateway.adapter, (line) => lines.push(line), []);
   for (const name of ["teamclaude-previous", gateway.server.containerId, newServerId]) {

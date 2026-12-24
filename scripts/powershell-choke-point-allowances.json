@@ -2823,8 +2823,8 @@
       "reason": "attemptTeamClaudeLogin in prepareForAccountLogin; configureTeamClaudeAccounts in provisionTeamClaude; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in configureTeamClaudeAccounts; configureTeamClaudeCompanyWithRetry in provisionTeamClaude; createCaDirectory in keepTeamClaudeCa; createCaDirectory in provisionTeamClaude; installModelGatewayResources in installModelGateway; keepTeamClaudeCa in provisionTeamClaude; pastedTeamClaudeCode in runTeamClaudeLogin; prepareForAccountLogin in configureTeamClaudeAccounts; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogin; securePrivateDirectory in createCaDirectory"
     },
     "packages/cli/src/model-gateway-update.ts": {
-      "count": 24,
-      "reason": "accept in continueMove; accept in forward; continueMove in updateUnderLock; createWindowsConfigWriteOperations in save; forward in startMove; goBack in accept; goBack in continueMove (3); goBack in forward; removeOld in accept; removeOld in continueMove; save in accept; save in forward; save in goBack (2); save in removeOld; save in step; startMove in updateUnderLock; step in forward (4); updateUnderLock in runModelGatewayUpdateCommand"
+      "count": 32,
+      "reason": "accept in continueMove; accept in forward; continueMove in updateUnderLock; createWindowsConfigWriteOperations in save; forward in prepare; goBack in accept; goBack in continueMove (3); goBack in forward; keptNewServer in goBack; prepare in startMove (2); removeHelper in prepare; removeOld in accept; removeOld in continueMove; save in accept; save in forward; save in goBack; save in keptNewServer (2); save in removeHelper; save in removeOld; save in saveReturning; save in step; saveReturning in goBack; startMove in updateUnderLock; step in forward (4); updateUnderLock in runModelGatewayUpdateCommand"
     },
     "packages/cli/src/outside-command.ts": {
       "count": 1,
