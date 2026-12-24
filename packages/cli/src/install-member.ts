@@ -22,7 +22,7 @@ import { admissionClock, checkAdmission, preflightAdmission, probeAdmission, typ
 import { planMemberConfig, preflightMemberPrograms, validMemberId, MemberFirstRunUsageError, MemberEndpointError, type MemberConfigPlan } from "./member-install-config.ts";
 import { checkMemberPaths, inspectMemberMaterials, memberFinalFiles, publishMemberMaterials, type MemberMaterials, type MemberPaths } from "./member-install-materials.ts";
 import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.ts";
-import { captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
+import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import { installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
@@ -33,6 +33,7 @@ import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest,
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
+import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
@@ -112,7 +113,7 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const copies: string[] = [];
   const resumeIssues: HerdrResumeIssue[] = [];
-  const outcome = withHerdrResume(await installMember(request, supplied, copies, resumeIssues, finish), resumeIssues);
+  const outcome = withHerdrResume(await installMember(request, withOwnCommandGroup(request, supplied), copies, resumeIssues, finish), resumeIssues);
   return outcome.status === "refused" && copies.length > 0 ? { ...outcome, reason: `${outcome.reason} (previous config saved: ${copies.join(", ")})` } : outcome;
 }
 
@@ -146,6 +147,9 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
     const planned = await installWait(progressContext, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
     if (planned === undefined || problems.length > 0) return conflicts(problems);
     const externalHerdr = planned.record.member?.externalHerdr;
+    // Before the service checks, which refuse an old Herdr that a killed take-over left stopped.
+    const unrecovered = await recoverTakeOverUnderLock(request, context, planned);
+    if (unrecovered !== undefined) return unrecovered;
     if (request.launchDaemon === true && externalHerdr !== undefined) return { status: "refused", reason: `LaunchDaemon mode requires Cairn-managed Herdr. This member uses ${externalHerdr.label}.` };
     const herdr = await installWait(progressContext, "checking member programs", context.clock ?? admissionClock,
       () => preflightMemberPrograms(externalHerdr === undefined ? request : { ...request, herdr: externalHerdr.programPath }, context, problems),
@@ -156,13 +160,17 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
     const lingerRefusal = context.platform === "linux" ? await installWait(progressContext, "checking systemd linger", context.clock ?? admissionClock, () => linuxLingerPreflight(context), result => result === undefined) : undefined;
     if (lingerRefusal !== undefined) return { status: "refused", reason: lingerRefusal };
     await installWait(progressContext, "checking services", context.clock ?? admissionClock, () => planMemberServices(planned.config, planned.paths, context, context.manager, planned.record, herdr, request.overwrite, problems), () => problems.length === 0);
-    if (problems.length > 0) return conflicts(problems);
+    if (problems.length > 0) return serviceRefusal(problems);
     if (planned.record.member?.retainedAdmission === undefined
       && !(await installWait(context, "checking host connection", context.clock ?? admissionClock, () => (context.preflight ?? preflightAdmission)({ url: planned.uplinkUrl, ...(context.clock === undefined ? {} : { clock: context.clock }), ...(context.socket === undefined ? {} : { socket: context.socket }) }), result => result === true))) return { status: "refused", reason: "host-endpoint-unusable: public-auth-only WebSocket did not confirm available admission; nothing was written" };
     writesStarted = true;
     const apply = async (ownerships: readonly (readonly [string, Ownership])[], lock: RunLock) => {
       const prepared = await installMemberUnderLock(request, context, herdr, copies, undefined, undefined, ownerships);
-      if (!("secret" in prepared)) return finish ? finish(prepared, lock) : prepared;
+      if (!("secret" in prepared)) {
+        const takeOver = request.takeOverHerdr === true && prepared.status === "written";
+        const outcome = (takeOver ? await withTakeOverSignal(context, own => takeOverMemberHerdr(request, own, resumeIssues)) : undefined) ?? prepared;
+        return finish ? finish(outcome, lock) : outcome;
+      }
       if (context.guidedSetup === true) return prepared;
       const outcome = await completeMemberAdmission(prepared, context, request, herdr, copies);
       return finish ? finish(outcome, lock) : outcome;
@@ -173,6 +181,23 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
   } catch (error) {
     return memberFailure(error, writesStarted, toolTimeout);
   }
+}
+
+/** The half-done take-over is said on its own line, without the planner's wrapping. */
+function serviceRefusal(problems: readonly string[]): InstallOutcome {
+  return problems.includes(INTERRUPTED_TAKE_OVER) ? { status: "refused", reason: INTERRUPTED_TAKE_OVER } : conflicts(problems);
+}
+
+async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, planned: MemberConfigPlan): Promise<InstallOutcome | undefined> {
+  const external = planned.record.member?.externalHerdr;
+  if (external === undefined) return;
+  if (request.takeOverHerdr !== true) return;
+  // Refused before the recovery changes anything.
+  if (insideTakeOverHerdr(context, external)) return { status: "refused", reason: "Run the take-over from a terminal outside this Herdr session." };
+  return withTakeOverSignal(context, async own => {
+    const refusal = await withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own));
+    return refusal ?? (own.signal?.aborted === true ? { status: "refused", reason: "Cancelled. The old Herdr is running again." } : undefined);
+  });
 }
 
 async function settleGuidedAdmission(prepared: PreparedMember, context: MemberInstallAttempt, request: MemberInstallRequest,
@@ -362,9 +387,13 @@ export function resolveMemberContext(supplied: Omit<MemberInstallContext, "docke
   const options = { ...supplied, ...supplied.member, servicePrefix: supplied.member?.servicePrefix ?? MEMBER_INSTALL_SERVICE_PREFIX };
   const commandOptions = options.runTool === undefined ? {} : { runTool: options.runTool };
   if (options.platform === "linux") return { ...options, manager: options.manager ?? createSystemdUserServiceManager({ resolveAgentCli: options.resolveCli ?? resolveAgentCliInLoginShell, ...commandOptions }) };
-  if (options.platform !== "win32") return { ...options, manager: options.manager ?? createCairnLaunchdManager({
-    resolveAgentCli: options.resolveCli ?? resolveAgentCliInLoginShell, ...commandOptions,
-  }, options.servicePrefix, launchDaemon) };
+  if (options.platform !== "win32") {
+    const launchd = (runner: typeof commandOptions) => options.manager ?? createCairnLaunchdManager({
+      resolveAgentCli: options.resolveCli ?? resolveAgentCliInLoginShell, ...runner,
+    }, options.servicePrefix, launchDaemon);
+    return { ...options, manager: launchd(commandOptions),
+      ...(options.recoveryTool === undefined ? {} : { recoveryManager: launchd({ runTool: options.recoveryTool }) }) };
+  }
   const resolveCli = options.resolveCli ?? createWindowsAgentCliResolver();
   const launcherDirectory = win32.join(resolveMemberInstallPaths(options.environment, "pending").cairnState, "launchers");
   return { ...options, resolveCli,

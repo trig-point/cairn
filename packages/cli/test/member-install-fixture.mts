@@ -121,7 +121,8 @@ export function memberUninstallContext(fixture: Awaited<ReturnType<typeof member
     return { git: EMPTY_GIT_CONFIG, userPath: EMPTY_USER_PATH, discoverLaunchdLabels: NO_LAUNCHD_JOBS, environment: fixture.context.environment, platform: "win32", manager: fixture.windows.scheduler.manager, print, docker: ABSENT_DOCKER,
       discoverWindowsTasks: (namePrefix) => Promise.resolve({ outcome: "no-matching-tasks", namePrefix, message: "none" }) };
   }
-  return { git: EMPTY_GIT_CONFIG, userPath: EMPTY_USER_PATH, environment: fixture.context.environment, platform: "darwin", manager: fixture.launchctl.manager, docker: ABSENT_DOCKER,
+  return { git: EMPTY_GIT_CONFIG, userPath: EMPTY_USER_PATH, environment: fixture.context.environment, platform: "darwin",
+    launchctl: () => Promise.resolve({ exitCode: 0, stdout: "disabled services = {\n}\n", stderr: "" }), manager: fixture.launchctl.manager, docker: ABSENT_DOCKER,
     agentsDirectory: join(fixture.root, "agents"), discoverLaunchdLabels: () => Promise.resolve([]), print };
 }
 

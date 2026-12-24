@@ -5,7 +5,7 @@ import type { CheckedHostInstall } from "./install-shared-types.ts";
 import { herdrManualResume, herdrResumeLines } from "./install-herdr-lanes.ts";
 
 export function installCommandResult(outcome: InstallOutcome | CheckedHostInstall): Readonly<{ exitCode: number; stdout: string; stderr: string }> {
-  if (outcome.status === "checked") return { exitCode: 0, stdout: "Host install check passed\n", stderr: "" };
+  if (outcome.status === "checked") return { exitCode: 0, stdout: outcome.member === true ? "Nothing was changed.\n" : "Host install check passed\n", stderr: "" };
   const retry = outcome.notificationRetry;
   const notice = retry === undefined ? "" : `Notifications unconfirmed.\nRetry record: ${retry.recordPath}\n`;
   const manual = herdrManualResume(outcome.herdrResume);

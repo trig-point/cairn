@@ -1,6 +1,7 @@
 import type { InstallOutcome } from "./install-types.ts";
 import { GATEWAY_SIGN_IN_COMPLETE, isGatewayPartlyCheckedLine } from "./model-gateway-record.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
+import { OLD_HERDR_NOT_RESTARTED } from "./member-install-services.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
@@ -36,6 +37,8 @@ export function createSetupGatewaySignIn<Answers>(options: {
       const result = await (options.interactive && handoffs?.waitOnPerson !== undefined ? handoffs.waitOnPerson(install) : install());
       herdrResumeLines(result.herdrResume).forEach(options.print);
       context.herdrResume?.push(...result.herdrResume ?? []);
+      // A cancel hides the step's result, and this one says Herdr is down.
+      if (signal.aborted && result.status === "refused" && result.reason.includes(OLD_HERDR_NOT_RESTARTED)) options.print(result.reason);
       signal.throwIfAborted();
       completed = observed && result.status === "written";
       return result;
