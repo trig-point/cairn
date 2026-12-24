@@ -81,6 +81,90 @@ The director named on the Operator asks page may add a project and set its orche
 
 Agent-to-agent observations, staleness alerts, next-step notices, and director reports use the CAI-5051 and CAI-5128 store-first channel and its read path. The receiver reads the stored message when ready and delivery is confirmable through that channel. The tracked-work store holds domain evidence. It adds no message store, pane prompts, or other delivery path. Local source collection, evaluation, and board reads can land before the channel is ready.
 
+## Work without Linear
+
+Some work has no Linear ticket, and some users have no Linear. The `work-records` spec gives such work a record in the corpus that every machine can read and that lanes, plans, asks and the board accept as they do a ticket.
+
+### Decisions
+
+**A record is one file, named by its key.** One folder, `_work-records/`, holds all of them, and the project is a field. A record is found from its key alone, and moving it to another project renames nothing. Dropped: a file at any path with no key. Lanes, plans, asks and board joins all store a key, so each would need a second kind of reference.
+
+**The key is `WORKITEM-<number>`.** It matches the shape that existing contracts accept, so no contract needs a new field saying where a ticket comes from. Linear refuses a team key of more than 7 characters and this prefix has 8, so no Linear team can have it. That is why there is no clash to warn about. Dropped: 16 hex digits as a key, which need no counter, but no existing key pattern accepts them and nobody can remember or say one.
+
+**Done is written, never derived.** One command writes it, a repeat is harmless, and it works for one pull request, several or none. Dropped: deriving done from a merged pull request whose title names the key. "Plan: KEY-12 and what follows" names KEY-12 and delivers nothing, yet its merge would mark KEY-12 done and release everything it blocks. The rule also fails for reverts, for work in several pull requests, and for work with none.
+
+**The check of a record is public code.** It runs in `checkLane` before the lookup of the private lane tooling, because today that lookup refuses every start with a ticket where the tooling is missing. The private lane tooling reads the same answer as JSON, so there is one set of rules. Dropped: a second reader in the private lane tooling.
+
+**One host operation writes records.** It holds one lock for the whole folder while it reads the highest number and creates the file, and it scans the text for secrets as a handoff does. The general corpus tools refuse the folder, so a file cannot appear with a used number.
+
+**A record is Markdown in the corpus.** Dropped: GitHub issues, which need a repository, an account and a network, and would replace one outside tracker with another. Also dropped: a database table with a Markdown export, which gives two copies that can disagree, while the corpus already has a lock, a connection from every machine and a reader.
+
+### How the first spec's three gaps are closed
+
+The first spec for this work was closed because it promised things across two systems without naming the part that could keep the promise.
+
+1. **Approval and merge.** It promised that a withdrawn approval stops a merge. This one promises what a Linear ticket gives: a read at the start and a read directly before the merge. Cairn has one user, so the seconds after the second read are accepted. That second read is a step of the private lane tooling. A person without that tooling has no check before a merge.
+2. **Recovery.** It needed facts that only the interrupted run held. Here a merge without done leaves an open record, and `cairn work done` can be run by anyone, later, from any machine. It needs only the key, and pull requests if there are any.
+3. **Windows.** It completed a record through direct publication, which is off on Windows. Records use the live write that handoffs use, which has no such condition.
+
+### What the live write of a handoff already gives
+
+Checked in the code. `create_handoff` creates its file with an atomic create that fails when the name is taken (`packages/corpus-core/src/handoff.ts:506`, `packages/corpus-core/src/stage-live.ts:196`). Windows is refused only by the admission for direct publication (`packages/corpus-core/src/publish-policy.ts:137`), which `aidb_write` passes (`packages/corpus-core/src/write.ts:246`) and handoffs do not. A member's handoff goes to the host over the relay (`packages/mcp/src/forward/forward-write.ts:31`).
+
+New work:
+
+- The number, and one lock for the folder. A handoff locks its index file (`packages/corpus-core/src/handoff.ts:343`). The knowledge log already locks a whole folder (`packages/corpus-core/src/knowledge-record.ts:118`).
+- A wire kind with its fields (`packages/contract/src/fleet/uplink-wire.ts:295` and `:4175`) and its tool on the host (`packages/connector/src/corpus/publisher-reply.ts:15`).
+- The operation ID in the record. The stored results of relayed writes are dropped, oldest first, at a limit (`packages/connector/src/corpus/sqlite-operation-records.ts:69`), and a write made on the host itself never enters that store (`packages/mcp/src/forward/forward-write.ts:216`).
+- The refusal in the general tools, in the three places that refuse the knowledge folder today (`packages/corpus-core/src/sanitize.ts:55`, `packages/corpus-core/src/update.ts:294`, `packages/corpus-core/src/inbox/inbox-actions.ts:310`).
+
+### Where a ticket key is read today
+
+What each place does with `WORKITEM-12`, and the pull request below that changes it.
+
+| Place | Today | Change |
+| --- | --- | --- |
+| Lane ticket pattern, `packages/contract/src/fleet/lane-ticket.ts:2` | Accepts it, up to 32 characters | None |
+| Plan ticket pattern, `packages/contract/src/tracked-work.ts:49` | Accepts it | None |
+| Lane name limit, `packages/contract/src/agent-name.ts:2` | 32 characters; `-workitem-12` takes 12 of them | 1: name the limit in the refusal |
+| Name match, `packages/cli/src/managed-lane-start.ts:47` | Takes a bare `12` in the name as the ticket | 1: records need the full key |
+| `--managed`, `packages/cli/src/lane-start.ts:266` | Refuses every key that is not CAI | 1: accept records |
+| Lane check, `packages/cli/src/managed-lane-start.ts:73` | Refuses a ticket when the private lane tooling is missing | 1: check the record first; where the tooling exists, run it without the ticket until 2 |
+| `lane start --resume`, `packages/cli/src/managed-lane-start.ts:63` | Returns unchecked when no ticket is given | 1: read the lane's saved key and check it |
+| `lane resume`, `packages/cli/src/lane-start.ts:729` | Never calls the check | 1: the same, in the command; a pane that the connector restores after its own restart is not a start |
+| `set-ticket`, `packages/cli/src/lane-set-ticket.ts:45` | Uses the lane check | 1: covered by the lane check |
+| Managed relay, `packages/contract/src/fleet/spawn-relay.ts:101` | Keeps it, but drops a key it cannot use and starts anyway | 1: the command refuses before it sends |
+| `cairn ask --ticket`, `packages/cli/src/ask-command.ts:60` | Accepts it; the error text names Linear only | 1: the text names both |
+| Chat links, `packages/chat-view/src/references.ts:69` | Plain text, because no team has the prefix | None |
+| Linear ticket lookup, `packages/sidecar/src/linear-ticket-lookup.ts:28` | Answers "not connected" without a call | None |
+| Keys in corpus documents, `packages/core/src/aidb-parser.ts:29` | Lists it as a Jira key | None: it is only a label |
+| Lane to ticket join, `packages/sidecar/src/tracked-work-owners.ts:100` | Finds it once a project has it as a member | 5: records become members |
+| Plan to ticket join, `packages/sidecar/src/tracked-work-page.ts:431` | The same | 5: the same |
+| Adding a project, `packages/sidecar/src/tracked-work-read.ts:168` | Refuses without a Linear connection | 4: accept the corpus as a source |
+| Web address, `packages/contract/src/tracked-work.ts:196` and `:283` | Required for a ticket and a project | 4: optional |
+| Odd and even split of the model choice, the private lane tooling | Reads the number after any prefix | None |
+| Approval list and class, the private lane tooling | Reads them for a Linear ticket | 2: read the record |
+
+### Pull requests
+
+Sizes are estimates of hand-written lines. The order is the order of work.
+
+1. **Read and check, about 700.** The format, the reader, the prefix, `work show` and `work list`, the check of a record, and reads from a member. Alone it gives: a file written by hand on the host starts a lane on any machine without Linear. Until pull request 2, the approval list does not cover records, so `AGENTS.md` says that they are not for work on `trig-point/cairn` or `trig-point/agent-config`.
+2. **The private lane tooling reads records, about 500.** The approval list, the class, the check before the merge, and done after the merge. Alone it gives: a record goes through the same start, review and merge as a ticket. The write of done needs pull request 3; until then the tooling reports the merge and says that done is not written.
+3. **Write, about 800.** `work create`, `change` and `done`, the numbers, the MCP tools, the refusal in the general tools, and writes from a member. If it grows past 800, the writes from a member become their own pull request. Alone it gives: nobody edits a record by hand, and work can be finished from every machine.
+4. **A source without Linear, about 700.** The board accepts a project with no connection and no web address. Alone it gives: a person without Linear can open the board and add a project.
+5. **Records on the board, about 600.** The board reads a project's records as its tickets. Alone it gives: lanes, blockers, asks and pull requests of records are visible beside those of Linear tickets.
+
+### Left out on purpose
+
+- Sync between records and Linear.
+- A web editor for records.
+- Permissions between people.
+- Finding a pull request by a key in its title.
+- A Linear ticket as a blocker of a record.
+- Moving a record between the numbers of projects: all projects share one sequence.
+- More than one prefix.
+
 ## Risks / Trade-offs
 
 - Partial reads can hide work. Publish membership only from complete reads and retain source failures alongside last-good evidence.

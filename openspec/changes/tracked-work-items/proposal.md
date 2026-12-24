@@ -8,12 +8,14 @@ The operator and director need to see which planned efforts are moving, which ha
 - Store the operator's words, importance, a typed done check, and source observations in Cairn. Derive state, staleness, and the next step from those observations.
 - Mirror Cairn's derived state to the Linear project's status and project updates. Ticket status stays in Linear.
 - Add a tracked-work page, an orchestrator CLI and API, and an evidence-based director report.
+- Let work without a Linear ticket start, ship and finish through a Markdown record in the corpus, on every machine.
 
 ## Capabilities
 
 ### New Capabilities
 
 - `tracked-work-items` covers tracked projects, evidence, derived state, the Linear mirror, and operator and agent access.
+- `work-records` covers the record, its key, the check before a lane starts, the commands that write it, and its place on the board.
 
 ### Modified Capabilities
 
