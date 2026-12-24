@@ -1,3 +1,4 @@
+import type { FailedSwitch } from "./failed-asks.ts";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -92,6 +93,7 @@ export type RestartHandlerOptions = Readonly<{
   admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
+  onStartFailed?: (failed: FailedSwitch) => void;
   /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
   storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   port: RestartPort;
@@ -305,14 +307,23 @@ export class AgentRestartHandler {
     this.#inFlight.add(flightKey);
     const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
-      return await this.#run(target, admission, progress);
+      return this.#noteStartFailure(target, await this.#run(target, admission, progress));
     } catch (error) {
       this.#options.onDiagnostic?.(error);
-      return this.#interrupted(target, progress);
+      return this.#noteStartFailure(target, this.#interrupted(target, progress));
     } finally {
       this.#inFlight.delete(flightKey);
       admission?.finish();
     }
+  }
+
+  #noteStartFailure({ message, record, sessionId, workingDirectory, name, kind }: Switch, reply: ServerMessage): ServerMessage {
+    if (reply.type === "agent.restart.result" && reply.outcome === "start-failed") {
+      this.#options.onStartFailed?.({ nodeId: message.nodeId, paneId: record.paneId, terminalId: message.agentId,
+        occurrenceId: message.occurrenceId, cwd: workingDirectory, name, kind, sessionId,
+        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown" });
+    }
+    return reply;
   }
 
   #interrupted({ message, sessionId }: Switch, progress: Progress): ServerMessage {

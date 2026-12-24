@@ -1,3 +1,4 @@
+import type { AgentPermissionMode } from "@cairn/contract";
 import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
 import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 import { parseProcessIdentity, parseSavedLaunchSettings, type ProcessIdentity, type SavedLaunchSettings } from "./agent-identities.ts";
@@ -17,6 +18,8 @@ export type LocalResume = Readonly<{
   priorTerminalId?: string;
   legacySettings?: SavedLaunchSettings;
   priorProcess?: ProcessIdentity;
+  /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
+  permissionMode?: AgentPermissionMode;
 }>;
 
 export type LocalResumeNotice = "launch-settings-unavailable" | "permission-defaulted" | "bypass-denied";
@@ -46,8 +49,9 @@ export const LOCAL_RESUME_READY = "session.resume.ready";
 
 export function parseLocalResume(value: unknown): LocalResume | undefined {
   if (typeof value !== "object" || value === null || !("type" in value) || value.type !== "session.resume") return undefined;
-  const { kind, name, paneId, terminalId, cwd, sessionId, duringUpgrade, priorTerminalId, legacySettings, priorProcess } = value as Partial<LocalResume>;
-  if (Object.keys(value).length !== (7 + Number(duringUpgrade === true) + Number(priorTerminalId !== undefined) + Number(legacySettings !== undefined) + Number(priorProcess !== undefined))
+  const { kind, name, paneId, terminalId, cwd, sessionId, duringUpgrade, priorTerminalId, legacySettings, priorProcess, permissionMode } = value as Partial<LocalResume>;
+  if (Object.keys(value).length !== (7 + Number(duringUpgrade === true) + Number(priorTerminalId !== undefined) + Number(legacySettings !== undefined) + Number(priorProcess !== undefined) + Number(permissionMode !== undefined))
+    || (permissionMode !== undefined && permissionMode !== "default" && permissionMode !== "bypass")
     || (priorProcess !== undefined && priorTerminalId === undefined)
     || (legacySettings !== undefined && priorTerminalId === undefined)
     || (priorTerminalId !== undefined && (duringUpgrade !== true || typeof priorTerminalId !== "string"
@@ -62,7 +66,7 @@ export function parseLocalResume(value: unknown): LocalResume | undefined {
   const process = parseProcessIdentity(priorProcess);
   return { type: "session.resume", kind, name, paneId, terminalId, cwd, sessionId,
     ...(duringUpgrade === true ? { duringUpgrade } : {}), ...(priorTerminalId === undefined ? {} : { priorTerminalId }),
-    ...(settings === undefined ? {} : { legacySettings: settings }), ...(process === undefined ? {} : { priorProcess: process }) };
+    ...(settings === undefined ? {} : { legacySettings: settings }), ...(process === undefined ? {} : { priorProcess: process }), ...(permissionMode === undefined ? {} : { permissionMode }) };
 }
 
 export async function requestLocalResume(socketPath: string, key: Buffer, request: LocalResume, signal: AbortSignal): Promise<LocalResumeNotice | void> {

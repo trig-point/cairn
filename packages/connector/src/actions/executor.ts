@@ -1139,7 +1139,8 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }) },
+          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
+          ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.

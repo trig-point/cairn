@@ -24,6 +24,9 @@ import type {
 import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { composeRestartLaunches } from "../src/compose.ts";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
+import { FailedSwitchAsks, type FailedSwitch } from "../src/restart/failed-asks.ts";
+import type { FeedMessageListener } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { SerialDispatcher } from "../src/router/router.ts";
@@ -291,6 +294,7 @@ function world(options: Readonly<{
   holdManagedRestart?: RestartHandlerOptions["holdManagedRestart"];
   trackLaunch?: RestartHandlerOptions["trackLaunch"];
   onDiagnostic?: (error: unknown) => void;
+  onStartFailed?: RestartHandlerOptions["onStartFailed"];
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
@@ -315,6 +319,7 @@ function world(options: Readonly<{
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+    ...(options.onStartFailed === undefined ? {} : { onStartFailed: options.onStartFailed }),
     ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
@@ -1484,7 +1489,8 @@ void test("after every ending of a switch, the machine accepts other starts and 
       const moves = new BulkMoveStore(database);
       const control = { connected: true, signedIn: true };
       const diagnostics: unknown[] = [];
-      const target = world({ onDiagnostic: (error) => diagnostics.push(error), admitRestart: (nodeId, restartTarget) => {
+      const failed: FailedSwitch[] = [];
+      const target = world({ onDiagnostic: (error) => diagnostics.push(error), onStartFailed: (entry) => failed.push(entry), admitRestart: (nodeId, restartTarget) => {
         const admission = moves.restarts.start(nodeId, restartTarget, () => control.connected);
         return admission === undefined || ending.admission === undefined ? admission : ending.admission(admission);
       } });
@@ -1507,6 +1513,9 @@ void test("after every ending of a switch, the machine accepts other starts and 
       }
 
       assert.deepEqual(diagnostics.map((error) => (error as Error).message), ending.throws === undefined ? [] : [ending.throws]);
+      // Only a start that failed for good is raised to the operator, with the mode that was asked for.
+      assert.deepEqual(failed.map((entry) => [entry.permissionMode, entry.reason, entry.paneId]),
+        "outcome" in ending.expected && ending.expected.outcome === "start-failed" ? [["bypass", ending.expected.startCode, PANE]] : []);
       assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE }), undefined, "a lane start in another pane");
       assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: PANE }), undefined, "a start in the switched pane");
       assert.equal(managedStartRefusal(NODE_ID, moves, null, { action: "agent.start", paneId: OTHER_PANE, resumeSessionId: SESSION_ID }), undefined,
@@ -1688,4 +1697,33 @@ void test("a permission switch the gateway has no account for leaves the running
     assert.deepEqual([response.code, response.message], ["spawn-failed", "no account"]);
     assert.deepEqual(target.port.calls, []);
   }
+});
+
+void test("a switch that could not start the agent raises one ask with the resume command, withdrawn once the session is listed again", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-failed-switch-"));
+  const asks = operatorAskDisposition(join(directory, "asks"), undefined, true, undefined, undefined, () => true);
+  context.after(() => { asks.close(); rmSync(directory, { recursive: true, force: true }); });
+  const errors: string[] = [];
+  let listener: FeedMessageListener | undefined;
+  const watch = () => new FailedSwitchAsks({ feed: { subscribe: (next) => { listener = next; return () => undefined; } }, asks,
+    owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
+  const failed = { nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
+    name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported" } as const;
+  const listed = (occurrenceId: string, sessionId = SESSION_ID) => listener!({ nodeId: NODE_ID,
+    message: { type: "agent.state", nodeId: NODE_ID, occurrenceId, sessionId } } as unknown as Parameters<FeedMessageListener>[0]);
+  const open = () => asks.openAskIds();
+  const stored = () => asks.openDatabase()!.prepare("SELECT record FROM asks").all().map((row) => JSON.parse(String(row.record)) as
+    { status: string; title: string; command: { nodeId: string; folder: string; text: string } });
+  watch().post(failed);
+  listed("occurrence-1");
+  listed("occurrence-9", "another-session");
+  assert.equal(open().length, 1);
+  assert.deepEqual(stored().map((ask) => [ask.status, ask.title, ask.command]), [["open", "scratch-lane did not restart", {
+    nodeId: NODE_ID, folder: "/work/scratch",
+    text: `cairn lane resume scratch-lane --kind claude --pane ${PANE} --terminal ${TERMINAL} --session ${SESSION_ID} --permission-mode bypass`,
+  }]]);
+  // A restarted host reads the open asks again.
+  watch();
+  listed("occurrence-2");
+  assert.deepEqual([open(), stored().map((ask) => ask.status), errors], [[], ["withdrawn"], []]);
 });

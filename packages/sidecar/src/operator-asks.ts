@@ -36,6 +36,7 @@ export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<Operato
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
+export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
 const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machine, postHash: storedAskSchema.shape.postHash });
@@ -322,6 +323,10 @@ type AskDisposition = AskHandler & {
   /** Oldest first. Undefined once closed, which is not an empty list. */
   readStartupAskWords: () => StartupAskWords[] | undefined;
   postStartupAsk(post: StartupAskPost): string | undefined;
+  /** An ask the host itself raises, with a command the operator can run. A refusal comes back as words. */
+  postCommandAsk(post: CommandAskPost): string | undefined;
+  openAskIds(): string[];
+  withdrawCommandAsk(id: string): void;
   withdrawStartupAsk(id: string): void;
   moveStartupAsk(id: string, occurrenceId: string): void;
   rewordStartupAsk(id: string, body: string): void;
@@ -539,6 +544,19 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     return closed ? "Operator asks unavailable" : insertStartupAsk(store(), post);
   }
 
+  function postCommandAsk(post: CommandAskPost): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, { command: post.command });
+  }
+
+  function openAskIds(): string[] {
+    return closed ? [] : store().prepare("SELECT id FROM asks WHERE position < 0").all().map(row => String(row.id));
+  }
+
+  function withdrawCommandAsk(id: string): void {
+    if (!closed) changeCommandAsk(store(), id);
+  }
+
   function withdrawStartupAsk(id: string): void {
     if (!closed) changeStartupAsk(store(), id, () => ({ status: "withdrawn" }));
   }
@@ -551,7 +569,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (!closed) changeStartupAsk(store(), id, () => ({ body }));
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
@@ -603,13 +621,28 @@ function readStartupAsks(db: DatabaseSync): StartupAsk[] {
   return readOpenStartupRecords(db).map(ask => ({ id: ask.id, ...ask.startup! }));
 }
 
-function insertStartupAsk(db: DatabaseSync, { id, machine, owner, crew, title, body, startup }: StartupAskPost): string | undefined {
+function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {
+  return insertHostAsk(db, post, { startup: post.startup });
+}
+
+function changeCommandAsk(db: DatabaseSync, id: string): void {
+  askTransaction(db, () => {
+    const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(id);
+    if (row === undefined) return;
+    const ask = readAsk(row.record);
+    if (ask.command === undefined || ask.status !== "open") return;
+    saveAsk(db, { ...ask, status: "withdrawn", updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
+  });
+}
+
+function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
+  subject: Pick<StoredAsk, "startup" | "command">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();
     const label = askSchema.shape.crew.safeParse(crew);
-    const ask = storedAskSchema.parse({ id, machine, owner: owner ?? "sidecar", title, body, startup,
-      postHash: createHash("sha256").update(JSON.stringify(startup)).digest("hex"),
+    const ask = storedAskSchema.parse({ id, machine, owner: owner ?? "sidecar", title, body, ...subject,
+      postHash: createHash("sha256").update(JSON.stringify(subject.startup ?? subject.command)).digest("hex"),
       crew: label.success ? label.data : UNNAMED_CREW, options: [], status: "open", createdAt: now, updatedAt: now, answer: null });
     saveAsk(db, ask, undefined, undefined);
     return undefined;

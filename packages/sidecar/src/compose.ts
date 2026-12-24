@@ -166,6 +166,7 @@ import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
 import { AgentTicketHandler } from "./ticket/index.ts";
+import { FailedSwitchAsks } from "./restart/failed-asks.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
@@ -1492,8 +1493,11 @@ async function composeStartedSidecar(
   });
   const bulkMoves = BulkMoves.forFleet(reservations?.bulkMoves, machineAuthority,
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
+  // Built once the asks are, further down.
+  let failedSwitchAsks: FailedSwitchAsks | undefined;
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
+    onStartFailed: failed => failedSwitchAsks?.post(failed),
     ...bulkMoves?.restartAdmission(leases),
     feed: consumer,
     leases,
@@ -1728,6 +1732,9 @@ async function composeStartedSidecar(
       || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     onError: error => diagnostics(error.message),
   });
+  failedSwitchAsks = new FailedSwitchAsks({ feed: consumer, asks, owner: currentAskOwner,
+    crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    onError: error => diagnostics(error.message) });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
     configuredUplink !== undefined, diagnostics);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
@@ -2030,6 +2037,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         startupAsks.current?.close();
+        failedSwitchAsks?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
         router.closeConnections();
