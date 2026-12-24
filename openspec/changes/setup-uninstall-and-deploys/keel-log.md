@@ -4,3 +4,5 @@
 - 2026-12-24 | 2.3 | dependency | split | The alert no longer waits for the way back
 - 2026-12-24 | 2.4 | dependency | split | The move waits for the alert only
 - 2026-12-24 | 2.12 | added | split | The automatic way back, taken out of 2.2
+- 2026-12-24 | 2.13 | added | bug | Seen while the go-back page was tried on the Windows test machine
+- 2026-12-24 | 7.19 | added | bug | Seen while the go-back page was written; waits for its trigger

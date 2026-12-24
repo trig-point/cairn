@@ -14,22 +14,36 @@ and run these in PowerShell:
 Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | Format-Table TaskName,State -AutoSize
 ```
 
-Good is: `ok`, the release you expect, and every task `Running`. (8420 is the sidecar's port unless
-you changed it.)
+Good is: `ok`, the release you updated to (the alert names it), and every task `Running`. (8420 is
+the sidecar's port unless you changed it.)
 
 If a task is not `Running`, or there is no `ok`, first start each stopped task with
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
 again. If Cairn works now, stop here.
+
+If every task is `Running` but there is no `ok`, and the machine was restarted, look at the sidecar's
+lock file. It can be left over from before the restart:
+
+```powershell
+$lock = "$env:USERPROFILE\.local\state\cairn\fleet-revocation.json.lock"
+Get-Content $lock
+Get-Process -Id ([int](Get-Content $lock).Split(' ')[1]) | Format-Table Id,ProcessName -AutoSize
+```
+
+If the ProcessName is anything other than node, the lock file is left over: delete it with
+`Remove-Item -LiteralPath $lock`, wait a minute, and run the three commands again. Leave the file
+alone when the name is node.
 
 - **All three good: do not go back**, also after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
-- The address answers without sign-in: going back does not help. Close it now, then fix its
-  Cloudflare Access application. Members disconnect until you start the task again:
-  `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. It is closed when
-  `curl.exe -s -o NUL -w "%{http_code}" https://<address>/healthz` does not print `200`.
+- The address answers without sign-in: going back does not help. First check the address that the
+  alert names: `curl.exe -s -o NUL -w "%{http_code}" https://<address>/healthz`. Only `200` means open;
+  `302` leads to the sign-in page. If it is open, close it now, then fix its Cloudflare Access
+  application: `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. The `curl.exe` line must no
+  longer print `200`. Members disconnect until you start the task again.
 - The sign-in check is off: going back does not help. Look at `sidecar.access` in `config.json`.
 - The watchdog cannot check: going back does not help. The alert names what it could not read.
 
@@ -123,6 +137,10 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    ```powershell
    Start-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
    ```
+
+   If Cairn still does not answer, leave it that way. Your data stays intact, both live and in
+   `$backup`; do not delete either. For help, open an issue at https://github.com/trig-point/cairn/issues with the output
+   of these commands, and never attach files from those folders.
 
    This page only ever restores with `--if-unchanged`.
 
