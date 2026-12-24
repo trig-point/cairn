@@ -13,9 +13,15 @@ import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
-import { DELIVERY_ID_LENGTH, type SenderIdentityStore, type StartedBy } from "./sender-identity.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
 
+/** Names the agent that ran a start; its relation to the lane is known only from the start's result. */
+type StartedBy = (spawned: AgentSpawnedMessage) => PromptSender;
+type BriefSenders = Readonly<{
+  deliveryIdLength: number;
+  agentInPane(nodeId: string, paneId: string, roster: ReturnType<FeedConsumer["getRoster"]>): StartedBy | string;
+  bindStart(nodeId: string, occurrenceId: string, sessionId: string): void;
+}>;
 type Options = Readonly<{
   spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;
   canarySpawnRoot?: string | undefined;
@@ -30,7 +36,7 @@ type Options = Readonly<{
   onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief | undefined) => void;
   /** False for a plain terminal's pane, and then it logs that itself. */
   parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
-  senders?: Pick<SenderIdentityStore, "agentInPane" | "briefSender" | "bindStart"> | undefined;
+  senders?: BriefSenders | undefined;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
@@ -317,9 +323,8 @@ export class SpawnRelay {
   private briefSender(source: string, { nodeId, firstPrompt }: TargetedRelayFrame, startedBy: StartedBy | string, spawned: AgentSpawnedMessage): PromptSender | undefined {
     let reason = typeof startedBy === "string" ? startedBy : "the brief is a slash command";
     if (typeof startedBy !== "string" && !isSlashPrompt(firstPrompt)) {
-      const sender = this.#options.senders?.briefSender(startedBy, spawned);
-      if (sender === undefined) return undefined;
-      const typed = `${prependPromptSenderLine(firstPrompt, sender, "0".repeat(DELIVERY_ID_LENGTH))}\r`;
+      const sender = startedBy(spawned);
+      const typed = `${prependPromptSenderLine(firstPrompt, sender, "0".repeat(this.#options.senders?.deliveryIdLength ?? 0))}\r`;
       if (Buffer.byteLength(typed) <= MAX_SESSION_KEYS_BYTES) return sender;
       reason = "the brief has no room for the line";
     }

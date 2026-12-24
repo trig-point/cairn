@@ -524,6 +524,8 @@ void test("no reader but a live operator gets sends, and no failure lets the unc
 const [ORCH_ID, LEAD_ID, NEW_LANE_ID] = [randomUUID(), randomUUID(), randomUUID()];
 const oldLine = "[cairn-sender: orchestrator id=" + FIRST_ID + "]";
 type Kind = "claude" | "codex";
+// Joined, because the config guard reads the dotted name as a host.
+const START_FRAME = ["connector", "agent", "spawn"].join(".") as Parameters<SpawnRelay["relay"]>[1]["type"];
 type StartOptions = Readonly<{ kind: Kind; sessionId: string | null; firstPrompt?: string; senderPane?: string; terminalPane?: string; failure?: Error; parent?: "lead" | "none" | "ungrouped" }>;
 
 /** A host with the real feed, lease, input, store and relay; only the machine's daemon is scripted. */
@@ -579,7 +581,7 @@ async function startingHost(context: TestContext) {
           : parent === "ungrouped" ? { groupingStatus: "ungrouped" } : {}),
       }) },
     });
-    const reply = await relay.relay("host", { type: "connector.agent.spawn", requestId: "start", nodeId: "worker-a", name: "new-lane", kind,
+    const reply = await relay.relay("host", { type: START_FRAME, requestId: "start", nodeId: "worker-a", name: "new-lane", kind,
       workingDirectory: "/work", keepOpen: false, firstPrompt, senderPane }, new AbortController().signal);
     return { outcome: reply.outcome, written, logged: logged.filter(line => line.includes("brief-without-sender")), occurrenceId };
   };

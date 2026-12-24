@@ -37,10 +37,8 @@ export type ResolvePromptSenderInput = Readonly<{
 
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
-/** How long an ID made here is in the text of a sender line. */
-export const DELIVERY_ID_LENGTH = DELIVERY_ID_BYTES * 2;
 /** The agent that ran a start, and the fleet around it, as they were when the start was admitted. */
-export type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
+type StartedBy = Readonly<{ agent: FleetGroupableAgent; name: string; role: AgentRole; roster: readonly FleetGroupableAgent[] }>;
 const refKeyOf = (ref: AgentRoleRef): string => fleetParentRefKey(fleetParentRefFromWire(ref));
 
 function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGroupableAgent {
@@ -139,6 +137,8 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
 export class SenderIdentityStore {
+  /** How long an ID made here is in the text of a sender line. */
+  public readonly deliveryIdLength = DELIVERY_ID_BYTES * 2;
   readonly #path: string;
   readonly #readDesignatedDirector: (() => DirectorDesignation | null) | undefined;
   readonly #nowMs: () => number;
@@ -266,8 +266,8 @@ export class SenderIdentityStore {
     }
   }
 
-  /** The one agent in a pane, or why it cannot be named. */
-  public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): StartedBy | string {
+  /** Names the one agent in a pane, as it is now, for the brief of a lane it starts; or says why it cannot be named. */
+  public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): ((spawned: AgentSpawnedMessage) => PromptSender) | string {
     const found = resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });
     if (found === undefined) return "the pane does not hold exactly one agent";
     const agent = found.groupable;
@@ -275,14 +275,15 @@ export class SenderIdentityStore {
       // A role can be stored under the session from before the agent had its Cairn ID.
       const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
       const role = refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
-      return { agent, name: displayNameOf(found.entry.message), role, roster: roster.map(toGroupable) };
+      const startedBy = { agent, name: displayNameOf(found.entry.message), role, roster: roster.map(toGroupable) };
+      return spawned => this.#briefSender(startedBy, spawned);
     } catch (error: unknown) {
       return `the role store failed: ${error instanceof Error ? error.message : "store error"}`;
     }
   }
 
   /** The sender of a started lane's brief; its relation is kept only when the start says who the lane's parent is. */
-  public briefSender({ agent, name, role, roster }: StartedBy, spawned: AgentSpawnedMessage): PromptSender {
+  #briefSender({ agent, name, role, roster }: StartedBy, spawned: AgentSpawnedMessage): PromptSender {
     const parentRef = spawned.parentRef === undefined ? undefined : fleetParentRefFromWire(spawned.parentRef);
     const parentKnown = parentRef === undefined ? spawned.groupingStatus !== "ungrouped"
       : spawned.groupingStatus === "grouped" && resolveFleetParentRef(roster, parentRef) !== undefined;
