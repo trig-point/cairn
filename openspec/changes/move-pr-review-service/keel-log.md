@@ -33,3 +33,4 @@
 - 2026-12-24 | 10.64 | dependency | bug | It now waits for 10.104.
 - 2026-12-24 | 10.105 | added | bug | The round gate refused a first round, because it reads every old run folder and nothing removes one.
 - 2026-12-24 | 10.106 | added | missed | The store records the account of a judge run but does not compare it on a later claim.
+- 2026-12-24 | 10.107 | added | bug | A round on the Windows host broke off, and its place stayed locked although every program was gone.
