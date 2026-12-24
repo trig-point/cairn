@@ -196,12 +196,10 @@ void test("a new Codex gateway host gets both Codex usage settings with the path
   assert.deepEqual(await readdir(home, { recursive: true }), before);
 });
 
-for (const [name, volumes, file, expected] of [
-  ["a kept volume without a login of Cairn's gets no settings", ["codex-lb-data"], undefined, false],
-  ["a kept volume with the Operator's file gets both settings", ["codex-lb-data"], "operator", true],
-  ["a kept volume with the saved logins gets both settings, because the install makes the Operator's file from them", ["codex-lb-data"], "saved", true],
-] as const) void test(name, async (context) => {
-  const { files, loginFile, planRequest, request, settings, added } = await codexGatewayPlans(context, volumes);
+// The install makes the Operator's file again from the saved logins.
+for (const [logins, file, expected] of [["no login of Cairn's", undefined, false], ["the Operator's file", "operator", true], ["only the saved logins", "saved", true]] as const)
+void test(`a kept codex-lb volume with ${logins} gets ${expected ? "both settings" : "no settings"}`, async (context) => {
+  const { files, loginFile, planRequest, request, settings, added } = await codexGatewayPlans(context, ["codex-lb-data"]);
   if (file !== undefined) await loginFile(files[file]);
   const { planned, problems } = await planRequest(request);
   assert.deepEqual(problems, []);
