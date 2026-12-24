@@ -1001,11 +1001,16 @@ void test("a state or class label created between two reads of one round gives t
 });
 
 void test("a failed class label read fails only its own project, and the next project of the round asks again", async () => {
-  const { read, openRound, calls } = linear({ issues: [issue("a")], respond: (call, count) => call.name === "ClassLabels" && count === 1 ? { errors: [{ message: "boom" }], data: null } : undefined });
+  let failing = false;
+  const { read, openRound, calls } = linear({ issues: [issue("a")], respond: (call) => failing && call.name === "ClassLabels" ? { errors: [{ message: "boom" }], data: null } : undefined });
+  const baseline = baselineOf(await read());
   const close = openRound();
-  assert.deepEqual([failure(await read()), failure(await read())], ["source-error", "read"]);
+  failing = true;
+  assert.equal(failure(await read(baseline)), "source-error");
+  failing = false;
+  assert.equal(failure(await read(baseline)), "read");
   close();
-  assert.equal(calls.filter((call) => call.name === "ClassLabels").length, 2);
+  assert.equal(calls.filter((call) => call.name === "ClassLabels").length, 3);
 });
 
 void test("a review state added after a round first read the states is read again before the read is refused", async () => {
