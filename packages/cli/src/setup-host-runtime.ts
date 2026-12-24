@@ -52,7 +52,7 @@ async function checkEmptyHost(request: HostInstallRequest, context: HostInstallC
   return { state: "absent" };
 }
 
-async function checkHostServices(manager: ServiceManager, services: Awaited<ReturnType<typeof requiredHostServices>>, record: InstallRecord, signal: AbortSignal): Promise<SetupCheck> {
+async function checkHostServices(manager: ServiceManager, services: Awaited<ReturnType<typeof requiredHostServices>>, record: InstallRecord, signal: AbortSignal, restartHerdr: boolean): Promise<SetupCheck> {
   let absent = false;
   const problems: string[] = [];
   for (const service of services) {
@@ -60,7 +60,7 @@ async function checkHostServices(manager: ServiceManager, services: Awaited<Retu
     const state = await manager.inspect(service.spec.target);
     if (state.status === "unreadable") return unknown();
     if (state.status === "present" && record.services[serviceName(service.spec.target)] === undefined) return conflict("Host service ownership is missing.");
-    const planned = await planService(manager, service.spec, service.digest, record, false, problems);
+    const planned = await planService(manager, service.spec, service.digest, record, false, problems, undefined, restartHerdr);
     if (planned === undefined || problems.length > 0) return conflict(problems.find(problem => problem.startsWith("Antigravity:")) ?? `Host service ${serviceName(service.spec.target)} differs from the install record.`);
     if (planned.operation !== "skip") absent = true;
   }
@@ -132,7 +132,7 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     }
     const currentTunnel = await readOptionalText(paths.tunnelConfigPath);
     if (currentTunnel !== undefined && currentTunnel !== plan.tunnelText && digest(currentTunnel) !== record.tunnelDigest) return conflict("Host tunnel configuration was changed.");
-    const checked = await checkHostServices(manager, services, record, signal);
+    const checked = await checkHostServices(manager, services, record, signal, request.restartHerdr === true);
     if (checked.state !== "done-and-ours") return checked;
     if (!isDeepStrictEqual(JSON.parse(configText), JSON.parse(plan.configText)) || currentTunnel !== plan.tunnelText
       || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))) return { state: "absent" };

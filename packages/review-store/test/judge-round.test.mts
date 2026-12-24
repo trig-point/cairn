@@ -9,6 +9,7 @@ import type { ReviewHistoryOperation, ReviewHistoryResult } from "@cairn/contrac
 import type { JudgeClaimReply, JudgeTerminalReceipt } from "@cairn/contract/judge-history";
 import { provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
 import { JudgeRoundTooLargeError, type JudgeTier } from "@cairn/critic-harness/judge-execution";
+import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "../src/index.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type ReviewJudgeRoundOptions, type SubscriptionJudgeAdmission } from "../src/judge-round.ts";
@@ -266,7 +267,7 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     };
     const settled = (id: string) => ReviewAdmission.paidReservationSettled(service, id);
     const window = { now: () => 0, executeUntil: readTestTimeout() - 1, drainUntil: readTestTimeout() };
-    const admit: SubscriptionJudgeAdmission = { settled, withSeat: (id, _count, run) =>
+    const admit: SubscriptionJudgeAdmission = { identity: subscriptionJudgeIdentity, settled, withSeat: (id, _count, run) =>
       ReviewAdmission.runPaid(service, id, "fixture:fixture", window, context.signal, () => run(
         () => Promise.reject(new Error("Fixture stopped after claim")), context.signal)) };
     const keep: SubscriptionJudgeAdmission = { ...admit, settled: () => Promise.resolve(false) };
