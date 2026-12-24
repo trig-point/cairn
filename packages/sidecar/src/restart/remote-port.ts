@@ -15,7 +15,7 @@ import type {
 } from "../connector-uplink/machine-authority.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
-import type { RestartEffect, RestartProcess } from "./journal.ts";
+import type { RestartEffect, RestartProcess } from "./holds.ts";
 import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStep } from "./index.ts";
 
 export type RemoteRestartPortOptions = Readonly<{
@@ -167,9 +167,9 @@ export class RemoteRestartPort implements RestartPort {
   }
 
   public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void): Promise<RestartStep> {
+    beforeDispatch?: () => void, onSent?: () => void): Promise<RestartStep> {
     const budgetMs = Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS);
-    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch);
+    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent);
   }
 
   async #write<TAction extends RestartWriteAction>(
@@ -180,6 +180,7 @@ export class RemoteRestartPort implements RestartPort {
     budgetMs: number,
     effect: RestartEffect | undefined,
     beforeDispatch?: () => void,
+    onSent?: () => void,
   ): Promise<RestartStep> {
     const startedAt = this.#clock();
     const deadline = Deadline.after(budgetMs, this.#clock);
@@ -192,6 +193,7 @@ export class RemoteRestartPort implements RestartPort {
         : this.#options.authority.dispatch(nodeId, caller, action, payload as never, { deadline, mutation: true,
           ...(effect === undefined ? {} : { restartEffect: effect }),
           ...(beforeDispatch === undefined ? {} : { beforeDispatch }),
+          ...(onSent === undefined ? {} : { onSent }),
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
         }),
