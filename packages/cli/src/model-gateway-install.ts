@@ -189,10 +189,10 @@ process.stdout.write(state + "\n");
 `;
 // TeamClaude's own documented example (docs/quota.md). Its default is off.
 const TEAMCLAUDE_QUOTA_PROBE_SECONDS = 300;
-/** Not part of any account name: Settings blanks a name that contains a stored key, and would then not know the placeholder. */
+/** Not part of any account name: Settings blanks a name that contains a stored key, and would then not recognise the placeholder. */
 const TEAMCLAUDE_PLACEHOLDER_KEY = "switched-off";
 /**
- * Prepares a volume before its server starts, because TeamClaude ends at once without an account row, and prints the account
+ * Prepares a volume before its server starts, because TeamClaude exits at once without an account row, and prints the account
  * state. An absent interval means nobody chose; any value, 0 included, is a person's choice. Killing the Docker client
  * leaves this running in the container, so it takes the limit and ends itself.
  */
@@ -927,7 +927,7 @@ async function keepServingTeamClaude(inputs: ModelGatewayResourceInputs, plan: M
   return installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => keepTeamClaudeCa(inputs, plan.publicCaPath, certificate));
 }
 
-/** Creates or starts the server, waits until it is healthy and saves its certificate. */
+/** Creates or starts the server and saves its certificate, which waits for a healthy server unless it is already known. */
 async function startTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
   known: string | undefined): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
   const container = await installWait(inputs, "starting TeamClaude server", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, server, plan.publicCaPath, endLine));
@@ -1028,7 +1028,7 @@ async function startOwedServer(inputs: ModelGatewayResourceInputs, plan: ModelGa
 
 const ACCOUNT_USABLE = Symbol("usable account");
 
-/** Stops the server for a sign-in. Nothing runs between the account read and the stop, and the start is saved as owed first. */
+/** Stops the server for a sign-in. The account is read once more right before it, and the start is saved as owed first. */
 async function stopForSignIn(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string): Promise<typeof ACCOUNT_USABLE | string | undefined> {
   const server = await inspectContainerById(inputs.adapter, plan.teamClaude, serverId);
   if ("reason" in server) return server.reason;
