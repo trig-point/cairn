@@ -117,6 +117,10 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
 - [x] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
+- [ ] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811)
+  Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
+- [ ] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
+  The sixth bug with one cause, so a rewrite and not another special case. Approach review first: how the browser learns the id of its own send, and which agents keep the sender line in their record.
 
 ## Keel
 
@@ -163,7 +167,9 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
     { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "waitsFor": "A quiet moment: nobody uses the setting. Before the update that removes it, check that no installed config holds the key.", "complexity": "standard", "gate": "none" },
     { "task": "5.19", "ticket": "CAI-6749", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
-    { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
+    { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "5.21", "ticket": "CAI-6811", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.22", "ticket": "CAI-6812", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
