@@ -240,9 +240,9 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Comes before 4.45. The balancer writes the whole request of a failed call to a log file, also with its request log off.
 
-- [ ] 4.48 The operator opens the Gemini balancer's own page on the gateway machine, as with TeamClaude and codex-lb (CAI-6824)
+- [ ] 4.48 The Usage page shows the Gemini balancer's keys, their use and their errors (CAI-6824)
 
-  Starts after 4.45. First find out why the page is switched off and whether the pinned version includes it in the image or downloads it on startup. If its own page cannot meet the ticket, Cairn's Usage page shows the same facts. Only the gateway machine can reach the page, and no key is shown in full.
+  Starts after 4.45 and 7.34. The balancer's own page stays off: the pinned image does not include it, the program downloads it from the latest release at startup, and the page could then change keys from any fleet machine that has the balancer's key. No key is shown in full.
 
 - [x] 4.49 The connector keeps one Claude port open for programs started by hand, and writes its number to a file (CAI-6834)
 
@@ -460,11 +460,11 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 7.38 Settings adds and removes an Anthropic API key in TeamClaude, and no request uses it unless it names that key (CAI-6926)
 
-  Starts after 7.31 and 7.34, whose way for a key it uses. The key is saved as an account that is switched off, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A gateway with only a paid key still counts as one without an account. The page says that a spending limit is set at Anthropic.
+  Starts after 7.31 and 7.34, whose way for a key it uses. The key is saved as an account that is switched off and named `paid-<name>`, in one write: rotation skips it, and a request that names it still reaches it. Shown in a throwaway TeamClaude: with every subscription full, a request that names no key does not reach it, also after a restart and after `cairn model-gateway update`. A paid key never counts as an account, and it can always be removed. The installer is not changed. The page says that a spending limit is set at Anthropic.
 
-- [ ] 7.39 Settings adds and removes an OpenAI API key in codex-lb, and no request uses it unless its caller is tied to that key (CAI-6927)
+- [ ] 7.39 Settings adds and removes an OpenAI API key in codex-lb, stored so that no request can use it (CAI-6927)
 
-  Starts after 7.38. codex-lb keeps the key encrypted as a model source. The same proof as 7.38, for every model name that an ordinary machine key can ask for. The page says that a spending limit is set at OpenAI.
+  Starts after 7.35 and 7.38. codex-lb keeps the key encrypted as a model source. Cairn stores it without models and switched off; 7.41 switches it on. Shown in a throwaway codex-lb: no request reaches it, whatever model it asks for, even after a restart and after `cairn model-gateway update`. The page says that a spending limit is set at OpenAI, and that a removed key is also deleted there.
 
 - [ ] 7.40 A Claude agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6928)
 
@@ -472,7 +472,11 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
 
-  Starts after 7.39 and 7.40. A paid start needs a client key that is tied to the paid source, and HTTP instead of a WebSocket. One short live run with a real key closes it; the operator is asked for that key only then.
+  Starts after 7.39, 7.40 and 7.42. It gives the paid source its models and switches it on. A paid start needs a client key that is tied to the paid source, and HTTP instead of a WebSocket. Its approach gate covers client keys made or changed after the source is on. One short live run with a real key closes it; the operator is asked for that key only then.
+
+- [ ] 7.42 Every client key that Cairn gives a machine is tied to an empty source in codex-lb (CAI-6941)
+
+  In codex-lb a client key that is tied to nothing may use every source that is switched on. A tie that fails is reported and never stops new Claude keys. Its approach is checked together with 7.41. Before the live gateway ties a key, one tied key works with a real subscription on the path that agents use, and 4.43 is done.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -576,7 +580,7 @@ Their numbers are not used again.
     { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47", "4.50"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
     { "task": "4.46", "ticket": "CAI-6755", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.47", "ticket": "CAI-6764", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
-    { "task": "4.48", "ticket": "CAI-6824", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.48", "ticket": "CAI-6824", "noPr": null, "dependsOn": ["4.45", "7.34"], "complexity": "judgment", "gate": "none" },
     { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
@@ -629,10 +633,11 @@ Their numbers are not used again.
     { "task": "7.35", "ticket": "CAI-6895", "noPr": "OPS", "dependsOn": ["7.2", "7.18", "7.36", "7.37"], "complexity": "standard", "gate": "none" },
     { "task": "7.36", "ticket": "CAI-6897", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
     { "task": "7.37", "ticket": "CAI-6902", "noPr": null, "dependsOn": ["7.17"], "complexity": "standard", "gate": "none" },
-    { "task": "7.38", "ticket": "CAI-6926", "noPr": null, "dependsOn": ["7.31", "7.34"], "complexity": "judgment", "gate": null },
-    { "task": "7.39", "ticket": "CAI-6927", "noPr": null, "dependsOn": ["7.38"], "complexity": "judgment", "gate": null },
+    { "task": "7.38", "ticket": "CAI-6926", "noPr": null, "dependsOn": ["7.31", "7.34"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.39", "ticket": "CAI-6927", "noPr": null, "dependsOn": ["7.35", "7.38"], "complexity": "judgment", "gate": "none" },
     { "task": "7.40", "ticket": "CAI-6928", "noPr": null, "dependsOn": ["7.38"], "complexity": "judgment", "gate": null },
-    { "task": "7.41", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["7.39", "7.40"], "complexity": "judgment", "gate": null },
+    { "task": "7.41", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["7.39", "7.40", "7.42"], "complexity": "judgment", "gate": null },
+    { "task": "7.42", "ticket": "CAI-6941", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "yo has a model that the operator wants lanes on.", "complexity": "judgment", "gate": "none" },

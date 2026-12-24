@@ -92,7 +92,7 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
 ## 4. Director report and status rule
 
 - [ ] 4.1 The director report is built from tracked work and delivered through the store-first message channel at the operator's chosen time
-- [ ] 4.2 A ready ticket that nobody starts is reported to the project's orchestrator and a day later to the director (CAI-5281)
+- [x] 4.2 A ready ticket that nobody starts is reported to the project's orchestrator and a day later to the director (CAI-5281) (merged: #746)
   Split after its approach review of Dec 24, 2026: 4.4 and 4.5 tell of tickets outside the plan, this task adds the ready ones, 4.7 reports a plan that cannot be read, 4.8 is the switch from the old program, 4.6 removes that program. The same message and rules as 4.4 and 4.5, from the times of 6.39. A ticket with an open question or a merged pull request is left out. A setting writes to the log only until the switch. Tests: ready after 6 hours and not before; both kinds in one message; an open question and its answer; from the log to sending.
 - [x] 4.3 AGENTS.md names Cairn's tracked-item state and the one-way Linear mirror in the status rule (merged: agent-config #697)
 - [x] 4.4 A crew hears of a ticket outside the plan twice, a day apart, and only a notice that was really typed counts as told (CAI-6840) (merged: #716)

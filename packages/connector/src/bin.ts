@@ -7,8 +7,8 @@ import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./loc
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
-import { createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
-import { openReviewCodexRoute } from "./model-gateway/launch-route.ts";
+import { createClaudeJudge, createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
+import { openReviewClaudeRoute, openReviewCodexRoute } from "./model-gateway/launch-route.ts";
 import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
@@ -353,12 +353,15 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   };
 }
 
-// The two judge settings exclude each other, so one scorer slot serves both.
-function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[2],
+// The three judge settings exclude each other, so one scorer slot serves all.
+export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[2], openClaudeRoute: Parameters<typeof createClaudeJudge>[2],
   judges: Parameters<typeof buildConnector>[0]["reviewHistory"], admissionService: Parameters<typeof createCodexJudge>[1],
   diagnostic: (message: string) => void) {
   if (judges?.subscriptionJudge) {
     return { subscriptionJudge: createSubscriptionJudge(judges.subscriptionJudge, admissionService, { diagnostic }) };
+  }
+  if (judges?.claudeJudge) {
+    return { subscriptionJudge: createClaudeJudge(judges.claudeJudge, admissionService, openClaudeRoute, { diagnostic }) };
   }
   if (!judges?.codexJudge) return {};
   return { subscriptionJudge: createCodexJudge(judges.codexJudge, admissionService,
@@ -589,7 +592,8 @@ export async function buildConnector(
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
-    ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options), config.reviewHistory, admissionService,
+    ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options),
+      (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
       onDiagnostic),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     shutdown,

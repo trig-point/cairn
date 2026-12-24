@@ -207,7 +207,7 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
     // An operation ID may name an earlier claim, which the connector can report without a judge.
     if (subscription && !callerOperationId && await io.judgeUnenrolled()) {
       return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE",
-        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge or reviewHistory.codexJudge. ${handoffAdvice}`, unsent);
+        `No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge, reviewHistory.codexJudge or reviewHistory.claudeJudge. ${handoffAdvice}`, unsent);
     }
     const reply = await io.judge(request);
     if (reply.kind === "not-configured") {
@@ -260,8 +260,10 @@ type InstalledRoute = ConfigError | { readonly kind: "not-configured" }
 
 // The data host never takes subscriptionJudge (the schema forbids it), so only a member can lack enrollment.
 export function isUnenrolledMember(
-  reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined; codexJudge?: object | undefined }, nodeId: string): boolean {
-  return reviewHistory.dataHostNodeId !== nodeId && reviewHistory.subscriptionJudge === undefined && reviewHistory.codexJudge === undefined;
+  reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined; codexJudge?: object | undefined;
+    claudeJudge?: object | undefined }, nodeId: string): boolean {
+  const { dataHostNodeId, subscriptionJudge, codexJudge, claudeJudge } = reviewHistory;
+  return dataHostNodeId !== nodeId && subscriptionJudge === undefined && codexJudge === undefined && claudeJudge === undefined;
 }
 
 async function loadInstalledReviewRoute(): Promise<InstalledRoute> {

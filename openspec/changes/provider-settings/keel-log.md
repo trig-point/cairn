@@ -26,3 +26,7 @@
 - 2026-12-24 | 7.39 | added | operator | He wants paid OpenAI keys with a place in Settings.
 - 2026-12-24 | 7.40 | added | operator | He wants Claude agents to work with an API key too.
 - 2026-12-24 | 7.41 | added | operator | He wants Codex agents to work with an API key too.
+- 2026-12-24 | 7.42 | added | split | The gate of 7.39 moved the ties of client keys out of it.
+- 2026-12-24 | 7.41 | dependency | split | A paid source may be switched on only after 7.42.
+- 2026-12-24 | 7.39 | dependency | missed | Settings reaches the live codex-lb only after 7.35.
+- 2026-12-24 | 4.48 | dependency | missed | The Usage page shows what 7.34 reads from the balancer.
