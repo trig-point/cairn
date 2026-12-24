@@ -1,5 +1,5 @@
 /*
- * The AIDB corpus tools and the boot-time search self-test. The host creates
+ * The AIDB corpus tools and the search self-test. The host creates
  * the server and the transport; everything below is registration only.
  */
 import type {McpServer, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -202,14 +202,9 @@ function formatSnapshotCommit(snapshotCommit: SnapshotCommit): string {
 	return snapshotCommit;
 }
 
-/** Search self-test + dense-cache warmer (CAI-118b). The connector's reader runs it
- *  once its client has initialized; other servers load at their first search. It builds
- *  the BM25 + dense indexes: warming the embedding cache so the first real
- *  query isn't slow, then runs a corpus-derived two-token probe and logs LOUD
- *  if a healthy search path returns zero. A single-token or substring path would
- *  pass other checks but fail this one; once dense is the primary and BM25 the
- *  fallback, a silent mis-degrade surfaces here. (Stale *process* detection is
- *  the build-hash line above; this catches a *new* build whose search is broken.) */
+/** Search self-test (CAI-118b), run by the connector's reader once it has initialized; other servers load at
+ *  their first search. It builds both indexes, then runs a corpus-derived two-token probe, which a silent
+ *  fall back to substring matching fails, and logs loudly when a healthy search path returns nothing. */
 export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Promise<void> {
 	let corpus: Awaited<ReturnType<typeof loadCorpus>> | undefined;
 	try {
@@ -1120,7 +1115,7 @@ registerTool(
 			"Report the live retrieval-index state: which engine a search is served by right now (hybrid | " +
 			"bm25), the corpus doc count, the embedder model id + vector dimension, whether the dense layer is " +
 			"degraded (and why), and the on-disk vector-cache size + the last build's cache hit-rate. The " +
-			"queryable form of the boot-line `search: … ready` log. Read-only.",
+			"queryable form of the self-test's `search: … ready` log line. Read-only.",
 		inputSchema: {},
 	},
 	async () => {
