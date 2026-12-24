@@ -58,7 +58,9 @@ Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | Conv
 - Both paths must be `True`.
 - **No backup folder:** the update stopped before it changed the stored data. Do not restore. Start the
   stopped tasks with `Start-ScheduledTask -TaskPath '\' -TaskName <name>` and look again.
-- **The steps have `store-backup` but no `install`:** the backup did not finish. Do not restore it.
+- **The steps have `store-backup` but no `install`:** the backup did not finish. Do not restore it. The
+  stored data was not changed: start the stopped tasks with
+  `Start-ScheduledTask -TaskPath '\' -TaskName <name>` and look again.
   `restore` refuses a backup with a missing file (`The backup folder has no operator-asks file.`), but
   it takes a file that was cut short as an empty store without saying so.
 
