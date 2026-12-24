@@ -378,7 +378,8 @@ void test("a Codex seat whose model the CLI does not offer is unavailable by nam
   if (options === "help") assert.fail("Expected review options");
   const codexCommand = codexFixture(root);
   const profile = reviewPanelProfile({ seatIds: options.seats.map(seat => seat.id), codex: codexCommand });
-  const seatContext = { repo, head, baseRef: head, prompt: "Review fixture", timeoutMs: 600_000, signal: context.signal };
+  const seatContext = { repo, head, baseRef: head, prompt: "Review fixture", timeoutMs: 600_000, signal: context.signal,
+    processGate: <TProcess,>(start: (record: (pid: number | undefined) => void) => TProcess) => Promise.resolve(start(() => undefined)) };
   const outcomes = [];
   for (const seat of options.seats) {
     outcomes.push((await launchSeat(seat, seatContext, { ...options, codexCommand }, { direct: undefined, gateway: undefined }, profile)).outcome);

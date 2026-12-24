@@ -337,6 +337,10 @@ function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined 
   return undefined;
 }
 
+function seatPin({ kind, model }: SignedInReviewSeatInput): SeatPin {
+  return { ...signedInReviewSeatPins[kind], ...(model !== undefined && { model }) };
+}
+
 export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, readProcessRows?: ReviewProcessRows): Promise<SignedInReviewResult> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (!Object.hasOwn(signedInReviewSeatPins, input.kind) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 ||
@@ -370,7 +374,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const preparationGate = snapshotPreparationGate(input.preparationGate, deadline, unverified);
     await resolveCheckout(input, deadline, gitEnv, git, reviewPreparation(preparationGate, signal, input.gateway ? unverified : undefined));
     step = "create the seat scratch directory";
-    const pin = { ...signedInReviewSeatPins[input.kind], ...(input.model !== undefined && { model: input.model }) };
+    const pin = seatPin(input);
     const { command, path } = reviewAgent(pin, repo, paths, input.codexCommand);
     if (!command) {
       const notice = pin.command === "muse" ? `: ${museFloorNotice}` : "";
