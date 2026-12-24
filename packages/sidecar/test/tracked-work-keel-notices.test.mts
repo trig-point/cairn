@@ -143,7 +143,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
       if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
-    director: { crews: crews ?? undefined, pane: () => { counts.director += 1; return DIRECTOR; } },
+    director: { crews: () => [...(crews ?? [])], pane: () => { counts.director += 1; return DIRECTOR; } },
     now: () => state.clock,
     diagnostics: (message) => diagnostics.push(message),
   });
@@ -963,6 +963,14 @@ void test("CAI-6819: a waiting director notice is withdrawn without a lane list 
   assert.equal(run.sent[0]!.receipts.wanted!(), false);
 });
 
+void test("CAI-6891: a crew unticked after the start no longer decides a keel notice", (context) => {
+  const crews = ["providers-orch"];
+  const { wanted } = waiting(context, "providers-orch", [LONER], crews);
+  assert.equal(wanted(), true);
+  crews.length = 0;
+  assert.equal(wanted(), false);
+});
+
 void test("CAI-6819: a waiting notice is withdrawn when another recipient or none is determined", (context) => {
   for (const named of ["other-orch", "stopped-orch"]) {
     const { store, itemId, run, wanted } = waiting(context, null, [BOSS, BUILDER]);
@@ -1002,7 +1010,7 @@ function toldBoard(context: TestContext, { roster = [ORCH], crew = "providers-or
   run.reads.policy = LASTING;
   const heard = (from = 0) => run.sent.slice(from).map(({ target, text }) => [target.occurrenceId, ...ticketsIn(text)]);
   const deliver = () => run.sent.forEach((_, index) => run.deliver(index));
-  return { store, itemId, run, heard, deliver, directorTold: () => store.keelNotices(itemId).flatMap(({ issueId, directorToldAt }) => directorToldAt === null ? [] : [issueId]) };
+  return { store, itemId, run, crews, heard, deliver, directorTold: () => store.keelNotices(itemId).flatMap(({ issueId, directorToldAt }) => directorToldAt === null ? [] : [issueId]) };
 }
 
 void test("CAI-6841: who hears of a never-told, a day-old and an hour-old ticket follows the crew's state and its place under the director", async (context) => {
@@ -1127,6 +1135,7 @@ void test("CAI-6841: a waiting copy is checked again right before it is typed", 
     { name: "the crew's own notice was typed first", change: ({ run }) => run.deliver(0), wanted: true },
     { name: "the crew can no longer be reached", change: ({ run }) => { run.state.fleet = { ...run.state.fleet, roster: [LONER] }; }, wanted: false },
     { name: "the project went to a crew the director does not direct", change: ({ store, itemId }) => { store.setOrchestratorName(itemId, "other-orch"); }, wanted: false },
+    { name: "the operator unticked the crew", change: ({ crews }) => { crews.length = 0; }, wanted: false },
     { name: "the ticket entered the plan", change: ({ store }) => observe(store, "project-1", { members: ["CAI-2", "CAI-3", "CAI-4"].map((key) => member(key)), keel: ["CAI-3"], readAt: NOW + MINUTE }), wanted: false },
   ];
   for (const row of cases) await context.test(row.name, (inner) => {

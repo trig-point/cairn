@@ -118,6 +118,7 @@ import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
+import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
 import { createRemoteAnswerPort } from "./answer/remote-port.ts";
@@ -742,9 +743,15 @@ export async function fleetRegistryRows(
   return [{ nodeId: credential.nodeId, credentialPath: connector.uplink.credentialPath }];
 }
 
-function configuredDirectorCopyCrews(config: CairnConfig["sidecar"], diagnostics: (message: string) => void) {
-  if (!config.directorCopyCrews?.length) diagnostics("Director copies disabled. No crews configured.");
-  return config.directorCopyCrews;
+/** A host without an uplink keeps no asks store, so only its config can name a crew. */
+function reportNoDirectedCrews(config: CairnConfig["sidecar"], hosted: boolean, asks: Readonly<{ readDirectedCrews(): string[] }>,
+  diagnostics: (message: string) => void): void {
+  const crews = hosted ? asks.readDirectedCrews() : config.directorCopyCrews;
+  if (!crews?.length) diagnostics("Director copies disabled. No directed crews.");
+}
+
+function trackedOrchestrators(store: Pick<TrackedWorkStore, "listItems"> | undefined): string[] {
+  return [...new Set(store?.listItems().flatMap(item => item.abandonment === null ? item.orchestratorName ?? [] : []))];
 }
 
 function reportLegacyFleetUplink(
@@ -1683,13 +1690,15 @@ async function composeStartedSidecar(
     return member === undefined ? null : { owner: askOwner(member)!, generation: member.credentialGeneration };
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
-  const directorCopyCrews = configuredDirectorCopyCrews(config.sidecar, diagnostics);
+  let readTrackedOrchestrators = (): string[] => [];
   const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, directorCopyCrews),
+      diagnostics, () => asks.readDirectedCrews()),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
-    nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`);
+    nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
+    { configured: config.sidecar.directorCopyCrews, tracked: () => readTrackedOrchestrators() });
+  reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const askRuns = createAskRuns({ database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer });
@@ -1722,8 +1731,9 @@ async function composeStartedSidecar(
   const readLanes = fleetReader(consumer, { hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) }, machineNameFor);
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: directorCopyCrews, pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) } } });
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) } } });
   seedRepositories(repositories, trackedWork.access?.store());
+  readTrackedOrchestrators = () => trackedOrchestrators(trackedWork.access?.store());
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
@@ -1791,6 +1801,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
+        directedCrews: () => asks.readDirectedCrews(),
         diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
