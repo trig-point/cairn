@@ -127,10 +127,10 @@ void test("Home loads the list, reloads it, and keeps an open Release question t
     const root = harness.createRoot(container);
     const render = (value: StuckStartsClient | undefined) => harness.act(() => root.render(harness.createElement(fleet.StuckStartsProvider,
       { value }, harness.createElement(fleet.StuckStarts, { machines: [{ machine: "member" }] }))));
-    Object.assign(window, { renderPanel: (connected: boolean) => render(connected ? client : undefined) });
+    document.addEventListener("panel-connection", (event) => render((event as CustomEvent<boolean>).detail ? client : undefined));
     render(client);
   }, sharedWebTestServerUrl());
-  const connect = (connected: boolean) => page.evaluate((next) => (window as unknown as { renderPanel(value: boolean): void }).renderPanel(next), connected);
+  const connect = (connected: boolean) => page.evaluate((next) => { document.dispatchEvent(new CustomEvent("panel-connection", { detail: next })); }, connected);
   const panel = page.getByRole("region", { name: "Stuck starts on member" });
   await panel.getByText("director 1").waitFor();
   const settled = panel.getByRole("listitem").filter({ hasText: "Terminal closed before the start was confirmed" });

@@ -439,6 +439,13 @@ export class LaneReservations {
       const observation = this.#observations.get(nodeId);
       if (observation !== undefined) this.observe(nodeId, observation);
     };
+    const recordRefusal = (phase: Row["phase"] | undefined, refusal: string, dispatch: string | undefined): void => {
+      if (phase === "create" || phase === "start") transition({ cause: refusal });
+      else if (phase === "done") {
+        transition({ refusal, ...(managed && failure !== undefined
+          ? { failure: { ...failure, reason: refusal, ...(dispatch === undefined ? {} : { dispatch }) } } : {}) });
+      }
+    };
     const reservation: LaneReservation = {
       id: randomUUID(),
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
@@ -510,11 +517,8 @@ export class LaneReservations {
           } else if (reply !== undefined && current?.reply === undefined) {
             transition({ reply });
             observeLatest();
-          } else if (refusal !== undefined && current?.reply === undefined && (current?.phase === "create" || current?.phase === "start")) {
-            transition({ cause: refusal });
-          } else if (refusal !== undefined && current?.phase === "done" && current.reply === undefined) {
-            transition({ refusal, ...(managed && failure !== undefined
-              ? { failure: { ...failure, reason: refusal, ...(dispatch === undefined ? {} : { dispatch }) } } : {}) });
+          } else if (refusal !== undefined && current?.reply === undefined) {
+            recordRefusal(current?.phase, refusal, dispatch);
           }
         } finally {
           this.#active.delete(key);
@@ -847,13 +851,7 @@ export class LaneReservations {
         this.recordLive(row, row, live, observation.position,
           launchMatches(live, row, observation) && this.decideOccurrence(row, row, live, "observation")?.save === true,
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
-      } else if (phase === "live" && !this.#restarting.has(row.id)
-        && observation.deferred?.has(binding.terminalId) !== true
-        // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
-        && provesManagedDeparture(observation.agents, binding.paneId,
-          row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
-          observation.panes.has(binding.paneId))
-        && row.position !== undefined && newerThan(observation.position, row.position)) {
+      } else if (this.departed(row, observation)) {
         this.store({ ...row, phase: "done" });
       }
     }
@@ -862,6 +860,17 @@ export class LaneReservations {
       if (this.#recovering) this.#recoveryRequested = true;
       else this.#refreshRecovery?.();
     }
+  }
+
+  private departed(row: Row, { agents, panes, deferred, position }: Observation): boolean {
+    const { binding } = row;
+    return row.phase === "live" && binding !== undefined && !this.#restarting.has(row.id)
+      && deferred?.has(binding.terminalId) !== true
+      // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
+      && provesManagedDeparture(agents, binding.paneId,
+        row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
+        panes.has(binding.paneId))
+      && row.position !== undefined && newerThan(position, row.position);
   }
 
   // A replaced control connection relists a sessionless lane under a new occurrence; counting follows it, the replay pin does not.

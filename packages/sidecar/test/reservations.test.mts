@@ -1475,7 +1475,7 @@ const exited = (attemptId: string) => ({ kind: "ready", attemptId, process: "exi
 
 const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] = [
   ["create", "a roster without its pane", { pane: "absent" }, "held"],
-  ["create", "a revoked attempt", { proof: () => ({ isCurrent: current, outcome: { kind: "revoked" } as RecoveredAttempt["outcome"] }) }, "held"],
+  ["create", "a revoked attempt", { proof: () => ({ isCurrent: current, outcome: { kind: "revoked" } }) }, "held"],
   ["create", "a connector no-write", { proof: bound("revoked", noWrite) }, "freed"],
   ["start", "a roster without its pane", { pane: "absent" }, "held"],
   ["start", "a listed pane with no agent", { pane: "listed" }, "held"],
@@ -1497,32 +1497,34 @@ const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] =
   ["live", "an absent pane on an onboarding claim", { pane: "absent", onboarding: true }, "freed"],
 ];
 
+async function slotOutcome(phase: SlotPhase, evidence: SlotEvidence): Promise<"held" | "freed"> {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const claimed = pool.claim(request, { ...caller,
+      ...(evidence.onboarding ? { onboarding: { repository: "owner/name", newestPullRequest: null } } : {}) });
+    assert.ok(claimed && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    if (phase !== "create") hold.beforeStart({ cairnAgentId: "identity" });
+    hold.finish();
+    if (phase === "live") observe(pool, 1, true);
+    if (evidence.restarting) pool.holdRestart(nodeId, agent.occurrenceId);
+    if (evidence.proof !== undefined) await pool.recover(() => Promise.resolve(evidence.proof!(hold.id)));
+    else {
+      const agents = (evidence.sessions ?? []).map((sessionId, index) =>
+        ({ ...agent, occurrenceId: `next-${index}`, sessionId, cairnAgentId: null, cairnAgentIdStatus: "unproven" }) as AgentStateMessage);
+      pool.observe(nodeId, { position: { sessionId: "feed", sequence: evidence.stale ? 1 : 2 }, agents,
+        panes: new Set(evidence.pane === "absent" ? [] : [binding.paneId]),
+        deferred: evidence.deferred ? new Set([binding.terminalId]) : undefined });
+    }
+    return pool.charge(nodeId) === 0 ? "freed" : "held";
+  } finally { pool.close(); }
+}
+
 void test("a slot is freed only by evidence the rule allows", async () => {
-  const outcomes: string[] = [];
   for (const [phase, name, evidence, expected] of slotRule) {
-    const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
-    try {
-      const claimed = pool.claim(request, { ...caller,
-        ...(evidence.onboarding ? { onboarding: { repository: "owner/name", newestPullRequest: null } } : {}) });
-      assert.ok(claimed && "reserve" in claimed);
-      const hold = claimed.reserve();
-      hold.beforeCreate();
-      hold.bind(binding);
-      if (phase !== "create") hold.beforeStart({ cairnAgentId: "identity" });
-      hold.finish();
-      if (phase === "live") observe(pool, 1, true);
-      if (evidence.restarting) pool.holdRestart(nodeId, agent.occurrenceId);
-      if (evidence.proof !== undefined) await pool.recover(() => Promise.resolve(evidence.proof!(hold.id)));
-      else {
-        const agents = (evidence.sessions ?? []).map((sessionId, index) =>
-          ({ ...agent, occurrenceId: `next-${index}`, sessionId, cairnAgentId: null, cairnAgentIdStatus: "unproven" }) as AgentStateMessage);
-        pool.observe(nodeId, { position: { sessionId: "feed", sequence: evidence.stale ? 1 : 2 }, agents,
-          panes: new Set(evidence.pane === "absent" ? [] : [binding.paneId]),
-          deferred: evidence.deferred ? new Set([binding.terminalId]) : undefined });
-      }
-      outcomes.push(`${phase}, ${name}: ${pool.charge(nodeId) === 0 ? "freed" : "held"}`);
-    } finally { pool.close(); }
-    assert.equal(outcomes.at(-1), `${phase}, ${name}: ${expected}`);
+    assert.equal(`${phase}, ${name}: ${await slotOutcome(phase, evidence)}`, `${phase}, ${name}: ${expected}`);
   }
 });
 

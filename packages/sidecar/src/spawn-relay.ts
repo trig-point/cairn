@@ -161,6 +161,11 @@ export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
+// An unconfirmed earlier start may have been dispatched, so its repeat must not say that nothing was.
+function claimRefusal(error: ReservationRefused): SpawnRelayReply {
+  return relayRefusal("spawn-failed", error.message, error instanceof StartUnconfirmed ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
+}
+
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
   return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
 }
@@ -430,7 +435,7 @@ export class SpawnRelay {
       });
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      return relayRefusal("spawn-failed", error.message, error instanceof StartUnconfirmed ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
+      return claimRefusal(error);
     } finally {
       if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
     }
