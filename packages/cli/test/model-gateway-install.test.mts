@@ -3642,8 +3642,7 @@ for (const [label, state] of [["running", {}], ["stopped", { running: false }], 
     assert.deepEqual(adapter.calls.filter(changesDocker).map((call) => call.argumentsList), []);
     assert.ok(output.includes(`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}.`), output.join("\n"));
     assert.equal(output.some((line) => line.startsWith("Ready: none. Not checked: Claude.")), true);
-    const saved = record.modelGateway!.resources.find((entry) => entry.kind === "container");
-    assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+    assert.equal(savedImage(record), pin.reference);
   }));
 }
 
@@ -3655,8 +3654,7 @@ void test("a missing TeamClaude is created, login container and all, from the ea
   const created = adapter.calls.filter((call) => call.argumentsList[0] === "run" && !call.argumentsList.includes("--rm"));
   assert.deepEqual(created.map((call) => [call.argumentsList.includes(pin.reference), call.argumentsList.includes(TEAMCLAUDE_IMAGE)]), [[true, false], [true, false]]);
   assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "pull"), false);
-  const saved = record.modelGateway!.resources.find((entry) => entry.kind === "container");
-  assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+  assert.equal(savedImage(record), pin.reference);
 }));
 
 void test("an earlier pin's local tag that points to another image is refused", async (t) => withTemporaryDirectory(async (directory) => {
@@ -3705,8 +3703,7 @@ for (const [label, confirmed, restart, accounts] of [["never confirmed", false, 
     assert.equal(record.modelGateway?.codexOnboarding?.confirmed, true);
     assert.equal(asked, 1);
     assert.deepEqual(adapter.calls.filter(changesDocker).map((call) => call.argumentsList), []);
-    const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container");
-    assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+    assert.equal(savedImage(record), pin.reference);
   }));
 }
 
@@ -3728,6 +3725,11 @@ void test("setup reads the accounts of an earlier pin's codex-lb on the old rest
     dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) });
   assert.equal(reading.state, "done-and-ours", JSON.stringify(reading));
 }));
+
+function savedImage(record: InstallRecord) {
+  const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container");
+  return saved?.kind === "container" ? saved.image : undefined;
+}
 
 /** Fails the Docker calls that match, until the returned function is called. */
 function failDocker(adapter: FakeDockerAdapter, matches: (argumentsList: readonly string[]) => boolean): () => void {
@@ -3790,8 +3792,7 @@ for (const { label, change, signIn, atConsent, outcome, server: expected } of ea
     assert.deepEqual(onServer.map(([, verb]) => verb), expected);
     assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "pull" || call.argumentsList[0] === "create"), false);
     assert.deepEqual([adapter.containers.get("teamclaude")?.containerId, adapter.containers.get("teamclaude")?.running], [server.containerId, true]);
-    const saved = record.modelGateway?.resources.find((entry) => entry.kind === "container" && entry.name === "teamclaude");
-    assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+    assert.equal(savedImage(record), pin.reference);
   }));
 }
 
