@@ -44,20 +44,20 @@ interface EchoTracking {
   readonly hidden: Set<string>;
   /** Each shown echo and the session it was first shown in; null until the agent has one. */
   readonly shown: Map<string, string | null>;
-  /** The browser's picture copies by the host's image ID, each kept until the host's picture is drawn or the wait ends. */
+  /** The browser's picture copies by the host's image ID, each kept until the host's picture is drawn, or until its send settles without one. */
   readonly copies: Map<string, string>;
   sessionId: string | null;
 }
 
 /** What the echoes read of the send store. */
 interface SendFeed {
-  get(sendId: string): Readonly<{ status: string }> | undefined;
+  get(sendId: string): Readonly<{ status: string; pageImageIds?: readonly string[] }> | undefined;
   subscribe(listener: () => void): () => void;
 }
 
-function forgetCopies(copies: Map<string, string>, isGone: (sendId: string) => boolean): void {
+function forgetCopies(copies: Map<string, string>, isGone: (sendId: string, imageId: string) => boolean): void {
   for (const imageId of copies.keys()) {
-    if (isGone(imageId.slice(0, imageId.lastIndexOf("-")))) copies.delete(imageId);
+    if (isGone(imageId.slice(0, imageId.lastIndexOf("-")), imageId)) copies.delete(imageId);
   }
 }
 
@@ -147,9 +147,9 @@ export class ChatEchoStore {
         if (status !== undefined && !SETTLED_STATUSES.has(status)) continue;
         tracking.shown.delete(sendId);
       }
-      forgetCopies(tracking.copies, (sendId) => {
-        const status = sends.get(sendId)?.status;
-        return status === undefined || status === "failed" || status === "not-received";
+      forgetCopies(tracking.copies, (sendId, imageId) => {
+        const send = sends.get(sendId);
+        return send === undefined || (SETTLED_STATUSES.has(send.status) && send.pageImageIds?.includes(imageId) !== true);
       });
     }
     this.#onChange();

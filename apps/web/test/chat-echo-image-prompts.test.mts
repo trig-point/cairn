@@ -47,8 +47,9 @@ function claudeRecord(sentText: string): CapturedClaudeRecord {
 const sessionId = "session";
 const scope = { nodeId: "orbit", vendor: "claude", paneId: "pane" } as const;
 
-function page(text: string, sends: readonly string[]) {
-  const item: TranscriptItem = { kind: "you", itemId: "record", revision: 1, recordedAt: null, text, clip: { clipped: false }, abandoned: false, sends: [...sends] };
+function page(text: string, sends: readonly string[], imageIds: readonly string[] = []) {
+  const images = imageIds.map((id) => ({ id, type: "png" as const, sizeBytes: 9, state: "kept" as const }));
+  const item: TranscriptItem = { kind: "you", itemId: "record", revision: 1, recordedAt: null, text, clip: { clipped: false }, abandoned: false, sends: [...sends], ...(images.length === 0 ? {} : { images }) };
   return { nodeId: scope.nodeId, sessionId, items: [item] };
 }
 
@@ -109,7 +110,7 @@ void test("a picture copy belongs to its send's id and the picture's number, wha
   const { sends, echoes, shown } = openChat(["first", "second"], "look", (sendId) => pictures.get(sendId)!);
   assert.deepEqual(shown().map(({ images }) => images),
     [["data:image/png;base64,iVBORw0KGgoA", "data:image/jpeg;base64,/9j/4AAA"], ["data:image/png;base64,iVBORw0KGgoB", "data:image/jpeg;base64,/9j/4AAB"]]);
-  sends.receivePage(page("look", ["second"]));
+  sends.receivePage(page("look", ["second"], ["second-1", "second-2"]));
   assert.equal(echoes.copyOf(scope, "second-1"), "data:image/png;base64,iVBORw0KGgoB");
   assert.equal(echoes.copyOf(scope, "second-2"), "data:image/jpeg;base64,/9j/4AAB");
   echoes.releaseCopy(scope, "second-1");
@@ -146,4 +147,17 @@ void test("an echo store that another one replaces on the same sends stops liste
   next.follow({ get: (sendId) => other.get(sendId), subscribe: () => { otherListeners += 1; return () => { otherListeners -= 1; }; } });
   new ChatEchoStore().follow(feed);
   assert.deepEqual([listeners, otherListeners], [1, 1]);
+});
+
+void test("a received send keeps only the picture copies its page has a picture for", () => {
+  const pictures = [{ data: "iVBORw0KGgoA" }, { data: "/9j/4AAA" }];
+  for (const [name, imageIds, kept] of [
+    ["the host recorded no picture, or the record was clipped before its ID", [], [false, false]],
+    ["another send's picture", ["other-1"], [false, false]],
+    ["one of two pictures", ["send-2"], [false, true]],
+  ] as const) {
+    const { sends, echoes } = openChat(["send"], "look", () => pictures);
+    sends.receivePage(page("look", ["send"], imageIds));
+    assert.deepEqual(["send-1", "send-2"].map((id) => echoes.copyOf(scope, id) !== undefined), kept, name);
+  }
 });

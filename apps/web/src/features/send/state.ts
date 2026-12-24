@@ -42,6 +42,8 @@ export interface SendRecord {
   readonly sentAt: string;
   /** When the send became `seen`. */
   readonly seenAt?: string;
+  /** The IDs of the pictures on the page that received the send. */
+  readonly pageImageIds?: readonly string[];
   readonly status: SendStatus;
   readonly errorCode?: ErrorMessage["code"];
   /** The sidecar's line for a refused image send, which is short enough to show as written. */
@@ -299,8 +301,9 @@ export class SendStateStore {
       .filter((record) => record.nodeId === nodeId && record.sessionId === sessionId
         && record.status !== "seen" && record.status !== "failed");
     if (received.length === 0) return;
+    const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
     for (const record of received) {
-      this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now() });
+      this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
     }
     this.publish();
   }
