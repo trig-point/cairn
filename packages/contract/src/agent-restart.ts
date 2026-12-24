@@ -13,6 +13,7 @@ export const AGENT_RESTART_OUTCOMES = [
   "no-name",
   "not-read-yet",
   "profile-pinned",
+  "home-folder",
   "exit-not-entered",
   "in-progress",
   "wrap-up-timeout",

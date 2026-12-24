@@ -36,6 +36,8 @@ export type RawObservedLaunch = Readonly<{
    */
   otherFlags?: readonly string[];
   profilePinned?: true;
+  /** A Claude start in the agent's folder would be refused as the home folder or above it. */
+  homeFolder?: true;
 }>;
 
 /** How a complete list's binder labelled an agent's Cairn agent ID (CAI-2034). */

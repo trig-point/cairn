@@ -159,7 +159,7 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
 }
 
 /** Until the project's own members are read, none of its plan's tickets counts as outside. */
-function placeTickets(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, tickets: KeelTickets | undefined): PlacedTickets {
+export function placeTickets(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, tickets: KeelTickets | undefined): PlacedTickets {
   const tracked = new Map<string, TicketHolder>();
   const outside = new Set<string>();
   for (const { ticket } of snapshot.tasks) {
@@ -186,7 +186,7 @@ export function plannedTickets(items: readonly KeelItem[]): Readonly<{ named: Re
 type KeelTaskState = PageKeel["tasks"][number]["state"];
 
 /** The one rule for a task's state, "ready" included: the page shows it and the refresher reads by it. */
-function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories) {
+export function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories) {
   const elsewhere = [...[...placed.tracked.values()].map(({ member: { identifier, category } }) => ({ identifier, category })),
     ...[...placed.outside].flatMap((identifier) => { const category = answered.get(identifier); return category === undefined ? [] : [{ identifier, category }]; })];
   const plan = planKeelTasks(snapshot.tasks, present, elsewhere);
