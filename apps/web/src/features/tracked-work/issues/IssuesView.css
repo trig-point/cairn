@@ -164,6 +164,14 @@
   background: var(--color-caution);
 }
 
+.tracked-issues__dot--ci-failed {
+  border: 1.5px solid var(--color-needs-human);
+}
+
+.tracked-issues__dot--in-ci {
+  background: var(--color-accent);
+}
+
 .tracked-issues__dot--in-review {
   border: 1.5px solid var(--color-accent);
 }
