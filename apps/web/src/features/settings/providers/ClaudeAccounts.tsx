@@ -35,8 +35,8 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       </ul>
     );
   }
-  // For Claude a missing login is not a normal setup, so it is said too.
-  const reason = read?.status === "unavailable" ? reasonText[read.reason] ?? "not configured" : live.isError ? "request refused" : null;
+  // A host without a Claude gateway is a normal setup and says nothing.
+  const reason = read?.status === "unavailable" ? reasonText[read.reason] : live.isError ? "request refused" : null;
   return (
     <>
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}

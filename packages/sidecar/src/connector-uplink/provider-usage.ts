@@ -1,5 +1,5 @@
 import {
-  decodeProviderUsageUpdate, isProviderUsageNonce, MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_FRESHNESS_MS,
+  decodeProviderUsageUpdate, isProviderUsageNonce, MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_FRESHNESS_MS, MAX_USAGE_MEASUREMENT_AGE_MS,
   PROVIDER_USAGE_VERSION, USAGE_PROVIDERS,
   type PlaneUsageWindow, type ProviderUsageEcho, type ProviderUsageEnvelope, type ProviderUsageProbe,
   type ProviderUsageUpdate, type ProviderUsageWindow, type UsageProvider, type UsageProviderState, type UsageSnapshot,
@@ -7,7 +7,6 @@ import {
 import type { ReviewCapacityClock } from "./review-capacity.ts";
 
 const maxPermits = 4;
-const maxMeasurementAgeMs = 15 * 60_000;
 type Source = Readonly<{ nodeId: string; mode: "managed" | "explicit" }>;
 type Leg = Readonly<{ id: string; nodeId: string; credentialGeneration: number }>;
 type Failure = Extract<UsageProviderState, { status: "unavailable" }>["reason"];
@@ -148,7 +147,7 @@ export class ProviderUsageReadings {
       if (window.status === "unavailable") return { status: "unavailable" };
       const cutoff = Math.min(
         window.resetAt === null ? Infinity : Date.parse(window.resetAt),
-        window.measuredAt === null ? Infinity : Date.parse(window.measuredAt) + maxMeasurementAgeMs,
+        window.measuredAt === null ? Infinity : Date.parse(window.measuredAt) + MAX_USAGE_MEASUREMENT_AGE_MS,
       );
       const stale = cutoff <= expiryWallMs;
       if (!stale) nextWindow = Math.min(nextWindow, cutoff - expiryWallMs);

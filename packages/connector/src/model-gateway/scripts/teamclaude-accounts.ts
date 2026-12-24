@@ -40,7 +40,15 @@ async function run() {
     accounts: stored.filter(anthropic).map((account) => ({
       id: account.id, name: safe(account.name), identities: [account.id, account.accountUuid, account.orgUuid, account.email],
     })),
-    rows: (status.accounts ?? []).filter(anthropic).map((row) => ({ ...row, name: safe(row.name) })),
+    // Only what teamClaudeAccountRow reads: a balancer's own error text never leaves.
+    rows: (status.accounts ?? []).filter(anthropic).map((row) => ({
+      name: safe(row.name), status: row.status, disabled: row.disabled, cordoned: row.cordoned,
+      errorReason: row.errorReason ? { code: row.errorReason.code } : null,
+      credentialRejectedUntil: row.credentialRejectedUntil, entitlementDeniedUntil: row.entitlementDeniedUntil,
+      billingRejectedUntil: row.billingRejectedUntil,
+      quota: Object.fromEntries(["unified5h", "unified5hReset", "unified5hSeenAt", "unified7d", "unified7dReset", "unified7dSeenAt"]
+        .map((field) => [field, row.quota?.[field]])),
+    })),
   };
 }
 

@@ -42,6 +42,8 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now }: R
     const inspect = async (argumentsList: readonly string[]) => await docker(argumentsList, undefined, DOCKER_CAP_MILLISECONDS, signal);
     const found = await inspect(["container", "inspect", "--format", "{{.Id}} {{.State.Running}} {{.Image}}", MODEL_GATEWAY_CONTAINER_NAMES.claude]);
     const [id, running, image] = found.stdout.trim().split(" ");
+    // 124 and 127: Docker was killed at its cap or could not be reached, which says nothing about TeamClaude.
+    if (found.exitCode === 124 || found.exitCode === 127) return unavailable("read-failed");
     if (found.exitCode !== 0 || running !== "true" || !/^[a-f0-9]{64}$/u.test(id ?? "")) return unavailable("not-teamclaude");
     const digests = await inspect(["image", "inspect", "--format", "{{json .RepoDigests}}", image!]);
     const list = parsed(digests.stdout);

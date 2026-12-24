@@ -4,6 +4,7 @@ import {
   requestProviderAccounts, type ProviderAccount, type ProviderAccountsResult, type ProviderAccountsUnavailable,
   type ProviderAccountsSignIn, type ProviderAccountsWrite, type UsageProviderState,
 } from "@cairn/contract";
+import { MAX_USAGE_MEASUREMENT_AGE_MS } from "@cairn/contract/fleet";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
@@ -119,9 +120,12 @@ export function labels(accounts: readonly ProviderAccount[], shown: Shown): read
   });
 }
 
-/** A window whose reset has passed no longer describes the account, as on the Usage page. */
+/** Stale by the Usage page's rule: the reset has passed, or the measurement is too old. */
 export function shown(window: ProviderAccount["fiveHour"], now: number) {
-  return window.status === "available" ? { ...window, stale: window.resetAt !== null && Date.parse(window.resetAt) <= now } : window;
+  if (window.status !== "available") return window;
+  const reset = window.resetAt !== null && Date.parse(window.resetAt) <= now;
+  const old = window.measuredAt !== null && Date.parse(window.measuredAt) + MAX_USAGE_MEASUREMENT_AGE_MS <= now;
+  return { ...window, stale: reset || old };
 }
 
 /** codex-lb's own list where this operator can read it, else the rows the Usage page shows. */

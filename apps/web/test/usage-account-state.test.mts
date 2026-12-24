@@ -98,6 +98,27 @@ void test("a Codex list that cannot be read says why and keeps the Usage rows", 
   assert.match(rows[1] ?? "", /Live list unavailable: login refused<.*>Work</su);
 });
 
+void test("a Claude list that cannot be read says why and keeps the Usage rows, and a host without one says nothing", () => {
+  const reading: UsageReading = { kind: "ready", providers: { codex: { status: "unconfigured" },
+    claude: { status: "fresh", observedAt, accounts: [account("Work", "active")] } } };
+  const claudeRow = (reason: "read-failed" | "not-configured") => {
+    const client = new QueryClient();
+    client.setQueryData(["settings", "provider-accounts", "claude"], { status: "unavailable", reason });
+    return providerRows(settingsMarkup(reading, undefined, client))[0] ?? "";
+  };
+  assert.match(claudeRow("read-failed"), /Live list unavailable: read failed<.*>Work</su);
+  assert.doesNotMatch(claudeRow("not-configured"), /Live list unavailable/u);
+  assert.match(claudeRow("not-configured"), />Work</u);
+});
+
+void test("a window measured too long ago is marked stale in the live Codex list", () => {
+  const window = (measuredAt: string) => ({ status: "available", percentUsed: 40, resetAt: null, measuredAt }) as const;
+  const rows = providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } },
+    { status: "available", observedAt, accounts: [{ handle: "a", accountState: "active", displayLabel: "Work",
+      fiveHour: window("2000-01-01T00:00:00.000Z"), weekly: window(new Date().toISOString()) }] }));
+  assert.equal(rows[1]?.match(/>Stale</gu)?.length, 1);
+});
+
 void test("a window whose reset has passed is marked stale in the live Codex list", () => {
   const past = { status: "available", percentUsed: 40, resetAt: "2000-01-01T00:00:00.000Z", measuredAt: null } as const;
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } },

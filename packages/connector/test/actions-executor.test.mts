@@ -5567,6 +5567,18 @@ void test("cancelling a balancer account list aborts the read", async () => {
   assert.equal(signal?.aborted, true);
 });
 
+void test("a Claude account list reaches the Claude port, and reads not configured without one", async (context) => {
+  const unused = () => Promise.reject(new Error("unused"));
+  const listed = { status: "unavailable", reason: "unsupported" } as const;
+  for (const [claude, result] of [[{ list: () => Promise.resolve(listed) }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
+    const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
+      codex: { list: unused, write: unused, signIn: unused }, ...(claude === undefined ? {} : { claude }) } } });
+    world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "list" }, "claude-list"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "ok", result });
+  }
+});
+
 void test("a balancer sign-in reaches the sign-in port and not the writes", async (context) => {
   const asked: unknown[] = [];
   const unused = () => Promise.reject(new Error("unused"));
