@@ -3,7 +3,8 @@
  * file-backed JSONL transcript readers.
  */
 import { createHash } from "node:crypto";
-import type { TranscriptClip, TranscriptItem } from "@cairn/contract/fleet";
+import type { findSentIds } from "@cairn/contract";
+import { isHarnessVersion, type TranscriptClip, type TranscriptItem } from "@cairn/contract/fleet";
 import { JsonlFileReaderError, type JsonlRawRecord } from "./jsonl-file-reader.ts";
 import { TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptReaderPage } from "./registry.ts";
 
@@ -190,6 +191,33 @@ export function changedBetween(
 export function countDrop(drops: Map<string, number>, kind: string): void {
   const counted = drops.has(kind) || drops.size < MAX_DROP_KINDS ? kind : "other";
   drops.set(counted, (drops.get(counted) ?? 0) + 1);
+}
+
+/** What is wrong with the sender IDs of one prompt record, each labelled with the agent program that wrote it. */
+export function sentIdProblems(found: ReturnType<typeof findSentIds>, shown: boolean, program: string, version: unknown): string[] {
+  const readable = found.ids.length > 0;
+  const label = `${program} ${isHarnessVersion(version) ? version : "unknown"}`;
+  return [
+    ...(found.unreadable === 0 ? [] : [`${readable ? "unreadable-beside-readable" : "no-readable-id"} (${label})`]),
+    ...(shown || !readable ? [] : [`dropped-with-readable-id (${label})`]),
+  ];
+}
+
+/** One session's count of prompt records per sender ID problem, reported again whenever one rises. */
+export class SentIdCounts {
+  private readonly counts = new Map<string, number>();
+  private risen = false;
+
+  public add(problems: readonly string[]): void {
+    for (const problem of problems) countDrop(this.counts, problem);
+    this.risen ||= problems.length > 0;
+  }
+
+  public report(onDiagnostic: (message: string) => void, session: string): void {
+    if (!this.risen) return;
+    this.risen = false;
+    onDiagnostic(`${session}: prompt records with a sender ID problem: ${sortedCounts(this.counts)}`);
+  }
 }
 
 type CursorCodec = Readonly<{
@@ -455,8 +483,11 @@ export function itemIdFor(key: string): string {
 }
 
 export function describeDrops(drops: ReadonlyMap<string, number>): string {
-  const counts = [...drops].sort(([left], [right]) => left.localeCompare(right)).map(([kind, count]) => `${kind}=${count}`);
-  return counts.length === 0 ? "dropped nothing" : `dropped by kind: ${counts.join(", ")}`;
+  return drops.size === 0 ? "dropped nothing" : `dropped by kind: ${sortedCounts(drops)}`;
+}
+
+function sortedCounts(counts: ReadonlyMap<string, number>): string {
+  return [...counts].sort(([left], [right]) => left.localeCompare(right)).map(([kind, count]) => `${kind}=${count}`).join(", ");
 }
 
 export function recordedAtOf(value: unknown): string | null {

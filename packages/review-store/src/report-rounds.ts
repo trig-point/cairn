@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
+import { judgeRun, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
@@ -15,6 +16,7 @@ export type RoundDetail = Readonly<{
   findings: readonly { seats: ReadonlySet<string>; assessment: string }[];
   timeMs: number | null;
   judge: Judge;
+  runs: readonly TokenRun[];
 }>;
 
 export type ReportRound = {
@@ -101,9 +103,21 @@ function reportSeat(outcome: Record<string, unknown>): ReportSeat {
   };
 }
 
-function detail(payload: StoredPayload, judge: Judge, timeMs: number | null): RoundDetail {
+/** Every selected or recorded seat, and every judge run that was not skipped. */
+function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: readonly Run[]): TokenRun[] {
+  const outcomes = new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), entry.outcome]));
+  // A caller's own review is counted only when its tokens were recorded.
+  const seats = [...new Set([...selected, ...outcomes.keys()])]
+    .filter((seat) => !seat.startsWith("caller:") || Boolean(outcomes.get(seat)?.usage))
+    .map((seat) => seatRun(seat, outcomes.get(seat)));
+  return [...seats, ...judges.filter((run) => run.status !== "skipped").flatMap((run) => judgeRun(run) ?? [])];
+}
+
+function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
+  const selected = (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId);
   return {
-    selected: (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId),
+    selected,
+    runs: tokenRuns(payload, selected, judges),
     seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(entry.outcome)])),
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
@@ -114,7 +128,7 @@ function detail(payload: StoredPayload, judge: Judge, timeMs: number | null): Ro
   };
 }
 
-type Run = { judge_run_id: string; round_key: string; status: string; failure_code: string | null; recorded_at: string };
+type Run = JudgeSpend & { judge_run_id: string; round_key: string; failure_code: string | null; recorded_at: string };
 
 function judgeOf(database: DatabaseSync, runs: readonly Run[], now: string, clock: typeof hostJudgeClock): Judge {
   const latest = runs[0];
@@ -132,7 +146,8 @@ function judgeOf(database: DatabaseSync, runs: readonly Run[], now: string, cloc
 function addDetails(database: DatabaseSync, rounds: readonly ReportRound[], times: Times, now: string, clock: typeof hostJudgeClock) {
   const byKey = new Map(rounds.map((round) => [round.key, round]));
   const keys = JSON.stringify([...byKey.keys()]);
-  const runs = Map.groupBy(database.prepare(`SELECT judge_run_id, round_key, status, failure_code, recorded_at FROM review_judge_run
+  const runs = Map.groupBy(database.prepare(`SELECT judge_run_id, round_key, status, failure_code, recorded_at,
+      model, cost_usd, cost_status, cost_unavailable FROM review_judge_run
     WHERE round_key IN (SELECT value FROM json_each(?)) ORDER BY recorded_at DESC, judge_run_id DESC`).all(keys) as Run[],
   (run) => run.round_key);
   const payloads = database.prepare(`SELECT round_key, payload_json FROM review_round
@@ -141,7 +156,8 @@ function addDetails(database: DatabaseSync, rounds: readonly ReportRound[], time
     const round = byKey.get(row.round_key) as ReportRound;
     const timed = times.get(row.round_key)?.timed;
     round.detail = detail(JSON.parse(row.payload_json) as StoredPayload,
-      judgeOf(database, runs.get(row.round_key) ?? [], now, clock), timed === undefined ? null : timed.to - timed.from);
+      judgeOf(database, runs.get(row.round_key) ?? [], now, clock), timed === undefined ? null : timed.to - timed.from,
+      runs.get(row.round_key) ?? []);
   }
 }
 
