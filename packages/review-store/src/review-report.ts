@@ -1,10 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import { hostJudgeClock } from "./judge-owner.ts";
+import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
 import { reportTimeZone, reportWindows, type Window } from "./report-window.ts";
-import { reportMarkdown } from "./review-report-markdown.ts";
 
-export const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
+const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
 const unreviewedShare = 0.1;
 const maximumProposals = 3;
 const quotaText = /quota|usage limit|limit is used up|rate.?limit|budget (has been )?exceeded|\b429\b/iu;
@@ -186,7 +185,7 @@ function proposals(week: WindowMetrics, previous: WindowMetrics) {
   return { status, items: items.slice(0, maximumProposals) };
 }
 
-function reportData(database: DatabaseSync, date: string, now: string, clock = hostJudgeClock) {
+export function reportData(database: DatabaseSync, date: string, now: string, clock: typeof hostJudgeClock) {
   const windows = reportWindows(date, Date.parse(now));
   const inside = (window: Window, at: number) => at >= window.from && at < window.to;
   const rounds = readReportRounds(database,
@@ -210,8 +209,3 @@ function reportData(database: DatabaseSync, date: string, now: string, clock = h
 }
 
 export type ReviewReport = ReturnType<typeof reportData>;
-
-export function queryReviewReport(database: DatabaseSync, date: string, now: string, clock = hostJudgeClock) {
-  const report = reportData(database, date, now, clock);
-  return { ...report, markdown: reportMarkdown(report) };
-}

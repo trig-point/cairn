@@ -1,5 +1,7 @@
+import type { DatabaseSync } from "node:sqlite";
+import { hostJudgeClock } from "./judge-owner.ts";
 import { reportTimeZone } from "./report-window.ts";
-import type { ReviewReport, WindowMetrics } from "./review-report.ts";
+import { reportData, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
 const eastern = new Intl.DateTimeFormat("en-US", {
   timeZone: reportTimeZone, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
@@ -55,7 +57,7 @@ function pullRequestLines(metrics: Section): string[] {
     ...list.map((entry) => `| ${cell(entry.repo)}#${entry.pr} | ${entry.rounds} | ${entry.commits} |`)];
 }
 
-export function reportMarkdown(report: ReviewReport): string {
+function reportMarkdown(report: ReviewReport): string {
   const { minimumCases, minimumKnownShare } = report.limits;
   const section = (title: string, metrics: Section) => ["", `## ${title}`, "", ...summaryLines(metrics, minimumCases),
     ...seatLines(metrics, minimumCases), ...pullRequestLines(metrics)];
@@ -77,4 +79,9 @@ export function reportMarkdown(report: ReviewReport): string {
     ...section("7 days before", report.previousWeek),
     "",
   ].join("\n");
+}
+
+export function queryReviewReport(database: DatabaseSync, date: string, now: string, clock = hostJudgeClock) {
+  const report = reportData(database, date, now, clock);
+  return { ...report, markdown: reportMarkdown(report) };
 }

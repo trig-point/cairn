@@ -5,9 +5,9 @@ import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 
-export type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
+type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
-export type ReportSeat = Readonly<{ reviewed: boolean; reason: string; vote: RoundVerdict | null }>;
+type ReportSeat = Readonly<{ reviewed: boolean; reason: string; vote: RoundVerdict | null }>;
 
 export type RoundDetail = Readonly<{
   selected: readonly string[];

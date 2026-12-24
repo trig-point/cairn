@@ -10,7 +10,7 @@ import { checkJudgeOwner, judgeRefusal, prepareHostJudgeClock } from "./judge-ow
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
-import { queryReviewReport } from "./review-report.ts";
+import { queryReviewReport } from "./review-report-markdown.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
 import { queryLiveScorecard } from "./scorecard.ts";
