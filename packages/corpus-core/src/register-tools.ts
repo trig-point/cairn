@@ -202,8 +202,8 @@ function formatSnapshotCommit(snapshotCommit: SnapshotCommit): string {
 	return snapshotCommit;
 }
 
-/** Boot-time search self-test + dense-cache warmer (CAI-118b). Runs after the
- *  transport connects (non-blocking) so tools are live immediately. It builds
+/** Search self-test + dense-cache warmer (CAI-118b). The connector's reader runs it
+ *  once its client has initialized; other servers load at their first search. It builds
  *  the BM25 + dense indexes: warming the embedding cache so the first real
  *  query isn't slow, then runs a corpus-derived two-token probe and logs LOUD
  *  if a healthy search path returns zero. A single-token or substring path would

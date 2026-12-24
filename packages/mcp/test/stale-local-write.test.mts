@@ -111,7 +111,13 @@ async function fixture(context: TestContext, publication: "symlink" | "hardlink"
 		await rename(stagedEntry, entryPath);
 	};
 	return {
-		client, call, read, publisher, runtime, entryPath, bundleName, loadedPath, replaceEntry, configPath,
+		client, call, read, publisher,
+		log: () => stderr,
+		logged: (pattern: RegExp) => new Promise<void>(resolve => {
+			const look = () => { if (pattern.test(stderr)) resolve(); };
+			transport.stderr!.on("data", look);
+			look();
+		}), runtime, entryPath, bundleName, loadedPath, replaceEntry, configPath,
 		close: async () => {
 			await client.close();
 			await stderrClosed;
@@ -259,3 +265,24 @@ for (const publication of process.platform === "win32" ? ["hardlink"] as const :
 	}
 
 }
+
+void test("an ordinary client's server loads the search index only when it first searches", async context => {
+	const host = await fixture(context, "hardlink");
+	try {
+		const result = await host.client.callTool({name: "aidb_search", arguments: {query: "cai2731-local-guard"}});
+		assert.ok(JSON.stringify(result.content).includes(SEED_PATH), JSON.stringify(result));
+	} finally {
+		await host.close();
+	}
+	assert.doesNotMatch(host.log(), /\[cairn-mcp\] search: /u);
+	assert.equal(host.log().match(/\[cairn-mcp search\] /gu)?.length, 1, host.log());
+});
+
+void test("the connector reader's server checks search by itself at its start", async context => {
+	const host = await fixture(context, "hardlink", undefined, CORPUS_READER_MCP_CLIENT_NAME);
+	try {
+		await host.logged(/\[cairn-mcp\] search: \S+ ready \(\d+ docs/u);
+	} finally {
+		await host.close();
+	}
+});
