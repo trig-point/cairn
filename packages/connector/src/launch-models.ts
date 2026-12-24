@@ -361,14 +361,26 @@ function agentCommandRunner(
     let lookupFailure: BoundedRun | undefined;
     // The normal Windows probes share a cache across per-call launch environments.
     const windowsCacheEnvironment = platform === "win32" && options.cwd === undefined && options.run === undefined ? baseEnv : undefined;
+    // A POSIX lookup runs its own login shell, so this caller's limit reaches it as a signal.
+    const loginLimit = new AbortController();
+    const loginSignal = context.signal === undefined ? loginLimit.signal : AbortSignal.any([context.signal, loginLimit.signal]);
+    const loginExpired = () => platform !== "win32" && loginSignal.aborted;
     const resolveCli = options.resolveCli ?? createAgentCliResolver(platform, async (program, args, environment) => {
       const result = await capture(program, args, environment);
       if (result.kind === "exited") return { exitCode: result.code ?? 2, stdout: result.stdout, stderr: result.stderr ?? "" };
       lookupFailure = result.kind === "spawn-error" ? { ...result, code: undefined } : result;
       return { exitCode: 2, stdout: "", stderr: "" };
-    }, context.env, "login", windowsCacheEnvironment);
+    }, context.env, "login", windowsCacheEnvironment, loginSignal);
     try {
-      const lookUp = async (): Promise<SharedLookup> => ({ lookup: await resolveCli(kind), failure: lookupFailure });
+      const lookUp = async (): Promise<SharedLookup> => {
+        const limit = platform === "win32" ? undefined : context.timer.setTimeout(() => { loginLimit.abort(); }, context.deadlineMs);
+        try {
+          const lookup = await resolveCli(kind);
+          return { lookup, failure: loginExpired() ? { kind: "expired" } : lookupFailure };
+        } finally {
+          if (limit !== undefined) context.timer.clearTimeout(limit);
+        }
+      };
       const shared = options.shareLookup !== true || windowsCacheEnvironment === undefined ? await lookUp()
         : await shareRunningLookup(windowsCacheEnvironment, kind, context.signal, lookUp);
       if (shared === undefined) return { kind: "expired" };
@@ -376,6 +388,7 @@ function agentCommandRunner(
       if (!lookup.found) return failure ?? { kind: "spawn-error", code: lookup.absent ? "ENOENT" : undefined, message: lookup.detail };
       return await runResolvedAgentCli(lookup, subcommand, platform, capture);
     } catch (error) {
+      if (loginExpired()) return { kind: "expired" };
       return { kind: "spawn-error", code: undefined, message: error instanceof Error ? error.message : String(error) };
     }
   };

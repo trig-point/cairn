@@ -1,4 +1,4 @@
-import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
+import { createAgentCliResolver, resolveAgentCliInLoginShell, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type LoginShellOutput, type LoginShellStep, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { hasCode } from "./setup-tool-platform.ts";
 import type { SetupToolContext } from "./setup-tool-spec.ts";
@@ -29,10 +29,29 @@ async function captureServiceCommand(context: SetupToolContext, program: string,
   }
 }
 
+function loggedLoginShell(context: SetupToolContext): LoginShellStep {
+  return async (shell, args, run) => {
+    let output: LoginShellOutput | undefined;
+    let stopped = false;
+    try {
+      await runOutsideCommand(context, { tool: shell.split("/").at(-1)!, arguments: args, kind: "local" }, async (signal, record) => {
+        output = await run(signal);
+        stopped = signal.aborted;
+        // Thrown so the log row carries the error's code.
+        if (output.error !== undefined) throw output.error;
+        record({ exitCode: output.exitCode ?? 1, stderr: "" });
+      });
+    } catch (error) {
+      // A lookup that failed by itself is an answer; a cancel or a log fault is not.
+      if (stopped || output?.error === undefined) throw error;
+    }
+    return output!;
+  };
+}
+
 export function createSetupCliResolver(context: SetupToolContext, agents?: readonly ("claude" | "codex")[], transport: "service" | "direct" = "service") {
-  const runTool: ServiceCommandPolicy["capture"] = async (program, argumentsList, environment) => {
-    const executable = context.platform === "win32" ? windowsAgentPowerShell(context.environment) : program;
-    try { return await captureLoggedToolProcess(context, executable, argumentsList,
+  const runPowerShell: ServiceCommandPolicy["capture"] = async (_program, argumentsList, environment) => {
+    try { return await captureLoggedToolProcess(context, windowsAgentPowerShell(context.environment), argumentsList,
       environment ?? context.environment, { stderr: "bytes" }); }
     catch (error) { if (!hasCode(error, "ENOENT")) throw error; return { exitCode: 127, stdout: "", stderr: "Tool not found" }; }
   };
@@ -40,10 +59,9 @@ export function createSetupCliResolver(context: SetupToolContext, agents?: reado
     if (agents !== undefined && (command === "claude" || command === "codex") && !agents.includes(command)) {
       return Promise.resolve({ found: false, command, detail: "Not selected", deselected: true });
     }
-    const resolveCli = createAgentCliResolver(context.platform, context.platform === "win32" && transport === "service" ? createSetupCommandRunner(context) : runTool, loginEnvironment);
-    return context.platform === "win32"
-      ? withOutsideCommandStepFallback(WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, () => resolveCli(command))
-      : resolveCli(command);
+    if (context.platform !== "win32") return resolveAgentCliInLoginShell(command, loggedLoginShell(context), loginEnvironment, context.signal);
+    const resolveCli = createAgentCliResolver(context.platform, transport === "service" ? createSetupCommandRunner(context) : runPowerShell, loginEnvironment);
+    return withOutsideCommandStepFallback(WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, () => resolveCli(command));
   };
 }
 

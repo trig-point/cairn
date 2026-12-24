@@ -37,7 +37,11 @@ function loginShellLookupFailure(command: string, shell: string, error: Error): 
     ...(error instanceof LoginShellLookupTimeout ? { timedOut: true } : {}) };
 }
 
-type LoginShellOutput = { stdout: string; exitCode?: number; error?: Error };
+export type LoginShellOutput = { stdout: string; exitCode?: number; error?: Error };
+/** Wraps the login-shell run, to log or limit it. It cannot replace how the shell is run or its exit read. */
+export type LoginShellStep = (shell: string, args: readonly string[],
+  run: (signal?: AbortSignal) => Promise<LoginShellOutput>) => Promise<LoginShellOutput>;
+
 type LoginShellState =
   | { phase: "running" }
   | { phase: "reply-ready" }
@@ -171,7 +175,7 @@ function restrictLoginProfile(env: NodeJS.ProcessEnv, trustedPath: (path: string
 }
 
 /** Resolves a CLI and its PATH through the user's login shell. */
-export async function resolveAgentCliInLoginShell(command: string, runTool?: ServiceCommandPolicy["capture"],
+export async function resolveAgentCliInLoginShell(command: string, step?: LoginShellStep,
   environment = process.env, signal?: AbortSignal, filter?: {
     path: (path: string | undefined) => readonly string[];
     executable: (path: string) => string | undefined;
@@ -199,8 +203,9 @@ exit "$lookup_status"`;
   const env: NodeJS.ProcessEnv = { ...environment, PROCESS_LAUNCHED_BY_Q: "1" };
   const inheritedPath = filter?.path(environment.PATH) ?? [];
   if (filter !== undefined) restrictLoginProfile(env, filter.path, inheritedPath);
-  const output = await (runTool === undefined ? runLoginShell(shell, args, env, closing, filter === undefined ? undefined : "/", signal) : runTool(shell, args, env));
-  if ("error" in output && output.error !== undefined) {
+  const run = (runSignal = signal) => runLoginShell(shell, args, env, closing, filter === undefined ? undefined : "/", runSignal);
+  const output = await (step === undefined ? run() : step(shell, args, run));
+  if (output.error !== undefined) {
     return loginShellLookupFailure(command, shell, output.error);
   }
   if (output.exitCode !== 0 && output.exitCode !== 1 && output.exitCode !== 127) {
@@ -229,10 +234,11 @@ exit "$lookup_status"`;
     environment: agentEnvironment(environment, searchPath, posix) };
 }
 
+/** `runTool` runs the Windows lookup only. */
 export function createAgentCliResolver(platform: NodeJS.Platform, runTool?: ServiceCommandPolicy["capture"], environment = process.env,
   search: "login" | "provided-path" = "login", windowsCacheEnvironment?: NodeJS.ProcessEnv, posixSignal?: AbortSignal) {
   return platform === "win32" ? createWindowsAgentCliResolver(runTool, environment, search, windowsCacheEnvironment)
-    : (command: string) => resolveAgentCliInLoginShell(command, runTool, environment, posixSignal);
+    : (command: string) => resolveAgentCliInLoginShell(command, undefined, environment, posixSignal);
 }
 
 /** Qualifies an already-rendered service PATH using the environment the service will receive. */

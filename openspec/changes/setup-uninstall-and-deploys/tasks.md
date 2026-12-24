@@ -116,7 +116,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
 - [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
-- [ ] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
+- [x] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
 - [ ] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
 - [ ] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
 - [ ] 7.11 CAI-4508 cairn uninstall on a member whose join approval never completed exits 1 and leaves Cairn's tools and bin behind
