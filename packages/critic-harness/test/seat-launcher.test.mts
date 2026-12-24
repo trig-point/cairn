@@ -419,6 +419,28 @@ void test("committed-view streams accept only approved repository tools", () => 
   const silent = captureSeatOutput("claude", "fixture-model", "", viewToolNames);
   assert.deepEqual(silent.finish(exit), { status: "unavailable", reason: "CLI tool configuration is unqualified: missing start event" });
 });
+void test("a Claude review start may list only the account guard plugin", () => {
+  const guard = { name: "cc-plugin-sec-default", source: "cc-plugin-sec-default@builtin" };
+  const reason = (plugins: unknown, skills: string[] = []) => {
+    const capture = captureSeatOutput("claude", "fixture-model", "", true);
+    capture.record(JSON.stringify({ type: "system", subtype: "init", tools: [], mcp_servers: [], skills, plugins }));
+    const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+    return "reason" in outcome && outcome.reason.startsWith("CLI tool configuration is unqualified") ? outcome.reason : "qualified";
+  };
+  const refused = (found: string) => `CLI tool configuration is unqualified: ${found}`;
+  for (const [name, plugins, expected] of [
+    ["no plugin", [], "qualified"],
+    ["the guard", [guard], "qualified"],
+    ["another plugin", [{ source: "other@builtin" }], refused("plugin other@builtin")],
+    ["the guard and a second plugin", [guard, { source: "other@builtin" }], refused("plugin other@builtin")],
+    ["the guard twice", [guard, guard], refused("plugin cc-plugin-sec-default@builtin")],
+    ["its name from another source", [{ name: guard.name, source: "cc-plugin-sec-default@market" }], refused("plugin cc-plugin-sec-default@market")],
+    ["its name without a source", [{ name: guard.name }], refused("plugin cc-plugin-sec-default")],
+    ["no list", guard, refused("start event shape")],
+  ] as const) assert.equal(reason(plugins), expected, name);
+  assert.equal(reason([guard], ["review"]), refused("skill review"), "the guard is not a surprise");
+});
+
 void test("CLI seats are offered exactly the five read-only tools and no write tool", { skip: process.platform === "win32" }, context => {
   const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-cli-tools-")));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
