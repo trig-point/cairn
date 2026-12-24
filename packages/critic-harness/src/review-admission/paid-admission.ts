@@ -1,4 +1,4 @@
-import { runSeatCli, type CliSeatCapture, type CliSeatCommand, type SeatProcessGate, type SeatProcessWindow, type SignedInReviewResult } from "../seat-cli-process.ts";
+import { runSeatCli, type CliSeatCapture, type CliSeatCommand, type SeatLaunchRecord, type SeatProcessGate, type SeatProcessWindow, type SignedInReviewResult } from "../seat-cli-process.ts";
 import type { ReviewProcessRows } from "./calibration-processes.ts";
 
 export type PaidReviewWindow = SeatProcessWindow & Readonly<{ readRecoveryRows?: ReviewProcessRows | undefined }>;
@@ -21,7 +21,8 @@ export function checkPaidReviewTime(window: PaidReviewWindow, signal: AbortSigna
 }
 
 export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, cancellation: AbortSignal,
-  gate: SeatProcessGate, finish: (drained: boolean) => Promise<void>,
+  gate: <TResult>(start: (record: SeatLaunchRecord) => TResult, abandoned: AbortSignal) => Promise<Awaited<TResult>>,
+  finish: (drained: boolean) => Promise<void>,
   work: (permit: PaidReviewPermit, signal: AbortSignal) => Promise<TResult>): Promise<TResult> {
   const stop = new AbortController();
   const signal = AbortSignal.any([cancellation, stop.signal]);
@@ -44,9 +45,9 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
   const permit: PaidReviewPermit = {
     supervise(work) {
       checkPaidReviewTime(window, signal);
-      const guarded: SeatProcessGate = (start, role) => {
+      const guarded: SeatProcessGate = start => {
         checkPaidReviewTime(window, signal);
-        return gate(start, role);
+        return gate(start, signal);
       };
       return track(Promise.resolve().then(() => work(guarded, () => { drained = false; }, signal, () => {
         checkPaidReviewTime(window, signal);
@@ -61,7 +62,7 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
       const launched = runSeatCli(options, signal, capture, start => gate(record => {
         entered = true;
         return start(record);
-      }), () => checkPaidReviewTime(window, signal), window);
+      }, signal), () => checkPaidReviewTime(window, signal), window);
       return track(launched.then(result => {
         drained &&= result.canRemoveScratch;
         return result;
