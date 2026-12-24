@@ -86,7 +86,7 @@ export type PageInput = Readonly<{
   asks?: readonly PageAsk[];
   /** A connection's stored answers about plan tickets that no tracked project holds. */
   outsideTickets?: (connectionId: string) => OutsideEntries;
-  /** An open ticket's stored pull requests, looked up only for a ticket that would otherwise hold its project. */
+  /** An open ticket's stored pull requests, looked up when no lane, ask or review state decides whether it can move. */
   pullRequestsOf?: StatusInput["pullRequestsOf"];
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
   hostStarting?: boolean;

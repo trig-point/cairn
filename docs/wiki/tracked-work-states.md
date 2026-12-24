@@ -53,13 +53,13 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 A project reads **Blocked**, with its reason, when none of its open tickets can move. The page and `cairn tracked-work` share one rule (`projectStatus`, `packages/sidecar/src/tracked-work-status.ts`).
 
-- **A ticket can move** when a lane works on it or waits for its own run, or when its lane's state is unknown. Otherwise an open ask holds it, in review too. Otherwise a ticket in review, or with an open pull request, can move. Otherwise an open blocker holds it, then the outside event its task waits for, if the ticket is not started. A ticket with none of these can move, in Backlog too.
+- **A ticket can move** when a lane works on it or waits for its own run, or when its lane's state is unknown. Otherwise an open ask holds it, in review too. Otherwise a ticket in review, or with an open pull request, can move; on a ticket that is not started, that read may be at most 10 minutes old. Otherwise an open blocker holds it, then the outside event its task waits for, if the ticket is not started. A ticket with none of these can move, in Backlog too.
 - **The reason** is one of "Waiting on you, and on CAI-n", "Waiting on you and an outside event", "Waiting on you", "Waits for CAI-n" and "Waits for: <event>". The ticket is the one at the end of the chain of blockers.
 - **A lane's question** counts in "needs you" but does not hold its ticket, since its orchestrator may answer it.
-- **Machines.** A machine that is switched off does not prevent Blocked; the status names it as not connected. A connected machine that gives no current lanes does prevent it, and so does a machine that is not connected in the first 5 minutes after the host starts.
-- **Old reads.** A project never reads Blocked on a failed or old read of its tickets, or while a finished ticket still has an open pull request.
+- **Machines.** A machine without a connection counts as switched off and does not prevent Blocked; the status names it as not connected. A connected machine that gives no current lanes does prevent it, and so does a machine that is not connected in the first 5 minutes after the host starts.
+- **Old reads.** A project never reads Blocked on a failed or old read of its tickets, while a finished ticket still has an open pull request, or before the first try to read a finished ticket's links.
 - **Two readers.** The command line may not see asks, so it can show a different status from the operator's page.
-- **Linear.** The mirror writes In progress for a Blocked project.
+- **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
 
 ## Tasks whose ticket is in another project

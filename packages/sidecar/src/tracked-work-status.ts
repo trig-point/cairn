@@ -3,6 +3,7 @@ import type { NotReportingReason, ProjectStatus } from "@cairn/contract/tracked-
 import { confirmedMembers, type Attention } from "./tracked-work-attention.ts";
 import { keelObservation } from "./tracked-work-keel-notes.ts";
 import { requestKey } from "./tracked-work-keys.ts";
+import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import type { OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
@@ -75,7 +76,13 @@ function missingReason(step: DerivedResult["decidedAtStep"], evidence: ItemEvide
 /** Only a fresh read of the tickets can say that nothing moves, and a finished ticket's open pull request still can. */
 function canJudge(input: StatusInput): boolean {
   const { membership: [membership], merges } = input.evidence;
-  return isFresh(input, membership) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
+  return isFresh(input, membership) && linksTried(input.evidence) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
+}
+
+/** Whether each finished ticket's links were asked for since it finished. A failed try counts, or a lasting failure would hide Blocked for good. */
+function linksTried({ links, ...evidence }: ItemEvidence): boolean {
+  const tried = new Set(links.flatMap(({ subject, rows }) => rows.map(({ scope }) => requestKey({ role: "links", subject, scope }))));
+  return (confirmedMembers(evidence) ?? []).every(({ issueRef, completion }) => completion === null || tried.has(requestKey({ role: "links", subject: issueRef, scope: { role: "links", completion } })));
 }
 
 /** Confirmed, within the connection's stale limit, with no later attempt that failed or was lost to a busy store. */
@@ -117,19 +124,22 @@ function blockedReason(input: StatusInput): string | null {
 
 /** What holds one open ticket, or null when it can move. A lane's question does neither: its orchestrator may answer it. */
 function holdReader(input: StatusInput): (member: Member) => Hold | null {
-  const { item, evidence, assignments, asked, policy, pullRequestsOf, closedSince } = input;
+  const { item, evidence, assignments, asked, now, policy, pullRequestsOf, closedSince } = input;
   const moving = new Set(assignments.filter(({ claim: { rowState } }) => rowState === "working" || rowState === "waiting-on-run" || rowState === "unknown").map(({ issueRef }) => refKey(issueRef)));
   const members = new Map((confirmedMembers(evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const readAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
   const plan = keelObservation(item, evidence);
   const tasks: StoredSnapshot<"keel">["tasks"] = plan !== undefined && "latest" in plan && isFresh(input, plan) ? plan.confirmed?.snapshot?.tasks ?? [] : [];
   const events = new Map(tasks.flatMap(({ ticket, waitsFor }) => (ticket === null || waitsFor === undefined ? [] : [[ticket.toUpperCase(), waitsFor] as const])));
+  // Only a started ticket's pull requests are always read, so there an old answer means a failing read, not a forgotten one.
+  const counts = ({ category }: Member, status: ReturnType<typeof confirmedPrStatus>) =>
+    status?.snapshot.state === "open" && (category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS);
   return (member) => {
     const key = refKey(member.issueRef);
     if (moving.has(key)) return null;
     if (asked.has(key)) return { kind: "ask" };
     if (isReviewState(policy, member.teamId, member.workflowStateId, member.workflowStateName)) return null;
-    if (pullRequestsOf?.(member.issueRef)?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "open") === true) return null;
+    if (pullRequestsOf?.(member.issueRef)?.some(({ row }) => counts(member, confirmedPrStatus(row))) === true) return null;
     const blockers = member.blockedBy.filter((blocker) => {
       const here = members.get(refKey(blocker.issueRef));
       return here !== undefined ? isOpen(here.category) : isOpen(blocker.category) && !closedSince(blocker, readAt);
@@ -166,7 +176,7 @@ export function closedSinceReader(items: readonly Readonly<{ evidence: ItemEvide
     for (const { evidence } of items) {
       const members = confirmedMembers(evidence) ?? [];
       const readAt = Date.parse(newestConfirmed(evidence.membership)?.readAt ?? "");
-      for (const member of members) if (!(newest.get(refKey(member.issueRef))?.readAt ?? -Infinity > readAt)) newest.set(refKey(member.issueRef), { readAt, member });
+      for (const member of members) if (readAt > (newest.get(refKey(member.issueRef))?.readAt ?? -Infinity)) newest.set(refKey(member.issueRef), { readAt, member });
     }
     return newest;
   };

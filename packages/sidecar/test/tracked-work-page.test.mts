@@ -5,6 +5,7 @@ import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, 
 import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type NotReportingReason, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, plannedTickets, readyTickets, type ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
+import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { refKey, requestKey, type ItemEvidence } from "../src/tracked-work-state.ts";
@@ -698,6 +699,9 @@ void test("a project whose open tickets all wait reads Blocked, and one ticket t
     ["in review", [[waiting, member("CAI-4", "review", [blockedBy("CAI-50")])]], "in-progress"],
     ["in review with an ask", [[waiting, member("CAI-4", "review")], { asks: ["CAI-4"] }], "Waiting on you, and on CAI-50"],
     ["an open pull request", [[waiting], { pullRequestsOf: () => openPr }], "in-progress"],
+    ["one last read ten minutes ago", [[waiting], { pullRequestsOf: () => openPr, evaluatedAt: T0 + PR_STATUS_MAX_AGE_MS }], "in-progress"],
+    ["one read longer ago, on a ticket nobody reads", [[waiting], { pullRequestsOf: () => openPr, evaluatedAt: T0 + PR_STATUS_MAX_AGE_MS + 1 }], "Waits for CAI-50"],
+    ["the same on a started ticket", [[member("CAI-1", "doing", [blockedBy("CAI-50")])], { pullRequestsOf: () => openPr, evaluatedAt: T0 + PR_STATUS_MAX_AGE_MS + 1 }], "in-progress"],
     ["an open pull request with an ask", [[waiting], { pullRequestsOf: () => openPr, asks: ["CAI-1"] }], "Waiting on you"],
     ["a started ticket whose task names an event", [[member("CAI-3", "doing")], { plan: event }], "in-progress"],
     ["an unstarted one", [[member("CAI-3", "todo")], { plan: event }], "Waits for: a vendor reply"],
@@ -759,6 +763,7 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
   const failedRows = (rows: ItemEvidence): ItemEvidence => ({ ...rows, membership: rows.membership.map((read) => ({ ...read, latest: { ...read.latest, outcome: "failed", failure: "linear: 502" } })) });
   const pullRequest = (state: "open" | "closed-unmerged") => (rows: ItemEvidence): ItemEvidence =>
     ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [row(read!.scope, { repositoryRef: ref("cairn", "github"), state })] })) });
+  const linksFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: [], links: rows.links.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "linear: 502")] })) });
   const event: StatusSetup = { plan: planFor("CAI-3", "a vendor reply") };
   const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
     ["at the stale limit", [[waiting], limit(60_000)], "Waits for CAI-50"],
@@ -768,6 +773,8 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
     ["the plan's latest read was dropped", [[member("CAI-3", "todo")], { ...event, ...lost("keel") }], "in-progress"],
     ["a finished ticket's pull request is open", [[waiting], { change: pullRequest("open") }], "in-progress"],
     ["it is closed", [[waiting], { change: pullRequest("closed-unmerged") }], "Waits for CAI-50"],
+    ["a finished ticket's links were never read", [[waiting], { change: (rows) => ({ ...rows, links: [] }) }], "in-progress"],
+    ["their first read failed", [[waiting], { change: linksFailed }], "Waits for CAI-50"],
   ];
   for (const [name, input, expected] of cases) assert.equal(reasonOf(...input), expected, name);
 });
@@ -780,16 +787,19 @@ void test("a project that has not begun stays Not started with its need-you coun
 });
 
 void test("a blocker outside the project counts as closed once a newer read says so, from another tracked project or the host's own", () => {
-  const elsewhere = (state: string, minutes: number): StatusSetup => {
-    const owner = projectHolding("owner", [member("CAI-50", state)], "later");
+  const holder = (state: string, minutes: number, name = "owner") => {
+    const owner = projectHolding(name, [member("CAI-50", state)], "later");
     const [read] = owner.evidence.membership;
-    return { others: [{ ...owner, evidence: { ...owner.evidence, membership: [{ ...read!, confirmed: { ...read!.confirmed!, readAt: iso(minutes) } }] } }] };
+    return { ...owner, evidence: { ...owner.evidence, membership: [{ ...read!, confirmed: { ...read!.confirmed!, readAt: iso(minutes) } }] } };
   };
+  const elsewhere = (state: string, minutes: number): StatusSetup => ({ others: [holder(state, minutes)] });
   const answered = (category: WorkflowCategory, minutes: number): StatusSetup => ({ outsideTickets: () => new Map([["CAI-50", answeredAt(minutes, category).get("PER-1")!]]) });
   const cases: readonly [string, StatusSetup, string][] = [
     ["a newer read shows it closed", elsewhere("done", 1), "in-progress"],
     ["an older read does", elsewhere("done", -1), "Waits for CAI-50"],
     ["a newer read shows it open", elsewhere("todo", 1), "Waits for CAI-50"],
+    ["two projects hold it, the older read first", { others: [holder("todo", 1), holder("done", 2, "second")] }, "in-progress"],
+    ["the same with the older read closed", { others: [holder("done", 1), holder("todo", 2, "second")] }, "Waits for CAI-50"],
     ["the host's newer read shows it canceled", answered("canceled", 1), "in-progress"],
     ["the host's older read does", answered("canceled", -1), "Waits for CAI-50"],
     ["the host's newer read shows it open", answered("started", 1), "Waits for CAI-50"],
