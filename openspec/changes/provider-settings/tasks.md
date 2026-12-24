@@ -4,7 +4,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 1. **Finish the Gemini balancer:** 4.47, then 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in when the connector there restarts anyway. 4.46 fits in anywhere.
 2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
-3. **Subscription accounts in Settings:** 7.2, 7.26, 7.24, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.4, 9.5 and 9.2.
 
@@ -312,7 +312,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
 
-  Only the pin; the old one moves to the list of earlier versions from 7.26. Starts after 7.24, which can replace the container. The quota probe is 7.25. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 7.24 makes no copy.
+  Only the pin; the old one moves to the list of earlier versions from 7.26. Starts after 7.24, which can replace the container, and 7.27. The quota probe is 7.25. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 7.24 makes no copy.
 
 - [ ] 7.5 OPS (no PR): on the live gateway, the operator sees every account and signs one Claude and one Codex account in again from the web app (CAI-4482)
 
@@ -401,6 +401,10 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 - [x] 7.26 An upgrade leaves a gateway container on an earlier pinned version alone, and its install record still loads (CAI-6744)
 
   Comes before 7.24. Today Cairn knows only the current pin, so after a new pin it refuses the container it made. It gets a list of its earlier versions, and the upgrade prints one line with the 7.24 command.
+
+- [ ] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
+
+  Comes before 7.4. Today the entry of a missing container on an earlier version looks like the entry of a container that its owner made. An uninstall then keeps Cairn's own volume, sign-ins included. A container on the current version is not remembered at all, so after a later version change the new version would start on the old volume. A test fails when a version changes and the old one is not listed.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -516,7 +520,7 @@ Their numbers are not used again.
     { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.23"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.2", "7.4", "7.23"], "complexity": "judgment", "gate": null },
-    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "7.24"], "complexity": "standard", "gate": "none" },
+    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "7.24", "7.27"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5016 decides which patched TeamClaude behaviours are kept.", "complexity": "judgment", "gate": "none" },
@@ -539,6 +543,7 @@ Their numbers are not used again.
     { "task": "7.24", "ticket": "CAI-6727", "noPr": null, "dependsOn": ["7.26"], "complexity": "judgment", "gate": "none" },
     { "task": "7.25", "ticket": "CAI-6728", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "7.26", "ticket": "CAI-6744", "noPr": null, "dependsOn": ["4.39"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.27", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["7.26"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "The operator decides how a Codex lane chooses a company endpoint.", "complexity": "judgment", "gate": "none" },
