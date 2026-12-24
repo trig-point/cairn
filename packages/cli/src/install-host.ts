@@ -82,7 +82,7 @@ function hostServiceManager(context: HostInstallContext, paths: HostPaths, resol
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
-type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[] };
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -228,7 +228,9 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
-    return withHerdrResume(stage === "services" && finish ? await finish(outcome, lock.lock) : outcome, attempt.resumeIssues);
+    const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
+    if (finished.status === "written" && attempt.additionKeptBack === true) context.print?.(HERDR_ADDITION_KEPT);
+    return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
     if (error instanceof MemberHandoffPending || error instanceof MemberHerdrConfigRecoveryError) {
       return withHerdrResume({ status: "refused", reason: error.message }, attempt.resumeIssues);
@@ -604,6 +606,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));
     const issues = readiness.status === "written" ? await restoreHerdr?.finish() : await restoreHerdr?.interrupted("Host services did not start");
     attempt.resumeIssues.push(...issues ?? []);
+    attempt.additionKeptBack = plans.some((plan) => plan.keptBack === true);
     if (readiness.status === "written") {
       await completeVerifiedUpgrade(backupPath, backup, context);
       step = "retired corpus sync cleanup";
@@ -891,7 +894,6 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
   const retry = notificationRetryOutcome(record, paths.recordPath);
   if (record.notificationRetry !== undefined) context.print?.(`notifications: service ${record.notificationRetry.operation} unconfirmed; rerun install to retry`);
   if (!ready.ready) return { status: "refused", reason: ready.reason, ...retry };
-  if (plans.some((plan) => plan.keptBack === true)) context.print?.(HERDR_ADDITION_KEPT);
   context.print?.(tunnelText === undefined ? "tunnel: run cairn setup connect" : "tunnel: registered; public hostnames have not been checked");
   return { status: "written", configPath: paths.configPath, role: "host", nodeId: request.nodeId, ...retry };
 }

@@ -270,8 +270,8 @@ for (const present of ["claude", "codex"]) void test(`macOS host installs with o
   assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
   assert.equal(progress.some(line => /checking (?:windows services|sidecar process)/u.test(line)), false, progress.join(""));
   fixture.launchctl.control.resolveCli = fixtureCliResolver;
-  // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
-  assert.equal((await runInstall({ ...rerun, restartHerdr: true }, { ...gateway.context, host: { ...gateway.context.host, resolveCli: fixture.launchctl.control.resolveCli } })).status, "written");
+  // Test contract corrected because: an agent CLI added in a folder Herdr already has renders the same definition, so it is no Herdr change (CAI-5889).
+  assert.equal((await runInstall(rerun, { ...gateway.context, host: { ...gateway.context.host, resolveCli: fixture.launchctl.control.resolveCli } })).status, "written");
   assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
 }));
 
@@ -1240,6 +1240,8 @@ void test("a host update after adding agy keeps a reordered recorded Herdr and r
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
     const after = (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).services[fixture.service("herdr")]!;
     const changed = fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap", "kickstart"].includes(call[1]!) && call.join(" ").includes(fixture.service("herdr")));
+    const connector = fixture.launchctl.calls.slice(calls).some(call => call[1] === "bootstrap" && call.join(" ").includes(fixture.service("connector")));
+    assert.equal(connector, pass === "first", pass);
     assert.deepEqual({ pass, changed, text: await readFile(definition.path, "utf8"), recorded: after.recorded?.[0]?.text, digest: after.appliedDigest,
       kept: fixture.output.slice(lines).filter(line => line === "Rerun with --restart-herdr to add new agents to Herdr (ends its panes).").length },
     { pass, changed: [], text: reordered, recorded: reordered, digest: saved.appliedDigest, kept: 1 });

@@ -1050,9 +1050,9 @@ async function deskMember(fixture: Fixture, before: Readonly<Record<string, stri
     const saved = (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).services["cairn.herdr"]!;
     return { digest: saved.appliedDigest, text: await readFile(saved.recorded![0]!.path, "utf8"), recorded: saved.recorded![0]!.text };
   };
-  const update = async (restartHerdr = false, overwrite = false) => {
+  const update = async (restartHerdr = false, overwrite = false, extra: Partial<typeof context> = {}) => {
     const [calls, lines] = [fixture.launchctl.calls.length, fixture.output.length];
-    const outcome = await runMemberInstall({ ...rerun, overwrite, ...(restartHerdr ? { restartHerdr } : {}) }, context);
+    const outcome = await runMemberInstall({ ...rerun, overwrite, ...(restartHerdr ? { restartHerdr } : {}) }, { ...context, ...extra });
     const changed = (label: string) => fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap", "kickstart"].includes(call[1]!) && call.join(" ").includes(label)).map(call => call[1]!);
     return { outcome, herdr: changed("cairn.herdr"), connector: changed("cairn.connector"), kept: fixture.output.slice(lines).filter(line => line === KEPT_LINE).length };
   };
@@ -1107,6 +1107,18 @@ void test("a changed Node folder beside an added agent still refuses and names t
   await symlink(process.execPath, join(next, "node"));
   Object.assign(member.context.member, { nodeProgram: join(next, "node") });
   assert.match(refusalReason((await member.update(false, true)).outcome), /EnvironmentVariables\.PATH/u);
+}));
+
+void test("a member update with a follow-up pass prints the kept-back line once, and not at all when the follow-up refuses", launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, { claude: "a" });
+  await member.desk.install({ claude: "a", agy: "g" });
+  fixture.control.admission = { kind: "admitted", nodeId: "member-node", canonicalCorpusNodeId: "host-node" };
+  // Only the follow-up pass changes the config, so refusing that write refuses after the first pass applied.
+  const refused = await member.update(false, false, { writeOperations: { ...nodeConfigWriteOperations, commitReplacing: (from, to) =>
+    to === fixture.paths.configPath ? Promise.reject(new Error("fixture config write refused")) : nodeConfigWriteOperations.commitReplacing(from, to) } });
+  assert.deepEqual([refused.outcome.status, refused.kept], ["refused", 0]);
+  const written = await member.update();
+  assert.deepEqual([written.outcome.status, written.kept], ["written", 1]);
 }));
 
 for (const paired of [false, true]) void test(`a stopped Herdr with an added agent ${paired ? "and a recorded pair needs consent" : "starts from its recorded definition"}`, launchdOnly, async () => sandbox(async (fixture) => {

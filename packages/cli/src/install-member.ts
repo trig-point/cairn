@@ -46,7 +46,8 @@ import { publicSetupFailureReason } from "./setup-types.ts";
 export type { MemberInstallRequest, MemberInstallContext } from "./member-install-types.ts";
 
 type PreparedMember = Readonly<{ plan: MemberConfigPlan; secret: string; ownership: readonly (Buffer | undefined)[] }>;
-type MemberInstallAttempt = ResolvedMemberContext & { resumeIssues: HerdrResumeIssue[] };
+type MemberNotes = { resumeIssues: HerdrResumeIssue[]; additionKeptBack: boolean };
+type MemberInstallAttempt = ResolvedMemberContext & { notes: MemberNotes; resumeIssues: HerdrResumeIssue[] };
 /** A route the host's acknowledgment decided; absent on the first pass, which leaves the config's route as it is. */
 type GatewayPass = Extract<MemberGatewayDecision, { kind: "own-logins" | "gateway-machine" | "client" }>;
 
@@ -106,8 +107,10 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
 
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const copies: string[] = [];
-  const resumeIssues: HerdrResumeIssue[] = [];
-  const outcome = withHerdrResume(await installMember(request, supplied, copies, resumeIssues, finish), resumeIssues);
+  const notes: MemberNotes = { resumeIssues: [], additionKeptBack: false };
+  const outcome = withHerdrResume(await installMember(request, supplied, copies, notes, finish), notes.resumeIssues);
+  // A follow-up pass plans again and can still refuse, so the line waits for the whole install.
+  if (outcome.status === "written" && notes.additionKeptBack) supplied.print?.(HERDR_ADDITION_KEPT);
   return outcome.status === "refused" && copies.length > 0 ? { ...outcome, reason: `${outcome.reason} (previous config saved: ${copies.join(", ")})` } : outcome;
 }
 
@@ -121,13 +124,13 @@ async function memberInputRefusal(request: MemberInstallRequest, supplied: Membe
   return undefined;
 }
 
-async function installMember(request: MemberInstallRequest, supplied: MemberInstallContext, copies: string[], resumeIssues: HerdrResumeIssue[],
+async function installMember(request: MemberInstallRequest, supplied: MemberInstallContext, copies: string[], notes: MemberNotes,
   finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const preflight = await memberInputRefusal(request, supplied);
   if (preflight !== undefined) return preflight;
   let toolTimeout: DOMException | undefined;
   const resolved = resolveMemberContext(supplied, request.launchDaemon);
-  const context: MemberInstallAttempt = { ...resolved, resumeIssues, manager: resolved.platform === "linux"
+  const context: MemberInstallAttempt = { ...resolved, notes, resumeIssues: notes.resumeIssues, manager: resolved.platform === "linux"
     ? captureMemberServiceTimeouts(resolved.manager, (error) => { toolTimeout ??= error; }) : resolved.manager };
   const { progress, phases, signal, print } = context;
   const progressContext = { progress, phases, signal, ...(print === undefined ? {} : { print }) };
@@ -496,7 +499,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
     await verifyPair();
     await setHerdrUserVariables(context, services);
     reportExternalHerdrRegistration(context, plan, services);
-    reportKeptAddition(context, services);
+    noteKeptAddition(context, services);
   });
   if (settled !== undefined) return settled;
   warnMissingGatewayKinds(context, plan, gateway);
@@ -560,7 +563,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
   reportExternalHerdrRegistration(context, plan, services);
   winners.forEach((line) => context.print?.(line));
-  reportKeptAddition(context, services);
+  noteKeptAddition(context, services);
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
 }
@@ -579,8 +582,8 @@ function reportExternalHerdrRegistration(context: ResolvedMemberContext, plan: M
   }
 }
 
-function reportKeptAddition(context: ResolvedMemberContext, services: readonly ServicePlan[]): void {
-  if (services.some((plan) => plan.keptBack === true)) context.print?.(HERDR_ADDITION_KEPT);
+function noteKeptAddition(context: MemberInstallAttempt, services: readonly ServicePlan[]): void {
+  if (services.some((plan) => plan.keptBack === true)) context.notes.additionKeptBack = true;
 }
 
 function memberOwnership(plan: MemberConfigPlan): Promise<(Buffer | undefined)[]> {
