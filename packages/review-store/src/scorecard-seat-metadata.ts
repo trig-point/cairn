@@ -1,7 +1,7 @@
 import type { ReviewPool } from "@cairn/contract/review-panel";
 
 const seatsByPool: Readonly<Record<ReviewPool, readonly string[]>> = {
-  "codex-cap": ["codex", "codex-exec-review", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol"],
+  "codex-cap": ["codex", "codex-exec-review", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol", "codex-gpt-6.1-terra"],
   "claude-cap": ["sonnet", "conventions"],
   "grok-subscription": ["grok", "grok-4.6", "grok-4.7"],
   "muse-cap": ["musewonder-full-1.0", "musewonder-1.0"],
