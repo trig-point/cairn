@@ -920,7 +920,7 @@ void test("CAI-6167: a store one version behind migrates, keeps its items and re
   const store = openStore(path);
   assert.equal(userVersion(path), MIGRATIONS.length + 1);
   assert.deepEqual(store.listItems().map((item) => item.itemId), ["item-1", "item-2"]);
-  assert.equal(store.recordKeelNotices("item-1", ["issue-a"]).kind, "recorded");
+  assert.equal(store.saveKeelNotices("item-1", []).kind, "saved");
   assert.deepEqual([...store.keelNotices("item-1")], ["issue-a"]);
   store.close();
 });

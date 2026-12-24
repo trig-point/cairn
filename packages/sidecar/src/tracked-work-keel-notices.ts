@@ -5,12 +5,22 @@ import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, ty
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeelMember } from "./tracked-work-page.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import { keelSourceOf, newestConfirmed, type ItemEvidence } from "./tracked-work-state.ts";
-import type { TrackedWorkStore } from "./tracked-work-store.ts";
+import type { KeelNoticeRow, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** Notices queued or being written at once across all projects; the rest wait for a later pass. */
 const KEEL_NOTICES_IN_FLIGHT = 4;
-/** Tickets named in one notice; the rest are counted and named by a later notice. */
-const KEEL_NOTICE_LISTED_MAX = 10;
+/** Tickets named in one notice, the first of them with their titles; the rest are counted and named by a later notice. */
+const KEEL_NOTICE_NAMED_MAX = 40;
+const KEEL_NOTICE_TITLED_MAX = 10;
+const HOUR_MS = 60 * 60_000;
+/** The shortest time between two notices of one project. */
+const KEEL_NOTICE_PROJECT_GAP_MS = HOUR_MS;
+/** How long a ticket may be outside the plan before its crew hears of it. */
+const KEEL_NOTICE_FIRST_AFTER_MS = 6 * HOUR_MS;
+/** How long after a notice that was, or may have been, typed the ticket is due again. */
+const KEEL_NOTICE_AGAIN_AFTER_MS = 24 * HOUR_MS;
+/** How often one crew hears of one ticket. */
+const KEEL_NOTICE_TIMES = 2;
 const TITLE_MAX = 80;
 const PROJECT_NAME_MAX = 120;
 const ORCHESTRATOR_NAME_MAX = 80;
@@ -39,14 +49,41 @@ export type KeelNoticeInput = Readonly<{
   refreshIntervalMs: number;
 }>;
 
-/** One evaluation round's fleet (read at most once) and claims (rebuilt only after a read lands), both only when an item has a ticket to announce, plus the items that sent in the round. */
-export type KeelNoticePass = { fleet?: FleetReading | null; claims?: Readonly<{ stamp: number; claims: readonly AssignmentClaim[] }>; started?: Set<string>;
+/** One evaluation round's fleet (read at most once) and claims (rebuilt only after a read lands), both only when an item has a ticket to announce, kept for the round. */
+export type KeelNoticePass = { fleet?: FleetReading | null; claims?: Readonly<{ stamp: number; claims: readonly AssignmentClaim[] }>;
   keelTickets?: Map<string, Readonly<{ stamp: number; resolve: ReturnType<typeof buildKeelTicketResolver> }>> };
 
-/** Where a notice goes now; `director` marks one that only a directed project may send. */
-type Recipient = Readonly<{ target: NoticeTarget; director?: true; why?: string }>;
+/** Who hears. `named` marks the orchestrator stored for the project; otherwise the crew is the one its lanes have now. */
+type Audience = "director" | Readonly<{ crew: string; named: boolean }>;
 
-/** The only transport for these notices; CAI-5281 replaces it with the stored message channel. */
+/** Where a notice goes now; only a directed project may send one to the director. */
+type Recipient = Readonly<{ target: NoticeTarget; audience: Audience; why?: string }>;
+
+/** The crew has heard nothing yet. Only a stored name starts the count again: the lanes' orchestrator can change back and forth. */
+const newTo = (row: KeelNoticeRow, { crew, named }: Exclude<Audience, "director">): boolean => row.crew === null || (named && row.crew !== crew);
+
+/**
+ * The tickets a notice to `audience` has to name at `now`; none within an hour of the project's last notice. The director
+ * hears at once and once, and only of a ticket no crew was told of. Reads nothing and changes nothing.
+ */
+export function dueTickets(members: readonly OutsideKeelMember[], rows: readonly KeelNoticeRow[], audience: Audience, now: number): readonly OutsideKeelMember[] {
+  const past = (at: string | null, wait: number): boolean => at === null || now - Date.parse(at) >= wait;
+  if (!rows.every(({ lastNoticeAt }) => past(lastNoticeAt, KEEL_NOTICE_PROJECT_GAP_MS))) return [];
+  const due = new Set(rows.filter((row) => {
+    if (audience !== "director" && newTo(row, audience)) return past(row.outsideSince, KEEL_NOTICE_FIRST_AFTER_MS);
+    const left = audience === "director" ? row.directorToldAt === null && row.toldTimes === 0 : row.toldTimes < KEEL_NOTICE_TIMES;
+    return left && past(row.lastNoticeAt, KEEL_NOTICE_AGAIN_AFTER_MS);
+  }).map(({ issueId }) => issueId));
+  return members.filter(({ category, issueRef }) => category !== "triage" && due.has(issueRef.externalId));
+}
+
+/** The row after a notice that was typed, or may have been: only a typed one counts as told. */
+function noticed(row: KeelNoticeRow, audience: Audience, at: string, typed: boolean): KeelNoticeRow {
+  if (audience === "director") return { ...row, lastNoticeAt: at, directorToldAt: typed ? at : row.directorToldAt };
+  return { ...row, lastNoticeAt: at, crew: audience.crew, toldTimes: (newTo(row, audience) ? 0 : row.toldTimes) + (typed ? 1 : 0) };
+}
+
+/** The only transport for these notices: typed into the recipient's pane. */
 function sendKeelNotice(reports: KeelNoticeOptions["reports"], target: NoticeTarget, text: string, receipts: NoticeReceipts): void {
   reports.submitNotice(target, text, receipts);
 }
@@ -54,7 +91,7 @@ function sendKeelNotice(reports: KeelNoticeOptions["reports"], target: NoticeTar
 /**
  * Tells a keeled project's orchestrator about open tickets outside the keel: the one the operator named, else the one
  * its lanes have. Failing both, the director hears, but only about a project of a crew it directs.
- * Each ticket is announced once per item until it enters the keel, closes, or leaves the project.
+ * A crew hears of a ticket twice, a day apart, until it enters the keel, closes, or leaves the project; the director once.
  */
 export class KeelNotices {
   readonly #options: KeelNoticeOptions;
@@ -88,16 +125,18 @@ export class KeelNotices {
     if (this.#stopped || item.abandonment !== null) return;
     const outside = outsideKeel(item, evidence, evaluatedAt, policy.staleAfterMs, () => this.#namedElsewhere(input, pass));
     if (outside.kind === "unconfirmed") return;
-    const members = outside.kind === "confirmed" ? outside.members : [];
-    const recorded = this.#reconcile(item.itemId, members);
-    if (outside.kind !== "confirmed" || recorded === undefined) return;
-    const unannounced = members.filter((member) => member.category !== "triage" && !recorded.has(member.issueRef.externalId));
-    if (unannounced.length === 0 || !this.#mayStart(item.itemId, evaluatedAt, pass)) return;
+    const rows = this.#reconcile(item.itemId, outside.kind === "confirmed" ? outside.members : [], evaluatedAt);
+    if (outside.kind !== "confirmed" || rows === undefined || !this.#mayStart(item.itemId, evaluatedAt)) return;
+    const { projectName, source, members } = outside;
+    // The fleet is read only when a ticket is due for someone it could name.
+    const anyone: readonly Audience[] = ["director", { crew: item.orchestratorName ?? "", named: item.orchestratorName !== undefined }];
+    if (anyone.every((audience) => dueTickets(members, rows, audience, evaluatedAt).length === 0)) return;
     const recipient = this.#recipient(input, pass);
     if (recipient === undefined || recipient === "nobody" || (this.#targetFloors.get(targetKey(recipient.target)) ?? -Infinity) > evaluatedAt) return;
-    const listed = unannounced.slice(0, KEEL_NOTICE_LISTED_MAX);
-    (pass.started ??= new Set()).add(item.itemId);
-    this.#send(input, recipient, listed, noticeText(outside.projectName, outside.source, listed, unannounced.length - listed.length) + (recipient.why ?? ""));
+    const due = dueTickets(members, rows, recipient.audience, evaluatedAt);
+    if (due.length === 0) return;
+    const named = due.slice(0, KEEL_NOTICE_NAMED_MAX);
+    this.#send(input, recipient, named, noticeText(projectName, source, named, due.length - named.length) + (recipient.why ?? ""));
   }
 
   /** A fresh membership can change which tickets another keel names for the owner. */
@@ -120,22 +159,24 @@ export class KeelNotices {
     return resolve(owner).namedElsewhere;
   }
 
-  /** Clears rows for tickets no longer outside the keel; reads first, so an unchanged pass opens no write. Undefined on a busy store. */
-  #reconcile(itemId: string, members: readonly OutsideKeelMember[]): ReadonlySet<string> | undefined {
-    const recorded = this.#options.store.keelNotices(itemId);
+  /** Adds a row for each ticket first seen outside the keel and drops those no longer there; an unchanged round opens no write. Undefined when nothing could be stored. */
+  #reconcile(itemId: string, members: readonly OutsideKeelMember[], at: number): readonly KeelNoticeRow[] | undefined {
+    const { store } = this.#options;
+    const stored = store.keelNotices(itemId);
     const outside = new Set(members.map(({ issueRef }) => issueRef.externalId));
-    const gone = [...recorded].filter((issueId) => !outside.has(issueId));
-    if (gone.length === 0) return recorded;
-    if (this.#options.store.clearKeelNotices(itemId, gone).kind === "busy") {
-      this.#diagnostics(`Tracked work: keel notices for ${itemId} were not cleared: the store was busy.`);
-      return undefined;
-    }
-    return new Set([...recorded].filter((issueId) => outside.has(issueId)));
+    const known = new Set(stored.map(({ issueId }) => issueId));
+    const added = [...outside].filter((issueId) => !known.has(issueId))
+      .map((issueId): KeelNoticeRow => ({ issueId, outsideSince: new Date(at).toISOString(), crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null }));
+    const gone = [...known].filter((issueId) => !outside.has(issueId));
+    if (added.length + gone.length === 0) return stored;
+    const saved = store.saveKeelNotices(itemId, added, gone);
+    if (saved.kind === "busy") this.#diagnostics(`Tracked work: tickets outside the keel of ${itemId} were not stored: the store was busy.`);
+    return saved.kind === "saved" ? [...stored.filter(({ issueId }) => outside.has(issueId)), ...added] : undefined;
   }
 
-  /** One notice per item in flight and per round, so an overflow batch waits for the next round. */
-  #mayStart(itemId: string, at: number, pass: KeelNoticePass): boolean {
-    return !this.#pending.has(itemId) && pass.started?.has(itemId) !== true && this.#pending.size < KEEL_NOTICES_IN_FLIGHT && (this.#itemFloors.get(itemId) ?? -Infinity) <= at;
+  /** One notice per item at a time, and a few across all of them. */
+  #mayStart(itemId: string, at: number): boolean {
+    return !this.#pending.has(itemId) && this.#pending.size < KEEL_NOTICES_IN_FLIGHT && (this.#itemFloors.get(itemId) ?? -Infinity) <= at;
   }
 
   /** The project's orchestrator as the board names it, or the director for a project it directs once a current roster shows none; `why` ends a notice the named one misses. Undefined means it cannot be determined yet. */
@@ -144,20 +185,20 @@ export class KeelNotices {
     const fleet = this.#fleetOf(pass);
     if (fleet === null) return undefined;
     const found = item.orchestratorName === undefined ? undefined : findOrchestrator(item.orchestratorName, fleet);
-    if (found?.state === "running") return toPane(paneOf(found.agent));
+    if (found?.state === "running") return toPane(paneOf(found.agent), { crew: item.orchestratorName!, named: true });
     // A missing list may hide the orchestrator, but never one that is already found by its name.
     if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return undefined;
     if (item.orchestratorName !== undefined && found !== undefined) {
       if (found.state === "unknown") return undefined;
-      return this.#directed(item, evidence) ? toPane(this.#directorPane(fleet), { director: true, why: missedText(item.orchestratorName, found.state) }) : "nobody";
+      return this.#directed(item, evidence) ? toPane(this.#directorPane(fleet), "director", missedText(item.orchestratorName, found.state)) : "nobody";
     }
     const claims = this.#claimsOf(pass, fleet);
     const { orchestrator } = deriveAttention({ item, evidence, evaluatedAt, policy: policy.derive, neglectWindowMs: this.#neglect, claims }).lanes;
     if (orchestrator !== null) {
       const row = fleet.roster.find(({ nodeId, message }) => nodeId === orchestrator.node && message.agentId === orchestrator.agentId);
-      return toPane(paneOf(row));
+      return toPane(paneOf(row), { crew: row?.message.agentName ?? row?.message.restoredName ?? orchestrator.name, named: false });
     }
-    return this.#directed(item, evidence) ? toPane(this.#directorPane(fleet), { director: true }) : "nobody";
+    return this.#directed(item, evidence) ? toPane(this.#directorPane(fleet), "director") : "nobody";
   }
 
   /** A named orchestrator decides; without one, a plan repository shared with a directed orchestrator's project does. */
@@ -200,45 +241,55 @@ export class KeelNotices {
     }
   }
 
-  /** False only when a notice that waited for its pane certainly should not go there now. */
-  #stillFor(input: KeelNoticeInput, queued: Recipient): boolean {
+  /** False only when a notice that waited for its pane certainly should not go there now, or names a ticket that changed. */
+  #stillFor(input: KeelNoticeInput, queued: Recipient, named: readonly OutsideKeelMember[]): boolean {
     const item = this.#options.store.item(input.item.itemId);
-    if (item === undefined) return false;
+    if (item === undefined || item.abandonment !== null) return false;
     const now = { ...input, item, evidence: loadItemEvidence(this.#options.store, item), evaluatedAt: Math.max(input.evaluatedAt, this.#now()) };
+    const pass = this.pass();
+    const outside = outsideKeel(item, now.evidence, now.evaluatedAt, input.policy.staleAfterMs, () => this.#namedElsewhere(now, pass));
+    if (outside.kind === "no-keel") return false;
+    const unchanged = (ticket: OutsideKeelMember) => outside.kind === "unconfirmed" || outside.members.some(({ issueRef, key, title, category }) =>
+      issueRef.externalId === ticket.issueRef.externalId && key === ticket.key && title === ticket.title && category !== "triage");
+    if (!named.every(unchanged)) return false;
     // Neither needs a lane list: the director's sentence names the queued orchestrator, and it only receives notices for directed projects.
-    if (queued.director && (item.orchestratorName !== input.item.orchestratorName || !this.#directed(item, now.evidence))) return false;
-    const current = this.#recipient(now, this.pass());
+    if (queued.audience === "director" && (item.orchestratorName !== input.item.orchestratorName || !this.#directed(item, now.evidence))) return false;
+    const current = this.#recipient(now, pass);
     if (current === undefined) return true;
     return current !== "nobody" && targetKey(current.target) === targetKey(queued.target) && current.why === queued.why;
   }
 
-  #send(input: KeelNoticeInput, recipient: Recipient, listed: readonly OutsideKeelMember[], text: string): void {
-    const { target } = recipient;
+  #send(input: KeelNoticeInput, recipient: Recipient, named: readonly OutsideKeelMember[], text: string): void {
+    const { target, audience } = recipient;
     const { item: { itemId }, refreshIntervalMs } = input;
     this.#pending.add(itemId);
     let withdrawn = false;
     // A refused or expired send waits one refresh interval, for this item and for any notice to the same pane.
-    const settled = (written: boolean) => {
+    const settled = (outcome: ReportOutcome) => {
       this.#pending.delete(itemId);
-      if (written || withdrawn) return;
+      if (outcome === "written" || withdrawn) return;
       const floor = this.#now() + refreshIntervalMs;
       this.#itemFloors.set(itemId, floor);
       this.#targetFloors.set(targetKey(target), Math.max(floor, this.#targetFloors.get(targetKey(target)) ?? floor));
+      if (outcome === "possibly-written") this.#record(itemId, audience, named, false);
     };
     sendKeelNotice(this.#options.reports, target, text, {
       wanted: () => {
-        withdrawn = !this.#stillFor(input, recipient);
+        withdrawn = !this.#stillFor(input, recipient, named);
         return !withdrawn;
       },
-      written: this.#guarded(() => this.#record(itemId, listed)),
-      settled: this.#guarded((outcome: ReportOutcome) => settled(outcome === "written")),
+      written: this.#guarded(() => this.#record(itemId, audience, named, true)),
+      settled: this.#guarded(settled),
     });
   }
 
-  #record(itemId: string, listed: readonly OutsideKeelMember[]): void {
+  #record(itemId: string, audience: Audience, named: readonly OutsideKeelMember[], typed: boolean): void {
     if (this.#stopped) return;
-    const recorded = this.#options.store.recordKeelNotices(itemId, listed.map(({ issueRef }) => issueRef.externalId));
-    if (recorded.kind === "busy") this.#diagnostics(`Tracked work: keel notice for ${itemId} was written but not recorded: the store was busy.`);
+    const { store } = this.#options;
+    const at = new Date(this.#now()).toISOString();
+    const issueIds = new Set(named.map(({ issueRef }) => issueRef.externalId));
+    const rows = store.keelNotices(itemId).filter(({ issueId }) => issueIds.has(issueId)).map((row) => noticed(row, audience, at, typed));
+    if (store.saveKeelNotices(itemId, rows).kind === "busy") this.#diagnostics(`Tracked work: keel notice for ${itemId} was sent but not recorded: the store was busy.`);
   }
 
   #guarded<Args extends unknown[]>(receipt: (...args: Args) => void): (...args: Args) => void {
@@ -259,8 +310,8 @@ const planRepository = (item: TrackedItem, project: ItemEvidence["project"]): st
 const paneOf = (row: FleetReading["roster"][number] | undefined): NoticeTarget | undefined =>
   row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
 
-const toPane = (target: NoticeTarget | undefined, extra: Omit<Recipient, "target"> = {}): Recipient | undefined =>
-  target === undefined ? undefined : { target, ...extra };
+const toPane = (target: NoticeTarget | undefined, audience: Audience, why?: string): Recipient | undefined =>
+  target === undefined ? undefined : { target, audience, ...(why === undefined ? {} : { why }) };
 
 const missedText = (name: string, state: Exclude<OrchestratorReading["state"], "running" | "unknown">): string =>
   state === "ambiguous" ? ` More than one agent is named ${bounded(name, ORCHESTRATOR_NAME_MAX)}, its orchestrator.` : ` Its orchestrator ${bounded(name, ORCHESTRATOR_NAME_MAX)} is not running.`;
@@ -273,9 +324,9 @@ function bounded(text: string, max: number): string {
   return line.length <= max ? line : `${line.slice(0, max - 3).replace(/[\uD800-\uDBFF]$/u, "")}...`;
 }
 
-export function noticeText(projectName: string, source: KeelSource, listed: readonly OutsideKeelMember[], more: number): string {
-  const count = listed.length + more;
-  const tickets = listed.map(({ key, title }) => `${key} "${bounded(title, TITLE_MAX)}"`).join(", ");
+export function noticeText(projectName: string, source: KeelSource, named: readonly OutsideKeelMember[], more: number): string {
+  const count = named.length + more;
+  const tickets = named.map(({ key, title }, index) => index < KEEL_NOTICE_TITLED_MAX ? `${key} "${bounded(title, TITLE_MAX)}"` : key).join(", ");
   const branch = source.ref ?? "the default branch";
   return `Automated notice: ${count} open ${count === 1 ? "ticket" : "tickets"} in ${bounded(projectName, PROJECT_NAME_MAX)} ${count === 1 ? "is" : "are"} outside its keel: `
     + `${tickets}${more > 0 ? `, and ${more} more` : ""}. Keel: ${source.repository} ${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md on ${branch}.`;

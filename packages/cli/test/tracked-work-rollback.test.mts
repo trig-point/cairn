@@ -52,9 +52,9 @@ async function fixture(context: TestContext) {
   return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
 }
 
-void test("the restore exclusion list contains only the five approved refresh entries", () => {
+void test("the restore exclusion list contains only the six approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "observations", "outside_tickets", "ready_waits", "refresh_counter", "tracked_items.canonical_project_id",
+    "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "tracked_items.canonical_project_id",
   ]);
 });
 
@@ -68,9 +68,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /10 !== 1/u);
+  assert.throws(previousReleaseOpens, /11 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 10 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 11 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();

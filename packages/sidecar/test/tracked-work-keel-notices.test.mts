@@ -24,6 +24,8 @@ const MINUTE = 60_000;
 /** Past the startup grace, so a recipient may be chosen. */
 const READY = NOW + KEEL_NOTICE_STARTUP_GRACE_MS;
 const INTERVAL = 15 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const at = (epoch: number) => new Date(epoch).toISOString();
 const POLICY: ConnectionPolicy = { derive: { refreshIntervalMs: { project: INTERVAL, membership: INTERVAL }, reviewStates: new Map() }, staleAfterMs: 60 * MINUTE };
 /** Durable flushes are not under test here, so macOS skips its full flush. */
@@ -130,7 +132,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const sent: Sent[] = [];
   const counts = { fleet: 0, director: 0 };
   const diagnostics: unknown[] = [];
-  const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading };
+  const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading, policy: POLICY };
   const notices = new KeelNotices({
     store,
     reports: { submitNotice: (target, text, receipts) => {
@@ -142,14 +144,22 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
     now: () => state.clock,
     diagnostics: (message) => diagnostics.push(message),
   });
-  const evaluate = (evaluatedAt = READY, pass = notices.pass()) => {
-    for (const item of store.listItems()) notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: POLICY, refreshIntervalMs: INTERVAL }, pass);
+  /** One round over all projects, as the sweep runs it. */
+  const round = (evaluatedAt: number) => {
+    state.clock = evaluatedAt;
+    const pass = notices.pass();
+    for (const item of store.listItems()) notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: state.policy, refreshIntervalMs: INTERVAL }, pass);
   };
+  /** A round in which every ticket now outside the plan has already waited its six hours. */
+  const evaluate = (evaluatedAt = READY) => { round(evaluatedAt - 6 * HOUR); round(evaluatedAt); };
   const deliver = (index = sent.length - 1) => { sent[index]!.receipts.written(); sent[index]!.receipts.settled("written"); };
-  return { notices, sent, counts, diagnostics, state, evaluate, deliver };
+  return { notices, sent, counts, diagnostics, state, round, evaluate, deliver };
 }
 
-const recorded = (store: TrackedWorkStore, itemId: string) => [...store.keelNotices(itemId)].sort();
+/** The tickets the store counts as told to anyone. */
+const recorded = (store: TrackedWorkStore, itemId: string) => store.keelNotices(itemId).filter((row) => row.toldTimes > 0 || row.directorToldAt !== null).map(({ issueId }) => issueId);
+const told = (store: TrackedWorkStore, itemId: string, key: string) =>
+  store.saveKeelNotices(itemId, [{ issueId: issue(key).externalId, outsideSince: at(NOW), crew: "boss", toldTimes: 1, directorToldAt: null, lastNoticeAt: at(NOW) }]).kind;
 const ticketsIn = (text: string) => [...text.matchAll(/\b([A-Z][A-Z0-9]*-\d+) "/gu)].map((match) => match[1]);
 
 /** CAI-1 is keeled and claimed; CAI-2 and CAI-3 are open outside the keel; CAI-4 is closed and CAI-5 in triage. */
@@ -253,7 +263,7 @@ void test("CAI-6167: a project with no keel sends nothing and clears its records
   const store = storeFor(context);
   const itemId = register(store, "project-1", false);
   observe(store, "project-1", { members: BOARD.members });
-  assert.equal(store.recordKeelNotices(itemId, ["id-CAI-2"]).kind, "recorded");
+  assert.equal(told(store, itemId, "CAI-2"), "saved");
   const run = harness(store);
   run.evaluate();
   assert.deepEqual([run.sent.length, run.counts.fleet, recorded(store, itemId)], [0, 0, []]);
@@ -326,7 +336,7 @@ void test("CAI-6167: a failed, behind or stale keel and a failed membership neit
       const store = storeFor(inner);
       const itemId = register(store);
       observe(store, "project-1", row.reads);
-      assert.equal(store.recordKeelNotices(itemId, ["id-CAI-2"]).kind, "recorded");
+      assert.equal(told(store, itemId, "CAI-2"), "saved");
       const run = harness(store);
       run.evaluate(row.evaluatedAt);
       assert.deepEqual([run.sent.length, recorded(store, itemId)], [0, ["id-CAI-2"]]);
@@ -489,9 +499,9 @@ void test("CAI-6167: the board's outside-keel count equals the notifier's confir
 void test("CAI-6167: removing an item deletes its notice records", (context) => {
   const store = storeFor(context);
   const itemId = register(store);
-  assert.equal(store.recordKeelNotices(itemId, ["id-CAI-2"]).kind, "recorded");
+  assert.equal(told(store, itemId, "CAI-2"), "saved");
   assert.equal(store.remove(itemId).kind, "removed");
-  assert.deepEqual([recorded(store, itemId), store.recordKeelNotices(itemId, ["id-CAI-3"]).kind], [[], "not-found"]);
+  assert.deepEqual([recorded(store, itemId), told(store, itemId, "CAI-3")], [[], "not-found"]);
 });
 
 void test("CAI-6167: the refresher tells the notifier after each evaluation, and a notifier that throws does not stop the read", async (context) => {
@@ -533,7 +543,7 @@ void test("CAI-6167: an unreadable Keel link keeps the records and sends nothing
   const store = storeFor(context);
   const itemId = register(store, "project-1", false);
   observe(store, "project-1", { members: BOARD.members, keelLinkUnreadable: true });
-  assert.equal(store.recordKeelNotices(itemId, ["id-CAI-2"]).kind, "recorded");
+  assert.equal(told(store, itemId, "CAI-2"), "saved");
   const run = harness(store);
   run.evaluate();
   assert.deepEqual([run.sent.length, recorded(store, itemId)], [0, ["id-CAI-2"]]);
