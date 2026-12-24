@@ -7,7 +7,7 @@ import {
   DEFAULT_RELAY_TIMINGS, MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REVIEW_STREAM_PATH,
   MODEL_RELAY_STREAM_PATH, refusalOf, refusalResponse, type RelayClock,
 } from "@cairn/model-relay";
-import { bridgeRelayLeg, describeRefusal, RelayDialLog, relayWebSocket, resetConnection,terminateRelaySockets, watchHeartbeats, type BridgeState, type RelayRefusal } from "./bridge.ts";
+import { bridgeRelayLeg, describeRefusal, RelayDialLog, relayWebSocket, resetConnection, terminateRelaySockets, watchHeartbeats, type BridgeState, type RelayRefusal } from "./bridge.ts";
 
 export type ClientPortsOptions = Readonly<{
   relayUrl: string;

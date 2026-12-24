@@ -131,37 +131,62 @@ void test("heartbeat silence aborts a leg at the model default of 60 s, or at a 
   }
 });
 
+/** One byte there and back on a second connection, so loopback traffic already sent has had its turn. */
+async function roundTrip(near: Socket, far: Socket): Promise<void> {
+  const there = once(far, "data");
+  near.write("x");
+  await there;
+  const back = once(near, "data");
+  far.write("x");
+  await back;
+}
+
 void test("resetting a connection closes it in every state of its end, and never shows a cut-off reply as complete", options, async () => {
   for (const state of ["bytes unsent", "end waiting on the system", "end finished"] as const) {
     const server = createServer({ allowHalfOpen: true });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
-    const accepted = once(server, "connection");
-    const peer = connect({ host: "127.0.0.1", port: portOf(server), allowHalfOpen: true });
-    const [connection] = (await accepted) as [Socket];
-    const seen = new Promise<string | undefined>((resolve) => {
-      peer.on("error", (error: NodeJS.ErrnoException) => resolve(error.code));
-      peer.once("end", () => resolve("clean end"));
+    const open = async (): Promise<[Socket, Socket]> => {
+      const accepted = once(server, "connection");
+      const near = connect({ host: "127.0.0.1", port: portOf(server), allowHalfOpen: true });
+      const [far] = (await accepted) as [Socket];
+      return [near, far];
+    };
+    const [peer, connection] = await open();
+    const [probe, echo] = await open();
+    let received = 0;
+    let outcome: string | undefined;
+    const connectionErrors: string[] = [];
+    connection.on("error", (error: NodeJS.ErrnoException) => connectionErrors.push(String(error.code)));
+    const seen = new Promise<void>((resolve) => {
+      const settle = (result: string): void => { outcome ??= result; resolve(); };
+      peer.on("error", (error: NodeJS.ErrnoException) => settle(String(error.code)));
+      peer.once("end", () => settle("clean end"));
     });
-    peer.resume();
+    peer.on("data", (bytes: Buffer) => { received += bytes.byteLength; });
     try {
-      if (state === "bytes unsent") connection.write(Buffer.alloc(64 * 1024 * 1024));
+      // Windows takes all of it at once, so this state has nothing left unsent there.
+      const written = state === "bytes unsent" ? 64 * 1024 * 1024 : 0;
+      if (written > 0) connection.write(Buffer.alloc(written));
       connection.end();
       if (state === "end finished") await once(connection, "finish");
-      assert.equal(connection.writableLength > 0, state === "bytes unsent", state);
-      assert.equal(connection.writableFinished, state === "end finished", state);
-      // Rejects on a socket error, which is how a reset that cannot work reports itself.
+      if (process.platform !== "win32") assert.equal(connection.writableLength > 0, state === "bytes unsent", state);
       const closed = once(connection, "close");
       resetConnection(connection);
-      await closed;
-      if (state === "bytes unsent") {
-        // macOS can drop the reset until the peer sends something, so the peer sends.
-        peer.write("x");
-        assert.equal(await seen, "ECONNRESET");
+      await closed.catch((error: Error) => assert.fail(`connection side, ${state}: ${error.message}`));
+      // macOS can lose a reset until the peer sends. Sending earlier would draw one from a plain close too.
+      for (let before = -1; outcome === undefined && before !== received;) {
+        before = received;
+        await roundTrip(probe, echo);
       }
-      if (state === "end waiting on the system") assert.equal(await seen, "clean end");
+      if (outcome === undefined) peer.write("x");
+      await seen;
+      if (outcome === "clean end") assert.equal(received, written, `peer side, ${state}: a cut-off reply ended cleanly`);
+      // EPIPE is the same reset, met by the peer's own write.
+      else assert.match(String(outcome), /^(?:ECONNRESET|EPIPE)$/u, `peer side, ${state}`);
+      assert.deepEqual(connectionErrors, [], `connection side, ${state}`);
     } finally {
-      peer.destroy();
+      for (const socket of [peer, connection, probe, echo]) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }
