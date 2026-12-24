@@ -102,6 +102,7 @@ import {
   type AgentForgetActionResult,
   type AgentRenameActionResult,
   type AgentRestartsResult,
+  type AgentSettingsReadResult,
   type AgentSessionsListActionResult,
   type AgentStartActionResult,
   type PaneOccupant,
@@ -523,6 +524,7 @@ type PendingAction = {
 };
 
 type ActionResult =
+  | AgentSettingsReadResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
@@ -755,6 +757,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.sessions.list": new Map(),
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
+  // It reads a session's transcript and the saved launch.
+  "agent.settings.read": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
@@ -779,6 +783,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "pane.read",
+  "agent.settings.read",
   "corpus.approval.read",
   "review-round.checkpoint",
   "terminal.list",
@@ -1044,7 +1049,7 @@ export class ActionExecutor {
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
-        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts"
+        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.settings.read"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -1430,6 +1435,8 @@ export class ActionExecutor {
         return await this.executeTranscriptItemRead(entry);
       case "agent.sessions.list":
         return await this.executeAgentSessionsList(entry);
+      case "agent.settings.read":
+        return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
@@ -3924,6 +3931,11 @@ export class ActionExecutor {
     resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
   ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
     if (resume === undefined) return request;
+    // A permission switch read them before it closed the session.
+    if (request.payload.settingsFinal === true) {
+      entry.effortAuto = request.payload.effortAuto;
+      return request;
+    }
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
     const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
@@ -3947,6 +3959,29 @@ export class ActionExecutor {
     delete payload.effort;
     delete payload.settingsAreFallback;
     return { ...request, payload: { ...payload as typeof request.payload, ...launched } };
+  }
+
+  /** What a resume with these values would launch. A read that fails or is cut off is refused, never partial. */
+  private async readResumedSettings(entry: PendingAction, { kind, sessionId, model, effort }:
+    Extract<ConnectorActionRequestFrame, { action: "agent.settings.read" }>["payload"]): Promise<AgentSettingsReadResult> {
+    const resume = { kind, sessionId };
+    const stored = await this.identities?.read();
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
+    const launchedAtMs = currentLaunchAtMs(undefined, record);
+    if (this.sessionSettings === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no session settings");
+    const limit = new AbortController();
+    const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs()));
+    let changed: SessionSettings;
+    try {
+      changed = await readSessionSettingsWithin(this.sessionSettings, { kind, sessionId, sinceMs: launchedAtMs },
+        AbortSignal.any([entry.abort.signal, limit.signal]), reason => { throw reason; });
+    } finally {
+      cancelTimer();
+    }
+    const { effortAuto, ...launched } = resumedModelAndEffort(kind, { ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }), settingsAreFallback: true }, record?.launchSettings,
+    { ...changed, newer: launchedAtMs !== undefined });
+    return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
   }
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */

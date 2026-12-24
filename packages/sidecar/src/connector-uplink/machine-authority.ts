@@ -284,6 +284,8 @@ const ACTION_AUTHORITY = {
   "agent.sessions.list": { mutation: false, scope: "read", evidence: "none" },
   // A dismiss drops one of the connector's own marks and never reaches the daemon or a pane.
   "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
+  // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
+  "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },

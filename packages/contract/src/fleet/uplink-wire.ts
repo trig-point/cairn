@@ -263,6 +263,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.ticket.set",
   "agent.sessions.list",
   "agent.restarts",
+  "agent.settings.read",
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
@@ -630,6 +631,10 @@ export type AgentStartActionPayload = Readonly<{
   effort?: AgentEffortLevel;
   /** A permission switch's model and effort are not typed: the session's change and the saved values come first. */
   settingsAreFallback?: boolean;
+  /** Model and effort were read from the session already; the connector launches them as sent. */
+  settingsFinal?: true;
+  /** With settingsFinal, the chosen effort is "auto", which is no launch flag. */
+  effortAuto?: true;
   /** The sidecar-minted Cairn agent ID the connector records before it launches (CAI-2034). */
   cairnAgentId?: string;
   /** Absent means default: the connector adds no permission flag. */
@@ -1127,6 +1132,9 @@ type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 
 /** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
 type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
+/** The values a resume would be sent with, which the session's own later changes may replace. */
+export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
+export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
 
 /** One agent that was running and is not back; `command` resumes it by hand on its own machine. */
 export type AgentNotBack = Readonly<{
@@ -1322,7 +1330,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "transcript.read"; payload: TranscriptReadActionPayload }>
   | Readonly<{ action: "transcript.item.read"; payload: TranscriptItemReadActionPayload }>
   | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
-  | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>;
+  | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
+  | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
   type: "connector.action.request";
@@ -1743,6 +1752,11 @@ type UplinkSuccessfulActionReply =
       action: "agent.restarts";
       outcome: "ok";
       result: AgentRestartsResult;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.settings.read";
+      outcome: "ok";
+      result: AgentSettingsReadResult;
     }>);
 
 type UplinkRefusedActionReply = UplinkActionReplyBase & Readonly<{
@@ -1833,6 +1847,8 @@ export type ConnectorHelloFrame = Readonly<{
   agentTicketSet?: true;
   /** Present when agent.restarts is served; kept out of capabilities like agentRename. */
   agentRestarts?: true;
+  /** Present when agent.settings.read is served; kept out of capabilities like agentRename. */
+  agentSettingsRead?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -2849,11 +2865,13 @@ function requiredRepositoryKey(payload: Record<string, unknown>): string {
   return key;
 }
 
-function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartActionPayload, "model" | "effort" | "settingsAreFallback"> {
+function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartActionPayload, "model" | "effort" | "settingsAreFallback" | "settingsFinal" | "effortAuto"> {
   return {
     ...(payload.model === undefined ? {} : { model: requiredString(payload, "model") }),
     ...(payload.effort === undefined ? {} : { effort: requiredAgentEffort(payload, "effort") }),
     ...(payload.settingsAreFallback === true ? { settingsAreFallback: true } : {}),
+    ...(payload.settingsFinal === true ? { settingsFinal: true as const } : {}),
+    ...(payload.effortAuto === true ? { effortAuto: true as const } : {}),
   };
 }
 
@@ -3084,9 +3102,30 @@ function parseAgentSessionsListPayload(value: unknown): AgentSessionsListActionP
   };
 }
 
+function connectorReadFlags(record: Record<string, unknown>): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
+  return { ...(record.agentRestarts === true ? { agentRestarts: true as const } : {}),
+    ...(record.agentSettingsRead === true ? { agentSettingsRead: true as const } : {}) };
+}
+
 function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
   const payload = asRecord(value, "Uplink agent.restarts payload");
   return payload.dismiss === undefined ? {} : { dismiss: requiredString(payload, "dismiss") };
+}
+
+function parseAgentSettingsReadPayload(value: unknown): AgentSettingsReadActionPayload {
+  const context = "Uplink agent.settings.read payload";
+  const payload = asRecord(value, context);
+  return {
+    kind: oneOf(payload, "kind", ["claude", "codex"] as const, context),
+    sessionId: requiredString(payload, "sessionId"),
+    ...parseStartSettings(payload),
+  };
+}
+
+function parseAgentSettingsReadResult(value: unknown): AgentSettingsReadResult {
+  const { model, effort, effortAuto } = parseStartSettings(asRecord(value, "Uplink agent.settings.read result"));
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+    ...(effortAuto === undefined ? {} : { effortAuto }) };
 }
 
 function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
@@ -3580,6 +3619,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentSessionsListPayload(record.payload) };
     case "agent.restarts":
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
+    case "agent.settings.read":
+      return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
     case "gateway.key.issue": {
       const payload = asRecord(record.payload, "Uplink gateway.key.issue payload");
       if (payload.inUseFingerprint !== undefined && !isGatewayKeyFingerprint(payload.inUseFingerprint)) throw new UplinkWireError("Uplink gateway.key.issue in-use fingerprint is invalid");
@@ -5144,6 +5185,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentRestartsResult(record.result),
         ...replyTiming,
       };
+    case "agent.settings.read":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: parseAgentSettingsReadResult(record.result),
+        ...replyTiming,
+      };
     case "gateway.key.issue":
       return {
         type: "connector.action.reply",
@@ -5365,7 +5415,7 @@ function parseHelloFrame(
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
-    ...(record.agentRestarts === true ? { agentRestarts: true as const } : {}),
+    ...connectorReadFlags(record),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),

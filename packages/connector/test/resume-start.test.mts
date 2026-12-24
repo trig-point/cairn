@@ -2102,3 +2102,32 @@ void test("a resume in a pane takes the session's change over the settings it re
   assert.equal(await resumeInPane(harness), undefined, harness.diagnostics.join("\n"));
   assert.partialDeepStrictEqual((await harness.records())[0], { launchSettings: { ...paneSettings, effort: "max" } });
 });
+
+void test("a start whose settings are final launches them as sent and reads no session", async context => {
+  let reads = 0;
+  const harness = await world(context, { platform: "linux",
+    sessionSettings: () => { reads += 1; return Promise.resolve({ model: "sonnet", effort: "max" }); } });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+    launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+  harness.receive(resumePayload("claude", { workingDirectory: harness.directory, model: "haiku", settingsFinal: true, effortAuto: true }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.deepEqual([harness.reply().result?.model, harness.reply().result?.effort, reads], ["haiku", undefined, 0]);
+  const stored = await readAgentIdentities(harness.path);
+  assert.equal(stored.kind === "ok" && stored.records[0]?.launchSettings?.effortAuto, true);
+});
+
+void test("a settings read answers what a resume would launch, and refuses a session it cannot read", async context => {
+  for (const row of [
+    { sessionSettings: () => Promise.resolve({ effort: "auto" as const }), expected: ["ok", { model: "opus", effortAuto: true }] },
+    { sessionSettings: () => Promise.reject(new Error("unreadable")), expected: ["refused", undefined] },
+  ]) {
+    const harness = await world(context, { platform: "linux", sessionSettings: row.sessionSettings });
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchId: "launch-old", launchedAtMs: 1,
+      launchSettings: { model: "opus", effort: "low", permissionMode: "default" } }), []);
+    harness.receive({ kind: "claude", sessionId: (resumePayload("claude") as { resumeSessionId?: string }).resumeSessionId, model: "haiku" }, "settings-1",
+      "agent.settings.read" as never);
+    await harness.replied();
+    assert.deepEqual([harness.reply().outcome, harness.reply().result], row.expected);
+  }
+});
