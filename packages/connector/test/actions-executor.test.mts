@@ -5166,6 +5166,31 @@ void test("a pane that ends while its terminal is read is read again", async () 
   assert.equal(client.calls.filter(call => call.method === "pane.get").length, 2);
 });
 
+void test("only a key that names a terminal is written with the connect, with its terminal check", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  const world = actionWorld(client);
+  for (const request of [
+    actionRequest("pane.input", { paneId: "pane-a", text: "a" }, "agent"),
+    actionRequest("pane.input", { paneId: "pane-t", text: "a", expectedTerminalId: "term-a" }, "plain"),
+    actionRequest("pane.keys", { paneId: "pane-k", keys: ["ctrl+c"], expectedTerminalId: "term-a" }, "keys"),
+  ]) {
+    world.executor.receive(request, world.link);
+    await flushActionWork();
+  }
+  assert.deepEqual(client.calls.map(call => [call.method, call.options.writeWithConnect === true]), [
+    ["pane.send_text", false],
+    ["pane.send_text", true],
+    ["pane.get", true],
+    ["pane.send_keys", false],
+    ["pane.get", false],
+  ]);
+});
+
 const runPayload = { paneId: "pane-t", expectedTerminalId: "term-a", folder: "/work", command: "echo SECRET", nonce: "abc123def456" };
 const canonicalRefusal = new HerdrDaemonResponseError("pane_send_failed",
   "input contains a 4053-byte line but the terminal is in canonical mode with a 1024-byte limit; wait for the shell prompt and retry");
