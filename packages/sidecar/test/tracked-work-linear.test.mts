@@ -858,14 +858,14 @@ void test("a webhook read tells off or archived from on, leaves one Linear lacks
 });
 
 const ticketReply = (extra: Record<string, unknown> = {}) => () => ({ data: { issue: {
-  identifier: "OPS-7", title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
+  identifier: "OPS-7", previousIdentifiers: ["CAI-1"], title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
 } } });
 
 void test("a ticket read asks for no description or comment and carries the key and category Linear gives", async () => {
   const { calls, ticket } = linear({ issues: [], respond: ticketReply() });
   assert.deepEqual(await ticket("CAI-1"), { kind: "read", ticket: {
     key: "OPS-7", title: "Moved", status: { name: "Duplicate", category: "canceled" }, project: null, updatedAt: "2026-12-05T11:00:00.000Z",
-  } });
+  }, earlierKeys: ["CAI-1"], project: null });
   assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
 });
 
