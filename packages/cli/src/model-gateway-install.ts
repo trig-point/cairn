@@ -7,7 +7,7 @@ import { chmod, lstat, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -108,7 +108,7 @@ type EnsuredContainer = Readonly<{ id: string; created: boolean; needsStart?: bo
 type VolumeInventory = Readonly<{ exists: boolean }>;
 type TeamClaudeCaResult = Readonly<{ certificate: string; initializedCa: boolean }> | Readonly<{ reason: string; initializedCa: boolean }>;
 type TeamClaudeAccountPreflight = Readonly<{
-  accountState: "configured" | "missing" | undefined;
+  accountState: ClaudeAccountState | undefined;
   certificate?: string;
   initializeCaInContainerId?: string;
   needsVolumeProbe?: boolean;
@@ -119,7 +119,7 @@ type ModelGatewayInstallPreflight = Readonly<{
   /** The kinds to mark unfinished before the first write: each one that is not recorded and running. */
   starting: readonly ModelBalancerId[];
   existingContainers: ReadonlyMap<string, ExistingContainer>;
-  accountState: "configured" | "missing" | undefined;
+  accountState: ClaudeAccountState | undefined;
   certificate?: string;
   initializeCaInContainerId?: string;
 }>;
@@ -137,8 +137,25 @@ const IMAGE_INSPECT_FORMAT = "{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{
 const TEAMCLAUDE_HEALTH_INSPECT_FORMAT = "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}";
 const TEAMCLAUDE_CA_IN_CONTAINER = "/data/teamclaude-ca.pem";
 const TEAMCLAUDE_ACCOUNT_STATE_IN_CONTAINER = "/data/teamclaude.json";
+/** `held`: only Cairn's placeholder keeps the server running. `empty`: no row at all. `missing`: rows, but none that can sign in. */
+type ClaudeAccountState = "configured" | "held" | "empty" | "missing";
+const CLAUDE_ACCOUNT_STATES: readonly string[] = ["configured", "held", "empty", "missing"] satisfies readonly ClaudeAccountState[];
 // TeamClaude 1.1.21 resolves only OAuth entries with accessToken or API-key entries with apiKey.
-const TEAMCLAUDE_ACCOUNT_STATE_SCRIPT = String.raw`
+const TEAMCLAUDE_ACCOUNT_STATE_FUNCTION = String.raw`
+function accountState(accounts) {
+  if (accounts.some((account) => account === null || typeof account !== "object" || Array.isArray(account)
+    || !["oauth", "apikey"].includes(account.type))) return "unverifiable";
+  const holds = (account) => account.name === "${TEAMCLAUDE_PLACEHOLDER_ACCOUNT}" && account.type === "apikey" && account.disabled === true;
+  const configured = accounts.some((account) => {
+    const credential = account.type === "oauth" ? account.accessToken : account.apiKey;
+    return typeof credential === "string" && credential.trim().length > 0 && !account.importFrom && !holds(account);
+  });
+  if (configured) return "configured";
+  if (accounts.some((account) => account.importFrom)) return "unverifiable";
+  return accounts.length === 0 ? "empty" : accounts.some(holds) ? "held" : "missing";
+}
+`;
+const TEAMCLAUDE_ACCOUNT_STATE_SCRIPT = TEAMCLAUDE_ACCOUNT_STATE_FUNCTION + String.raw`
 const fs = require("node:fs");
 let state = "unverifiable";
 let descriptor;
@@ -160,16 +177,9 @@ try {
   if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error();
   const config = JSON.parse(text);
   if (config === null || typeof config !== "object" || Array.isArray(config) || !Array.isArray(config.accounts)) throw new Error();
-  const accounts = config.accounts;
-  if (accounts.some((account) => account === null || typeof account !== "object" || Array.isArray(account)
-    || !["oauth", "apikey"].includes(account.type))) throw new Error();
-  const configured = accounts.some((account) => {
-    const credential = account.type === "oauth" ? account.accessToken : account.apiKey;
-    return typeof credential === "string" && credential.trim().length > 0 && !account.importFrom;
-  });
-  state = configured ? "configured" : accounts.some((account) => account.importFrom) ? "unverifiable" : "missing";
+  state = accountState(config.accounts);
 } catch (error) {
-  if (descriptor === undefined && error.code === "ENOENT") state = "missing";
+  if (descriptor === undefined && error.code === "ENOENT") state = "empty";
 } finally {
   if (descriptor !== undefined) {
     try { fs.closeSync(descriptor); } catch { state = "unverifiable"; }
@@ -179,15 +189,25 @@ process.stdout.write(state + "\n");
 `;
 // TeamClaude's own documented example (docs/quota.md). Its default is off.
 const TEAMCLAUDE_QUOTA_PROBE_SECONDS = 300;
-// An absent field means nobody chose; any value, 0 included, is a person's choice.
-// Killing the Docker client leaves this running in the container, so it takes the limit and ends itself.
-const TEAMCLAUDE_QUOTA_PROBE_SCRIPT = String.raw`
-const limit = setTimeout(() => process.exit(1), Number(process.argv[1]));
+/**
+ * Prepares a volume before its server starts, because TeamClaude ends at once without an account row, and prints the account
+ * state. An absent interval means nobody chose; any value, 0 included, is a person's choice. Killing the Docker client
+ * leaves this running in the container, so it takes the limit and ends itself.
+ */
+const TEAMCLAUDE_PREPARE_SCRIPT = TEAMCLAUDE_ACCOUNT_STATE_FUNCTION + String.raw`
+const [budget, placeholder, probe] = process.argv.slice(1);
+const limit = setTimeout(() => process.exit(1), Number(budget));
 (async () => {
+  let state = "unverifiable";
   await require("/app/src/config.js").atomicConfigUpdate((config) => {
-    if (!("quotaProbeSeconds" in config)) config.quotaProbeSeconds = ${TEAMCLAUDE_QUOTA_PROBE_SECONDS};
+    if (probe === "probe" && !("quotaProbeSeconds" in config)) config.quotaProbeSeconds = ${TEAMCLAUDE_QUOTA_PROBE_SECONDS};
+    if (placeholder === "placeholder" && config.accounts.length === 0) {
+      config.accounts.push({ name: "${TEAMCLAUDE_PLACEHOLDER_ACCOUNT}", type: "apikey", apiKey: "placeholder", disabled: true });
+    }
+    state = accountState(config.accounts);
   });
   clearTimeout(limit);
+  process.stdout.write(state + "\n");
 })();
 `;
 const TEAMCLAUDE_LOGIN_ENTRYPOINT = "/usr/local/bin/docker-entrypoint.sh";
@@ -236,7 +256,7 @@ const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
 
 export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runner: DockerProgramRunner = runDockerProgram,
   host: Readonly<{ homeDirectory: string; exists: (path: string) => boolean; username?: () => string }> = { homeDirectory: homedir(), exists: existsSync, username: () => userInfo().username },
-  inputRunner: typeof runDockerProgramWithInput = runDockerProgramWithInput, cleanupRunner: (program: string, argumentsList: readonly string[], mode: DockerOutputMode, signal: AbortSignal) => Promise<DockerCommandResult> = runner,
+  inputRunner: typeof runDockerProgramWithInput = runDockerProgramWithInput, cleanupRunner: DockerProgramRunner = runner,
   configuredEndpoint: () => string | undefined = () => undefined): ModelGatewayDockerAdapter {
   let endpoint: string | undefined;
   try { endpoint = configuredEndpoint(); }
@@ -290,8 +310,8 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       if (backend === undefined) throw new Error(unavailableReason);
       return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output);
     },
-    stopLoginHelper: (containerId, signal) => cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
-      [...(backend === "wsl" ? ["--exec", "docker"] : []), "container", "stop", containerId, "--time", "0"], "discard", signal),
+    runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
+      [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal),
     hostPath: async (path) => {
       if (platform !== "win32") return path;
       await select();
@@ -311,7 +331,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
 
 /** Every call goes to the configured endpoint through the native CLI; nothing is selected or cached, so WSL is never tried. */
 function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, inputRunner: typeof runDockerProgramWithInput,
-  cleanupRunner: (program: string, argumentsList: readonly string[], mode: DockerOutputMode, signal: AbortSignal) => Promise<DockerCommandResult>): ModelGatewayDockerAdapter {
+  cleanupRunner: DockerProgramRunner): ModelGatewayDockerAdapter {
   const host = ["--host", endpoint];
   let unavailableReason: string | undefined;
   return {
@@ -326,7 +346,7 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
       return result;
     },
     runWithInput: (argumentsList, input, signal, output) => inputRunner("docker", [...host, ...argumentsList], input, signal, output),
-    stopLoginHelper: (containerId, signal) => cleanupRunner("docker", [...host, "container", "stop", containerId, "--time", "0"], "discard", signal),
+    runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner("docker", [...host, ...argumentsList], outputMode, signal),
     hostPath: () => Promise.reject(new Error(`The gateway Docker endpoint ${endpoint} cannot mount local paths.`)),
     installed: async () => (await runner("docker", ["--version"], "capture")).exitCode === 0,
   };
@@ -335,7 +355,7 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
 function unreadableEndpointAdapter(error: unknown): ModelGatewayDockerAdapter {
   const reason = error instanceof Error ? error.message : "Cannot read the gateway Docker endpoint.";
   const refuse = () => Promise.reject(new Error(reason));
-  return { unavailableReason: reason, run: refuse, runWithInput: refuse, stopLoginHelper: refuse, hostPath: refuse, installed: () => Promise.resolve(false) };
+  return { unavailableReason: reason, run: refuse, runWithInput: refuse, runCleanup: refuse, hostPath: refuse, installed: () => Promise.resolve(false) };
 }
 
 // Linux reports a socket its user cannot open as permission denied; name the user so the fix is clear. Other systems have no docker group.
@@ -799,22 +819,23 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   const codexContainer = plan.balancers.includes("codex")
     ? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
   if (codexContainer !== undefined && "reason" in codexContainer) return codexContainer.reason;
-  if (plan.balancers.includes("claude")) {
-    let problem: string | undefined = "TeamClaude setup did not finish.";
-    try { problem = await provisionTeamClaude(inputs, preflight); }
-    finally { if (problem !== undefined) await startOwedServer(inputs, preflight); }
-    if (problem !== undefined) return problem;
-    inputs.print("TeamClaude is serving.");
-    await recordFinished(inputs, "claude");
-  }
+  let signInRequired = false;
+  const claude: ClaudeSetup = plan.balancers.includes("claude")
+    ? await provisionTeamClaude({ ...inputs, onLoginIncomplete: () => { signInRequired = true; } }, preflight) : {};
+  if (claude.problem !== undefined) return claude.problem;
+  // Reported last, so it never hides a failure of another kind.
+  const owedSignIn = (): string | undefined => {
+    if (signInRequired) inputs.onLoginIncomplete?.();
+    return claude.signIn;
+  };
   const codexProblem = codexContainer === undefined ? undefined : await guideCodexLogin(inputs, plan, codexContainer.id);
   if (codexProblem !== undefined) return codexProblem;
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
-  if (!plan.balancers.includes("gemini")) return undefined;
+  if (!plan.balancers.includes("gemini")) return owedSignIn();
   const geminiProblem = await installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
     endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
   if (geminiProblem === undefined) await recordFinished(inputs, "gemini");
-  return geminiProblem;
+  return geminiProblem ?? owedSignIn();
 }
 
 async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
@@ -860,75 +881,163 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
   }
 }
 
-async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
-  const { plan, existingContainers } = preflight;
+/** `problem` ends the run. `signIn` is a sign-in still owed: the server runs, so the other kinds are finished first. */
+type ClaudeSetup = Readonly<{ problem?: string | undefined; signIn?: string | undefined }>;
+
+async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<ClaudeSetup> {
+  const { plan, existingContainers, certificate } = preflight;
   const server = existingContainers.get(plan.teamClaude.name);
-  const addCompany = await confirmCompanySetup(inputs);
-  if (preflight.certificate !== undefined && server?.exists && server.running && !server.restarting
-    && !existingContainers.get(plan.teamClaudeLogin.name)?.exists) {
-    const ensured = await installWait(inputs, "checking TeamClaude container", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, server, plan.publicCaPath, endLine));
-    if ("reason" in ensured) return ensured.reason;
-    const companyProblem = addCompany ? await configureTeamClaudeCompanyWithRetry(inputs, ensured.id, true) : undefined;
-    if (companyProblem !== undefined) return companyProblem;
-    return installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => keepTeamClaudeCa(inputs, plan.publicCaPath, preflight.certificate!));
+  const helper = existingContainers.get(plan.teamClaudeLogin.name);
+  if (certificate !== undefined && server?.exists && server.running && !server.restarting && !helper?.exists) {
+    const problem = await keepServingTeamClaude(inputs, plan, server, certificate);
+    return problem === undefined ? finishTeamClaude(inputs, "configured") : { problem };
   }
-  const teamClaudeCertificate = preflight.certificate;
-  let accountState = preflight.accountState;
-
   const directoryProblem = await installWait(inputs, "preparing gateway directories", inputs.clock ?? admissionClock, () => createCaDirectory(inputs, plan.publicCaPath));
-  if (directoryProblem !== undefined) return directoryProblem;
-  const loginContainer = await installWait(inputs, "starting TeamClaude login container", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaudeLogin, existingContainers.get(plan.teamClaudeLogin.name), plan.publicCaPath, endLine));
-  if ("reason" in loginContainer) return loginContainer.reason;
-  if (accountState === undefined) {
-    const inspectedAccountState = await installWait(inputs, "checking TeamClaude account", inputs.clock ?? admissionClock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainer.id, inputs.clock));
-    if (typeof inspectedAccountState === "object") return inspectedAccountState.reason;
-    accountState = inspectedAccountState;
+  if (directoryProblem !== undefined) return { problem: directoryProblem };
+  const helperProblem = helper?.exists ? await installWait(inputs, "removing TeamClaude login container", inputs.clock ?? admissionClock, () => removeLoginHelper(inputs, plan, helper.id)) : undefined;
+  if (helperProblem !== undefined) return { problem: helperProblem };
+  const account = await prepareTeamClaudeVolume(inputs, plan, server, preflight.accountState);
+  if ("reason" in account) return { problem: account.reason };
+  if (!account.serves) {
+    // Without a row that Cairn may add, the server cannot start before somebody signs in.
+    const signIn = await signInToTeamClaude(inputs, plan, account.state, undefined);
+    if (signIn !== undefined) return { signIn };
   }
-  const loginProblem = await configureTeamClaudeAccounts(inputs, plan, server, loginContainer.id, accountState, addCompany);
-  if (loginProblem !== undefined) return loginProblem;
-  // The server reads the interval when it starts, so this comes before it is created.
-  if (!server?.exists) await enableTeamClaudeQuotaProbe(inputs, loginContainer.id);
-  const teamClaudeContainer = await installWait(inputs, "starting TeamClaude server", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, existingContainers.get(plan.teamClaude.name), plan.publicCaPath, endLine));
-  if ("reason" in teamClaudeContainer) return teamClaudeContainer.reason;
-  const teamClaudeCa = teamClaudeCertificate === undefined
-    ? await readTeamClaudeCa(inputs.adapter, teamClaudeContainer.id, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING, true, inputs)
-    : { certificate: teamClaudeCertificate };
-  if ("reason" in teamClaudeCa) return teamClaudeCa.reason;
-  const caProblem = await installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => writeTeamClaudeCaAtomically(plan.publicCaPath, teamClaudeCa.certificate));
-  if (caProblem !== undefined) return caProblem;
-  const helperProblem = await installWait(inputs, "removing TeamClaude login container", inputs.clock ?? admissionClock, () => removeLoginHelper(inputs, plan, loginContainer.id));
-  if (helperProblem !== undefined) return helperProblem;
-
-  return undefined;
+  const started = await startTeamClaude(inputs, plan, server, certificate);
+  if ("reason" in started) return { problem: started.reason };
+  if (!account.serves) return finishTeamClaude(inputs, "configured");
+  await finishTeamClaude(inputs, account.state);
+  return { signIn: await signInToTeamClaude(inputs, plan, account.state, started.id) };
 }
 
-/** A server on an earlier pin that this run, or one before it, stopped for a sign-in is started again. */
-async function startOwedServer(inputs: ModelGatewayResourceInputs, { plan, existingContainers }: ModelGatewayInstallPreflight): Promise<void> {
-  const server = existingContainers.get(plan.teamClaude.name);
-  // The saved mark, not how the run found the server: one its owner stopped carries none, and stays stopped.
-  if (!server?.exists || earlierGatewayPinLine("claude", plan.teamClaude.image) === undefined || !inputs.record.modelGateway?.unfinished?.includes("claude")) return;
-  const now = await inspectContainerById(inputs.adapter, plan.teamClaude, server.id);
-  const up = !("reason" in now) && now.exists && (now.running || now.settings.restarting);
-  if (!up && await runDiscardingOutput(inputs.adapter, ["container", "start", server.id]) !== undefined) {
-    inputs.print(`Docker could not start container ${plan.teamClaude.name}.`);
+async function finishTeamClaude(inputs: ModelGatewayResourceInputs, account: ClaudeAccountState): Promise<ClaudeSetup> {
+  inputs.print(account === "configured" ? "TeamClaude is serving." : "TeamClaude is running without a Claude account.");
+  await recordFinished(inputs, "claude");
+  return {};
+}
+
+async function keepServingTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer, certificate: string): Promise<string | undefined> {
+  const addCompany = await confirmCompanySetup(inputs);
+  const ensured = await installWait(inputs, "checking TeamClaude container", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, server, plan.publicCaPath, endLine));
+  if ("reason" in ensured) return ensured.reason;
+  const companyProblem = addCompany ? await configureTeamClaudeCompanyWithRetry(inputs, ensured.id, true) : undefined;
+  if (companyProblem !== undefined) return companyProblem;
+  return installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => keepTeamClaudeCa(inputs, plan.publicCaPath, certificate));
+}
+
+/** Creates or starts the server, waits until it is healthy and saves its certificate. */
+async function startTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
+  known: string | undefined): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
+  const container = await installWait(inputs, "starting TeamClaude server", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, server, plan.publicCaPath, endLine));
+  if ("reason" in container) return container;
+  const read = known === undefined ? await readTeamClaudeCa(inputs.adapter, container.id, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING, true, inputs) : { certificate: known };
+  if ("reason" in read) return { reason: read.reason };
+  const problem = await installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => writeTeamClaudeCaAtomically(plan.publicCaPath, read.certificate));
+  return problem === undefined ? container : { reason: problem };
+}
+
+/**
+ * Reads the account state, and on a volume Cairn made that has no account row adds the switched-off placeholder that lets the
+ * server run. `serves` says whether the server can run as the volume is.
+ */
+async function prepareTeamClaudeVolume(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
+  known: ClaudeAccountState | undefined): Promise<Readonly<{ state: ClaudeAccountState; serves: boolean }> | Readonly<{ reason: string }>> {
+  const up = server?.exists === true && server.running && !server.restarting;
+  // Between two of its restarts the server reads the file, so only one that keeps restarting is stopped first.
+  if (server?.exists && server.restarting) {
+    const stopProblem = await installWait(inputs, "stopping TeamClaude server", inputs.clock ?? admissionClock, () => stopTeamClaudeWithoutAccount(inputs, plan, server.id));
+    if (stopProblem !== undefined) return { reason: stopProblem };
   }
+  if (server?.exists && known !== undefined && known !== "empty") return { state: known, serves: known !== "missing" || up };
+  const owned = findResource(inputs.record, "volume", plan.teamClaude.volume)?.created === true;
+  const state = await runTeamClaudePrepare(inputs, plan, { placeholder: owned, probe: !server?.exists });
+  if (typeof state === "object") {
+    // The accounts were read already, so only the usage refresh is missing.
+    if (known === undefined || known === "empty") return state;
+    inputs.print("Idle Claude accounts won't refresh their usage.");
+    return { state: known, serves: known !== "missing" };
+  }
+  return { state, serves: state === "configured" || state === "held" || up };
+}
+
+async function runTeamClaudePrepare(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
+  { placeholder, probe }: Readonly<{ placeholder: boolean; probe: boolean }>): Promise<ClaudeAccountState | Readonly<{ reason: string }>> {
+  const unprepared = { reason: "TeamClaude could not be prepared." };
+  // Recheck before the volume is mounted because preflight cannot pin the local image tag.
+  const digestProblem = await verifyPinnedImageDigest(inputs.adapter, plan.teamClaude.image);
+  if (digestProblem !== undefined) return { reason: digestProblem };
+  const clock = inputs.clock ?? admissionClock;
+  const budget = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+  try {
+    const result = await installWait(inputs, "preparing TeamClaude", clock, () => withinGatewayReadiness(clock, clock.now() + budget,
+      stop => inputs.adapter.run(["run", "--rm", "--name", `cairn-teamclaude-prepare-${randomUUID().replaceAll("-", "")}`, "--label", CAIRN_CREATED_LABEL,
+        "--network", "none", "--entrypoint", TEAMCLAUDE_LOGIN_ENTRYPOINT, "--volume", `${plan.teamClaude.volume}:${plan.teamClaude.mountPath}`, plan.teamClaude.image,
+        "node", "-e", TEAMCLAUDE_PREPARE_SCRIPT, String(budget), placeholder ? "placeholder" : "-", probe ? "probe" : "-"], "capture", stop), false, inputs.signal),
+    value => value.exitCode === 0);
+    return result.exitCode === 0 ? claudeAccountState(result.stdout) : unprepared;
+  } catch (error) {
+    inputs.signal?.throwIfAborted();
+    if (isAbortError(error)) throw error;
+    return unprepared;
+  }
+}
+
+/** Asks for the accounts. With `serverId` the server runs without one; otherwise it cannot start before one is saved. */
+async function signInToTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, account: ClaudeAccountState, serverId: string | undefined): Promise<string | undefined> {
+  const addCompany = await confirmCompanySetup(inputs);
+  const personal = account !== "configured" && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
+  const problem = personal ? await signInPersonally(inputs, plan, serverId, addCompany) : undefined;
+  if (problem !== undefined || !addCompany) return problem;
+  return serverId === undefined ? withLoginHelper(inputs, plan, helperId => configureTeamClaudeCompanyWithRetry(inputs, helperId, false))
+    : configureTeamClaudeCompanyWithRetry(inputs, serverId, true);
+}
+
+/** The login container exists only while `work` runs, however that ends. */
+async function withLoginHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, work: (helperId: string) => Promise<string | undefined>): Promise<string | undefined> {
+  const clock = inputs.clock ?? admissionClock;
+  const helper = await installWait(inputs, "starting TeamClaude login container", clock, async endLine => {
+    const existing = await inspectPlannedContainer(inputs, plan.teamClaudeLogin);
+    return "reason" in existing ? existing : ensureGatewayContainer(inputs, plan.teamClaudeLogin, existing, plan.publicCaPath, endLine);
+  });
+  if ("reason" in helper) return helper.reason;
+  let removalProblem: string | undefined;
+  let problem: string | undefined;
+  try { problem = await work(helper.id); }
+  finally { removalProblem = await removeLoginHelper(uncancelled(inputs), plan, helper.id); }
+  return problem ?? removalProblem;
+}
+
+/** The same inputs for work that must still reach Docker after the run was cancelled. */
+function uncancelled(inputs: ModelGatewayResourceInputs): ModelGatewayResourceInputs {
+  const { runCleanup } = inputs.adapter;
+  return runCleanup === undefined ? inputs : { ...inputs, adapter: Object.create(inputs.adapter, { run: { value: runCleanup } }) as ModelGatewayDockerAdapter };
+}
+
+/** Starts a server that this run, or one before it, stopped for a sign-in. One its owner stopped carries no mark, and stays stopped. */
+async function startOwedServer(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string): Promise<string | undefined> {
+  if (!inputs.record.modelGateway?.unfinished?.includes("claude")) return undefined;
+  const now = await inspectContainerById(inputs.adapter, plan.teamClaude, serverId);
+  if (!("reason" in now) && now.exists && (now.running || now.settings.restarting)) return undefined;
+  if (await runDiscardingOutput(inputs.adapter, ["container", "start", serverId]) === undefined) return undefined;
+  const problem = `Docker could not start container ${plan.teamClaude.name}.`;
+  inputs.print(problem);
+  return problem;
 }
 
 const ACCOUNT_USABLE = Symbol("usable account");
 
-/** Stops the server for a sign-in. On an earlier pin nothing runs between the account read and the stop, and the start is saved as owed first. */
-async function stopForSignIn(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
-  loginId: string): Promise<typeof ACCOUNT_USABLE | string | undefined> {
-  if (server?.exists && earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined) {
-    if (!inputs.everyKind) {
-      const live = server.running && !server.restarting;
-      const account = await readClaudeAccount(inputs, live ? server.id : loginId, live);
-      if (account === "usable") return ACCOUNT_USABLE;
-      if (account === "unread") return "TeamClaude account state could not be checked.";
-    }
-    if (server.running || server.restarting) await recordOwedStart(inputs);
+/** Stops the server for a sign-in. Nothing runs between the account read and the stop, and the start is saved as owed first. */
+async function stopForSignIn(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string): Promise<typeof ACCOUNT_USABLE | string | undefined> {
+  const server = await inspectContainerById(inputs.adapter, plan.teamClaude, serverId);
+  if ("reason" in server) return server.reason;
+  if (!server.exists || !server.running && !server.settings.restarting) return undefined;
+  if (server.running && !server.settings.restarting) {
+    const account = await readClaudeAccount(inputs, serverId, true);
+    if (account === "usable") return ACCOUNT_USABLE;
+    if (account === "unread") return "TeamClaude account state could not be checked.";
   }
-  return installWait(inputs, "stopping TeamClaude server", inputs.clock ?? admissionClock, () => stopTeamClaudeWithoutAccount(inputs, plan, server));
+  await recordOwedStart(inputs);
+  return installWait(inputs, "stopping TeamClaude server", inputs.clock ?? admissionClock, () => stopTeamClaudeWithoutAccount(inputs, plan, serverId));
 }
 
 async function recordOwedStart(inputs: ModelGatewayResourceInputs): Promise<void> {
@@ -938,52 +1047,11 @@ async function recordOwedStart(inputs: ModelGatewayResourceInputs): Promise<void
   await inputs.persist();
 }
 
-async function enableTeamClaudeQuotaProbe(inputs: ModelGatewayResourceInputs, loginContainerId: string): Promise<void> {
-  const clock = inputs.clock ?? admissionClock;
-  const budget = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
-  try {
-    const result = await installWait(inputs, "turning on Claude usage refresh", clock,
-      () => withinGatewayReadiness(clock, clock.now() + budget,
-        stop => inputs.adapter.run(["exec", "--user", "1000:1000", loginContainerId,
-          "node", "-e", TEAMCLAUDE_QUOTA_PROBE_SCRIPT, String(budget)], "discard", stop), false, inputs.signal),
-      value => value.exitCode === 0);
-    if (result.exitCode === 0) return;
-  } catch (error) {
-    inputs.signal?.throwIfAborted();
-    if (isAbortError(error)) throw error;
-  }
-  inputs.print("Idle Claude accounts won't refresh their usage.");
-}
-
 function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolean> | boolean {
   return inputs.confirmTeamClaudeCompany?.()
     ?? (process.stdin.isTTY === true && process.stdout.isTTY === true
       ? confirmLogin("Add a company Claude account? [y/N] ", inputs.loginPrompt, inputs.signal, false)
       : false);
-}
-
-async function configureTeamClaudeAccounts(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
-  loginId: string, accountState: "configured" | "missing", addCompany: boolean): Promise<string | undefined> {
-  let signInPersonal = accountState === "missing"
-    && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
-  if (signInPersonal) {
-    const problem = await prepareForAccountLogin(inputs, plan, server, loginId, addCompany);
-    if (problem === ACCOUNT_USABLE) [signInPersonal, accountState] = [false, "configured"];
-    else if (problem !== undefined) return problem;
-  }
-  if (!addCompany) return undefined;
-  if (accountState === "missing" && !signInPersonal && server?.exists && server.restarting) {
-    const stopProblem = await stopForSignIn(inputs, plan, server, loginId);
-    if (stopProblem === ACCOUNT_USABLE) accountState = "configured";
-    else if (stopProblem !== undefined) return companyAccountRetry(inputs, stopProblem);
-  }
-  const running = server?.exists === true && server.running && !server.restarting && !signInPersonal;
-  const problem = await configureTeamClaudeCompanyWithRetry(inputs, running ? server.id : loginId, running);
-  if (problem !== undefined || signInPersonal || accountState === "configured") return problem;
-  const saved = await installWait(inputs, "checking TeamClaude account", inputs.clock ?? admissionClock,
-    () => inspectTeamClaudeAccountState(inputs.adapter, loginId, inputs.clock));
-  return saved === "configured" ? undefined
-    : companyAccountRetry(inputs, saved === "missing" ? "No TeamClaude account was saved." : saved.reason);
 }
 
 function companyAccountRetry(inputs: ModelGatewayResourceInputs, problem: string): string {
@@ -1085,8 +1153,7 @@ async function prepareTeamClaudeBeforeProvisioning(inputs: GatewayPreflightInput
   existingContainers: ReadonlyMap<string, ExistingContainer>, teamClaudeVolumeExists: boolean, check: boolean): Promise<TeamClaudeAccountPreflightResult> {
   const accountPreflight = await prepareTeamClaudeAccount(inputs, plan, existingContainers, teamClaudeVolumeExists);
   if ("reason" in accountPreflight) return accountPreflight;
-  const containers = selectedContainers(plan, true).filter(container => accountPreflight.accountState !== "missing" || container !== plan.teamClaude);
-  const newImages = new Set(containers
+  const newImages = new Set(selectedContainers(plan, true)
     .filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.image));
   if (accountPreflight.needsVolumeProbe === true) newImages.add(plan.teamClaude.image);
   // Verify every new container's image before any account volume is mounted.
@@ -1099,7 +1166,7 @@ async function prepareTeamClaudeBeforeProvisioning(inputs: GatewayPreflightInput
     : accountPreflight;
   if ("reason" in resolvedPreflight) return resolvedPreflight;
   const server = existingContainers.get(plan.teamClaude.name);
-  if (resolvedPreflight.accountState === "missing" && server?.exists
+  if (resolvedPreflight.accountState !== undefined && resolvedPreflight.accountState !== "configured" && server?.exists
     && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, server.id)) {
     return { reason: `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.` };
   }
@@ -1148,7 +1215,7 @@ async function prepareTeamClaudeFromContainer(inputs: GatewayPreflightInputs, co
   healthPolling: ModelGatewayHealthPolling | undefined): Promise<TeamClaudeAccountPreflightResult> {
   const accountState = await inspectTeamClaudeAccountState(inputs.adapter, containerId, inputs.clock);
   if (typeof accountState === "object") return accountState;
-  if (accountState === "missing") return { accountState };
+  if (accountState !== "configured") return { accountState };
   const caStatus = await inspectTeamClaudeCa(inputs.adapter, containerId);
   if (caStatus.kind === "missing" && caStatus.reason.endsWith("Docker exit code 1")) {
     return { accountState, initializeCaInContainerId: containerId };
@@ -1192,8 +1259,10 @@ async function inspectTeamClaudeVolumeProbe(inputs: GatewayPreflightInputs, prob
 async function readTeamClaudeStateFromProbe(adapter: ModelGatewayDockerAdapter, probeId: string): Promise<TeamClaudeAccountPreflightResult> {
   const accountState = await inspectTeamClaudeAccountState(adapter, probeId);
   if (typeof accountState === "object") return accountState;
-  if (accountState === "missing") return { accountState };
+  if (accountState !== "configured") return { accountState };
   const caStatus = await inspectTeamClaudeCa(adapter, probeId);
+  // A run that ended between the sign-in and the first start left no certificate; the server makes it.
+  if (caStatus.kind === "missing" && caStatus.reason.endsWith("Docker exit code 1")) return { accountState };
   if (caStatus.kind !== "present" || caStatus.mode !== "644") {
     const details = caStatus.kind === "present" ? "CA file mode is not 644" : caStatus.reason;
     return { reason: `TeamClaude public CA could not be prepared (${details}).` };
@@ -1211,66 +1280,69 @@ async function removeTeamClaudeVolumeProbe(adapter: ModelGatewayDockerAdapter, p
   return undefined;
 }
 
-async function prepareForAccountLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
-  existing: ExistingContainer | undefined, loginContainerId: string, confirmed = false): Promise<typeof ACCOUNT_USABLE | string | undefined> {
-  // On an earlier pin the person is asked first, so the server is not down while the question waits.
-  const askFirst = earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined;
-  const stop = () => stopForSignIn(inputs, plan, existing, loginContainerId);
-  const before = await stopWhen(!askFirst, stop);
-  if (before !== undefined) return before;
-  const incomplete = (signInRequired = false): string => teamClaudeLoginIncomplete(inputs, signInRequired);
-  let interrupted = false;
+/** Asks first, so the server is not down while the question waits, and starts it again on every way out. */
+async function signInPersonally(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string | undefined, confirmed: boolean): Promise<string | undefined> {
+  const consent = confirmed || await consentToSignIn(inputs);
+  if (consent !== true) return teamClaudeLoginIncomplete(inputs, consent === false);
   const interruption = new AbortController();
-  const onInterrupt = (): void => { interrupted = true; interruption.abort(); };
-  try {
-    const ended = await consentThenStop(inputs, confirmed, askFirst, stop);
-    if (ended !== undefined) return ended;
-    // Keep the parent alive long enough to print the retry after a stop, and end the login and its paste file.
-    for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
-    for (let attempt = 1; attempt <= GATEWAY_LOGIN_ATTEMPTS; attempt += 1) {
-      inputs.print("Signing in to TeamClaude.");
-      const result = await attemptTeamClaudeLogin(inputs, plan, loginContainerId, interruption.signal);
-      if (result?.cleanupFailed) {
-        inputs.print("TeamClaude sign-in did not finish.");
-        return incomplete();
-      }
-      const accountState = result?.exitCode === 0 && !interrupted
-        ? await installWait({ ...inputs, signal: interruption.signal }, "checking TeamClaude account", inputs.clock ?? admissionClock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainerId, inputs.clock)) : undefined;
-      if (accountState === "configured" && !interrupted) return undefined;
-      if (interrupted || !await retryGatewayLogin(inputs, "TeamClaude", attempt, interruption.signal)) return incomplete(accountState === "missing" && !interrupted);
-      interruption.signal.throwIfAborted();
-      if (result?.helperStopped && !await installWait({ ...inputs, signal: interruption.signal }, "restarting TeamClaude login container", inputs.clock ?? admissionClock, () => restartTeamClaudeLogin(inputs, plan, loginContainerId, interruption.signal))) {
-        inputs.print("TeamClaude sign-in did not finish.");
-        return incomplete();
-      }
-    }
-  } catch (error) {
-    return afterLoginError(error, incomplete);
-  } finally {
-    for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt);
+  const onInterrupt = (): void => { interruption.abort(); };
+  // Keep the parent alive long enough to start the server and print the retry after a stop, and end the login and its paste file.
+  for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
+  let startProblem: string | undefined;
+  let problem: string | undefined;
+  try { problem = await stopAndSignIn(inputs, plan, serverId, interruption.signal); }
+  finally {
+    try { startProblem = serverId === undefined ? undefined : await startOwedServer(uncancelled(inputs), plan, serverId); }
+    finally { for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt); }
   }
-  return undefined;
+  // A login container still in the record is removed by the next run, which needs the mark to come back here.
+  const helperLeft = findResource(inputs.record, "container", plan.teamClaudeLogin.name) !== undefined;
+  if (startProblem === undefined && !helperLeft && serverId !== undefined) await recordFinished(inputs, "claude");
+  if (problem !== undefined || startProblem !== undefined) return problem ?? startProblem;
+  if (serverId === undefined) return undefined;
+  const unhealthy = await installWait(inputs, "waiting for model gateway", inputs.clock ?? admissionClock,
+    () => waitForTeamClaudeHealth(inputs.adapter, serverId, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING));
+  if (unhealthy === undefined) inputs.print("TeamClaude is serving.");
+  return unhealthy;
+}
+
+/** Undefined when the question was not answered. */
+async function consentToSignIn(inputs: ModelGatewayResourceInputs): Promise<boolean | undefined> {
+  try { return await (inputs.confirmTeamClaudeLogin ?? (() => confirmLogin("Start TeamClaude login? [Y/n] ", inputs.loginPrompt)))(); }
+  catch (error) { if (error instanceof ConfigPublicationError) throw error; return undefined; }
+}
+
+async function stopAndSignIn(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string | undefined, signal: AbortSignal): Promise<string | undefined> {
+  try {
+    const stopped = serverId === undefined ? undefined : await stopForSignIn(inputs, plan, serverId);
+    if (stopped === ACCOUNT_USABLE) return undefined;
+    if (stopped !== undefined) return companyAccountRetry(inputs, stopped);
+    return await withLoginHelper(inputs, plan, helperId => attemptTeamClaudeLogins(inputs, plan, helperId, signal));
+  } catch (error) { return afterLoginError(error, () => teamClaudeLoginIncomplete(inputs, false)); }
+}
+
+async function attemptTeamClaudeLogins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, loginContainerId: string, signal: AbortSignal): Promise<string | undefined> {
+  const waiting = { ...inputs, signal };
+  const clock = inputs.clock ?? admissionClock;
+  for (let attempt = 1; attempt <= GATEWAY_LOGIN_ATTEMPTS; attempt += 1) {
+    signal.throwIfAborted();
+    inputs.print("Signing in to TeamClaude.");
+    const result = await attemptTeamClaudeLogin(inputs, plan, loginContainerId, signal);
+    if (result?.cleanupFailed) break;
+    const account = result?.exitCode === 0 && !signal.aborted
+      ? await installWait(waiting, "checking TeamClaude account", clock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainerId, inputs.clock)) : undefined;
+    if (account === "configured" && !signal.aborted) return undefined;
+    if (signal.aborted || !await retryGatewayLogin(inputs, "TeamClaude", attempt, signal)) return teamClaudeLoginIncomplete(inputs, typeof account === "string" && !signal.aborted);
+    if (result?.helperStopped && !await installWait(waiting, "restarting TeamClaude login container", clock, () => restartTeamClaudeLogin(inputs, plan, loginContainerId, signal))) break;
+  }
+  inputs.print("TeamClaude sign-in did not finish.");
+  return teamClaudeLoginIncomplete(inputs, false);
 }
 
 function teamClaudeLoginIncomplete(inputs: ModelGatewayResourceInputs, signInRequired: boolean): string {
   inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
   if (signInRequired) inputs.onLoginIncomplete?.();
   return "TeamClaude login incomplete.";
-}
-
-type SignInStop = () => ReturnType<typeof stopForSignIn>;
-
-async function stopWhen(now: boolean, stop: SignInStop): ReturnType<SignInStop> {
-  return now ? stop() : undefined;
-}
-
-/** Returns what ends the sign-in before it starts, or nothing. */
-async function consentThenStop(inputs: ModelGatewayResourceInputs, confirmed: boolean, stopAfter: boolean, stop: SignInStop): ReturnType<SignInStop> {
-  const consent = confirmed || await (inputs.confirmTeamClaudeLogin
-    ?? (() => confirmLogin("Start TeamClaude login? [Y/n] ", inputs.loginPrompt)))();
-  if (!consent) return teamClaudeLoginIncomplete(inputs, true);
-  const stopped = await stopWhen(stopAfter, stop);
-  return typeof stopped === "string" ? companyAccountRetry(inputs, stopped) : stopped;
 }
 
 // A record that could not be saved is not a sign-in that did not finish.
@@ -1331,8 +1403,7 @@ async function stopTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: Mod
   const clock = inputs.clock ?? admissionClock;
   try {
     const result = await withinGatewayReadiness(clock, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal =>
-      inputs.adapter.stopLoginHelper?.(containerId, signal)
-        ?? inputs.adapter.run(["container", "stop", containerId, "--time", "0"], "discard", signal), true);
+      uncancelled(inputs).adapter.run(["container", "stop", containerId, "--time", "0"], "discard", signal), true);
     return result.exitCode === 0;
   } catch { return false; }
 }
@@ -1534,7 +1605,7 @@ async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan
   if (normalizePublicCertificateBundle(certificate) === undefined) return unavailable;
   const account = await inspectTeamClaudeAccountState(adapter, containerId);
   if (typeof account !== "string") return unavailable;
-  if (account === "missing") return { state: "absent" };
+  if (account !== "configured") return { state: "absent" };
   const health = await adapter.run(["container", "inspect", "--format", TEAMCLAUDE_HEALTH_INSPECT_FORMAT, containerId], "capture");
   if (health.exitCode !== 0) return unavailable;
   if (!["true|healthy", "true|starting", "true|unhealthy"].includes(health.stdout.trim())) return unavailable;
@@ -1673,7 +1744,7 @@ async function earlierPinSignIns(inputs: GatewayPreflightInputs, plan: ModelGate
     } else if (claude.restarting && !check) {
       // A server without an account restarts over and over, so only its volume can be read.
       const read = await prepareTeamClaudeFromVolume(inputs, plan);
-      if (!("reason" in read) && read.accountState === "missing") kinds.push("claude");
+      if (!("reason" in read) && read.accountState !== "configured") kinds.push("claude");
     }
   }
   return kinds;
@@ -1683,7 +1754,7 @@ async function earlierPinSignIns(inputs: GatewayPreflightInputs, plan: ModelGate
 async function readClaudeAccount(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "clock">, containerId: string, serving: boolean): Promise<"usable" | "missing" | "unread"> {
   const state = await inspectTeamClaudeAccountState(inputs.adapter, containerId, inputs.clock);
   if (typeof state === "object") return "unread";
-  if (state === "missing" || !serving) return state === "missing" ? "missing" : "usable";
+  if (state !== "configured" || !serving) return state === "configured" ? "usable" : "missing";
   const served = await inspectTeamClaudeServing(inputs.adapter, containerId, inputs.clock);
   if (typeof served === "object") return "unread";
   return served === "rejected" ? "missing" : "usable";
@@ -1841,15 +1912,20 @@ async function removeFailedCliproxy(inputs: ModelGatewayResourceInputs, id: stri
   return `${message} ${cleanup === undefined ? "Rerun install." : "Container removal was not confirmed."}`;
 }
 
+/** The image's entrypoint can print a line before the state. */
+function claudeAccountState(output: string): ClaudeAccountState | Readonly<{ reason: string }> {
+  const state = lines(output).at(-1) ?? "";
+  return CLAUDE_ACCOUNT_STATES.includes(state) ? state as ClaudeAccountState : { reason: "TeamClaude account state could not be checked." };
+}
+
 async function inspectTeamClaudeAccountState(adapter: ModelGatewayDockerAdapter, loginContainerId: string, clock: AdmissionClock = admissionClock): Promise<
-  "configured" | "missing" | Readonly<{ reason: string }>
+  ClaudeAccountState | Readonly<{ reason: string }>
 > {
   try {
     const result = await withinGatewayReadiness(clock, clock.now() + 5_000,
       (signal) => adapter.run(["exec", "--user", "1000:1000", loginContainerId,
         "node", "-e", TEAMCLAUDE_ACCOUNT_STATE_SCRIPT], "capture", signal), true);
-    if (result.exitCode === 0 && ["configured\n", "missing\n"].includes(result.stdout)) return result.stdout === "configured\n" ? "configured" : "missing";
-    return { reason: "TeamClaude account state could not be checked." };
+    return result.exitCode === 0 ? claudeAccountState(result.stdout) : { reason: "TeamClaude account state could not be checked." };
   } catch {
     return { reason: "TeamClaude account state could not be checked." };
   }
@@ -1874,13 +1950,11 @@ async function inspectTeamClaudeServing(adapter: ModelGatewayDockerAdapter, serv
   }
 }
 
-async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
-  existing: ExistingContainer | undefined): Promise<string | undefined> {
-  if (existing === undefined) return `Docker state for ${plan.teamClaude.name} could not be verified.`;
+async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, expectedId: string): Promise<string | undefined> {
   const current = await inspectContainer(inputs.adapter, plan.teamClaude);
   if ("reason" in current) return current.reason;
   if (!current.exists) return undefined;
-  if (!existing.exists || current.settings.id !== existing.id) return containerIdentityChanged(plan.teamClaude.name);
+  if (current.settings.id !== expectedId) return containerIdentityChanged(plan.teamClaude.name);
   const identityProblem = recordedContainerIdentityProblem(inputs.record, plan.teamClaude.name, current.settings.id);
   if (identityProblem !== undefined) return identityProblem;
   if (!containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, current.settings.id)) {
@@ -2139,27 +2213,24 @@ export function onPin(container: ContainerPlan, image: string | undefined): Cont
 
 /** One pin per kind for the whole run: its container's, else the record's, else the current one. */
 async function resolvePlanPins(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "codexGatewayImage">, plan: ModelGatewayPlan): Promise<ModelGatewayPlan> {
-  const resolve = async (...containers: [ContainerPlan, ...ContainerPlan[]]): Promise<string> => {
-    const kind = BALANCER_OF[containers[0].kind];
-    for (const container of containers) {
-      const live = await inspectContainer(inputs.adapter, container);
-      if (!("reason" in live) && live.exists && findGatewayPin(kind, live.settings.image) !== undefined) return live.settings.image;
-    }
+  const resolve = async (container: ContainerPlan): Promise<string> => {
+    const kind = BALANCER_OF[container.kind];
+    const live = await inspectContainer(inputs.adapter, container);
+    if (!("reason" in live) && live.exists && findGatewayPin(kind, live.settings.image) !== undefined) return live.settings.image;
     // An owner's named image is no pin, whatever the record holds for it.
-    if (kind === "codex" && inputs.codexGatewayImage !== undefined) return containers[0].image;
-    const [server, ...helpers] = containers.map((container) => {
-      const entry = findResource(inputs.record, "container", container.name);
-      return entry?.kind === "container" ? entry.image : undefined;
-    });
-    // The server's saved version outranks a login helper's entry, which can be older.
-    const recorded = [server, inputs.record.modelGateway?.missingImages?.[kind], ...helpers]
+    if (kind === "codex" && inputs.codexGatewayImage !== undefined) return container.image;
+    const entry = findResource(inputs.record, "container", container.name);
+    const recorded = [entry?.kind === "container" ? entry.image : undefined, inputs.record.modelGateway?.missingImages?.[kind]]
       .find((image) => findGatewayPin(kind, image) !== undefined);
-    return recorded ?? containers[0].image;
+    return recorded ?? container.image;
   };
   let resolved = plan;
   if (plan.balancers.includes("claude")) {
-    const image = await resolve(plan.teamClaude, plan.teamClaudeLogin);
-    resolved = { ...resolved, teamClaude: onPin(plan.teamClaude, image), teamClaudeLogin: onPin(plan.teamClaudeLogin, image) };
+    const image = await resolve(plan.teamClaude);
+    // A helper an older run left behind keeps its own version until it is removed; it does not choose the server's.
+    const helper = await inspectContainer(inputs.adapter, plan.teamClaudeLogin);
+    const helperImage = "reason" in helper || !helper.exists ? image : helper.settings.image;
+    resolved = { ...resolved, teamClaude: onPin(plan.teamClaude, image), teamClaudeLogin: onPin(plan.teamClaudeLogin, helperImage) };
   }
   if (plan.balancers.includes("codex")) resolved = { ...resolved, codexLb: onPin(plan.codexLb, await resolve(plan.codexLb)) };
   // A debug refusal promises no Docker call.

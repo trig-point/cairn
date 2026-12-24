@@ -28,8 +28,7 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
       const result = await adapter.run(args, mode, inner === undefined ? signal : AbortSignal.any([signal, inner]));
       signal.throwIfAborted();
       return result;
-    }, stopLoginHelper: (containerId, cleanup) => adapter.stopLoginHelper?.(containerId, cleanup)
-      ?? adapter.run(["container", "stop", containerId, "--time", "0"], "discard", cleanup), ...(adapter.runWithInput === undefined ? {} : { runWithInput: (args, input, inner, output) => adapter.runWithInput!(args, input, inner === undefined ? signal : AbortSignal.any([signal, inner]), output) }) },
+    }, runCleanup: (args, mode, inner) => (adapter.runCleanup ?? adapter.run)(args, mode, inner), ...(adapter.runWithInput === undefined ? {} : { runWithInput: (args, input, inner, output) => adapter.runWithInput!(args, input, inner === undefined ? signal : AbortSignal.any([signal, inner]), output) }) },
     loginPrompt: (question, inner) => terminalLoginPrompt(question, inner === undefined ? signal : AbortSignal.any([signal, inner])),
     dashboardBrowser: createLoggedSetupBrowser({ platform: context.platform, environment: context.environment }, process.stdout.isTTY === true),
   };

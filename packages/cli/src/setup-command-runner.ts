@@ -100,7 +100,7 @@ export function createLoggedDockerAdapter(context: SetupToolContext, runners = {
       { tool: program, arguments: args, kind: "local", ...(args.includes("logs") ? { stderr: "bytes" as const } : {}) },
       (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value,
     undefined, (program, args, input, caller, output) => runners.withInput(program, args, input, caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]), output),
-    (program, args, mode, cleanup) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>
+    (program, args, mode, cleanup = new AbortController().signal) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>
       (await runOutsideCommand({ ...context, signal: cleanup }, { tool: program, arguments: args, kind: "local" },
         (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value),
     () => configuredGatewayDockerEndpoint(context.environment));
