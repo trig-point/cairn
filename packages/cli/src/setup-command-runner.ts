@@ -29,6 +29,15 @@ async function captureServiceCommand(context: SetupToolContext, program: string,
   }
 }
 
+// A fresh step scope and signal, so neither a cancel nor the step's time limit reaches the command.
+export function uncancelledRunner(tool: SetupToolContext): ToolRunner {
+  return (program, args) => {
+    const signal = new AbortController().signal;
+    return withOutsideCommandStep({ signal, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now },
+      () => createSetupCommandRunner({ ...tool, signal })(program, args));
+  };
+}
+
 export function createSetupCliResolver(context: SetupToolContext, agents?: readonly ("claude" | "codex")[], transport: "service" | "direct" = "service") {
   const runTool: ServiceCommandPolicy["capture"] = async (program, argumentsList, environment) => {
     const executable = context.platform === "win32" ? windowsAgentPowerShell(context.environment) : program;

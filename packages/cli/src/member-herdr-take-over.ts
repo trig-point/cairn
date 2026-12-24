@@ -11,9 +11,10 @@ import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { launchdJobRetirement } from "./member-handoff-launchd.ts";
 import { memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { planMemberConfig, preflightMemberPrograms } from "./member-install-config.ts";
-import { checkMemberReadiness, externalHerdrStopped, externalMemberHerdrRunning, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
+import { checkMemberReadiness, externalHerdrStopped, externalMemberHerdrRunning, OLD_HERDR_NOT_RESTARTED, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { socketPath } from "./member-install-record.ts";
-import type { ExternalMemberHerdr, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
+import { uncancelledRunner } from "./setup-command-runner.ts";
+import type { ExternalMemberHerdr, MemberInstallContext, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, InstallOutcome } from "./install-shared-types.ts";
 
 type Refusal = Extract<InstallOutcome, { status: "refused" }>;
@@ -124,6 +125,19 @@ export async function withTakeOverSignal<Context extends ResolvedMemberContext, 
   }
 }
 
+/**
+ * A terminal's Ctrl-C reaches its whole process group, so `cairn install` runs a take-over's commands in
+ * groups of their own, as setup does. A caller that brought a signal or a runner keeps it.
+ */
+export function withOwnCommandGroup<Supplied extends MemberInstallContext>(request: MemberInstallRequest, supplied: Supplied): Supplied {
+  const { platform, environment, member } = supplied;
+  if (request.takeOverHerdr !== true || platform !== "darwin" || member?.signal !== undefined || member?.runTool !== undefined) return supplied;
+  // The take-over reads process births from `ps`, whose format follows the locale and time zone.
+  const run = uncancelledRunner({ platform, architecture: process.arch, signal: new AbortController().signal,
+    environment: { ...environment, LC_ALL: "C", TZ: "UTC" } });
+  return { ...supplied, member: { ...supplied.member, runTool: run, recoveryTool: run } };
+}
+
 /** Putting the old Herdr back must finish after a cancel, so it runs with neither the signal nor a runner bound to it. */
 function uncancelled(context: ResolvedMemberContext): ResolvedMemberContext {
   const rest: Omit<ResolvedMemberContext, "signal"> & { signal?: AbortSignal } = { ...context };
@@ -139,7 +153,7 @@ export function insideTakeOverHerdr({ environment }: ResolvedMemberContext, exte
 }
 
 function notRestarted(error: unknown): string {
-  return `The old Herdr could not be restarted: ${error instanceof Error ? error.message : String(error)} Rerun with --take-over-herdr.`;
+  return `${OLD_HERDR_NOT_RESTARTED}: ${error instanceof Error ? error.message : String(error)} Rerun with --take-over-herdr.`;
 }
 
 /** The one way out of a take-over that did not finish, wherever it stopped: the new job goes and the old one runs. */

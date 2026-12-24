@@ -1,7 +1,4 @@
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
-import type { ToolRunner } from "@cairn/host-service";
-import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
-import { SYSTEM_TOOL_CLOCK } from "./herdr-signing/mac-tools.ts";
 import { resolveMemberInstallPaths } from "@cairn/contract/install-config";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -15,7 +12,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { admissionClock, probeAdmission, checkAdmission, type AdmissionResult, type AdmissionProbeInputs } from "./admission-probe.ts";
 import { canonicalMemberUplink, planMemberConfig, preflightMemberPrograms, type MemberConfigPlan } from "./member-install-config.ts";
 import { antigravityRecordMatches } from "./install-antigravity.ts";
-import { memberServiceTarget, planMemberServices } from "./member-install-services.ts";
+import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { resolveMemberRegistryHelper, runMemberInstall, resolveMemberContext } from "./install-member.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { digest, type ServicePlan } from "./host-install-record.ts";
@@ -29,8 +26,8 @@ import { checkSetupGateway, type SetupDockerContext } from "./setup-gateway-runt
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
-import { createSetupCommandRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
-import { withOutsideCommandStep, runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
+import { createSetupCommandRunner, uncancelledRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
+import { runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 export interface SetupMemberRuntime {
   readCorpus(signal: AbortSignal): Promise<SetupCheck>;
@@ -231,7 +228,7 @@ export async function checkSetupMember(request: MemberInstallRequest, supplied: 
     const reading = { uncertain: false };
     const services = await planMemberServices(plan.config, plan.paths, context, context.manager, plan.record, herdr, false, problems, reading);
     if (reading.uncertain) return unknown();
-    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-|An earlier Herdr take-over)/u.test(problem)));
+    if (problems.length > 0) return conflict(problems.find(problem => /^(?:Antigravity:|service-)/u.test(problem) || problem === INTERRUPTED_TAKE_OVER));
     const admitted = await memberAdmission(plan, context, request, signal, false);
     if (admitted.state !== "done-and-ours") return admitted;
     const checked = await checkMemberServices(plan, context, services, text);
@@ -243,15 +240,6 @@ export function probeSetupMemberAdmission(inputs: AdmissionProbeInputs, signal: 
   return (inputs.ceilingMilliseconds === undefined ? probeAdmission : checkAdmission)({
     ...inputs, signal: inputs.signal === undefined ? signal : AbortSignal.any([signal, inputs.signal]),
   });
-}
-
-// A fresh step scope and signal, so neither a cancel nor the step's time limit reaches the command.
-function uncancelledRunner(tool: Parameters<typeof createSetupCommandRunner>[0]): ToolRunner {
-  return (program, args) => {
-    const signal = new AbortController().signal;
-    return withOutsideCommandStep({ signal, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now },
-      () => createSetupCommandRunner({ ...tool, signal })(program, args));
-  };
 }
 
 export function createSetupMemberRuntime(context: SetupDockerContext, interactive: boolean): SetupMemberRuntime {

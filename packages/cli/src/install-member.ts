@@ -33,7 +33,7 @@ import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest,
 import type { ServicePlan } from "./host-install-record.ts";
 import { installStep, installWait } from "./install-progress.ts";
 import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, missingHerdrRestoreHandler, requireHerdrConsent, serviceRestartProgress, withHerdrResume, type LegacyService } from "./install-herdr-lanes.ts";
-import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withTakeOverSignal } from "./member-herdr-take-over.ts";
+import { insideTakeOverHerdr, recoverInterruptedTakeOver, takeOverMemberHerdr, withOwnCommandGroup, withTakeOverSignal } from "./member-herdr-take-over.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
 import { requestMemberJoin } from "./member-join.ts";
@@ -108,7 +108,7 @@ async function applyMemberModelRegistry(plan: MemberConfigPlan, context: Registr
 export async function runMemberInstall(request: MemberInstallRequest, supplied: MemberInstallContext, finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const copies: string[] = [];
   const resumeIssues: HerdrResumeIssue[] = [];
-  const outcome = withHerdrResume(await installMember(request, supplied, copies, resumeIssues, finish), resumeIssues);
+  const outcome = withHerdrResume(await installMember(request, withOwnCommandGroup(request, supplied), copies, resumeIssues, finish), resumeIssues);
   return outcome.status === "refused" && copies.length > 0 ? { ...outcome, reason: `${outcome.reason} (previous config saved: ${copies.join(", ")})` } : outcome;
 }
 
@@ -189,7 +189,10 @@ async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: 
   if (request.takeOverHerdr !== true) return;
   // Before the lock, which already puts Herdr's settings back.
   if (insideTakeOverHerdr(context, external)) return { status: "refused", reason: "Run the take-over from a terminal outside this Herdr session." };
-  return withTakeOverSignal(context, own => withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own)));
+  return withTakeOverSignal(context, async own => {
+    const refusal = await withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own));
+    return refusal ?? (own.signal?.aborted === true ? { status: "refused", reason: "Cancelled. The old Herdr is running again." } : undefined);
+  });
 }
 
 async function settleGuidedAdmission(prepared: PreparedMember, context: MemberInstallAttempt, request: MemberInstallRequest,

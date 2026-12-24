@@ -419,6 +419,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
 /** Runs the handoff for --adopt-connector: the chosen answers once it holds, or an exit code. */
 async function adoptConnector(jobs: AdoptJobs, part: SetupPart | undefined, values: SetupValues, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal): Promise<SetupAnswers | number> {
   requireSetup(part === undefined || part === "install", "--adopt-connector goes with install.");
+  requireSetup(values["take-over-herdr"] !== true, "Adopt first, then rerun with --take-over-herdr.");
   requireSetup([values["print-join"], values["print-admit-line"], values["save-admit-line"], values["add-gateway"], values["cloudflare-token-file"], values["machine-only"], values.machine]
     .every(value => value === undefined), "--adopt-connector takes only --join or --answers.");
   const joined = values.join === undefined ? undefined : decodeSetupJoin(await resolveSetupJoin(values.join, options.readJoin ?? readJoinDestination, signal));

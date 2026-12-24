@@ -25,10 +25,12 @@ import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
+import { withOwnCommandGroup } from "../src/member-herdr-take-over.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { checkMemberPaths } from "../src/member-install-materials.ts";
 import { memberFixture, memberRequest, memberUninstallContext, treeBytes } from "./member-install-fixture.mts";
 import { deadSocket, filesNamingOldRelease, fixtureCliResolver, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
+import type { MemberInstallContext } from "../src/member-install-types.ts";
 import type { InstallOutcome, InstallRecord, MemberHerdrRead } from "../src/install-shared-types.ts";
 import { digest, readInstallRecord } from "../src/host-install-record.ts";
 import { parseEffectiveMemberConfigText } from "../src/member-config-render.ts";
@@ -1272,4 +1274,43 @@ void test("CAI-4909: a signal during a take-over puts the old Herdr back, and a 
     assert.deepEqual([[...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), fixture.launchctl.loaded.has("cairn.herdr")], [[], true, false]);
     assert.equal(process.listenerCount(name), listening);
   }
+});
+
+void test("CAI-4909: a plain install runs a take-over's commands in a process group of their own", { skip: process.platform !== "darwin" }, async () => {
+  await sandbox(async (fixture) => {
+    const context: MemberInstallContext = { ...fixture.context, platform: "darwin", member: {} };
+    const supplied = withOwnCommandGroup(takeOver, context);
+    const result = await supplied.member!.recoveryTool!("/bin/sh", ["-c", 'echo "$$ $(ps -o pgid= -p $$)"']);
+    const [pid, group] = result.stdout.trim().split(/\s+/u);
+    assert.deepEqual([result.exitCode, group], [0, pid]);
+    assert.equal(supplied.member!.runTool, supplied.member!.recoveryTool);
+  });
+});
+
+void test("CAI-4909: a cancel during the recovery finishes it and stops before the take-over", launchdOnly, async (context) => {
+  const { fixture, install, disabled, record } = await externalHerdrMember(context);
+  assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  const before = await record();
+  disabled.add(oldHerdrLabel);
+  fixture.launchctl.loaded.delete(oldHerdrLabel);
+  const controller = new AbortController();
+  const registered: string[] = [];
+  fixture.launchctl.control.afterBootstrap = name => { registered.push(name); controller.abort(); return Promise.resolve(); };
+  const result = await runMemberInstall(takeOver, { ...install, member: { ...install.member, signal: controller.signal, recoveryTool: install.member!.runTool! } });
+  assert.equal(refusalReason(result), "Cancelled. The old Herdr is running again.");
+  assert.deepEqual([registered, [...disabled], fixture.launchctl.loaded.has(oldHerdrLabel), await record()], [[oldHerdrLabel], [], true, before]);
+});
+
+void test("CAI-4909: an uninstall that stopped early does not block the one after a take-over", launchdOnly, async (context) => {
+  const { fixture, install } = await externalHerdrMember(context);
+  assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  const uninstall = { ...memberUninstallContext(fixture), launchctl: (args: readonly string[]) => install.member!.runTool!("/bin/launchctl", args) };
+  fixture.launchctl.removalFailureLabels.add("cairn.connector");
+  assert.equal(await runUninstallCommand(["--yes"], uninstall), 1, fixture.output.join("\n"));
+  const saved = join(fixture.paths.cairnState, "retained-member-ownership.json");
+  assert.match(await readFile(saved, "utf8"), /externalHerdr/u);
+  fixture.launchctl.removalFailureLabels.clear();
+  assert.equal((await runMemberInstall(takeOver, install)).status, "written");
+  fixture.output.length = 0;
+  assert.equal(await runUninstallCommand(["--yes"], uninstall), 0, fixture.output.join("\n"));
 });

@@ -351,12 +351,20 @@ async function readRetainedMember(state: string): Promise<InstallRecord | undefi
   return record;
 }
 
+/** A take-over drops `externalHerdr` from the record, so a saved one the record lacks is no change. */
+function retainedMemberChanged(saved: InstallRecord["member"], member: NonNullable<InstallRecord["member"]>): boolean {
+  if (saved === undefined || member.externalHerdr !== undefined) return !isDeepStrictEqual(saved, member);
+  const before = { ...saved };
+  delete before.externalHerdr;
+  return !isDeepStrictEqual(before, member);
+}
+
 export async function saveRetainedMember(plan: UninstallPlan): Promise<void> {
   const { member } = plan.record;
   if (member?.retainedAdmission === undefined) throw new Error("Retained member record is missing.");
   const prior = await readRetainedMember(plan.paths.cairnState);
-  if (prior !== undefined && !isDeepStrictEqual(prior.member, member)) throw new Error("Retained member ownership changed.");
-  if (prior !== undefined && isDeepStrictEqual(prior.retainedGatewayPaths, plan.retainedGatewayPaths)) return;
+  if (prior !== undefined && retainedMemberChanged(prior.member, member)) throw new Error("Retained member ownership changed.");
+  if (prior !== undefined && isDeepStrictEqual(prior.member, member) && isDeepStrictEqual(prior.retainedGatewayPaths, plan.retainedGatewayPaths)) return;
   await writeInstallRecord(retainedOwnershipPath(plan.paths.cairnState), { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, member,
     ...(plan.retainedGatewayPaths === undefined ? {} : { retainedGatewayPaths: plan.retainedGatewayPaths }) });
 }
@@ -373,7 +381,7 @@ async function retainedMemberProtection(record: InstallRecord, paths: UninstallP
   const prior = await readRetainedMember(paths.cairnState);
   const member = record.member?.retainedAdmission === undefined ? prior?.member : record.member;
   if (member === undefined) return { adopted: false, external: undefined, retainedServiceLabels: [], retainedRoots: [] };
-  if (prior !== undefined && !isDeepStrictEqual(prior.member, member)) throw new Error("Retained member ownership changed.");
+  if (prior !== undefined && retainedMemberChanged(prior.member, member)) throw new Error("Retained member ownership changed.");
   if (platform !== "darwin") throw new Error("Adopted member ownership requires macOS.");
   const { retainedAdmission: retained, externalHerdr: external } = member;
   const retainedServiceLabels = [retained!.legacyConnector.label, ...(external === undefined ? [] : [external.label])];

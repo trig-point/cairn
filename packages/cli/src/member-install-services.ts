@@ -75,6 +75,7 @@ function withRecordedHerdrPath(spec: ServiceSpec, record: MemberInstallRecord): 
   return keptPath === undefined ? spec : { ...spec, keptPath };
 }
 
+export const OLD_HERDR_NOT_RESTARTED = "The old Herdr could not be restarted";
 export const INTERRUPTED_TAKE_OVER = "An earlier Herdr take-over was interrupted. Rerun with --take-over-herdr.";
 
 export async function externalHerdrStopped(manager: ServiceManager, external: ExternalMemberHerdr): Promise<boolean> {
