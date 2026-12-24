@@ -102,8 +102,8 @@ void test("an endpoint request needs a Gemini gateway, and a change that never s
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
   const list = { balancer: "endpoints", op: "list" } as const;
-  assert.deepEqual(await dispatch(["codex"], ["balancer.endpoints"])(list, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await dispatch(["codex"], ["balancer.gatewayEndpoints"])(list, () => true), { status: "unavailable", reason: "not-configured" });
   assert.deepEqual(await dispatch(["gemini"], ["balancer.accounts"])(list, () => true), { status: "unavailable", reason: "unsupported" });
   const remove = { balancer: "endpoints", op: "remove", name: "local", revision: "a".repeat(43) } as const;
-  assert.deepEqual(await dispatch(["gemini"], ["balancer.endpoints"])(remove, () => true), { status: "unconfirmed" });
+  assert.deepEqual(await dispatch(["gemini"], ["balancer.gatewayEndpoints"])(remove, () => true), { status: "unconfirmed" });
 });

@@ -2,8 +2,8 @@ import { createHmac, randomBytes } from "node:crypto";
 import {
   providerEndpointsResultSchema, type ProviderEndpointsResult, type ProviderEndpointsUnavailable, type ProviderEndpointsWrite,
 } from "@cairn/contract";
-import { CliproxyEndpointRefusal, createCliproxyEndpoints, type CliproxyEndpointProblem } from "@cairn/host-service/cliproxy-endpoints";
-import { cliproxyReadFailure, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import type { createCliproxyEndpoints, CliproxyEndpointProblem } from "@cairn/host-service/cliproxy-endpoints";
+import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 
 export type GatewayEndpointsPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderEndpointsResult>;
@@ -28,8 +28,15 @@ const REFUSALS: Readonly<Partial<Record<CliproxyEndpointProblem, ProviderEndpoin
   prefixes: unavailable("write-refused"),
 };
 
+/** Loaded on first use: a connector without this gateway never loads the balancer's code. */
+const balancerCode = async () => ({
+  ...await import("@cairn/host-service/cliproxy-endpoints"),
+  ...await import("@cairn/host-service/cliproxy-management"),
+});
+
 /** Fixed text only: an error from the balancer can quote what it was sent. */
-function failed(error: unknown): ProviderEndpointsResult {
+async function failed(error: unknown): Promise<ProviderEndpointsResult> {
+  const { CliproxyEndpointRefusal, cliproxyReadFailure } = await balancerCode();
   if (error instanceof CliproxyEndpointRefusal) return REFUSALS[error.problem] ?? unavailable("read-failed");
   return unavailable(cliproxyReadFailure(error) === "container-stopped" ? "container-stopped" : "read-failed");
 }
@@ -46,7 +53,9 @@ export function createGatewayEndpoints({ open, onDiagnostic }: Readonly<{ open: 
   async function withBalancer(signal: AbortSignal, work: (endpoints: ReturnType<typeof createCliproxyEndpoints>) => Promise<ProviderEndpointsResult>) {
     // Each Docker call is bounded by the signal; this only has to be a positive number.
     const manage = await open(signal, () => signal.aborted ? 0 : 25_000);
-    return manage === undefined ? unavailable("not-configured") : await work(createCliproxyEndpoints(manage));
+    if (manage === undefined) return unavailable("not-configured");
+    const { createCliproxyEndpoints } = await balancerCode();
+    return await work(createCliproxyEndpoints(manage));
   }
 
   async function change(request: ProviderEndpointsWrite, signal: AbortSignal): Promise<ProviderEndpointsResult> {
@@ -57,6 +66,7 @@ export function createGatewayEndpoints({ open, onDiagnostic }: Readonly<{ open: 
       try {
         await apply();
       } catch (error) {
+        const { CliproxyEndpointRefusal } = await balancerCode();
         if (!(error instanceof CliproxyEndpointRefusal && error.problem === "conflict")) throw error;
         // The ETag covers the whole config, so another kind of write conflicts too. The entry is judged again.
         await apply();
@@ -71,7 +81,7 @@ export function createGatewayEndpoints({ open, onDiagnostic }: Readonly<{ open: 
     try {
       result = await work();
     } catch (error) {
-      result = failed(error);
+      result = await failed(error);
     } finally {
       onDiagnostic(`provider endpoints: ${label} ended: ${result.status === "unavailable" ? result.reason : result.status}`);
     }

@@ -267,7 +267,7 @@ export const UPLINK_ACTION_NAMES = [
   "gateway.key.store",
   "gateway.keys.reconcile",
   "balancer.accounts",
-  "balancer.endpoints",
+  "balancer.gatewayEndpoints",
   "terminal.open",
   "terminal.list",
   "terminal.close",
@@ -1300,7 +1300,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.key.store"; payload: GatewayKeyStoreActionPayload }>
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
   | Readonly<{ action: "balancer.accounts"; payload: ProviderAccountsRequest }>
-  | Readonly<{ action: "balancer.endpoints"; payload: ProviderEndpointsRequest }>
+  | Readonly<{ action: "balancer.gatewayEndpoints"; payload: ProviderEndpointsRequest }>
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
@@ -1604,7 +1604,7 @@ type UplinkSuccessfulActionReply =
       result: GatewayKeysReconcileActionResult;
     }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.accounts"; outcome: "ok"; result: ProviderAccountsResult }>)
-  | (UplinkActionReplyBase & Readonly<{ action: "balancer.endpoints"; outcome: "ok"; result: ProviderEndpointsResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "balancer.gatewayEndpoints"; outcome: "ok"; result: ProviderEndpointsResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
@@ -3596,7 +3596,7 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseGatewayReconcilePayload(record.payload) };
     case "balancer.accounts":
       return { ...base, action, payload: providerAccountsRequestSchema.parse(record.payload) };
-    case "balancer.endpoints":
+    case "balancer.gatewayEndpoints":
       return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
   }
 }
@@ -5173,8 +5173,9 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
       };
     case "balancer.accounts":
       return { type: "connector.action.reply", requestId, action, outcome, result: providerAccountsResultSchema.parse(record.result), ...replyTiming };
-    case "balancer.endpoints":
-      return { type: "connector.action.reply", requestId, action, outcome, result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
+    case "balancer.gatewayEndpoints":
+      return { type: "connector.action.reply", requestId, action, outcome,
+        result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
   }
 }
 

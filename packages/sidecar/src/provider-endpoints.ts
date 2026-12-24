@@ -27,12 +27,12 @@ export function createProviderEndpointsDispatch({ relay, authority, uplink }: Re
     const { gatewayNodeId } = relay;
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
     // A machine that is away advertises nothing at all.
-    if (!capabilities.includes("balancer.endpoints")) return unavailable(capabilities.length === 0 ? "unreachable" : "unsupported");
+    if (!capabilities.includes("balancer.gatewayEndpoints")) return unavailable(capabilities.length === 0 ? "unreachable" : "unsupported");
     if (!live()) return undefined;
     const outcome = authority().dispatch(
       gatewayNodeId,
       { sessionKey: { nodeId: gatewayNodeId, sessionId: "provider-endpoints" }, ownerId: "sidecar-provider-endpoints", epoch: 0 },
-      "balancer.endpoints",
+      "balancer.gatewayEndpoints",
       request,
       { deadline: Deadline.after(PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
     );

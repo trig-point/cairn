@@ -757,7 +757,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.keys.reconcile": new Map(),
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
-  "balancer.endpoints": new Map(),
+  "balancer.gatewayEndpoints": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
@@ -773,7 +773,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   ...TRANSCRIPT_ACTIONS,
   ...GATEWAY_KEY_ACTIONS,
   "balancer.accounts",
-  "balancer.endpoints",
+  "balancer.gatewayEndpoints",
   "pane.read",
   "corpus.approval.read",
   "review-round.checkpoint",
@@ -983,7 +983,7 @@ export class ActionExecutor {
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
-        && (actionName !== "balancer.endpoints" || options.providerEndpoints !== undefined)),
+        && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1431,7 +1431,7 @@ export class ActionExecutor {
       case "balancer.accounts":
         if (this.providerAccounts === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no balancer accounts");
         return await this.executeBalancerAccounts(this.providerAccounts, entry.request.payload, entry);
-      case "balancer.endpoints":
+      case "balancer.gatewayEndpoints":
         if (this.providerEndpoints === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway endpoints");
         return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
     }
