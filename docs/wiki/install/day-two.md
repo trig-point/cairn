@@ -102,6 +102,7 @@ On a member, uninstall asks the host to revoke it. Run the host command it print
 check cleanup. If the host refuses or doesn't answer, uninstall still cleans up this machine
 and exits 1 with the revoke command to run on the host yourself.
 A reinstalled member needs a new node ID.
+If it prints `Host does not recognize this credential`, uninstall finishes and exits 0; run `cairn revoke <node>` on the host if the host still lists the member.
 
 ## Revoke a member
 
