@@ -3,10 +3,11 @@ import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import type { SetupHandoffs } from "./setup-handoffs.ts";
 import { createSetupFinalRuntime } from "./setup-final-runtime.ts";
 import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
+import { ConfigResolutionError, loadConfig } from "@cairn/contract/config";
 import { qualifyProtectedDirectory } from "./admission-files.ts";
 import { SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import { installHome, markInstallReceipt, receiptSite, recordNewFolders } from "./install-receipt-writes.ts";
@@ -26,29 +27,45 @@ export interface SetupFinalOptions {
 /** Replaceable in tests; production reads and protects the real folder. */
 type ProbeFolderAccess = Readonly<{ inspect?: typeof inspectNativeFile; protect?: typeof protectPrivateDirectory }>;
 
+/** Setup also runs this step before any config exists. */
+async function configuredSpawnRoot(environment: SetupContext["environment"]): Promise<string | undefined> {
+  try { return (await loadConfig({ environment, onWarning: () => undefined })).connector?.paths.spawnRoot; }
+  catch (error) {
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return undefined;
+    throw error;
+  }
+}
+
 export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFolderAccess = {}): SetupStep<Answers> {
   const inspect = access.inspect ?? inspectNativeFile;
-  const path = (context: SetupContext<Answers>): string => {
+  // The check sends a relative path, which the connector resolves under its spawn root, and under the home folder without one.
+  const path = async (context: SetupContext<Answers>): Promise<string> => {
     const home = context.environment.HOME;
     if (home === undefined || !isAbsolute(home)) throw new SetupStepFailed("Home directory missing.");
-    return join(home, SETUP_PROBE_DIRECTORY);
+    const root = await configuredSpawnRoot(context.environment);
+    if (root === undefined) return join(home, SETUP_PROBE_DIRECTORY);
+    // The configured folder is the person's, so it is never made here.
+    const present = await stat(root).then(found => found.isDirectory(), (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
+    if (!present) throw new SetupStepFailed(`connector.paths.spawnRoot is not a folder: ${root}`);
+    return join(root, SETUP_PROBE_DIRECTORY);
   };
-  const qualify = (context: SetupContext<Answers>, create: boolean): Promise<void> =>
-    qualifyProtectedDirectory(path(context), create, { platform: context.platform, inspect });
+  const qualify = async (context: SetupContext<Answers>, create: boolean): Promise<void> =>
+    qualifyProtectedDirectory(await path(context), create, { platform: context.platform, inspect });
   // Only a folder the receipt says Cairn made is narrowed, and the plan refuses any explicit entry of another account.
   const needsNarrowing = async (context: SetupContext<Answers>): Promise<boolean> => {
-    const folder = path(context).toLowerCase();
+    const made = await path(context);
+    const folder = made.toLowerCase();
     const receipt = context.platform === "win32" ? receiptPath(context.environment, context.platform) : undefined;
     const entries = receipt === undefined ? [] : (await readReceipt(receipt))?.entries ?? [];
     if (!entries.some(entry => entry.kind === "folder" && entry.ownership === "created" && entry.path.toLowerCase() === folder)) return false;
     // A missing folder has nothing to narrow, so the caller keeps its own refusal; a redirected one is never changed.
-    const real = await realpath(path(context)).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return ""; throw error; });
+    const real = await realpath(made).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return ""; throw error; });
     if (real.toLowerCase() !== folder) return false;
-    return planPrivateDirectory(await inspect(path(context), "directory")).kind === "protect";
+    return planPrivateDirectory(await inspect(made, "directory")).kind === "protect";
   };
   return { id: "setup-probe-directory", applies: () => true,
     check: async context => {
-      try { await lstat(path(context)); await qualify(context, false); return { state: "done-and-ours" }; }
+      try { await lstat(await path(context)); await qualify(context, false); return { state: "done-and-ours" }; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "absent" };
         if (!(error instanceof SetupStepFailed) && await needsNarrowing(context)) return { state: "absent" };
@@ -56,11 +73,12 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
       }
     },
     action: async (context) => {
-      await recordNewFolders(receiptSite(context.environment, context.platform, "setup"), path(context), installHome(context.environment, context.platform));
+      const folder = await path(context);
+      await recordNewFolders(receiptSite(context.environment, context.platform, "setup"), folder, installHome(context.environment, context.platform));
       try { await qualify(context, true); }
       catch (error) {
         if (!await needsNarrowing(context)) throw error;
-        await (access.protect ?? protectPrivateDirectory)(path(context), { platform: context.platform });
+        await (access.protect ?? protectPrivateDirectory)(folder, { platform: context.platform });
         await qualify(context, false);
       }
     },

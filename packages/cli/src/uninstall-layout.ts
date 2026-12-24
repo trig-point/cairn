@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -38,8 +39,8 @@ const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)
 /** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
 export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
 
-/** Where the config points three writers outside Cairn's folders. */
-export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined; fleetState?: string | undefined }>;
+/** Where the config points writers outside Cairn's folders. */
+export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined; fleetState?: string | undefined; spawnRoot?: string | undefined }>;
 
 /** The files Cairn writes at configured paths; a configured folder is never planned, only named once it would be empty. */
 async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]): Promise<StateEntry[]> {
@@ -194,13 +195,18 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...[...CONFIG_FILES, ...configCopies].map((name) => ({ path: join(config, name), kind: "file" as const })),
     ...CONFIG_TREES.map((name) => ({ path: join(config, name), kind: "tree" as const })),
     ...legacyProducerEntries(paths, platform, producerKeys),
-    { path: join(home, ".cairn", "setup-check"), kind: "tree" },
+    { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),
   ];
   entries.push(...await configuredEntries(configured, kept));
+  // Only the check's own folder: the spawn root and everything else in it are the person's.
+  if (configured.spawnRoot !== undefined && isAbsolute(configured.spawnRoot)) {
+    const probe = join(configured.spawnRoot, SETUP_PROBE_DIRECTORY);
+    if (!entries.some((entry) => entry.path === probe)) entries.push({ path: probe, kind: "tree" });
+  }
   let afterExit: AfterExitRemoval | undefined;
   // Windows cannot delete the Node this uninstall runs from, nor the launcher script still running it; both go after it exits.
   if (bootstrap !== undefined && platform === "win32" && contains(bootstrap.tools, runningProgram)) {

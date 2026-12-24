@@ -1,7 +1,7 @@
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -14,6 +14,7 @@ import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runSetupCheck } from "../src/setup-check.ts";
 import { setupPartsPath } from "../src/setup-parts.ts";
+import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
 import { protectedAccessEntries, type NativeAccessEntry, type NativeFileReading } from "@cairn/host-service";
 import { receiptSite, recordNewFolders } from "../src/install-receipt-writes.ts";
@@ -254,4 +255,40 @@ await test("CAI-6740 setup after an install finds the folder made and records it
   await mkdir(receiptPath(environment, process.platform)!);
   await ensureSetupProbeDirectory(machine, line => warned.push(line));
   assert.deepEqual(warned.map(line => line.split(":")[0]), ["Setup check folder left as it is", "Setup check folder not made"], warned.join("\n"));
+});
+
+/** An installed host config, with the connector's own spawn root when one is given. */
+async function installedMachine(testContext: TestContext, spawnRoot?: (home: string) => string) {
+  const home = await realpath(await privateTempDirectory(join(tmpdir(), "setup-probe-root-")));
+  testContext.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
+  const config = buildHostInstallConfig({ nodeId: "host", browserOrigin: `https://${recorded.dns.name}`, uplinkHostname: new URL(recorded.testInputs.uplinkUrl).hostname,
+    tunnelName: "test", reviewResearchHostNodeId: "host", environment, repositoryRoot: home, nodeProgram: process.execPath, connectorLabel: "test-connector" });
+  const root = spawnRoot?.(home);
+  const connector = config.connector!;
+  const path = resolveHostInstallPaths(environment, "host").configPath;
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(path, JSON.stringify(root === undefined ? config : { ...config, connector: { ...connector, paths: { ...connector.paths, spawnRoot: root } } }), { mode: 0o600 });
+  const warned: string[] = [];
+  const install = () => ensureSetupProbeDirectory({ environment, platform: process.platform, repositoryRoot: home }, line => warned.push(line));
+  return { home, root, warned, install };
+}
+
+await test("the setup check folder is made under the connector's spawn root when the config sets one", TEST, async context => {
+  const set = await installedMachine(context, home => join(home, "agents"));
+  await mkdir(set.root!, { mode: 0o700 });
+  await set.install();
+  assert.ok((await stat(join(set.root!, ".cairn", "setup-check"))).isDirectory(), set.warned.join("\n"));
+  await assert.rejects(stat(join(set.home, ".cairn", "setup-check")), { code: "ENOENT" });
+  const unset = await installedMachine(context);
+  await unset.install();
+  assert.ok((await stat(join(unset.home, ".cairn", "setup-check"))).isDirectory(), unset.warned.join("\n"));
+  assert.deepEqual([set.warned, unset.warned], [[], []]);
+});
+
+await test("a configured spawn root that is missing is one warning and is not made", TEST, async context => {
+  const machine = await installedMachine(context, home => join(home, "gone"));
+  await machine.install();
+  assert.deepEqual(machine.warned, [`Setup check folder left as it is: connector.paths.spawnRoot is not a folder: ${machine.root!}`]);
+  await assert.rejects(stat(machine.root!), { code: "ENOENT" });
 });

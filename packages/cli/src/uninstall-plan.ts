@@ -250,7 +250,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   const notifications = inputs.config?.notifications;
   const layout = await stateLayout(inputs.paths, context.environment, context.platform, inputs.protectedRoots, context.runningProgram ?? process.execPath,
     recordRemovals, marked, proofs,
-    { roster: inputs.config?.fleet.dispatchRosterPath, fleetState: inputs.config?.sidecar.fleet?.statePath, notifications: notifications?.kind === "configured" ? notifications.config.stateDirectory : undefined });
+    { roster: inputs.config?.fleet.dispatchRosterPath, spawnRoot: inputs.config?.connector?.paths.spawnRoot, fleetState: inputs.config?.sidecar.fleet?.statePath, notifications: notifications?.kind === "configured" ? notifications.config.stateDirectory : undefined });
   const bootstrap = bootstrapPaths(context.environment, context.platform, inputs.paths.home);
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
