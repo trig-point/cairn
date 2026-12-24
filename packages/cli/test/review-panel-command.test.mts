@@ -341,15 +341,15 @@ void test("the default panel and a named include carry both Codex seats", () => 
   assert.deepEqual(selected("--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"), both);
 });
 
-// Echoes the model and effort it was started with; its catalog offers Sol's model alone.
-function codexFixture(root: string): string {
+// Echoes the model and effort it was started with, from the catalog a case chooses.
+function codexFixture(root: string, models: readonly string[]): string {
   const executable = join(root, "codex");
   writeFileSync(executable, `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "--version") console.log("codex-cli 0.179.0");
 else if (args.includes("login")) console.log("Logged in using ChatGPT");
-else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (args[0] === "debug") console.log(${JSON.stringify(JSON.stringify({ models: models.map(slug => ({ slug })) }))});
 else process.stdin.resume().on("end", () => {
   const started = args[args.indexOf("--model") + 1] + " " + args.find(arg => arg.startsWith("model_reasoning_effort="));
   fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change as " + started + " and found nothing to hold.\\nAPPROVE" }));
@@ -359,7 +359,7 @@ else process.stdin.resume().on("end", () => {
   return executable;
 }
 
-void test("a Codex seat whose model the CLI does not offer is unavailable by name while Sol runs", posix, async context => {
+async function codexSeatOutcomes(context: TestContext, models: readonly string[]) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-codex-seats-")));
   const codexHome = process.env.CODEX_HOME;
   context.after(() => {
@@ -376,7 +376,7 @@ void test("a Codex seat whose model the CLI does not offer is unavailable by nam
   const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
   const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "codex-models", "--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"]);
   if (options === "help") assert.fail("Expected review options");
-  const codexCommand = codexFixture(root);
+  const codexCommand = codexFixture(root, models);
   const profile = reviewPanelProfile({ seatIds: options.seats.map(seat => seat.id), codex: codexCommand });
   const seatContext = { repo, head, baseRef: head, prompt: "Review fixture", timeoutMs: 600_000, signal: context.signal,
     processGate: <TProcess,>(start: (record: (pid: number | undefined) => void) => TProcess) => Promise.resolve(start(() => undefined)) };
@@ -384,10 +384,20 @@ void test("a Codex seat whose model the CLI does not offer is unavailable by nam
   for (const seat of options.seats) {
     outcomes.push((await launchSeat(seat, seatContext, { ...options, codexCommand }, { direct: undefined, gateway: undefined }, profile)).outcome);
   }
-  const [sol, terra] = outcomes;
-  assert.equal(sol!.status, "reviewed", JSON.stringify(sol));
-  assert.match((sol as { text: string }).text, /as gpt-6\.2-sol model_reasoning_effort="xhigh"/u);
+  return outcomes;
+}
+
+const reviewText = (outcome: object | undefined) => (outcome as { text?: string }).text ?? JSON.stringify(outcome);
+
+void test("a Codex seat whose model the CLI does not offer is unavailable by name while Sol runs", posix, async context => {
+  const [sol, terra] = await codexSeatOutcomes(context, ["gpt-6.2-sol"]);
+  assert.match(reviewText(sol), /as gpt-6\.2-sol model_reasoning_effort="xhigh"/u);
   assert.deepEqual(terra, { status: "unavailable", reason: "Codex CLI bundled model catalog for gpt-6.1-terra check failed (0.179.0)" });
+});
+
+void test("the Terra seat starts its own model at Sol's effort", posix, async context => {
+  const [, terra] = await codexSeatOutcomes(context, ["gpt-6.2-sol", "gpt-6.1-terra"]);
+  assert.match(reviewText(terra), /as gpt-6\.1-terra model_reasoning_effort="xhigh"/u);
 });
 
 void test("a paused seat is refused by name in review and approach modes and stays excludable", { skip: pausedSeatIds.length === 0 && "No seat is paused" }, () => {

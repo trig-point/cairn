@@ -14,8 +14,9 @@ export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string; readon
       readonly temperature?: number | "omit" }
 );
 
-function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool, model = signedInReviewSeatPins[kind].model): ReviewPanelSeat {
-  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model };
+function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool,
+  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight">> = {}): ReviewPanelSeat {
+  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: signedInReviewSeatPins[kind].model, ...extra };
 }
 
 function api(id: string, callerId: string, displayName: string, route: {
@@ -27,7 +28,8 @@ function api(id: string, callerId: string, displayName: string, route: {
 
 export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "codex-cap"),
-  cli("codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "codex-cap", "gpt-6.1-terra"),
+  // Outside the panel's majority, so a round needs the same reviews with or without it.
+  cli("codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "codex-cap", { model: "gpt-6.1-terra", voteWeight: 0 }),
   api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
     { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
   api("glm-gw", "glm-5.3", "GLM-5.3 (gateway)",
