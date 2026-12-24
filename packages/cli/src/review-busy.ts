@@ -7,7 +7,7 @@ import { installWait, type ProgressContext } from "./install-progress.ts";
 const BUSY_BUDGET_MILLISECONDS = 20_000;
 const FIRST_PAUSES = [500, 1_000];
 const LONGEST_PAUSE = 2_000;
-/** How a busy review store words a refused read or write, quoted as it arrives in the reply. */
+/** A busy store's refusal, quoted as it arrives in the reply. packages/review-store/src/history-path.ts owns the wording. */
 const BUSY_STORE = '"Review history lock is busy"';
 
 export type BusyClock = Readonly<{ now: () => number; wait: (milliseconds: number) => Promise<unknown> }>;
@@ -35,7 +35,11 @@ const RETRIED_WHEN_BUSY: ReadonlySet<string> = new Set(["review_query", "review_
 /** The command's wait for one history request. All tries sit under one progress line, so its seconds cover them. */
 export function waitForHistory<Reply extends Parameters<typeof isBusy>[0]>(name: string, ask: () => Promise<Reply>,
   progress: ProgressContext["progress"],
-  clock: BusyClock & Parameters<typeof installWait>[2] = { ...admissionClock, ...busyClock }): Promise<Reply> {
-  return installWait({ progress, elapsed: true }, "Waiting for review history", clock,
-    () => RETRIED_WHEN_BUSY.has(name) ? askUntilFree(ask, clock) : ask());
+  clock: BusyClock & Parameters<typeof installWait>[2] = { ...admissionClock, ...busyClock }) {
+  return installWait({ progress, elapsed: true }, "Waiting for review history", clock, async () => {
+    if (!RETRIED_WHEN_BUSY.has(name)) return ask();
+    const reply = await askUntilFree(ask, clock);
+    // A busy store answers with a tool error, which the command would otherwise print as a success.
+    return isBusy(reply) ? { kind: "local-unavailable", reason: "busy" } as const : reply;
+  });
 }
