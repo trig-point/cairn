@@ -507,7 +507,7 @@ void test("a Windows Claude first brief still in the same composer gets only one
     [held, "replacement", "term_fixture", "win32", 0],
     [held, SESSION_ID, "replacement", "win32", 0],
     [held, SESSION_ID, "term_fixture", "darwin", 0],
-    [held.replace("one short", "oneshort"), SESSION_ID, "term_fixture", "win32", 0],
+    [held.replace("one short", "one long"), SESSION_ID, "term_fixture", "win32", 0],
     [QUESTION_SCREEN, SESSION_ID, "term_fixture", "win32", 0],
     [IDLE_SCREEN, SESSION_ID, "term_fixture", "win32", 0],
     [new Error("post-ack screen unreadable"), SESSION_ID, "term_fixture", "win32", 0],

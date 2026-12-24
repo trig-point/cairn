@@ -418,11 +418,11 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Comes before 7.4. Today the entry of a missing container on an earlier version looks like the entry of a container that its owner made. An uninstall then keeps Cairn's own volume, sign-ins included. A container on the current version is not remembered at all, so after a later version change the new version would start on the old volume. A test fails when a version changes and the old one is not listed.
 
-- [ ] 7.28 Settings acts on codex-lb accounts through one operator path, and lists them from it (CAI-6831)
+- [x] 7.28 Settings acts on codex-lb accounts through one operator path, and lists them from it (CAI-6831)
 
   The operator action path that 7.3 and 9.5 reuse, the admin login read from a private file on the gateway machine with the narrowest role that a probe on a disposable codex-lb allows and that needs no write into codex-lb's database, and one owner read that gives each row its handle, label, state and usage. The approach gate of Dec 24 set this. Setting the config key needs a connector restart, which cuts running turns.
 
-- [ ] 7.29 The operator renames and removes a codex-lb account in Settings (CAI-6832)
+- [x] 7.29 The operator renames and removes a codex-lb account in Settings (CAI-6832)
 
   Starts after 7.28. Rename is here because accounts without a safe label look alike before a removal. A write is confirmed by reading the list back and is never sent again. Tests: disposable rename and removal, a retired handle and a lost reply.
 

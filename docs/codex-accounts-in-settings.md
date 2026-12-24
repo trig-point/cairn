@@ -1,6 +1,6 @@
 # Codex accounts in Settings
 
-Settings, Providers, lists the accounts codex-lb holds, read directly from codex-lb.
+Settings, Providers, lists the accounts codex-lb holds, read directly from codex-lb. There you can rename and remove them.
 
 ## Before you add the login file
 
@@ -31,6 +31,14 @@ Then open Settings, Providers, signed in through Cloudflare Access.
 ## What you see
 
 The Codex row lists each account with its state and usage. When the live list cannot be read, the row says why and shows what the Usage page shows.
+
+## Rename or remove an account
+
+Use Rename or Remove on the account's row. Remove asks first.
+
+A name is not allowed when it looks like an email address or an account ID, or holds the login's user name or password.
+
+The line above the list says what happened. "Not confirmed" means the list did not show the change: check it before you try again.
 
 ## Before you go back to an older release
 
