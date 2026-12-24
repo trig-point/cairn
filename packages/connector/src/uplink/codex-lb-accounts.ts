@@ -58,7 +58,7 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
 
   async function inventoryNow(signal: AbortSignal) {
     if (usagePort !== undefined && usagePort !== installedPort) return unavailable("port-mismatch");
-    if (adminLoginPath === undefined) return unavailable("not-configured");
+    if (adminLoginPath === undefined) return unavailable("no-login");
     if (transportDebugEnabled()) return unavailable("read-failed");
     const witness = await open(installedPort, adminLoginPath, signal);
     if (witness === undefined) return unavailable(signal.aborted ? "read-failed" : "login-file-unusable");

@@ -72,6 +72,7 @@ interface SeatScript {
   readonly changeLauncher?: true;
   readonly email?: string;
   readonly authMethod?: string;
+  readonly orgId?: string;
 }
 
 async function subscriptionRig(context: TestContext) {
@@ -89,7 +90,7 @@ async function subscriptionRig(context: TestContext) {
     process.stdin.resume();
     process.stdin.on("end", () => {
       if (options[0] === "--version") { console.log(control.version); process.exitCode = control.versionExit; return; }
-      if (call === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:control.authMethod ?? ["claude","ai"].join("."), apiProvider:"firstParty", email: control.email}));
+      if (call === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:control.authMethod ?? ["claude","ai"].join("."), apiProvider:"firstParty", email: control.email, orgId: control.orgId}));
       if (control.flood) {
         const block = "x".repeat(1 << 22);
         const pump = () => { while (process.stdout.write(block)); process.stdout.once("drain", pump); };
@@ -105,8 +106,8 @@ async function subscriptionRig(context: TestContext) {
   const round = { roundKey: "versions", targetRef: revision,
     findings: [{ id: "one", summary: "finding-one", severity: "high" as const, locations: ["evidence.txt:1"] }] };
   function prepare(seat: SeatScript) {
-    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher, email, authMethod } = seat;
-    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood, email, authMethod }));
+    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher, email, orgId, authMethod } = seat;
+    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood, email, orgId, authMethod }));
     writeFileSync(trace, "");
     writeFileSync(`${trace}.env`, "");
     return {
@@ -659,7 +660,7 @@ async function linkedJudge(context: TestContext) {
     root, home, profile, registryPath, links, first, second, link, point,
     launched: judge.launched,
     environments: judge.environments,
-    async score(launcher: { command: string; fingerprint?: string; account?: string; profile?: string },
+    async score(launcher: { command: string; fingerprint?: string; account?: string; organization?: string; profile?: string },
       beforeLaunch: (launch: number) => void = () => {}, seat: SeatScript = {}) {
       const { fixture, gate, ...work } = judge.prepare(seat);
       script = fixture.script;
@@ -754,6 +755,23 @@ void test("native judge with an account setting scores only on a login that repo
     ] as const) {
       const result = await judge.score({ command: judge.first, ...(setting && { account: setting }) }, () => {},
         email === undefined ? {} : { email });
+      assert.deepEqual([result.message, judge.launched()],
+        [expected, expected === undefined ? ["--version", "auth", "-p"] : ["--version", "auth"]], name);
+    }
+    const organization = "00000000-0000-4000-8000-00000000000a";
+    const elsewhere = "00000000-0000-4000-8000-00000000000b";
+    const otherOrganization = "The review judge is signed in to another organization than its setting names";
+    const noOrganization = "Claude reported no organization for the review judge";
+    for (const [name, setting, email, orgId, expected] of [
+      ["the named organization", organization, account, organization.toUpperCase(), undefined],
+      ["another organization", organization, account, elsewhere, otherOrganization],
+      ["no organization", organization, account, undefined, noOrganization],
+      ["an empty organization", organization, account, "", noOrganization],
+      ["no organization setting", undefined, account, elsewhere, undefined],
+      ["another account and organization", organization, "other@example.invalid", elsewhere, other],
+    ] as const) {
+      const result = await judge.score({ command: judge.first, account, ...(setting && { organization: setting }) }, () => {},
+        { email, ...(orgId !== undefined && { orgId }) });
       assert.deepEqual([result.message, judge.launched()],
         [expected, expected === undefined ? ["--version", "auth", "-p"] : ["--version", "auth"]], name);
     }
