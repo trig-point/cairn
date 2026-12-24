@@ -137,7 +137,7 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
 
 /** Sidecar SQLite store for operator-set `agent_roles` and delivery-time `prompt_deliveries`. */
 export class SenderIdentityStore {
-  /** How long an ID made here is in the text of a sender line. */
+  /** Length of an ID made here, as a sender line shows it. */
   public readonly deliveryIdLength = DELIVERY_ID_BYTES * 2;
   readonly #path: string;
   readonly #readDesignatedDirector: (() => DirectorDesignation | null) | undefined;
@@ -266,7 +266,7 @@ export class SenderIdentityStore {
     }
   }
 
-  /** Names the one agent in a pane, as it is now, for the brief of a lane it starts; or says why it cannot be named. */
+  /** Names the single agent now in a pane, for the brief of a lane it starts, or says why it cannot. */
   public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): ((spawned: AgentSpawnedMessage) => PromptSender) | string {
     const found = resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });
     if (found === undefined) return "the pane does not hold exactly one agent";
