@@ -23,18 +23,20 @@ function paidSeat(launcher: NativeJudgeLauncher, service: ReviewAdmissionService
 }
 
 export const codexRouteLimitMs = 10_000;
-export type OpenCodexJudgeRoute = (options: Pick<ReviewClaudeRouteOptions, "signal">) => Promise<ReviewCodexRoute>;
+export type OpenCodexJudgeRoute = (options: Pick<ReviewClaudeRouteOptions, "signal" | "timeoutMs">) => Promise<ReviewCodexRoute>;
 
 /**
  * Holds the Codex gateway route for one round. It closes after the work, and so after the seat's children have ended,
  * and also when the route finishes binding after the round was stopped.
+ * A child whose end could not be confirmed does not close it: the round has failed, and nobody can end that process.
  */
 export async function withCodexRoute<Result>(open: OpenCodexJudgeRoute, window: Pick<PlannedSeatWindow, "now" | "schedule">,
   signal: AbortSignal, work: (route: CodexGatewayRoute) => Promise<Result>): Promise<Result> {
   const late = new AbortController();
   const cancel = window.schedule(window.now() + codexRouteLimitMs, () => late.abort());
   let opened: ReviewCodexRoute;
-  try { opened = await open({ signal: AbortSignal.any([signal, late.signal]) }); }
+  // The opener's own probe limit is set past this one, so a silent gateway is reported as too slow.
+  try { opened = await open({ signal: AbortSignal.any([signal, late.signal]), timeoutMs: codexRouteLimitMs * 2 }); }
   finally { cancel(); }
   const stopped = () => new JudgeSeatFailure("transport_failed", signal.aborted ? CODEX_ROUTE_STOPPED
     : "The Codex gateway did not answer in time");
@@ -53,8 +55,11 @@ function codexSeat(launcher: NativeCodexLauncher, service: ReviewAdmissionServic
   return ({ judgeRunId, count, window, signal, onPhase }, run) =>
     ReviewAdmission.runPaid(service, judgeRunId, "judge-codex:codex-cap", window, signal, (permit, admitted) => {
       onPhase("gateway route");
-      return withCodexRoute(open, window, admitted, route => withQualifiedCodexJudge(permit,
-        { ...window, signal: admitted, onPhase }, launcher, route, count, diagnostic, execute => run(execute, admitted)));
+      return withCodexRoute(open, window, admitted, route => {
+        onPhase("seat checks");
+        return withQualifiedCodexJudge(permit,
+          { ...window, signal: admitted, onPhase }, launcher, route, count, diagnostic, execute => run(execute, admitted));
+      });
     });
 }
 

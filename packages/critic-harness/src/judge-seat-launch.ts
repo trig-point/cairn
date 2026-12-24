@@ -27,7 +27,7 @@ export const refused = (label: string) => `Subscription judge output was invalid
 export const childFailed = "Subscription judge child failed";
 const probeFailed = "Subscription judge probe failed";
 
-/** A refusal is one of a seat reader's fixed labels, so no child text leaves through it. */
+/** A reason a seat's reader wrote. It can name an event's type and subtype; no other child text leaves through it. */
 export class ScoreRefusal extends Error {
   readonly label: string;
   constructor(label: string, options?: ErrorOptions) {

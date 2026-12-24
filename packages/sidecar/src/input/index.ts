@@ -21,6 +21,7 @@ import {
   inputAcceptedSchema,
   isSlashPrompt,
   prependPromptSenderLine,
+  PROMPT_SENDER_ID_PATTERN,
   promptAttachmentProblemText,
   type EncodedPromptAttachment,
   keysAcceptedSchema,
@@ -45,7 +46,7 @@ import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
-import type { SentImageRow, SentImageStore } from "../sent-images.ts";
+import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
@@ -414,11 +415,15 @@ function pendingOutcome(text: PromptTextObservation | undefined): PromptStartOut
 
 export type PromptSenderRecorder = Readonly<{
   mintDeliveryId(): string;
-  recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; images?: readonly SentImageRow[] | undefined }>): boolean;
+  recordDelivery(record: DeliveryRecord): DeliveryClaim;
+  recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean;
   deleteDelivery(deliveryId: string): void;
 }>;
 
-type SavedImages = Readonly<{ deliveryId: string; images: readonly SentImageRow[] }>;
+type ClaimedDelivery = Readonly<{ deliveryId: string; sender: PromptSender }>;
+
+const isWebOperator = (origin: InputOrigin | undefined, sender: PromptSender): boolean =>
+  origin === "operator" && sender.kind === "operator" && sender.via === "web";
 
 export interface SessionInputHandlerOptions {
   readonly questionNeedsOpen?: (nodeId: string, sessionId: string, agentId?: string) => boolean;
@@ -1907,44 +1912,43 @@ export class SessionInputHandler {
     };
   }
 
-  /**
-   * Started needs a change to working on the feed or the text in the pane; otherwise pending with
-   * the time waited. A slash prompt is never matched by text: the agent can replace command text.
-   */
-  #stampPrompt(
+  /** Claims the ID the agent's record will carry: the page's own for a prompt it sent, else one made here. */
+  #claimDelivery(
     message: SessionPromptMessage,
     origin: InputOrigin | undefined,
     sender: PromptSender | undefined,
-    saved: SavedImages | undefined,
-  ): Readonly<{ deliveredPrompt: string; deliveryId?: string }> {
+  ): ClaimedDelivery | "taken" | undefined {
     const effectiveSender: PromptSender | undefined = sender
       ?? (origin === "operator" ? { kind: "operator", via: "web" } : undefined);
     if (effectiveSender === undefined || this.#promptSender === undefined || isSlashPrompt(message.prompt)) {
-      return { deliveredPrompt: message.prompt };
+      return undefined;
     }
     try {
-      const deliveryId = saved?.deliveryId ?? this.#promptSender.mintDeliveryId();
-      if (this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender, images: saved?.images })) {
-        return { deliveredPrompt: prependPromptSenderLine(message.prompt, effectiveSender, deliveryId), deliveryId };
-      }
+      const deliveryId = isWebOperator(origin, effectiveSender) && PROMPT_SENDER_ID_PATTERN.test(message.requestId)
+        ? message.requestId : this.#promptSender.mintDeliveryId();
+      const claim = this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender });
+      return claim === "recorded" ? { deliveryId, sender: effectiveSender } : claim === "taken" ? claim : undefined;
     } catch {
       // Best-effort sender recording: deliver the prompt unverified if the store fails.
+      return undefined;
     }
-    return { deliveredPrompt: message.prompt };
   }
 
   /** Saves the images of the operator's own prompt from the page; images from asks, lanes and automations are never kept. */
   async #saveSentImages(
-    message: SessionPromptMessage, attachments: readonly EncodedPromptAttachment[], origin: InputOrigin | undefined, sender: PromptSender | undefined,
-  ): Promise<SavedImages | undefined> {
-    if (origin !== "operator" || sender?.kind !== "operator" || sender.via !== "web"
-      || this.#promptSender === undefined || this.#sentImages === undefined) return undefined;
-    const deliveryId = this.#promptSender.mintDeliveryId();
-    return { deliveryId, images: await this.#sentImages.save(deliveryId, message.nodeId, attachments) };
+    { nodeId, attachments }: SessionPromptMessage, origin: InputOrigin | undefined, { deliveryId, sender }: ClaimedDelivery,
+  ): Promise<boolean> {
+    if (attachments === undefined || !isWebOperator(origin, sender) || this.#sentImages === undefined) return false;
+    const images = await this.#sentImages.save(deliveryId, nodeId, attachments);
+    if (this.#promptSender?.recordImages(deliveryId, images) === true) return true;
+    this.#sentImages.discard(deliveryId);
+    return false;
   }
 
-  #deleteRecordedDelivery(deliveryId: string | undefined): void {
-    if (deliveryId === undefined) return;
+  /** Frees the ID and its pictures unless the prompt may have been typed. */
+  #endClaim(deliveryId: string, kept: boolean, imagesSaved: boolean): void {
+    if (imagesSaved) this.#sentImages?.[kept ? "settle" : "discard"](deliveryId);
+    if (kept) return;
     try {
       this.#promptSender?.deleteDelivery(deliveryId);
     } catch {
@@ -1973,20 +1977,23 @@ export class SessionInputHandler {
       if (occurrenceId !== undefined && kickoff !== true) this.#onFollowUpWritten?.(message.nodeId, occurrenceId, watch.started);
       this.#supersedePredecessors(tracked);
     };
-    let recordedDeliveryId: string | undefined;
-    let saved: SavedImages | undefined;
+    let imagesSaved = false;
+    // Kept only once the port may have typed the prompt, so a send that broke off before that can be repeated.
+    let claimKept = false;
+    const claim = this.#claimDelivery(message, admission.origin, sender);
     try {
-      if (message.attachments !== undefined) saved = await this.#saveSentImages(message, message.attachments, admission.origin, sender);
+      // The first delivery of this ID decides, so a repeat never reads as a refusal of it.
+      if (claim === "taken") return createError(message.requestId, "delivery-unconfirmed", "Message already sent");
+      if (claim !== undefined) imagesSaved = await this.#saveSentImages(message, admission.origin, claim);
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       try {
         onPromptWriteIssued?.();
-        const stamped = this.#stampPrompt(message, admission.origin, sender, saved);
-        recordedDeliveryId = stamped.deliveryId;
+        claimKept = true;
         await this.#port.submitPrompt(
           message.nodeId,
           admission.paneId,
-          stamped.deliveredPrompt,
+          claim === undefined ? message.prompt : prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId),
           admissionValidator,
           () => {
             confirmWrite();
@@ -2011,8 +2018,7 @@ export class SessionInputHandler {
         // An image refusal is proven before typing unless it says the delivery is unconfirmed, which a held prompt does too.
         const refusedBeforeTyping = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
         if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
-          this.#deleteRecordedDelivery(recordedDeliveryId);
-          recordedDeliveryId = undefined;
+          claimKept = false;
         }
         if (failure instanceof PromptAttachmentRefusal) {
           return createError(message.requestId, failure.routerCode, failure.message);
@@ -2062,15 +2068,15 @@ export class SessionInputHandler {
         ...((outcome.note ?? baselineNote) === undefined ? {} : { deliveryNote: outcome.note ?? baselineNote }),
       });
     } finally {
-      if (saved !== undefined) {
-        this.#sentImages?.settle(saved.deliveryId);
-        if (recordedDeliveryId === undefined) this.#sentImages?.discard(saved.deliveryId);
-      }
+      if (typeof claim === "object") this.#endClaim(claim.deliveryId, claimKept, imagesSaved);
       this.#stopPromptWatch(watch);
     }
   }
 
-  /** A promised deadline leaves the wait open until it is known, then wakes it to look at once. */
+  /**
+   * Started needs a change to working on the feed or the text in the pane; otherwise pending with the time waited. A slash
+   * prompt is never matched by text: the agent can replace it. A promised deadline leaves the wait open until it is known, then wakes it.
+   */
   async #awaitPromptStart(
     watch: PromptStartWatch,
     deadline: number | Promise<number>,

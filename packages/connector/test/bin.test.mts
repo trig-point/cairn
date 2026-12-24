@@ -34,6 +34,7 @@ import {
   requireConnectorConfig,
   closeOperationStore,
 } from "../src/bin.ts";
+import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import {
   connectorRestartInvocation,
@@ -1377,6 +1378,8 @@ async function startupProbeFixture(context: TestContext, port = 0, presenceError
   const config = configSchema.parse({
     ...input,
     daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl },
+    ...(admissionAsked && { reviewHistory: { dataHostNodeId: "review-data-host",
+      codexJudge: { command: join(root, "codex"), registryPath: join(root, "models.env") } } }),
   });
   const ownerPath = `${nodeLockPath(stateRoot, nodeId)}.connector-owner.json`;
   const catalog = Promise.withResolvers<CodexCatalogRun>();
@@ -1494,10 +1497,14 @@ void test("buildConnector waits for both startup probes and sends the released c
     assert.deepEqual(await awaitWithDeadline(fixture.startupContinued, "GitHub lane setup"),
       { catalogReleased: true, presenceReleased: true });
     const { judgeReservationSettled } = Reflect.get(connector, "options") as { judgeReservationSettled?: (id: string) => Promise<boolean> };
-    assert.ok(judgeReservationSettled, "a member with no judge would never settle an interrupted run");
+    assert.ok(judgeReservationSettled, "a member would never settle an interrupted run");
     const before = asked.length;
     assert.equal(await judgeReservationSettled("run"), false);
     assert.ok(asked.length > before);
+    const { subscriptionJudge } = Reflect.get(connector, "options") as { subscriptionJudge?: ReturnType<typeof createCodexJudge> };
+    assert.ok(subscriptionJudge, "the configured Codex judge reaches the connector");
+    const admission = subscriptionJudge(context.signal, {} as Parameters<typeof subscriptionJudge>[1]);
+    assert.equal(admission.identity.role, "JUDGE_CODEX");
     connector.start();
     const frame = await fixture.uplink.waitFor(hello.promise);
     assert.equal(frame.type, "connector.hello");

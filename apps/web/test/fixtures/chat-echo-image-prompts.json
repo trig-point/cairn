@@ -90,5 +90,83 @@
       ],
       "sent": "Describe the attached image in one sentence. Read only the image; run no other tools."
     }
+  ],
+  "sentRecords": [
+    {
+      "name": "claude-busy1",
+      "text": "[cairn-sender: operator id=8c5cffc194f62ea0]\nsay hello one"
+    },
+    {
+      "name": "claude-busy2",
+      "text": "[cairn-sender: operator id=213f450e989adda7]\nsay hello two"
+    },
+    {
+      "name": "claude-lines",
+      "text": "\n\n<pasted_content id=\"afe5\">\n[cairn-sender: operator id=eca6ef0631e650cc]\nsay hello\nthen say goodbye\nand nothing else\n</pasted_content id=\"afe5\">\n"
+    },
+    {
+      "name": "claude-picture-only",
+      "text": "[cairn-sender: operator id=2652583e7be7cd14]\n\nAttached image: <root>/conn/s/cairn/connector/attachments/pane-dzE6cDE/46db420b-c06a-4e8d-ada5-6a05f7559870.png"
+    },
+    {
+      "name": "claude-picture-text",
+      "text": "\n\n<pasted_content id=\"afe5\">\n[cairn-sender: operator id=4f327d734d0f0803]\nsay what colour this is, in one word\n\nAttached image: <root>/conn/s/cairn/connector/attachments/pane-dzE6cDE/7d838089-efa2-4c32-b698-0b6d423581be.png\n</pasted_content id=\"afe5\">\n"
+    },
+    {
+      "name": "claude-plain",
+      "text": "[cairn-sender: operator id=cc5972d5e074e7c9]\nsay hello"
+    },
+    {
+      "name": "codex-busy1",
+      "text": "[cairn-sender: operator id=f030db664ad58db0]\nsay hello one"
+    },
+    {
+      "name": "codex-busy2",
+      "text": "[cairn-sender: operator id=826c9c9db1e3fc62]\nsay hello two"
+    },
+    {
+      "name": "codex-lines",
+      "text": "[cairn-sender: operator id=7655bd7afe1ca038]\nsay hello\nthen say goodbye\nand nothing else"
+    },
+    {
+      "name": "codex-picture-only",
+      "text": "[cairn-sender: operator id=715d9d1b0c87f592]\n\nAttached image: <root>/conn/s/cairn/connector/attachments/pane-dzI6cDE/81c47b81-6f5e-4b7d-9778-b876a6833744.png"
+    },
+    {
+      "name": "codex-picture-text",
+      "text": "[cairn-sender: operator id=1529f615f4748ac6]\nsay what colour this is, in one word\n\nAttached image: <root>/conn/s/cairn/connector/attachments/pane-dzI6cDE/db76edc4-ec77-492d-85b1-c0cdeb8a41b0.png"
+    },
+    {
+      "name": "codex-plain",
+      "text": "[cairn-sender: operator id=2369f06ea9f80c5e]\nsay hello"
+    },
+    {
+      "name": "antigravity-lines",
+      "text": "<USER_REQUEST>\ntyped before\n[cairn-sender: operator id=a1a1a1a1a1a1a1a1]\nsay hello\nthen say goodbye\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>"
+    },
+    {
+      "name": "antigravity-plain",
+      "text": "<USER_REQUEST>\n[cairn-sender: operator id=a2a2a2a2a2a2a2a2]\nsay hello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>"
+    },
+    {
+      "name": "antigravity-picture-text",
+      "text": "<USER_REQUEST>\n[cairn-sender: operator id=a3a3a3a3a3a3a3a3]\nsay what colour this is\n\nAttached image: <root>/attachments/one.png\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>"
+    },
+    {
+      "name": "antigravity-merged",
+      "text": "<USER_REQUEST>\n[cairn-sender: operator id=a4a4a4a4a4a4a4a4]\nsay hello one\n[cairn-sender: operator id=a5a5a5a5a5a5a5a5]\nsay hello two\n\nthen stop\n\nand wait\n\nfor me\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>"
+    },
+    {
+      "name": "antigravity-picture-only",
+      "text": "<USER_REQUEST>\n[cairn-sender: operator id=a6a6a6a6a6a6a6a6]\n\nAttached image: <root>/attachments/one.png\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>"
+    },
+    {
+      "name": "claude-picture-token",
+      "text": "[Image #180][cairn-sender: operator id=b1b1b1b1b1b1b1b1]\nContinue.\nAttached image:\n[image]"
+    },
+    {
+      "name": "claude-merged-second-with-picture",
+      "text": "[cairn-sender: operator id=b2b2b2b2b2b2b2b2]\nFirst.\n[Image #180][cairn-sender: operator id=b3b3b3b3b3b3b3b3]\nSecond."
+    }
   ]
 }

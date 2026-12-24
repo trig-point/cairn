@@ -25,9 +25,10 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
 }>): ProviderAccountsDispatch {
   return async (request, live) => {
-    if (relay === undefined || !relay.balancers.includes("codex")) return unavailable("not-configured");
+    if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
     const { gatewayNodeId } = relay;
-    if (usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");
+    // Only codex-lb's login is read beside its usage, so only its usage machine is held to the gateway.
+    if (request.balancer === "codex" && usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
     // A machine that is away advertises nothing at all.
     if (!capabilities.includes("balancer.accounts")) return unavailable(capabilities.length === 0 ? "unreachable" : "unsupported");

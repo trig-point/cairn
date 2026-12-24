@@ -291,7 +291,7 @@ Lane GitHub access:
   - Standard. Done (cairn #174 merged, ab4de6618). Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
 - [x] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
   - Standard. Done (cairn #180 merged, 8a5533281). Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
-- [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
+- [x] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
   - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332. #185 is paused for a rewrite.
 - [x] 4.39 CAI-6520 On Windows, a Codex lane whose request is refused by Cairn's local listener gets the refusal, instead of a dropped connection while it is still uploading
   - Standard. Done (cairn #228 merged, e27102149). Found while CAI-6511 was measured; it builds on that fix.
@@ -422,7 +422,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - It builds on the finished-turn notice (1.6, 1.11, 1.23), which sends nothing for a waiting lane today. Pressing the key for the lane is not part of it.
 - [x] 12.3 CAI-5289 A Codex lane resumed with `cairn lane start --resume` keeps its model instead of coming back on the machine's default
   - A resume without `--model` also erases the saved model. `cairn lane reopen` is not affected while the lane's saved row exists.
-- [ ] 12.4 CAI-5336 A pane restarted or resumed by session comes back at the effort and model the operator set in that session (depends on: 12.3, 12.5)
+- [x] 12.4 CAI-5336 A pane restarted or resumed by session comes back at the effort and model the operator set in that session (depends on: 12.3, 12.5)
   - The launch settings are saved now. What is missing is a change made inside the session.
 - [x] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
@@ -430,7 +430,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.6, 12.32, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
-- [ ] 12.8 CAI-5310 A lane start with no reply settles as failed after its deadline, and one written rule decides when its slot is released
+- [x] 12.8 CAI-5310 A lane start with no reply settles as failed after its deadline, and one written rule decides when its slot is released
   - Holds CAI-5095, CAI-4773, CAI-4579 and CAI-4301. The rule has to cover an agent that exited while its shell pane stays open.
 - [ ] 12.9 CAI-5926 A real lane of every kind closes itself within a minute of its DONE report and reopens for a fix round, then the close is turned on (depends on: 1.66, 1.69, 1.70)
   - Holds CAI-5798. A start without `--ticket` or `--keep-open` saves no row on a host without `laneCapacityMode`, and the close skips a lane without one, so settle that first.
@@ -481,7 +481,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
 - [x] 12.38 CAI-6737 After a Herdr restart the connector can tell what each pane holds, and the attached mark follows its agent and says whether it was working (depends on: 12.37)
   - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
-- [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31, 12.48, 12.51)
+- [x] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31, 12.48, 12.51)
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
   - The director tool is 12.43.
 - [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
@@ -499,9 +499,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.39: the connector's part, before its command and tool.
 - [x] 12.49 CAI-6848 An agent's knowledge-base server on the host loads the search index at the first search, instead of at every start
   - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
-- [ ] 12.50 CAI-6857 `cairn lane parent` starts without loading the whole CLI, so a lane hook on a Windows machine gets its answer in time (depends on: 12.45)
+- [x] 12.50 CAI-6857 `cairn lane parent` starts without loading the whole CLI, so a lane hook on a Windows machine gets its answer in time (depends on: 12.45)
   - Measured: 2.5 to 2.8 s on the Windows member and 1.4 to 1.6 s on the Windows host, only to start; `cairn director`, which has the short start, takes 0.4 s.
-- [ ] 12.51 CAI-6858 The messages that list and dismiss agents that did not come back are in the wire contract
+- [x] 12.51 CAI-6858 The messages that list and dismiss agents that did not come back are in the wire contract
   - Split from 12.39 for size: the contract part, before its command.
 
 ## Keel

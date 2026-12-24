@@ -386,6 +386,7 @@ export class FeedLeaseRouterController {
       "tracked-work.summary.get": { kind: "unsupported" },
       "glossary.define": this.glossaryDisposition(),
       "tracked-work.slice.get": { kind: "unsupported" },
+      "tracked-work.may-start.get": { kind: "unsupported" },
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
       "tracked-work.orchestrator.set": { kind: "unsupported" },
@@ -2147,6 +2148,6 @@ function isAutomationConnection(context: RouterHandlerContext): boolean {
   return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
 }
 
-function operatorRequired(requestId: string): ErrorMessage {
+export function operatorRequired(requestId: string): ErrorMessage {
   return { type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" };
 }

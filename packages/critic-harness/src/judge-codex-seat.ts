@@ -3,6 +3,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { type CodexGatewayRoute } from "./seat-cli-profile.ts";
 import { requireCodexJudgeRegistry } from "./judge-config.ts";
+import { REVIEW_CODEX_FLOOR } from "@cairn/contract/fleet";
 import { subscriptionJudgeIdentities } from "./judge-identity-node.ts";
 import { captureOutput, captureProbe, childFailed, complete, isObject, nativeFile, parseUniqueObject, refused, requireNativeBinary,
   resolveNativeCommand, runSeatRound, ScoreRefusal, unavailable, type QualifiedRound, type SubscriptionWork } from "./judge-seat-launch.ts";
@@ -97,9 +98,10 @@ export function captureCodexScore(named: () => void): CliSeatCapture {
 }
 
 function requireCodexVersion(output: string): void {
-  if (reviewCliQualification("codex", output).version !== "qualified") {
-    throw new JudgeSeatFailure("transport_failed", "Subscription judge needs a newer Codex CLI");
-  }
+  const { version, cliVersion } = reviewCliQualification("codex", output);
+  if (version === "qualified") return;
+  const found = cliVersion !== undefined && output === `codex-cli ${cliVersion}` ? cliVersion : "an unrecognized version";
+  throw new JudgeSeatFailure("transport_failed", `Subscription judge needs Codex CLI ${REVIEW_CODEX_FLOOR} or later, found ${found}`);
 }
 
 export type CodexSeatLauncher = Readonly<{
@@ -107,6 +109,8 @@ export type CodexSeatLauncher = Readonly<{
   /** Arguments before the CLI's own; a script stand-in needs its path here. */
   prefix: readonly string[];
   check(): void;
+  /** Stands in for the machine policy read; a test changes it between launches. */
+  policy?: typeof reviewMachinePolicy;
 }>;
 
 /** Runs one round on an already checked program; the model request leaves through the given gateway route alone. */
@@ -121,7 +125,7 @@ export function withCodexSeat<Result>(work: SubscriptionWork, launcher: CodexSea
     command, prefix,
     check() {
       launcher.check();
-      if (reviewMachinePolicy("codex", homedir) !== "allowed") throw unavailable();
+      if ((launcher.policy ?? reviewMachinePolicy)("codex", homedir) !== "allowed") throw unavailable();
     },
     env(cwdPath) {
       profile = prepareCli("codex", command, "/usr/bin:/bin", cwdPath, homedir, cwdPath, cwdPath,

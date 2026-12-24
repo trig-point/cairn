@@ -378,6 +378,21 @@ void test("lane history leaves an older sidecar connected and settles on disconn
   } finally { await connector.stop(); }
 });
 
+void test("a machine without restart resume answers that its restart list is off", async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.reject(new Error("a restart list never asks the daemon")) });
+  try {
+    connector.start();
+    socket.open();
+    assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), { type: "connector.hello", agentRestarts: true });
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId: "not-back", nodeId: "node-a", action: "agent.restarts", budgetMs: 1000, fence: 0, daemonGeneration: 0, payload: {} }));
+    const replies = () => socket.sent.map((frame) => parseConnectorFrame(frame)).filter((frame) => frame.type === "connector.action.reply");
+    assert.equal(await waitUntil(() => replies().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+    assert.partialDeepStrictEqual(replies()[0], { action: "agent.restarts", outcome: "ok", result: { state: "off" } });
+  } finally { await connector.stop(); }
+});
+
 void test("an installed executor omits directory.list without a configured root", () => {
   const socket = fakeSocket();
   const diagnostics: string[] = [];

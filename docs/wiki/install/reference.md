@@ -282,7 +282,13 @@ and a config that sets both is refused.
 which is refused. The program is inside the package, at
 `lib/node_modules/@openai/codex/node_modules/@openai/codex-<system>/vendor/<target>/bin/codex`
 under your Node folder. With the standalone installer, the `codex` command already points at the program.
-The model registry named by `registryPath` must list the model, effort and pool of the judge.
+The model registry named by `registryPath` must hold these three lines:
+
+```
+MODEL_JUDGE_CODEX=gpt-6.2-sol
+EFFORT_JUDGE_CODEX=high
+POOL_JUDGE_CODEX=codex-cap
+```
 
 ## OpenAI-compatible endpoints
 

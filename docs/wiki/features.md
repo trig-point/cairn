@@ -156,6 +156,9 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 ## Keel wave map
 
+`cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
+earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
@@ -209,6 +212,20 @@ committed, so commit the map and the files it points at first.
 It prints one line when the map passes. Otherwise it prints one line per problem and exits non-zero.
 A symlink, a binary file, or files too large or too many also fail.
 
+## Daily review report
+
+From 6:00 AM Eastern, the director gets one notice about the day before: panel rounds, seats with no
+review, and tokens. It says when no panel rounds were recorded, or why the report could not be made.
+Days not yet reported come together in one line. The notice needs a named director and a review data
+host (`reviewHistory.dataHostNodeId`).
+
+To read a day's report yourself:
+
+```sh
+cairn review-report              # yesterday
+cairn review-report 2026-12-23
+```
+
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
@@ -257,6 +274,13 @@ freed, or is a start that has ended because its terminal closed. An ended start 
 day and holds nothing. From a terminal, `cairn lane starts list --machine <node>` lists them, marking
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
+
+After a Herdr restart, `cairn lane not-back` lists the agents on this machine that did not come back,
+each with its reason and, where one can be given, the command that resumes it on that machine. Add
+`--machine <node>` for another machine or `--all` for every machine.
+`cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
+stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
+unless it is set to resume agents after a Herdr restart.
 
 ## Corpus and agent documents
 

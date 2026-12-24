@@ -13,6 +13,8 @@ import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { createCodexLbAccounts } from "./uplink/codex-lb-accounts.ts";
+import { createClaudeAccounts, type BalancerAccounts } from "./uplink/claude-accounts.ts";
+import { systemDockerRunner } from "./model-gateway/docker-exec.ts";
 import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
@@ -175,16 +177,21 @@ export function createTrustSeeder(
   };
 }
 
-/** Only the gateway machine of a codex-lb serves its accounts, and always on the port it installed. */
+/** Only a gateway machine serves its balancers' accounts, codex-lb's always on the port it installed. */
 export function providerAccountOptions(
   config: CairnConfig, onDiagnostic: (message: string) => void, open: typeof createCodexLbAccounts = createCodexLbAccounts,
-) {
+): { providerAccounts?: BalancerAccounts } {
   const gateway = config.connector?.modelGateway;
-  if (gateway?.mode !== "gateway" || gateway.codex === undefined) return {};
+  if (gateway?.mode !== "gateway" || (gateway.claude === undefined && gateway.codex === undefined)) return {};
   const usage = config.connector?.providerUsage?.codex;
-  return { providerAccounts: open({
-    installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic,
-  }) };
+  return { providerAccounts: {
+    ...(gateway.claude === undefined ? {} : {
+      claude: createClaudeAccounts({ docker: systemDockerRunner(process.platform, gateway.dockerHost), onDiagnostic }),
+    }),
+    ...(gateway.codex === undefined ? {} : {
+      codex: open({ installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic }),
+    }),
+  } };
 }
 
 /** Endpoint work is offered only by a gateway machine with the Gemini balancer. */

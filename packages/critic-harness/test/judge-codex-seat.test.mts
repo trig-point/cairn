@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { REVIEW_CODEX_FLOOR } from "@cairn/contract/fleet";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { checkoutGit } from "../src/index.ts";
 import { captureCodexScore, codexJudgeIdentity, withCodexSeat } from "../src/judge-codex-seat.ts";
@@ -43,6 +44,7 @@ function codexRig(context: TestContext) {
         seen.catalog = JSON.parse(fs.readFileSync(JSON.parse(args.find(arg => arg.startsWith("model_catalog_json=")).slice(19)), "utf8"));
       }
       fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify(seen) + "\\n");
+      if (args[0] === "exec" && !(args.includes("--ignore-user-config") && args.includes("--ignore-rules"))) return process.exit(2);
       if (args[0] === "--version") return console.log(control.version);
       if (args[0] === "debug") return console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol", tool_mode: "freeform",
         supports_search_tool: true, apply_patch_tool_type: "freeform", experimental_supported_tools: ["shell"] }] }));
@@ -53,15 +55,16 @@ function codexRig(context: TestContext) {
   const command = realpathSync(process.execPath);
   const fingerprint = reviewLauncherFingerprint(command);
   const diagnostics: string[] = [];
-  async function score(seat: { lines?: readonly string[]; exit?: number; version?: string; prompts?: readonly string[] } = {}) {
-    const { lines = stream, exit = 0, version = "codex-cli 0.179.0", prompts = ["prompt"] } = seat;
+  async function score(seat: { lines?: readonly string[]; exit?: number; version?: string; prompts?: readonly string[];
+    policy?: () => "allowed" | "unavailable" } = {}) {
+    const { lines = stream, exit = 0, version = "codex-cli 0.179.0", prompts = ["prompt"], policy } = seat;
     writeFileSync(control, JSON.stringify({ lines, exit, version }));
     writeFileSync(trace, "");
     const work = { signal: context.signal, now: () => 0, executeUntil: 20_000, drainUntil: 21_000, launchUntil: () => 10_000,
       schedule, gate: ((start) => Promise.resolve(start(() => {}))) satisfies SeatProcessGate,
       unverifiedDrain: () => assert.fail("A fixture child was left running") };
     try {
-      return await withCodexSeat(work, { command, prefix: [script], check() { assert.ok(verifyReviewLauncher(command, fingerprint)); } },
+      return await withCodexSeat(work, { command, prefix: [script], ...(policy && { policy }), check() { assert.ok(verifyReviewLauncher(command, fingerprint)); } },
         { flags: ["-c", "model_provider='stand-in'"] }, prompts.length, line => diagnostics.push(line),
         async run => {
           const answers: string[] = [];
@@ -142,6 +145,18 @@ void test("the Codex judge refuses every stream that is not one quiet turn with 
     { status: "no_output", reason: "Subscription judge output was invalid: a row was dropped", usage: null });
 });
 
+void test("the Codex judge takes the last finished agent message of its turn", posix, async context => {
+  const earlier = item({ type: "agent_message", text: "an earlier draft" });
+  assert.deepEqual(await codexRig(context).score({ lines: [thread, turn, earlier, reply, done] }), { answers: [answer] });
+});
+
+void test("the Codex judge refuses the next launch when the machine policy changes between two", posix, async context => {
+  const judge = codexRig(context);
+  const policy = () => judge.launches().length === 0 ? "allowed" : "unavailable";
+  assert.deepEqual(await judge.score({ policy }), { code: "transport_failed", message: "Review launcher changed" });
+  assert.deepEqual(judge.launches().map(launch => launch.args), [["--version"]]);
+});
+
 void test("the Codex judge names a usage limit", posix, async context => {
   const judge = codexRig(context);
   const lines = [thread, turn, event("turn.failed", { error: { message: "You've hit your usage limit. Try later." } })];
@@ -159,6 +174,6 @@ void test("the Codex judge says once per round that no model was named, and noth
 void test("the Codex judge refuses an older Codex CLI before any score", posix, async context => {
   const judge = codexRig(context);
   assert.deepEqual(await judge.score({ version: "codex-cli 0.1.0" }),
-    { code: "transport_failed", message: "Subscription judge needs a newer Codex CLI" });
+    { code: "transport_failed", message: `Subscription judge needs Codex CLI ${REVIEW_CODEX_FLOOR} or later, found 0.1.0` });
   assert.deepEqual(judge.launches().map(launch => launch.args), [["--version"]]);
 });
