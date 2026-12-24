@@ -1,0 +1,1 @@
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000004","parentUuid":null,"isSidechain":false,"timestamp":"2026-12-24T03:25:00.000Z","promptId":"00000000-0000-4000-8000-000000000005","message":{"role":"user","content":"\n\n<pasted_content id=\"8f85\">\n[cairn-sender: operator id=0123456789abcdef]\nredacted text\n</pasted_content id=\"8f85\">\n"},"version":"2.1.357"}

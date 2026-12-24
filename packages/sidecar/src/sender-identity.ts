@@ -97,8 +97,7 @@ function attributedPieces(item: YouItem, verified: readonly VerifiedHeader[]): Y
     else if (!split) {
       // Removed from the end so earlier offsets stay true.
       for (const later of verified.slice(1).toReversed()) {
-        const lineStart = later.header.start + later.header.imagePrefix.length - header.end;
-        body = body.slice(0, lineStart) + body.slice(later.header.end - header.end);
+        body = body.slice(0, later.header.start - header.end) + later.header.imagePrefix + body.slice(later.header.end - header.end);
       }
     }
     const { imagePrefix } = header;

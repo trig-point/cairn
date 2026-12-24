@@ -117,7 +117,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
 - [x] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
-- [ ] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811)
+- [x] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811) (merged: #566)
   Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
 - [ ] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
   The sixth bug with one cause, so a rewrite and not another special case. Approach review first: how the browser learns the id of its own send, and which agents keep the sender line in their record.

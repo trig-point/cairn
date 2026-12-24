@@ -10,6 +10,7 @@ Redaction keeps every key and the structural values the mapping reads (`type`, `
 - `compaction.jsonl`: the records around a real `compact_boundary`.
 - `queued-prompt.jsonl`: a real `queued_command` attachment of human origin.
 - `queued-pasted-prompt.jsonl`: a human queued attachment captured on 2026-10-05, with neutral text inside the paste wrapper and only fields the parser reads. Paired with the composer's plain-text echo, it reproduces two chat messages before normalization.
+- `pasted-prompt-after-blank-lines.jsonl`: a pasted prompt as Claude Code 2.1.357 records it, captured on 2026-12-23, with only the fields the parser reads: two line breaks before the paste wrapper and one after it. Its text and ids are stand-ins (CAI-6811).
 - `assistant-text.jsonl`: one real assistant text record. No real session held a message id with two text blocks, so the split-reply test splits this record in two.
 - `cairn-session-line.jsonl`: a real first prompt whose text is replaced by `${CAIRN_SESSION_LINE}`, which the tests fill in from `CAIRN_CODEX_SESSION_LINE`. Claude Code sessions never carry that line; only web-spawned Codex threads do.
 - `narration-between-tool-calls.jsonl`: one real turn from Claude Code 2.1.309, captured on 2026-10-23, under the `updates` thinking display: an empty thinking record, a thinking record holding the note the terminal prints before a tool call, the Bash call and its result, another empty thinking record and the closing text. The note and reply texts are shortened stand-ins for the originals (CAI-3173).

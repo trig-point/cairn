@@ -196,6 +196,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   6.11 to 6.21, 6.24, 6.27, 6.41 and 6.50 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 - [ ] 6.51 Cairn answers whether a lane may start on a ticket, read fresh from the plan and Linear (CAI-6816)
   `cairn tracked-work may-start KEY`: ready, already started, waits for a named task or event, not in the plan, or not read. It never answers from the stored copy, which is up to an hour old. The host half of 6.6.
+- [ ] 6.52 A notice about a tracked project of a crew the director does not direct never goes to the director (CAI-6819)
+  The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 4.2 follows the same rule.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -331,6 +333,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.49", "ticket": "CAI-6803", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
     { "task": "6.50", "ticket": "CAI-6806", "noPr": null, "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.51", "ticket": "CAI-6816", "noPr": null, "dependsOn": ["6.44"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.52", "ticket": "CAI-6819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },

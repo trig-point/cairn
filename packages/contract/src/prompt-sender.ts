@@ -23,8 +23,9 @@ export type PromptSender = Readonly<{
 }>;
 
 const MAX_HEADER_TOKEN_CHARS = 64;
-const SENDER_LINE_PATTERN = /^((?:\[Image #\d+\] ?)*)(\r?\n?)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/u;
-const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)((?:(?:\[Image #\d+\] ?)+(?:\r?\n)?)?)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/gu;
+// Claude Code puts blank lines of its own before a pasted prompt, so any number of them may precede a sender line.
+const SENDER_LINE_PATTERN = /^(?:[ \t]*\r?\n)*(?:((?:\[Image #\d+\] ?)+(?:\r?\n)?)(?:[ \t]*\r?\n)*)?\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$)/u;
+const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)((?:\[Image #\d+\] ?)+(?:\r?\n)?)?\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$)/gu;
 
 function sanitizeToken(raw: string): string {
   let safe = "";
@@ -69,7 +70,7 @@ export function prependPromptSenderLine(prompt: string, sender: PromptSender, de
   return prompt.length === 0 ? line : `${line}\n${prompt}`;
 }
 
-/** One sender line: its image tokens begin at `start`, and the line with its break ends at `end`. */
+/** One sender line with the blank lines before it: `imagePrefix` is what stays of the text from `start` to `end`. */
 export type PromptSenderHeader = Readonly<{ deliveryId: string; imagePrefix: string; start: number; end: number }>;
 
 /**
@@ -80,9 +81,9 @@ export function parsePromptSenderHeaders(
   text: string,
 ): Readonly<{ leading: PromptSenderHeader; later: readonly PromptSenderHeader[] }> | undefined {
   const match = SENDER_LINE_PATTERN.exec(text);
-  const deliveryId = match?.[4];
+  const deliveryId = match?.[2];
   if (match === null || deliveryId === undefined) return undefined;
-  const leading = { deliveryId, imagePrefix: `${match[1] ?? ""}${match[2] ?? ""}`, start: 0, end: match[0].length };
+  const leading = { deliveryId, imagePrefix: match[1] ?? "", start: 0, end: match[0].length };
   const rest = text.slice(leading.end);
   const matches = [...rest.matchAll(LATER_SENDER_LINE_PATTERN)];
   const later = matches.map((found, index) => {
@@ -90,9 +91,11 @@ export function parsePromptSenderHeaders(
     // An image line right after a header is that prompt's: an empty prompt is sent only with an image.
     const headerEnd = before === undefined ? 0 : before.index + before[0].length;
     const prefix = found[1] ?? "";
-    const skipped = found.index === headerEnd && prefix.endsWith("\n") ? prefix.length : 0;
-    const start = leading.end + found.index;
-    return { deliveryId: found[3] ?? "", imagePrefix: prefix.slice(skipped), start: start + skipped, end: start + found[0].length };
+    const ownLine = found.index === headerEnd && prefix.endsWith("\n");
+    const kept = ownLine ? headerEnd + prefix.length : headerEnd + rest.slice(headerEnd, found.index).trimEnd().length;
+    // The break that ends the previous prompt stays with it; an empty prompt has none.
+    const start = ownLine || kept === headerEnd ? kept : rest.indexOf("\n", kept) + 1;
+    return { deliveryId: found[2] ?? "", imagePrefix: ownLine ? "" : prefix, start: leading.end + start, end: leading.end + found.index + found[0].length };
   });
   return { leading, later };
 }
