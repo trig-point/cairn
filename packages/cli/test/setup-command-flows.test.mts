@@ -31,12 +31,13 @@ let runCompletionSteps = false;
 let observed: readonly string[] = [];
 let observedBrowser: unknown;
 let savedOverride: SetupAnswers | undefined;
+const documents = new Map<string, unknown>();
 let stepResult: runner.SetupResult = { exitCode: 0 };
 let runEverySetupStep = false;
 let afterSteps: ((steps: readonly runner.SetupStep<SetupAnswers>[], context: runner.SetupContext<SetupAnswers>) => Promise<void>) | undefined;
 mock.module("../src/setup-answers.ts", { namedExports: {
   ...savedAnswers,
-  readSetupDocument: (path: string) => readSetupDocument(path, process.platform),
+  readSetupDocument: (path: string) => documents.has(path) ? Promise.resolve(documents.get(path)) : readSetupDocument(path, process.platform),
   readSavedSetupAnswers: (...request: Parameters<typeof readSavedSetupAnswers>) => savedOverride === undefined ? readSavedSetupAnswers(request[0], process.platform, request[2]) : Promise.resolve(savedOverride),
 } });
 mock.module("../src/setup-runner.ts", { namedExports: {
@@ -291,11 +292,12 @@ for (const { args, last } of [
   { args: ["install"], last: "Gateways installed. Next: cairn setup connect" },
 ]) for (const machine of ["host", "gateway-member"]) await test(`CAI-6940 setup ${args[0] ?? "(every part)"} with the gateway on ${machine} ${machine === "host" ? "ends with the next step for accounts" : "says nothing about accounts"}`, async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-last-line-"));
-  context.after(() => { stepResult = { exitCode: 0 }; return rm(root, { recursive: true, force: true }); });
+  context.after(() => { stepResult = { exitCode: 0 }; documents.clear(); return rm(root, { recursive: true, force: true }); });
   const base = hostAnswers(), environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: machine === "host" }) };
   const answers: SetupAnswers = { ...base, gatewayKinds: ["claude"], destination: { ...base.destination, modelGatewayMachine: machine }, cloudflare: { ...base.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
   const file = join(root, "answers.json"), lines: string[] = [];
-  await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
+  // Reading a real answers file starts PowerShell on Windows, and a test file may start it only so often.
+  documents.set(file, { answers, confirmed: true });
   await mkdir(dirname(setupPartsPath(environment)), { recursive: true });
   if (args[0] === "connect") await writeFile(setupPartsPath(environment), JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
   const run = () => runSetupCommand([...args, "--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false, print: line => lines.push(line) });

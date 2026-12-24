@@ -99,7 +99,8 @@ for (const { label, key = "fixture-client-key\n", mode = "gateway", refuses, exp
   { label: "is not there yet", key: "", expected: false },
   { label: "belongs to a machine without its own gateway", mode: "client", expected: false },
 ] as { label: string; key?: string; mode?: string; refuses?: string; expected: boolean }[]) await test(`CAI-6940 the key check with a key that ${label}`, options, async (testContext) => {
-  const context = await scratchContext(testContext);
+  // The key file's own check depends on the machine the test runs on.
+  const context = { ...await scratchContext(testContext), platform: process.platform };
   const keyPath = join(context.repositoryRoot, "client-key"), configPath = resolveHostInstallPaths(context.environment, "host").configPath;
   if (key !== "") await writeFile(keyPath, key, { mode: 0o600 });
   const base = buildHostInstallConfig({ nodeId: "host", browserOrigin: ["https://browser", "example", "test"].join("."), uplinkHostname: ["uplink", "example", "test"].join("."), tunnelName: "scratch",
