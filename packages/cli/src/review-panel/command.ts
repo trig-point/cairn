@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
+  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -309,23 +309,24 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
 async function acceptRequest(admission: ReviewAdmission, id: string, profile: string, fingerprint: string,
-  grantSignal: AbortSignal, waitSignal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
+  signal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
   const began = performance.now();
   let shown = began;
   for (;;) {
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
-      try { await admission.grant(id, grantSignal, sampleCalibrationHost); return undefined; }
+      try { await admission.grant(id, signal, sampleCalibrationHost); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {
       const elapsed = performance.now() - began;
-      if (elapsed >= timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
+      // The first caller may wait for a slot and then run.
+      if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
       if (performance.now() - shown >= 2_000) {
         process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
         shown = performance.now();
       }
-      await delay(250, undefined, { signal: waitSignal });
+      await delay(250, undefined, { signal });
       state = admission.lookup(id, fingerprint);
     }
     if (state?.kind === "finished") return state.result;
@@ -410,12 +411,10 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const start = await prepareStart(options, prompt, billing, providerRoutes(), execution);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
-    const ordinaryBudget = execution.calibration === undefined ? AbortSignal.timeout(options.timeoutMs) : undefined;
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
       const fingerprint = await start.fingerprint();
-      const grantSignal = AbortSignal.any([abort.signal, ordinaryBudget!]);
-      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, grantSignal, abort.signal, options.timeoutMs);
+      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
@@ -423,7 +422,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       }
     }
     held = true;
-    const budget = ordinaryBudget ?? AbortSignal.timeout(options.timeoutMs);
+    const budget = AbortSignal.timeout(options.timeoutMs);
     const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; })
       .catch((error: unknown) => ({ result: failure(error) }));
     held = false;

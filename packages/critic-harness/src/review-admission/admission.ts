@@ -24,6 +24,8 @@ const unknownOwnership = "Review ownership unknown";
 const pollMs = 250;
 const paidRetryMs = 10;
 const paidReceiptBusyMs = 50;
+/** How long a round may wait for a slot, on top of the time its seats get once it has one. */
+export const reviewSlotWaitMs = 60 * 60_000;
 const selectedCapacityKey = "@review-capacity";
 const approvalKey = (profile: string) => `@approval:${profile}`;
 
@@ -679,10 +681,11 @@ export class ReviewAdmission {
 
   async reserve(id: string, profile: string, signal: AbortSignal, step?: string): Promise<void> {
     this.enqueue(id, profile, step);
-    await this.grant(id, signal);
+    // A calibration step is bounded by its own expiry.
+    await this.grant(id, signal, undefined, step === undefined ? reviewSlotWaitMs : Infinity);
   }
 
-  async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe): Promise<void> {
+  async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe, waitMs = reviewSlotWaitMs): Promise<void> {
     const began = this.host.now();
     let update = began;
     let recovery: RecoveryWindow | undefined;
@@ -703,6 +706,7 @@ export class ReviewAdmission {
           return true;
         }));
         if (granted) return;
+        if (this.host.now() - began >= waitMs) throw new Error(`No review slot came free in ${waitMs / 60_000} minutes; no seat was started`);
         if (sampleHost) recovery = await this.reclaimStoppedCalibration(id, sampleHost, signal, recovery);
         if (this.host.now() - update >= 2_000) {
           const holder = platform.windows ? this.waitingHolder(id) : undefined;
