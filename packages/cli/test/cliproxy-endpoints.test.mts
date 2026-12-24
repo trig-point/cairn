@@ -112,6 +112,59 @@ void test("a conflicting endpoint write keeps the other writer's list", async ()
   assert.deepEqual(config.openai?.map(entry => entry.name), ["theirs"]);
 });
 
+void test("a rename keeps every other field, and a taken or reserved name is refused", async () => {
+  const { config, writes, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  await endpoints.change(add("other"));
+  Object.assign(config.openai![0]!, { headers: { "x-team": "a" }, models: [{ name: "m", alias: "short" }] });
+  config.openai![1]!.prefix = "handmade";
+  const stored = structuredClone(config.openai![0]!);
+  const count = writes.length;
+  const rename = (newName: string) => endpoints.change({ action: "rename", name: "local", newName });
+  for (const [newName, problem] of [["other", "exists"], ["handmade", "exists"], ["codex", "reserved"], ["Upper", "name"],
+    ["short", "models"], ["m", "models"]] as const) {
+    await assert.rejects(rename(newName), refusal(problem), newName);
+  }
+  await rename("local");
+  assert.equal(writes.length, count);
+  await rename("moved");
+  assert.deepEqual(config.openai![0], { ...stored, name: "moved", prefix: "moved" });
+});
+
+void test("a rename with a lost reply is confirmed only by the whole entry", async () => {
+  const { config, faults, manage, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  const rename = { action: "rename", name: "local", newName: "moved" } as const;
+  faults.lose = "dropped";
+  await assert.rejects(endpoints.change(rename), refusal("notSaved"));
+  // Another writer took the new name while the reply was lost, and the old entry is still there.
+  const raced = createCliproxyEndpoints(async request => {
+    if (request.method === "PUT") {
+      config.openai!.push({ name: "moved", keys: [], models: [] });
+      throw new Error(CLIPROXY_HELPER_FAILURE);
+    }
+    return await manage(request);
+  });
+  await assert.rejects(raced.change(rename), refusal("unknown"));
+  config.openai!.pop();
+  faults.lose = "applied";
+  await endpoints.change(rename);
+});
+
+void test("a change to an entry the caller was not shown writes nothing", async () => {
+  const { config, writes, endpoints } = balancer();
+  const digest = (stored: string) => createHash("sha256").update(stored).digest("hex");
+  await endpoints.change(add("local"));
+  const revision = (await endpoints.listRevised(digest))[0]!.revision;
+  const count = writes.length;
+  const refused = (name: string) => assert.rejects(endpoints.change({ action: "on", name }, undefined, { digest, revision }), refusal("changed"));
+  // A new key leaves every listed field as it was.
+  (config.openai![0]!.keys as Entry[])[0]!["api-key"] = secret();
+  await refused("local");
+  await refused("gone");
+  assert.equal(writes.length, count);
+});
+
 void test("an endpoint change keeps the other endpoints, their keys and the Gemini pool", async () => {
   const { config, endpoints } = balancer();
   const pool = structuredClone(config.gemini);
@@ -181,11 +234,12 @@ void test("a lost reply on the prefix flag is read back, and the write goes on",
 });
 
 void test("a refused read, a refused write and an unconfirmed flag each have their own text", async () => {
-  const rows = [["GET /config/api-keys", "readRefused"], ["PUT /config/api-keys/openai-compatibility", "writeRefused"],
-    ["PUT /config/routing/force-model-prefix", "prefixes"]] as const;
-  for (const [request, problem] of rows) {
+  const rows = [["GET /config/api-keys", 500, "readRefused"], ["PUT /config/api-keys/openai-compatibility", 400, "writeRefused"],
+    // A server error may come after the write, so the list decides.
+    ["PUT /config/api-keys/openai-compatibility", 500, "notSaved"], ["PUT /config/routing/force-model-prefix", 500, "prefixes"]] as const;
+  for (const [request, status, problem] of rows) {
     const { faults, endpoints } = balancer();
-    faults.status[request] = 500;
+    faults.status[request] = status;
     await assert.rejects(endpoints.change(add("local")), refusal(problem), request);
   }
 });
@@ -201,6 +255,7 @@ void test("the refusal table holds exactly these texts", () => {
     missing: "No endpoint has that name.",
     keyRequired: "A new base URL needs the key again.",
     changed: "Endpoints changed. Run again.",
+    conflict: "Endpoints changed. Run again.",
     unknown: "Result unknown. Check with: cairn model-gateway endpoint list",
     keyUnknown: "Result unknown. Run endpoint key again.",
     notSaved: "Not saved. Run it again.",
