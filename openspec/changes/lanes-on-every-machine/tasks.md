@@ -444,7 +444,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.14 CAI-3171 A finished lane's scratch files, worktree and Docker objects are removed from the Windows host
   - Holds CAI-3168.
 - [ ] 12.15 CAI-6180 `cairn lane start --standalone --resume` clears a saved parent link
-  - `cairn lane set-parent --clear` does it by hand.
+  - `cairn lane set-parent --clear` does it by hand. #486 was closed without a merge; the ticket says why.
 - [ ] 12.16 CAI-4972 A resumed Codex lane takes its brief instead of `startup-unrecognized`
   - Needs one live resume first; the known screens are recognized now.
 - [ ] 12.17 CAI-3874 `cairn lane start` names an expired Codex sign-in instead of timing out
@@ -460,7 +460,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.23 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 12.2)
   - Waits for its trigger: a parent really missed a second prompt after a connection loss, seen once.
 - [x] 12.24 CAI-6680 The card of an agent that is slow to start keeps its live terminal, instead of "No terminal for this agent"
-- [ ] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
+- [x] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
 - [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
 - [x] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
   - Also waits for CAI-6529. Covered by the approach gate of 4.13.
@@ -480,10 +480,13 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
 - [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31)
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
+  - The director tool is 12.43.
 - [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
   - Reaches the machines together with 12.31 or before it, never after it.
 - [ ] 12.41 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
 - [ ] 12.42 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
+- [ ] 12.43 CAI-6804 The director reads and dismisses the agents that did not come back after a Herdr restart through MCP tools (depends on: 12.39)
+  - Split from 12.39 for size.
 
 ## Keel
 
@@ -559,7 +562,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "1.80", "ticket": "CAI-5958", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.81", "ticket": "CAI-5959", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5718", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1"], "waitsFor": "Someone signs in to the Antigravity CLI on M5, M1 and member-b.", "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-5658", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.4", "ticket": "CAI-5609", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.5", "ticket": "CAI-5121", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -666,7 +669,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.12", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.13", "ticket": "CAI-3851", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.14", "ticket": "CAI-3171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.15", "ticket": "CAI-6180", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.15", "ticket": "CAI-6180", "noPr": null, "dependsOn": [], "waitsFor": "Someone meets a lane that stayed under its old orchestrator after a resume with --standalone.", "complexity": "standard", "gate": "none" },
     { "task": "12.16", "ticket": "CAI-4972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.17", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -693,7 +696,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" },
     { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.41", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.42", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.43", "ticket": "CAI-6804", "noPr": null, "dependsOn": ["12.39"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

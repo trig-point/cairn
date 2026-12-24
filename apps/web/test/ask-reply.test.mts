@@ -19,14 +19,13 @@ before(async () => {
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });
 
-function draft(reply = "", reviewRound?: OperatorAsk["reviewRound"]) {
+function draft(reply = "", options = ["Proceed", "Hold"]) {
   const submissions: Array<{ reply: string; option?: string | undefined }> = [];
-  const options = reviewRound === undefined ? ["Proceed", "Hold"] : [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND];
   let updatedAt = "2026-11-24T20:50:00.000Z";
   let selectedOption: Parameters<typeof AskReply>[0]["selectedOption"];
   function render() {
     const form = renderReply({
-      ask: { options, updatedAt, reviewRound }, reply, setReply: () => undefined, disabled: false,
+      ask: { options, updatedAt }, reply, setReply: () => undefined, disabled: false,
       selectedOption, setSelectedOption: value => { selectedOption = value; },
       submit: (reply, option) => { submissions.push({ reply, option }); },
     }) as ReactElement<{
@@ -61,13 +60,17 @@ void test("sends a selected option on Send", () => {
   assert.deepEqual(answer.answers, ["Proceed"]);
 });
 
-void test("a review click sends the option and identical free text sends only the reply", () => {
-  const answer = draft(APPROVE_REVIEW_ROUND, { repository: "example/repo", pr: 17, round: 4, checkpoint: 1234 });
-  answer.send();
-  answer.select(0);
-  assert.deepEqual(answer.submissions, [
+void test("a review option and its typed text send together, and identical free text names no option", () => {
+  const reviewOptions = [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND];
+  const typed = draft(APPROVE_REVIEW_ROUND, reviewOptions);
+  typed.send();
+  const chosen = draft("Why again?", reviewOptions);
+  chosen.select(0);
+  assert.deepEqual(chosen.submissions, []);
+  chosen.send();
+  assert.deepEqual([...typed.submissions, ...chosen.submissions], [
     { reply: APPROVE_REVIEW_ROUND, option: undefined },
-    { reply: APPROVE_REVIEW_ROUND, option: APPROVE_REVIEW_ROUND },
+    { reply: `${APPROVE_REVIEW_ROUND}: Why again?`, option: APPROVE_REVIEW_ROUND },
   ]);
 });
 
@@ -259,6 +262,21 @@ void test("an open ask looks nothing up until a hover, which leaves the reply fi
     assert.equal(await page.getByRole("button", { name: "Retry", exact: true }).getAttribute("aria-pressed"), "false");
   }));
 
+void test("a click on a review option only selects it, and Send reply sends it with the typed text", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND],
+    reviewRound: { repository: "example/repo", pr: 17, round: 4, checkpoint: 1234 }, reviewAnswers: ["No", "Different causes", "Yes"] }] }, async (page) => {
+    await page.getByRole("textbox", { name: "Reply" }).fill("Why again?");
+    const approve = page.getByRole("button", { name: APPROVE_REVIEW_ROUND, exact: true });
+    await approve.click();
+    assert.equal(await approve.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await sentFrames(page, "operator.ask.request"), []);
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await nextFrame(page, "operator.ask.request");
+    const sent = await sentFrames(page, "operator.ask.request");
+    assert.equal(sent.length, 1);
+    assert.partialDeepStrictEqual(sent[0], { operation: { action: "answer", answer: `${APPROVE_REVIEW_ROUND}: Why again?`, option: APPROVE_REVIEW_ROUND } });
+  }));
+
 void test("an answered ask opened from the list has both hovers", () =>
   withPage({ route: "/operator-asks", asks: 1, askDetails: [{ ...answeredAsk, delivery: "delivered" }], listedAsks: [answeredAsk] }, async (page) => {
     await page.getByText(answeredAsk.title).click();
@@ -305,11 +323,55 @@ void test("an open start-up ask is read again, an ordinary open ask is not", asy
       await page.evaluate(() => window.storyAsks!.reads("hold"));
       await page.clock.runFor(pollMilliseconds);
       assert.equal(await page.evaluate(() => window.storyAsks!.unanswered() > 0), readAgain, String(readAgain));
+      if (readAgain) {
+        await page.evaluate((next) => window.storyAsks!.replace(next), { ...ask, body: "Trust this folder?", updatedAt: "2026-12-22T12:05:00.000Z" });
+        await page.evaluate(() => window.storyAsks!.reads("answer"));
+        await page.clock.runFor(1);
+        await page.getByText("Trust this folder?").waitFor();
+        assert.equal(await page.getByRole("button", { name: "Review updated ask" }).count(), 0);
+      }
     } finally {
       await closeDashboardPage(page);
     }
   }
 });
+
+const STARTUP = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
+const stoppable = (occurrenceId: string, sessionId: string | null = null) => storyFleet((rows) => [...rows,
+  { ...rows[0]!, id: STARTUP.agentId, name: "stuck-lane", machine: STARTUP.nodeId, occurrenceId, sessionId, paneId: "pane-stuck" }]);
+const withStartupAsk = (body: (page: Page) => Promise<void>, sessionId: string | null = null) => withPage(
+  { route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup: STARTUP }], snapshot: stoppable(STARTUP.occurrenceId, sessionId), wire: true }, body);
+const stopButton = (page: Page) => page.getByRole("button", { name: "Stop the lane" });
+const stopSent = (page: Page) => page.evaluate(() => [window.storyWire!.claims.length, window.storyWire!.kills]);
+
+// The host takes a kill only under the agent's session when it has one, else under its occurrence.
+for (const [row, sessionId, killedUnder] of [
+  ["without a session", null, "occurrence/occurrence-1"],
+  ["with a session", "session-1", "session-1"],
+] as const) {
+  void test(`Stop on a start-up ask for a row ${row} sends one kill, only after the confirmation`, () =>
+    withStartupAsk(async (page) => {
+      const dialog = page.getByRole("alertdialog", { name: "Stop confirmation" });
+      await stopButton(page).click();
+      await dialog.waitFor();
+      assert.deepEqual(await stopSent(page), [0, []]);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(await stopSent(page), [0, []]);
+      await stopButton(page).click();
+      await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+      await page.getByRole("button", { name: "Stopping..." }).and(page.locator(":disabled")).waitFor();
+      assert.deepEqual(await stopSent(page), [0, [{ sessionId: killedUnder, occurrenceId: STARTUP.occurrenceId }]]);
+    }, sessionId));
+}
+
+void test("a start-up ask whose occurrence is not in the fleet offers the terminal and no Stop", () =>
+  withStartupAsk(async (page) => {
+    await stopButton(page).waitFor();
+    await page.evaluate((next) => window.storyFleet!.push(next), stoppable("occurrence-2"));
+    await stopButton(page).waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("link", { name: "Open terminal" }).count(), 1);
+  }));
 
 const REFERENCES = "See #157, octo/other#9 and commit a1b2c3d4.";
 const NAMED = `${GITHUB_WEB_ORIGIN}/octo/other/pull/9`;

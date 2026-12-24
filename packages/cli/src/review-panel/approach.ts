@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, ope
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
+  apiStageBudgetMs, approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
   type ApproachAnswer, type ApproachRepository, type ApproachRound, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult,
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
@@ -12,7 +12,6 @@ import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifes
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 
 export const APPROACH_USAGE = "usage: cairn review-panel --mode approach --request-id <id> --prompt-file <file> --ticket <key> --round <R1|R2|R3> --include <seats> [--repo <path> --commit <full-sha>] [--timeout-ms <ms>]";
-const roundBudgetMs = 1_200_000;
 const artifactLimit = approachAnswerLimit + 4_096;
 type Routes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 
@@ -47,9 +46,9 @@ export function parseApproachOptions(args: string[]): ApproachOptions | "help" {
   if (!seats.length || seats.length !== ids.length) throw new Error("--include requires unique approach seat IDs");
   if (ids.includes("claude-opus") && ids.includes("claude-fable")) throw new Error("Choose one Claude seat");
   const timeout = values["timeout-ms"];
-  const timeoutMs = timeout === undefined ? roundBudgetMs : Number(timeout);
-  if (timeout !== undefined && (!/^\d+$/u.test(timeout) || timeoutMs < 1 || timeoutMs > roundBudgetMs)) {
-    throw new Error(`--timeout-ms must be between 1 and ${roundBudgetMs}`);
+  const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
+  if (timeout !== undefined && (!/^\d+$/u.test(timeout) || timeoutMs < 1 || timeoutMs > apiStageBudgetMs)) {
+    throw new Error(`--timeout-ms must be between 1 and ${apiStageBudgetMs}`);
   }
   const { repo, commit } = values;
   let repository: ApproachRepository | undefined;
