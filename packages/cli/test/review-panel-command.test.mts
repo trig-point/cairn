@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -119,7 +119,8 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   const { prompt, args } = requestSandbox(context);
   const directory = await admissionFixture(context);
   const owner = await ReviewAdmission.open(directory, fixtureHost());
-  const waiter = await ReviewAdmission.open(directory, fixtureHost());
+  let waiterWall = 100;
+  const waiter = await ReviewAdmission.open(directory, { ...fixtureHost(), wall: () => waiterWall });
   const atFinish = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const sawWait = Promise.withResolvers<string>();
@@ -153,8 +154,7 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   try {
     waiterState = await Promise.race([sawWait.promise, second.then(exit => assert.fail(`Retry stopped before admission: ${exit}`))]);
     // Longer than a run's own time, as when the first caller waited for a slot.
-    const realNow = performance.now.bind(performance);
-    context.mock.method(performance, "now", () => realNow() + 40 * 60_000);
+    waiterWall += 40 * 60_000;
     late = true;
     await Promise.race([polledLate.promise, second.then(exit => assert.fail(`Retry gave up on the first caller: ${exit}`))]);
   } finally { release.resolve(); }
@@ -667,8 +667,171 @@ void test("keeps preparation and calibration spacing out of regular admission", 
   await admission.launch("second", signal, record => record(process.pid));
   assert.equal(reader.prepare("SELECT budget FROM steps WHERE id=?").get(step)?.budget, 0);
   await assert.rejects(admission.reserve("past-budget", "unknown", signal, step), /calibration stopped/u);
-  assert.equal(reader.prepare("SELECT spacing FROM authority").get()?.spacing, 200);
+  assert.equal(reader.prepare("SELECT stamp FROM authority").get()?.stamp, 100);
   assert.equal(reader.prepare("SELECT stamp FROM steps WHERE id=?").get(step)?.stamp, now);
+});
+
+/** Whether the panel is still waiting after its first try for a slot. */
+async function stillWaits(admission: ReviewAdmission, id: string): Promise<boolean> {
+  const stop = new AbortController();
+  const waiting = admission.grant(id, stop.signal);
+  stop.abort();
+  return waiting.then(() => false, (error: unknown) => {
+    assert.equal((error as Error).name, "AbortError");
+    return true;
+  });
+}
+
+async function slotFixture(context: TestContext, panelSlots: number) {
+  const directory = await admissionFixture(context);
+  const clock = { now: 100 };
+  const admission = await ReviewAdmission.open(directory, fixtureHost(() => clock.now));
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => { database.close(); admission.close(); });
+  admission.panelSlots = panelSlots;
+  const signal = new AbortController().signal;
+  const launch = (id: string) => admission.launch(id, signal, record => record(process.pid));
+  const run = async (id: string, profile: string) => {
+    await admission.reserve(id, profile, signal);
+    await launch(id);
+    admission.endBurst(id);
+  };
+  const phases = () => Object.fromEntries(database.prepare("SELECT id, phase FROM panels").all().map(row => [String(row.id), String(row.phase)]));
+  return { directory, clock, admission, database, signal, launch, run, phases };
+}
+
+void test("at setting 2 two panels with different seats run together and a third waits", posix, async context => {
+  const { clock, admission, run, phases } = await slotFixture(context, 2);
+  await run("first", "seats-one");
+  clock.now += 29_999;
+  admission.enqueue("early", "seats-two");
+  assert.equal(await stillWaits(admission, "early"), true);
+  clock.now += 1;
+  await run("second", "seats-two");
+  clock.now += 30_000;
+  admission.enqueue("third", "seats-three");
+  assert.equal(await stillWaits(admission, "third"), true);
+  assert.deepEqual(phases(), { first: "running", second: "running" });
+});
+
+void test("without the setting a second panel waits for the first", posix, async context => {
+  const { clock, admission, run, phases } = await slotFixture(context, 1);
+  await run("first", "seats-one");
+  clock.now += 30_000;
+  admission.enqueue("second", "seats-two");
+  assert.equal(await stillWaits(admission, "second"), true);
+  assert.deepEqual(phases(), { first: "running" });
+});
+
+void test("a running panel's measured limit binds a newcomer above the setting", posix, async context => {
+  const { directory, clock, admission, run, phases } = await slotFixture(context, 4);
+  const { key, approval, evidence } = approvalFixture();
+  admission.activateCalibration({ ...snapshotService(directory), profile: approval.profile }, approval, evidence);
+  await run("measured", key);
+  clock.now += 30_000;
+  await run("second", "seats-two");
+  clock.now += 30_000;
+  admission.enqueue("third", "seats-three");
+  assert.equal(await stillWaits(admission, "third"), true);
+  assert.deepEqual(phases(), { measured: "running", second: "running" });
+});
+
+void test("a granted panel whose start is refused is released and never queued again", posix, async context => {
+  const { clock, admission, signal, launch, run, phases } = await slotFixture(context, 2);
+  await run("first", "seats-one");
+  clock.now += 30_000;
+  await admission.reserve("second", "seats-two", signal);
+  admission.panelSlots = 1;
+  await assert.rejects(launch("second"), { message: "Review start refused: no slot is free" });
+  assert.equal(phases().second, "reserved");
+  await admission.finish("second", true);
+  assert.deepEqual(phases(), { first: "running" });
+});
+
+void test("an unaccounted run stops new starts and leaves a panel under way", posix, async context => {
+  const { clock, admission, database, signal, launch, run, phases } = await slotFixture(context, 4);
+  await run("under-way", "seats-one");
+  clock.now += 30_000;
+  await admission.reserve("granted", "seats-two", signal);
+  database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
+  await launch("under-way");
+  await assert.rejects(launch("granted"), /Review ownership unknown/u);
+  admission.enqueue("new", "seats-three");
+  await assert.rejects(admission.grant("new", signal), /Review ownership unknown/u);
+  assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
+});
+
+void test("the config's slot setting reaches admission, and an unreadable config gives one slot with a line", posix, async context => {
+  const { scratch, args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.reviewPanelSlots = 3;
+  mkdirSync(join(scratch, "cairn"));
+  const file = join(scratch, "cairn", "config.json");
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const read = async (id: string, content: string | undefined) => {
+    if (content === undefined) rmSync(file, { force: true }); else writeFileSync(file, content);
+    stderr.length = 0;
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    await runReviewPanelCommand(args(id), () => {}, { openAdmission: () => Promise.resolve(admission) });
+    return [admission.panelSlots, stderr.filter(line => line.includes("one review panel runs at a time")).length];
+  };
+  assert.deepEqual(await read("slots-set", JSON.stringify(config)), [3, 0]);
+  assert.deepEqual(await read("slots-missing", undefined), [1, 0]);
+  assert.deepEqual(await read("slots-invalid", "{"), [1, 1]);
+});
+
+async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void,
+  opened: (admission: ReviewAdmission) => void = () => {}) {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  context.after(() => database.close());
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      asked(database);
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, header: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.header;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const openAdmission = async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    opened(admission);
+    return admission;
+  };
+  const args = [...approachArgs(prompt, "approach-gateway"), "--include", "qwen3.8"];
+  const exitCode = await runReviewPanelCommand(args, () => {}, { openAdmission });
+  return { exitCode, stderr: stderr.join(""), rows: database.prepare("SELECT phase FROM panels").all().map(row => row.phase) };
+}
+
+void test("an approach round's start phase ends once every seat has launched or ended without a launch", posix, async context => {
+  const seen: unknown[] = [];
+  const round = await approachGatewayRound(context, database => { seen.push(database.prepare("SELECT phase FROM panels").get()?.phase); });
+  assert.deepEqual([round.exitCode, [...new Set(seen)], round.rows], [0, ["running"], []]);
+});
+
+void test("an approach round refused before anything started reports a failed admission and releases its row", posix, async context => {
+  const round = await approachGatewayRound(context, () => assert.fail("A seat asked"), admission => {
+    const launch = admission.launch.bind(admission);
+    admission.launch = (id, signal, action, role, seat) => role === "seat"
+      ? Promise.reject(new Error("Review start refused: no slot is free")) : launch(id, signal, action, role, seat);
+  });
+  assert.match(round.stderr, /Approach seat admission failed: Launch refused for seat qwen3\.8: Review start refused: no slot is free$/mu);
+  assert.deepEqual([round.exitCode, round.rows], [2, []]);
 });
 
 function emptyCommitCheckout(repo: string): void {
@@ -1109,6 +1272,12 @@ void test("capacity snapshot reads committed WAL and leaves dead reservations fo
     pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='unresolved'");
     assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
     pending.exec("ROLLBACK");
+    const judgeBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:1";
+    pending.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:judge',?,1,?,'judge','running')")
+      .run(reviewBootIdentity(), judgeBirth);
+    const withJudge = { ...fixtureHost(), inspect: (pid: number) => pid === 1 ? judgeBirth : fixtureBirth };
+    assert.equal((await ReviewAdmission.readCapacity(service, withJudge)).activity?.activePanelCount, 1);
+    pending.exec("DELETE FROM panels WHERE id='@paid:judge'");
     assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "dead")), zero);
     assert.equal(pending.prepare("SELECT phase FROM panels").get()?.phase, "reserved");
     assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "unknown"))).activity, null);
@@ -1381,11 +1550,12 @@ void test("a slot that comes free after the wait limit starts no seat and leaves
   let now = 100;
   const stderr: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
-  const blocked = await ReviewAdmission.open(directory, fixtureHost(() => now));
+  // The monotonic clock stands still, as it does while a machine sleeps.
+  const blocked = await ReviewAdmission.open(directory, { ...fixtureHost(), wall: () => now });
   await holdSlot(context, blocked, directory, async release => {
     now += 60 * 60_000;
     await release();
-  }, () => now);
+  }, () => 100);
   assert.equal(await runReviewPanelCommand(args("starved-round"), () => assert.fail("A seat ran"),
     { openAdmission: () => Promise.resolve(blocked) }), 2);
   assert.match(stderr.join(""), /^cairn review-panel: No review slot came free in 60 minutes; no seat was started$/mu);
@@ -1407,13 +1577,13 @@ void test("a second caller that takes over gives up 60 minutes after its own sta
   await holder.reserve("holder", "unknown", new AbortController().signal);
   let firstNow = 100;
   let secondNow = 100;
-  const first = await ReviewAdmission.open(directory, fixtureHost(() => firstNow));
+  const first = await ReviewAdmission.open(directory, { ...fixtureHost(), wall: () => firstNow });
   // A takeover that outlives its limit gets the slot after some polls, so it fails here instead of hanging.
   let polls: number | undefined;
-  const second = await ReviewAdmission.open(directory, fixtureHost(() => {
+  const second = await ReviewAdmission.open(directory, { ...fixtureHost(() => {
     if (polls !== undefined && ++polls === 20) void holder.finish("holder", true);
-    return secondNow;
-  }));
+    return 100;
+  }), wall: () => secondNow });
   const firstQueued = Promise.withResolvers<void>();
   const firstGrant = first.grant.bind(first);
   context.mock.method(first, "grant", (...parameters: Parameters<typeof firstGrant>) => {
@@ -1442,8 +1612,7 @@ void test("a second caller that takes over gives up 60 minutes after its own sta
   await firstQueued.promise;
   const secondExit = run(second);
   await secondSaw.promise;
-  const realNow = performance.now.bind(performance);
-  context.mock.method(performance, "now", () => realNow() + 59 * 60_000);
+  secondNow += 59 * 60_000;
   firstNow += 60 * 60_000;
   assert.deepEqual(await Promise.all([firstExit, secondExit]), [2, 2]);
   assert.equal(stderr.filter(line => line === "cairn review-panel: No review slot came free in 60 minutes; no seat was started\n").length, 2, stderr.join(""));
@@ -1460,6 +1629,50 @@ void test("a refused seat launch is named on its seat and as the stop of the oth
   const stop = "Launch refused for seat glm-gw: Review ownership unknown";
   assertStopped(round, stop, { "qwen3.8-gw": `Round stopped: ${stop}`, "glm-gw": stop,
     "kimi-k3.1-pro-gw": "Gateway model list has no model kimi-k3.1-pro" });
+});
+
+/** Refuses every seat's start, as admission does once no slot is free. */
+function refusingSeatStarts(admission: ReviewAdmission): void {
+  const launch = admission.launch.bind(admission);
+  admission.launch = (id, signal, action, role, seat) => role === "preparation"
+    ? launch(id, signal, action, role, seat) : Promise.reject(new Error("Review start refused: no slot is free"));
+}
+
+function panelRows(directory: string): unknown[] {
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  try { return database.prepare("SELECT phase FROM panels").all().map(row => row.phase); }
+  finally { database.close(); }
+}
+
+void test("a gateway seat refused before anything started releases its panel row", posix, async context => {
+  let directory = "";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, { opened: (admission, opened) => {
+    directory = opened;
+    refusingSeatStarts(admission);
+    return Promise.resolve();
+  } });
+  assert.match(round.stopReason ?? "", /^Launch refused for seat qwen3\.8-gw: Review start refused/u);
+  assert.deepEqual(panelRows(directory), []);
+});
+
+void test("a CLI seat refused before anything started releases its panel row", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const output: string[] = [];
+  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "refused-cli", "--repo", repo, "--base-remote", "fixture",
+    "--include", "sonnet"], line => output.push(line), { openAdmission: async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    refusingSeatStarts(admission);
+    return admission;
+  } });
+  assert.match((JSON.parse(output[0]!) as PanelEnvelope).stopReason ?? "", /^Launch refused for seat sonnet: Review start refused/u);
+  assert.deepEqual(panelRows(directory), []);
 });
 
 void test("a seat process that fails unverified is named as the stop and keeps its own reason", posix, async context => {
@@ -1589,4 +1802,51 @@ void test("a seat outside the gateway starts while the model list is unanswered"
     release();
   } }, "qwen3.8,sonnet");
   assert.equal(startedWhileHeld, true);
+});
+
+void test("a checkout made with CRLF line endings is clean until its content changes", async context => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-crlf-")));
+  const names = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
+  const prior = names.map(name => [name, process.env[name]] as const);
+  for (const name of names) process.env[name] = scratch;
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const source = join(scratch, "source");
+  mkdirSync(source);
+  gitIn(source, ["init", "-q"]);
+  writeFileSync(join(source, "notes.txt"), "first\nsecond\n");
+  gitIn(source, ["add", "notes.txt"]);
+  gitIn(source, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
+  writeFileSync(join(scratch, ".gitconfig"), "[core]\n\tautocrlf = true\n");
+  const repo = join(scratch, "checkout");
+  gitIn(scratch, ["-c", "core.autocrlf=true", "clone", "-q", source, repo]);
+  const file = join(repo, "notes.txt");
+  assert.equal(readFileSync(file, "utf8"), "first\r\nsecond\r\n");
+  // A file time unlike the index's makes Git compare the content.
+  const touch = () => utimesSync(file, new Date(0), new Date(0));
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  const prompt = join(scratch, "focus.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const directory = await admissionFixture(context);
+  const messages: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
+  const review = async (id: string) => {
+    messages.length = 0;
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "origin",
+      "--target-branch", gitIn(repo, ["branch", "--show-current"]).trim(), "--expected-head", head, "--include", "qwen3.8"],
+    line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    return output[0] === undefined ? messages.join("") : (JSON.parse(output[0]) as PanelEnvelope).headSha;
+  };
+  const refused = "cairn review-panel: Expected a clean review checkout\n";
+  touch();
+  assert.equal(await review("crlf-clean"), head);
+  writeFileSync(file, "first\r\nchanged\r\n");
+  touch();
+  assert.equal(await review("crlf-changed"), refused);
+  writeFileSync(file, "first\r\nsecond\r\n");
+  writeFileSync(join(repo, "extra.txt"), "untracked\r\n");
+  assert.equal(await review("crlf-untracked"), refused);
 });

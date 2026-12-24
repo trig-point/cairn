@@ -17,7 +17,7 @@ import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEn
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readSeatLogin, usesClaude, usesCodex, usesLogin, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, usesClaude, usesCodex, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -60,27 +60,39 @@ function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined,
 }
 
 function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
-  ((...args: string[]) => Promise<string>) & { command?: string } {
+  ((...args: string[]) => Promise<string>) & { command?: string; configured: (...args: string[]) => Promise<string> } {
+  const run = (env: NodeJS.ProcessEnv, command: string, deadline: number) => (...args: string[]) =>
+    checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
   if (process.platform === "win32") {
     const command = resolveWindowsReviewGit(repo);
     if (!command) throw new Error("Trusted Windows Git is unavailable");
-    const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: dirname(command) });
+    const normal = { ...checkoutGitEnvironment(), PATH: dirname(command) };
     const deadline = Date.now() + 10_000;
-    return Object.assign((...args: string[]) => checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised),
-      { command });
+    return Object.assign(run(snapshotGitEnvironment(normal), command, deadline), { command, configured: run(normal, command, deadline) });
   }
   const paths = trustedSeatPath(repo, process.env.PATH);
   const command = "git";
   if (!paths.length) throw new Error("Git is unavailable");
-  const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
+  const normal = { ...checkoutGitEnvironment(), PATH: paths.join(delimiter) };
   const deadline = Date.now() + 10_000;
-  return (...args: string[]) => checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
+  return Object.assign(run(snapshotGitEnvironment(normal), command, deadline), { configured: run(normal, command, deadline) });
+}
+
+// The stripped environment hides the settings that chose the line endings at checkout, so only these two are carried over.
+async function lineEndingOptions(git: ReturnType<typeof reviewGit>): Promise<string[]> {
+  const options: string[] = [];
+  for (const key of ["core.autocrlf", "core.eol"]) {
+    const value = await git.configured("config", "--default", "", "--get", key);
+    if (value) options.push("-c", `${key}=${value}`);
+  }
+  return options;
 }
 
 async function checkoutSnapshot(repo: string, git: ReturnType<typeof reviewGit>): Promise<Checkout> {
   if (realpathSync.native(await git("rev-parse", "--show-toplevel")) !== repo) throw new Error("Expected the review checkout root");
   const headSha = await git("rev-parse", "--verify", "HEAD^{commit}");
-  return { repo, headSha, treeClean: await git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none") === "" };
+  const status = await git(...await lineEndingOptions(git), "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none");
+  return { repo, headSha, treeClean: status === "" };
 }
 
 async function resolveBase(git: ReturnType<typeof reviewGit>, baseRef: string): Promise<string> {
@@ -310,17 +322,18 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
 async function acceptRequest(admission: ReviewAdmission, id: string, profile: string, fingerprint: string,
   signal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
-  const began = performance.now();
-  let shown = began;
+  // Wall time, so a sleep counts: the caller's credentials run out on it.
+  const began = admission.wall();
+  let shown = performance.now();
   for (;;) {
     let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
     if (state.kind === "queued") {
       // A caller that takes over keeps the limit it started with, as do its credentials.
-      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (performance.now() - began)); return undefined; }
+      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began)); return undefined; }
       catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
     }
     while (state?.kind === "wait") {
-      const elapsed = performance.now() - began;
+      const elapsed = admission.wall() - began;
       // The first caller may wait for a slot and then run.
       if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
       if (performance.now() - shown >= 2_000) {
@@ -341,7 +354,7 @@ function emit(result: ReviewRequestResult, output: (text: string) => void): numb
 }
 
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, execution: ReviewExecution) {
+  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
     const approach = await prepareApproach(options, routes, options.briefHash, root);
@@ -352,11 +365,11 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
           abort.abort(roundStop("Seat exit unverified"));
-        }),
+        }, (seat, error) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }))),
       }),
     };
   }
-  const login = readSeatLogin(options.seats);
+  const login = readSeatLogin(options.seats, config);
   const profile = panelProfile(options, billing, routes, login);
   let commits = execution.commits;
   return {
@@ -410,7 +423,9 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     // Before admission, which refuses every start after a panel was killed, so its login copy still goes.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
-    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution);
+    const config = readReviewConfig();
+    admission.panelSlots = reviewPanelSlots(config);
+    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution, config);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {

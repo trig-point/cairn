@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine,
+  findSentIds, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine,
   resolveRelativeAgentSender, type AgentRole, type FleetGroupableAgent, type PromptSender,
 } from "../src/index.ts";
 
@@ -93,4 +93,25 @@ void test("an image token on its own line straight after the leading header stay
 void test("an image line straight after any header stays with that header's prompt", () => {
   const text = `${line(ID)}\none\n${line(OTHER_ID)}\n[Image #2]\n${line(ID)}\nthree`;
   assert.deepEqual(headers(text)?.slice(1), [[OTHER_ID, "", `${line(OTHER_ID)}\n`], [ID, "", `${line(ID)}\n`]]);
+});
+
+void test("blank lines before a sender line do not hide it and belong to none of the prompts", () => {
+  for (const blank of ["\n", "\n\n\n", "\r\n\r\n", " \n\t\n"]) {
+    assert.deepEqual(headers(`${blank}${line(ID)}\nFirst.`), [[ID, "", `${blank}${line(ID)}\n`]]);
+    assert.deepEqual(headers(`[Image #1] ${blank}${line(ID)}\nFirst.`)?.[0]?.[0], ID);
+    assert.deepEqual(headers(`${line(ID)}\nFirst.\n${blank}${line(OTHER_ID)}\nSecond.`)?.[1], [OTHER_ID, "", `${blank}${line(OTHER_ID)}\n`]);
+    assert.equal(headers(`${blank}see ${line(ID)}\nFirst.`), undefined);
+  }
+});
+
+void test("every complete sender ID is found with its place, and an incomplete one is counted", () => {
+  const found = (text: string) => { const { ids, unreadable } = findSentIds(text); return [ids.map(({ id, offset }) => [id, offset]), unreadable]; };
+  assert.deepEqual(found(`typed ${line(ID)}\nFirst.\n${line(OTHER_ID)}`), [[[ID, 7], [OTHER_ID, 7 + line(ID).length + 8]], 0], "typed text before the line");
+  assert.deepEqual(found(`cairn-sender: lane name=neon id=${ID} and more`), [[[ID, 0]], 0], "no brackets");
+  assert.deepEqual(found(`${line(ID)}\nsame\n${line(ID)}\nsame`), [[[ID, 1]], 0], "a repeated ID keeps its first place");
+  assert.deepEqual(found(`[cairn-sender: operator id=0123${line(ID)}`), [[[ID, 32]], 1], "a line cut into by the next one");
+  assert.deepEqual(found("[cairn-sender: operator\nid=0123456789abcdef]"), [[], 1], "an ID on another line");
+  assert.deepEqual(found("the cairn-sender line"), [[], 0], "words about it are no marker");
+  const many = Array.from({ length: 65 }, (_, index) => index.toString(16).padStart(16, "0"));
+  assert.deepEqual(findSentIds(many.map(line).join("\n")).ids.map(({ id }) => id), many.slice(0, 64), "the limit");
 });

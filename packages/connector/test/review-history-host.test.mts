@@ -140,6 +140,11 @@ void test("a cold store serves the Markdown scorecard", async context => {
   assert.match(JSON.stringify(await serveCold({ name: "review_scorecard_markdown", arguments: {} })), /EMPTY_LEDGER/u);
 });
 
+void test("a cold store serves the review report", async context => {
+  const { serveCold } = coldStore(context);
+  assert.match(JSON.stringify(await serveCold({ name: "review_report", arguments: { date: "2026-12-22" } })), /# Review report, 2026-12-22/u);
+});
+
 void test("a cold store serves a backfill preview", async context => {
   const { succeeds } = coldStore(context);
   await succeeds({ name: "review_backfill", arguments: { sourcePaths: ["scorecard-preview.md"], supersede: 1 } });

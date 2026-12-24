@@ -179,6 +179,7 @@ void test("the child is stopped after the configured idle time, and the next ope
   assert.equal(world.server.pid, undefined);
   assert.ok(world.diagnostics.includes(`codex app-server stopped after ${String(IDLE_MS)} ms idle`));
   assert.equal(world.timer.countDelay(1_000), 0, "an idle stop is not a crash and schedules no backoff");
+  assert.equal(world.server.codexVersion, "0.159.0", "the last handshake still names the version");
 
   await world.read();
   assert.equal(world.children.length, 2);

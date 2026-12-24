@@ -62,6 +62,7 @@ import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { MuseSessionError } from "../src/muse-session.ts";
+import { shellArguments } from "../src/managed-pane-launch.ts";
 import { codexCorpusMcpFlags, codexMcpRegistrationReader, resolveCorpusMcpFlags } from "../src/actions/launch-flags.ts";
 import { readWritableDispatchRoster, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { deleteAgentIdentity, readAgentIdentities, recordAgentIdentity, relaunchAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
@@ -539,11 +540,11 @@ async function gitHubFixture(root: string, signal: AbortSignal) {
 }
 
 function preparePinnedStart(client: FakeDaemonClient, store: StartAttempts, root: string,
-  pane: { pane_id: string; terminal_id: string; workspace_id: string }) {
+  pane: { pane_id: string; terminal_id: string; workspace_id: string }, resumed?: { sessionId: string; digest: string }) {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
   const marker = "cairn-spawn test";
   const receipt = store.bindProfile({ paneId: pane.pane_id, terminalId: pane.terminal_id, workspaceId: pane.workspace_id },
-    marker, root, identity, Number.MAX_SAFE_INTEGER);
+    marker, root, resumed ?? identity, Number.MAX_SAFE_INTEGER);
   client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: pane.workspace_id, label: marker }] } });
   client.enqueue("agent.list", { result: { agents: [] } });
   client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
@@ -1530,6 +1531,11 @@ for (const kind of ["claude", "codex"] as const) void test(`agent.start launches
 
 const CORPUS_MCP_HOST = { nodePath: "/opt/node/bin/node", serverPath: "/opt/cairn/packages/mcp/dist/server.mjs" };
 
+function installedCorpusFlags(): readonly string[] {
+  const outcome = codexCorpusMcpFlags({ kind: "codex", host: CORPUS_MCP_HOST, registrations: [] });
+  return outcome.accepted ? outcome.flags : assert.fail(outcome.reason);
+}
+
 for (const scenario of ["timeout", "malformed", "invalid-override"] as const) {
   void test(`agent.start classifies a Codex MCP ${scenario} before launch`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
     const timer = new ManualTimer();
@@ -1623,7 +1629,7 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
     kind: "codex",
     pane_id: "pane-a",
     args: [
-      "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+      "--no-daemon", "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
       "-c",
       "mcp_servers.cairn-corpus.command='/opt/node/bin/node'",
       "-c",
@@ -1633,6 +1639,8 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
         + "'aidb_find_duplicates','aidb_get','aidb_graph','aidb_propose_topic','aidb_recurrence','aidb_search',"
         + "'aidb_suggest_bridges','aidb_suggest_labels','aidb_topics','aidb_update','aidb_write','cockpit_handoff',"
         + "'create_handoff','index_status','knowledge_read','knowledge_record','knowledge_name_topic']",
+      "-c",
+      "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'",
     ],
   });
 });
@@ -3939,6 +3947,7 @@ void test("a launch route comes first on the agent.start line, ahead of the payl
   await flushActionWork();
 
   assert.deepEqual(client.calls[0]?.params.args, [
+    "--no-daemon",
     "-c",
     "model_provider='codex-lb'",
     "--sandbox",
@@ -3952,7 +3961,25 @@ void test("a launch route comes first on the agent.start line, ahead of the payl
     `mcp_servers.cairn-corpus.command='${CORPUS_MCP_HOST.nodePath}'`,
     "-c",
     `mcp_servers.cairn-corpus.args=['${CORPUS_MCP_HOST.serverPath}']`,
+    "-c",
+    "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'",
   ]);
+});
+
+void test("a quote in the pane ID leaves the pane setting out, and a Codex start without Cairn's server is unchanged", async () => {
+  const usual = ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"];
+  const corpusFlags = installedCorpusFlags();
+  for (const [paneId, flags, expected] of [
+    ["pane'a", corpusFlags, ["--no-daemon", ...usual, ...corpusFlags]],
+    ["pane-a", [], usual],
+  ] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: paneId } } });
+    const world = actionWorld(client, { corpusMcpFlags: () => ({ accepted: true, flags }) });
+    world.executor.receive(actionRequest("agent.start", { paneId, name: "agent-a", kind: "codex", args: [] }, "own-pane"), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.deepEqual(client.calls[0]?.params.args, expected, paneId);
+  }
 });
 
 void test("a claude launch route passes its settings file and nothing else is added", async () => {
@@ -5433,3 +5460,49 @@ for (const row of [
     assert.ok(diagnostics.includes(`Agent CLI resolved to a script: ${program(row.named)}`), diagnostics.join("\n"));
   });
 }
+
+void test("a Codex profile saved before the pane setting resumes with one --no-daemon and the pane it resumes into", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-saved-profile-")));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const digest = "a".repeat(64);
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: pane.terminal_id, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  const pinned = preparePinnedStart(client, store, root, pane, { sessionId, digest });
+  for (let read = 0; read < 6; read++) client.enqueue("pane.get", { result: { pane } });
+  for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: pane.workspace_id, label: pinned.payload.profileHandoff.marker }] } });
+  let launched = "";
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const sent = client.calls.findLast(call => call.method === "pane.send_input");
+    const path = /'([^']+\/launch)'$/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("missing launcher script");
+    launched = readFileSync(path, "utf8").split("\n").find(line => line.startsWith("exec ")) ?? "";
+  } });
+  const corpusFlags = installedCorpusFlags();
+  const saved = ["--no-daemon", "resume", sessionId, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", ...corpusFlags];
+  const profile = await pinned.options.verifySpawnProfile();
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { ...pinned.options, diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
+    refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
+    sessionLister: { find: () => Promise.resolve(true), list: () => assert.fail("a resume lists no sessions") },
+    verifySpawnProfile: () => Promise.resolve({ ...profile, resumeFlags: saved }),
+    identities: { ...pinned.options.identities, relaunch: () => Promise.resolve({ kind: "relaunched", previous: { herdrSession: "default" } }),
+      read: () => Promise.resolve({ kind: "ok", records: [{ cairnAgentId: sessionId, herdrSession: "default", agentKind: "codex",
+        tuple: { agent: "codex", kind: "id", source: "herdr:codex", value: sessionId }, codexProfileDigest: digest }] }) },
+    corpusMcpFlags: () => ({ accepted: true, flags: corpusFlags }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "codex", args: [], workingDirectory: root,
+    attempt, resumeSessionId: sessionId, ...pinned.payload }, "saved-profile"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
+    diagnostics.join("\n"));
+});
