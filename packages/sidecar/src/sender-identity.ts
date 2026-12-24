@@ -6,7 +6,7 @@ import {
   fleetParentRefFromWire, fleetParentRefKey,
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentSpawnedMessage, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
-  type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
+  type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
   type SentId, type SentImage, sentImageId, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
@@ -195,12 +195,9 @@ export class SenderIdentityStore {
     return designated !== null && designated !== undefined && refKeyOf(designated.ref) === key ? "director" : undefined;
   }
 
-  /** The role a sender's label shows. Never a permission: the feed's role can come from the agent's name alone. */
-  public effectiveRoleForAgent(agent: FleetGroupableAgent): AgentRole {
-    // A role can be stored under the session from before the agent had its Cairn ID.
-    const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
-    const stored = refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined);
-    return stored ?? (agent.role === "orchestrator" ? "orchestrator" : "lane");
+  public effectiveRoleForAgent(agent: FleetResolvableAgent): AgentRole {
+    const ref = stableAgentRef(agent);
+    return ref === undefined ? "lane" : this.roleForRef(ref) ?? "lane";
   }
 
   public setRole(ref: AgentRoleRef, role: AgentRole): AgentRoleEntry {
@@ -275,7 +272,9 @@ export class SenderIdentityStore {
     if (found === undefined) return "the pane does not hold exactly one agent";
     const agent = found.groupable;
     try {
-      const role = this.effectiveRoleForAgent(agent);
+      // A role can be stored under the session from before the agent had its Cairn ID.
+      const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
+      const role = refs.reduce<AgentRole | undefined>((known, ref) => known ?? (ref && this.roleForRef(ref)), undefined) ?? "lane";
       const startedBy = { agent, name: displayNameOf(found.entry.message), role, roster: roster.map(toGroupable) };
       return spawned => this.#briefSender(startedBy, spawned);
     } catch (error: unknown) {

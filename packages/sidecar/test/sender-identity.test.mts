@@ -64,12 +64,11 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   const feed = new FeedConsumer([sourceMac, sourceWorker], { heartbeatSilenceMs: ceiling, question: { reader: paneReader, observer: new RecordingQuestionObserver(), paneReadLines: 80 } });
   sourceMac.open(1);
   sourceWorker.open(1);
-  const [dirId, orchId, fakeOrchId, fakeDirId, neonId, soloId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [dirId, orchId, fakeOrchId, neonId, soloId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   sourceMac.emit(agentList([
     rawAgent("dir", { name: "cairn-director", agent_status: "idle", cairn_agent_id: dirId, cairn_agent_id_status: "bound" }),
     rawAgent("orch", { name: "product-orch", agent_status: "idle", cairn_agent_id: orchId, cairn_agent_id_status: "bound", parent_link: { ref: { kind: "cairn", node: "mac", value: dirId }, label: "cairn-director" } }),
-    rawAgent("fake", { name: "feed-orch", role: "orchestrator", agent_status: "idle", cairn_agent_id: fakeOrchId, cairn_agent_id_status: "bound" }),
-    rawAgent("fake-dir", { name: "feed-director", role: "director", agent_status: "idle", cairn_agent_id: fakeDirId, cairn_agent_id_status: "bound" }),
+    rawAgent("fake", { name: "pretend-orch", role: "orchestrator", agent_status: "idle", cairn_agent_id: fakeOrchId, cairn_agent_id_status: "bound" }),
   ]));
   sourceWorker.emit(agentList([
     rawAgent("neon", { name: "neon", pane_id: "pane-neon", agent_status: "idle", cairn_agent_id: neonId, cairn_agent_id_status: "bound", parent_link: { ref: { kind: "cairn", node: "mac", value: orchId }, label: "product-orch" } }),
@@ -128,12 +127,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: orchId }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), { kind: "orchestrator", relation: "your", name: "product-orch", machine: "mac" });
   assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: orchId }, targetNodeId: "worker-a", targetSessionId: "session-solo" }, roster), { kind: "orchestrator", relation: "other", name: "product-orch", machine: "mac" });
   assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: dirId }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), { kind: "director", relation: "your", name: "cairn-director", machine: "mac" });
-  // The feed's role counts only while none is stored, and never makes a director.
-  const fromFeed = (value: string) => store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster);
-  assert.deepEqual(fromFeed(fakeOrchId), { kind: "orchestrator", relation: "other", name: "feed-orch", machine: "mac" });
-  assert.deepEqual(fromFeed(fakeDirId), { kind: "lane", name: "feed-director", machine: "mac" });
-  store.setRole({ kind: "cairn", node: "mac", value: fakeOrchId }, "lane");
-  assert.deepEqual(fromFeed(fakeOrchId), { kind: "lane", name: "feed-orch", machine: "mac" });
+  assert.deepEqual(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: fakeOrchId }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), { kind: "lane", name: "pretend-orch", machine: "mac" });
 
   assert.equal(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), undefined);
   assert.equal(store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: randomUUID() }, targetNodeId: "worker-a", targetSessionId: "session-neon", targetOccurrenceId: neonOcc }, roster), undefined);
@@ -546,7 +540,7 @@ async function startingHost(context: TestContext) {
   worker.open(1);
   const bound = (id: string) => ({ agent_status: "idle", cairn_agent_id: id, cairn_agent_id_status: "bound" }) as const;
   host.emit(agentList([rawAgent("lead", { name: "lead-orch", ...bound(LEAD_ID) }), rawAgent("orch", { name: "review-orch", ...bound(ORCH_ID) }),
-    rawAgent("feed", { name: "feed-orch", role: "orchestrator", ...bound(randomUUID()) }), rawAgent("twin-a", { pane_id: "pane-twins" }), rawAgent("twin-b", { pane_id: "pane-twins" })]));
+    rawAgent("feed", { name: "pretend-orch", role: "orchestrator", ...bound(randomUUID()) }), rawAgent("twin-a", { pane_id: "pane-twins" }), rawAgent("twin-b", { pane_id: "pane-twins" })]));
   store.setRole({ kind: "cairn", node: "host", value: LEAD_ID }, "orchestrator");
   // Stored before the agent had its Cairn ID.
   store.setRole({ kind: "session", node: "host", value: JSON.stringify(["claude", "session-orch"]) }, "orchestrator");
@@ -631,7 +625,8 @@ void test("the sender's relation is the start's own result, and an unknown one l
   for (const [senderPane, parent, words, onSpawn] of [
     ["pane-lead", "lead", "your-orchestrator name=lead-orch"], ["pane-orch", "lead", "other-orchestrator name=review-orch"],
     ["pane-lead", "none", "other-orchestrator name=lead-orch"], ["pane-lead", "ungrouped", "orchestrator name=lead-orch"],
-    ["pane-feed", "lead", "other-orchestrator name=feed-orch"],
+    // The feed can take a role from the agent's name, so it never decides one here.
+    ["pane-feed", "lead", "lane name=pretend-orch"],
     // Last, because the caller is gone before the start answers.
     ["pane-orch", "none", "other-orchestrator name=review-orch", emptyHost],
   ] as const) {
