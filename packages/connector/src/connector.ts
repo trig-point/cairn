@@ -2086,7 +2086,7 @@ export class FleetConnector {
     const parentLinks = this.options.parentLinks;
     return {
       ...(parentLinks === undefined ? {} : { forgetParentLink: async (holder) => {
-        await parentLinks.remove(holder);
+        await parentLinks.settleAtStart(holder);
         this.options.feedSource.refresh?.();
       } }),
       ...(this.options.rosterMutation === undefined ? {} : { rosterMutation: this.options.rosterMutation }),

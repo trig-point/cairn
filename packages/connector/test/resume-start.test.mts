@@ -1949,7 +1949,7 @@ void test("a resume in a pane with no saved settings starts as before and says n
 
 const parentLinksAt = (directory: string) => new AgentParentLinks({ path: resolveAgentParentLinksPath(join(directory, "dispatch-roster.json")), nodeId: NODE_ID, onDiagnostic: () => undefined });
 function parentLinkPort(directory: string, wanted: true | undefined): Pick<ConstructorParameters<typeof ActionExecutor>[0], "forgetParentLink"> {
-  return wanted === undefined ? {} : { forgetParentLink: async (holder) => await parentLinksAt(directory).remove(holder) };
+  return wanted === undefined ? {} : { forgetParentLink: async (holder) => await parentLinksAt(directory).settleAtStart(holder) };
 }
 const oldParent = { ref: { kind: "session", node: "mac", value: '["claude","old-orch-session"]' }, label: "old-orch" } as const;
 const conversation = (kind: "claude" | "codex") => ({ terminal_id: "term-w1:p1", pane_id: "w1:p1", workspace_id: "work", agent_status: "idle" as const,
@@ -1987,13 +1987,16 @@ for (const [label, extra, parent, grouping] of [
   assert.notEqual(listedParents(harness)[1], "old-orch");
 });
 
-void test("a standalone resume removes both keys of the assignment when the identity store cannot be read", async (context) => {
+void test("a standalone resume outranks the assigned parent when the identity store cannot be read", async (context) => {
   const harness = await assignedWorld(context, "unrecorded");
   await writeFile(harness.path, "not json");
   harness.receive(resumePayload("claude", { parentAgentId: null }));
   await harness.replied();
   assert.equal(harness.reply().result?.groupingStatus, "standalone", JSON.stringify(harness.reply()));
-  assert.deepEqual(listedParents(harness).map((parent) => parent === "old-orch"), [false, false]);
+  const event = parentLinksAt(harness.directory).apply({ event: "agent.list", agents: [{ ...conversation("claude"), ...bound }] });
+  assert.ok(event.event === "agent.list");
+  assert.equal(event.agents[0]?.parent_link, undefined);
+  assert.equal(listedParents(harness)[0], null);
 });
 
 const ROTATED_SESSION = "3b7a1c90-5d24-4e8f-9a61-0c2d4e6f8a13";
@@ -2036,7 +2039,7 @@ void test("an agent restored in its pane keeps the parent assigned in Cairn Web"
   assert.deepEqual(event.agents[0]?.parent_link, oldParent);
 });
 
-void test("a saved parent that cannot be removed leaves the start done and reports it ungrouped", async (context) => {
+void test("a saved parent that cannot be settled leaves the start done and reports it ungrouped", async (context) => {
   const harness = await world(context, { recordRoster: true, parentLinks: true });
   await writeFile(resolveAgentParentLinksPath(harness.rosterPath), "not json");
   harness.receive(resumePayload("claude", { parentAgentId: null }));
@@ -2047,8 +2050,8 @@ void test("a saved parent that cannot be removed leaves the start done and repor
   assert.equal(harness.daemon.starts.length, 1);
 });
 
-// The one test through the connector's own wiring: the cases above hand the executor its remover themselves.
-void test("the connector removes the assigned parent and asks for a new list after a standalone resume", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+// The one test through the connector's own wiring: the cases above hand the executor its parent store themselves.
+void test("the connector settles the assigned parent and asks for a new list after a standalone resume", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "resume-parent-wiring-"));
   context.after(async () => await rm(directory, { recursive: true, force: true }));
   const links = parentLinksAt(directory);
