@@ -7,7 +7,7 @@ import type { CommandAskPost } from "../operator-asks.ts";
 /** A switch that stopped the agent and could not start it again. */
 export type FailedSwitch = Readonly<{
   nodeId: string; paneId: string; terminalId: string; occurrenceId: string; cwd: string; name: string;
-  kind: string; sessionId: string; permissionMode: AgentPermissionMode; reason: string;
+  kind: string; sessionId: string; permissionMode: AgentPermissionMode; reason: string; requestId: string;
 }>;
 
 type Options = Readonly<{
@@ -22,10 +22,12 @@ type Options = Readonly<{
   onError: (error: Error) => void;
 }>;
 
-/** One ask per machine and session, so a later listing finds it with nothing saved beside the asks. */
-function askId(nodeId: string, sessionId: string): string {
-  const hex = createHash("sha256").update(`restart-failed\0${nodeId}\0${sessionId}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+const hex = (...parts: string[]): string => createHash("sha256").update(parts.join("\0")).digest("hex");
+
+/** Names the machine and session, so a later listing finds their ask with nothing saved beside the asks. */
+function sessionPrefix(nodeId: string, sessionId: string): string {
+  const digest = hex("restart-failed", nodeId, sessionId);
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-`;
 }
 
 /** An operator ask for each agent a permission switch closed and could not start, withdrawn once it is listed again. */
@@ -46,10 +48,13 @@ export class FailedSwitchAsks {
 
   public post(failed: FailedSwitch): void {
     const { nodeId, name, sessionId } = failed;
-    const id = askId(nodeId, sessionId);
+    const prefix = sessionPrefix(nodeId, sessionId);
+    // A new ID for each failure: an ask keeps its runs, and an old result must not show on a new one.
+    const id = prefix + hex(failed.requestId).slice(0, 12);
     const text = `cairn lane resume ${name} --kind ${failed.kind} --pane ${failed.paneId} --terminal ${failed.terminalId}`
       + ` --session ${sessionId} --permission-mode ${failed.permissionMode}`;
     this.guard("posted", () => {
+      for (const earlier of this.openWith(prefix)) this.withdraw(earlier);
       const refusal = this.options.asks.postCommandAsk({ id, machine: nodeId, owner: this.options.owner(nodeId),
         crew: this.options.crew(nodeId), title: `${name} did not restart`,
         body: `The permission switch stopped ${name} and could not start it again (${failed.reason}). Run the command to resume it.`,
@@ -68,12 +73,21 @@ export class FailedSwitchAsks {
     this.guard("withdrawn", () => {
       this.open ??= new Set(this.options.asks.openAskIds());
       if (this.open.size === 0) return;
-      const id = askId(nodeId, sessionId);
-      if (!this.open.has(id) || this.gone.get(id) === occurrenceId) return;
-      this.options.asks.withdrawCommandAsk(id);
-      this.open.delete(id);
-      this.gone.delete(id);
+      for (const id of this.openWith(sessionPrefix(nodeId, sessionId))) {
+        if (this.gone.get(id) !== occurrenceId) this.withdraw(id);
+      }
     });
+  }
+
+  private openWith(prefix: string): string[] {
+    this.open ??= new Set(this.options.asks.openAskIds());
+    return [...this.open].filter((id) => id.startsWith(prefix));
+  }
+
+  private withdraw(id: string): void {
+    this.options.asks.withdrawCommandAsk(id);
+    this.open?.delete(id);
+    this.gone.delete(id);
   }
 
   private guard(what: string, act: () => void): void {

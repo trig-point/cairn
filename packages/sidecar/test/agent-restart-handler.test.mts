@@ -1708,7 +1708,7 @@ void test("a switch that could not start the agent raises one ask with the resum
   const watch = () => new FailedSwitchAsks({ feed: { subscribe: (next) => { listener = next; return () => undefined; } }, asks,
     owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
   const failed = { nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
-    name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported" } as const;
+    name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported", requestId: "switch-1" } as const;
   const listed = (occurrenceId: string, sessionId = SESSION_ID) => listener!({ nodeId: NODE_ID,
     message: { type: "agent.state", nodeId: NODE_ID, occurrenceId, sessionId } } as unknown as Parameters<FeedMessageListener>[0]);
   const open = () => asks.openAskIds();
@@ -1726,4 +1726,12 @@ void test("a switch that could not start the agent raises one ask with the resum
   watch();
   listed("occurrence-2");
   assert.deepEqual([open(), stored().map((ask) => ask.status), errors], [[], ["withdrawn"], []]);
+  // Failed again, twice: each failure is its own ask with no earlier run, and only the newest stays open.
+  const first = asks.openDatabase()!.prepare("SELECT id FROM asks").get()!.id;
+  const restarted = watch();
+  restarted.post({ ...failed, occurrenceId: "occurrence-2", requestId: "switch-2" });
+  const second = open();
+  restarted.post({ ...failed, occurrenceId: "occurrence-2", requestId: "switch-3" });
+  assert.deepEqual([second.length, open().length, second.includes(String(first)), open()[0] === second[0], stored().filter((ask) => ask.status === "open").length, errors],
+    [1, 1, false, false, 1, []]);
 });

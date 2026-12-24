@@ -321,7 +321,7 @@ export class AgentRestartHandler {
     if (reply.type === "agent.restart.result" && reply.outcome === "start-failed") {
       this.#options.onStartFailed?.({ nodeId: message.nodeId, paneId: record.paneId, terminalId: message.agentId,
         occurrenceId: message.occurrenceId, cwd: workingDirectory, name, kind, sessionId,
-        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown" });
+        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown", requestId: message.requestId });
     }
     return reply;
   }
