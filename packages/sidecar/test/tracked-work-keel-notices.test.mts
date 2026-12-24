@@ -1610,7 +1610,8 @@ void test("CAI-6921: only a project of a directed crew is told of, and none whil
 void test("CAI-6921: the projects of one round share a message by reason, ten at most, one message an hour", (context) => {
   const ids = Array.from({ length: 12 }, (_, index) => `project-${index + 10}`);
   const board = brokenPlans(context, ids);
-  observe(board.store, "project-10", { members: [member("CAI-2")], keel: ["CAI-2"], membershipFails: true, readAt: NOW + 1 });
+  // Six of each reason, so whichever ten are named, both reasons are among them.
+  for (const projectId of ids.slice(6)) observe(board.store, projectId, { members: [member("CAI-2")], keel: ["CAI-2"], membershipFails: true, readAt: NOW + 1 });
   const [first, ...rest] = board.hour(25);
   assert.equal(rest.length, 0);
   assert.match(first!, /^Automated notice: Cairn could not read the plan of 12 projects for a day\. /u);
