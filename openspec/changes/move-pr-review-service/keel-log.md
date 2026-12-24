@@ -5,3 +5,8 @@
 - 2026-12-23 | 10.83 | added | bug | Three seats refused a patch that did not fit while five others ran and were paid for.
 - 2026-12-23 | 10.84 | added | operator | The operator wants Neon back in the reviews.
 - 2026-12-23 | 10.85 | added | operator | A 2 to 1 round without a critical finding passes.
+- 2026-12-23 | 10.86 | added | missed | The launcher has its own copy of the check that 10.72 corrects in Cairn.
+- 2026-12-23 | 7.5 | dependency | missed | The launcher on the UM870 refuses a clean checkout until 10.86 is done.
+- 2026-12-24 | 10.87 | added | operator | The operator wants a second Codex seat until Jan 3.
+- 2026-12-24 | 10.88 | added | operator | The launcher and the vote have to know the second Codex seat.
+- 2026-12-24 | 10.89 | added | operator | The test with Neon worked, and the operator said to build the seat.
