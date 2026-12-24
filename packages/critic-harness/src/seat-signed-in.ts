@@ -33,6 +33,8 @@ export const signedInReviewSeatPins: Readonly<Record<SeatKind, SeatPin>> = Objec
 
 export interface SignedInReviewSeatInput {
   readonly kind: SeatKind;
+  /** The roster's model when a second seat shares this kind's CLI, login and effort; absent means the kind's pin. */
+  readonly model?: string;
   readonly repo: string;
   readonly head: string;
   readonly baseRef: string;
@@ -368,7 +370,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const preparationGate = snapshotPreparationGate(input.preparationGate, deadline, unverified);
     await resolveCheckout(input, deadline, gitEnv, git, reviewPreparation(preparationGate, signal, input.gateway ? unverified : undefined));
     step = "create the seat scratch directory";
-    const pin = signedInReviewSeatPins[input.kind];
+    const pin = { ...signedInReviewSeatPins[input.kind], ...(input.model !== undefined && { model: input.model }) };
     const { command, path } = reviewAgent(pin, repo, paths, input.codexCommand);
     if (!command) {
       const notice = pin.command === "muse" ? `: ${museFloorNotice}` : "";

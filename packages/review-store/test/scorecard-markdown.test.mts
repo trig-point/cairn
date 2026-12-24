@@ -104,3 +104,11 @@ void test("blocks a ledger row that would overwrite a retired published row", ()
     after: `| **${label}** | 74 | 228 | 1 | 2 | 3 | 4 | \u2014 | retired | ${notes} |`,
   }]);
 });
+
+void test("the Terra seat is costed in the Codex pool apart from Sol", () => {
+  const roster = scorecardRosterSeatIds(true);
+  for (const id of ["codex-gpt-6.2-sol", "codex-gpt-6.1-terra"]) {
+    assert.ok(roster.includes(id), id);
+    assert.equal(scorecardSeatPool(id, true), "codex-cap", id);
+  }
+});
