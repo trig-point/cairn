@@ -115,6 +115,7 @@ void test("a spawn starts when the relay, the gateway machine's stream and the b
     assert.equal(claude.accepted, true);
     const codex = await launchArgsWith(table, fleet.gateway, "codex", "w1:p2", WAIT_MS, fleet.gateway.route);
     assert.equal(codex.accepted, true);
+    assert.deepEqual([claude, codex].map(route => route.accepted && route.gateway), [true, true], "the lane start reads this");
     assert.equal(fleet.probeClock.pending(), 0, "every probe clears its timer");
   } finally {
     await fleet.close();

@@ -16,6 +16,7 @@ import {
   READINESS_STABLE_WINDOW_MS,
 } from "@cairn/contract/config";
 import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
@@ -5292,3 +5293,115 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   const reply = replies(world.link)[1];
   assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
 });
+
+// The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
+const quotedPath = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+const installedShim = (kind: "claude" | "codex") =>
+  `#!/bin/sh\nexec ${quotedPath(process.execPath)} ${quotedPath(`/Users/o'neil/.claude-shim/bin/${kind}-launch-shim.mts`)} "$@"\n`;
+const installedUnmarkedClaudeShim = '#!/bin/sh\nexec node "$(dirname "$0")/claude-launch-shim.mts" "$@"\n';
+
+/** A marked start whose pane probes run in a real shell with `folders` first on PATH. */
+async function startThroughShell(context: TestContext, kind: "claude" | "codex",
+  folders: readonly (string | Readonly<{ name: string; script: string }>)[], gateway = true) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-shim-start-")));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const paths = folders.map(folder => {
+    if (typeof folder === "string" && folder !== "real") return folder;
+    const directory = join(root, folder === "real" ? "real" : folder.name);
+    mkdirSync(directory, { recursive: true });
+    const program = join(directory, kind);
+    if (!existsSync(program)) {
+      if (folder === "real") symlinkSync(process.execPath, program);
+      else writeFileSync(program, folder.script, { mode: 0o755 });
+    }
+    return directory;
+  });
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a", cwd: root };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  let started: string | undefined;
+  let typing = 0;
+  const type = async () => {
+    const text = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
+    const launcher = /'([^']+\/launch)'$/u.exec(text)?.[1];
+    if (launcher !== undefined) {
+      const link = /^\[ -x '([^']+)' \]/mu.exec(readFileSync(launcher, "utf8"))?.[1] ?? assert.fail("Missing launcher link");
+      started = realpathSync(link);
+      return;
+    }
+    const run = await systemGitRunner({ HOME: root, PATH: [...paths, "/usr/bin", "/bin"].join(":") }, "/bin/sh")(root, ["-c", text], context.signal);
+    assert.ok(run.ok, run.ok ? undefined : run.detail);
+    // The real program here is Node, so only its reported version is stubbed.
+    if (!text.includes(" --version </dev/null")) return;
+    const output = /> '([^']+)'\) 2>\/dev\/null$/u.exec(text)?.[1] ?? assert.fail("Missing version probe");
+    const fields = readFileSync(output, "utf8").split("\0");
+    fields[7] = "0";
+    fields[8] = `codex-cli ${MANAGED_CODEX_VERSION}`;
+    writeFileSync(output, fields.join("\0"));
+  };
+  for (let read = 0; read < 100; read++) {
+    client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  }
+  for (let write = 0; write < 4; write++) client.enqueue("pane.send_input", { afterAdmission: () => {
+    const call = client.calls.findLast(made => made.method === "pane.send_input")!;
+    typing++;
+    void type().finally(() => { typing--; call.complete({}); });
+  } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, maxBudgetMilliseconds: CONNECTOR_TEST_HANG_CEILING_MS,
+    launchRoute: () => ({ accepted: true, flags: [], ...(gateway ? { gateway: true as const } : {}) }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    isAdmittedLink: () => true,
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind, args: [], workingDirectory: root, attempt },
+    "shim-start", CONNECTOR_TEST_HANG_CEILING_MS), world.link);
+  let turns = 0;
+  await until(() => {
+    if (started !== undefined || replies(world.link).length > 0) return true;
+    // Fake time stands still while the real shell runs, so no probe deadline depends on its speed.
+    if (typing === 0 && ++turns % 12 === 0) { world.clock.advance(5); world.clock.runDueTimers(); }
+    return false;
+  }, context.signal);
+  return { started, diagnostics, reply: JSON.stringify(replies(world.link)[0] ?? null), program: (name: string) => join(root, name, kind) };
+}
+
+const shimFolder = (kind: "claude" | "codex", script = installedShim(kind), name = "shim") => ({ name, script });
+const otherScript = { name: "other", script: "#!/bin/sh\nexit 0\n" };
+
+for (const row of [
+  { label: "claude starts the program after the shim", kind: "claude", folders: [shimFolder("claude"), "real"] },
+  { label: "codex starts the program after the shim", kind: "codex", folders: [shimFolder("codex"), "real"] },
+  { label: "claude starts past the shim written without a gateway marker", kind: "claude",
+    folders: [shimFolder("claude", installedUnmarkedClaudeShim), "real"] },
+  { label: "a repeated shim folder and empty or relative entries are skipped", kind: "claude",
+    folders: [shimFolder("claude"), "", "relative", shimFolder("claude"), "real"] },
+] as const) {
+  void test(`launch shim: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const { started, reply } = await startThroughShell(context, row.kind, row.folders);
+    assert.equal(started, realpathSync(process.execPath), reply);
+  });
+}
+
+for (const row of [
+  { label: "only the shim on PATH", folders: [shimFolder("claude")], named: "shim" },
+  { label: "another script first", folders: [otherScript, "real"], named: "other" },
+  { label: "another script after the shim", folders: [shimFolder("claude"), otherScript, "real"], named: "other" },
+  { label: "a second shim after the shim", folders: [shimFolder("claude"), shimFolder("claude", undefined, "second"), "real"], named: "second" },
+  { label: "a shim without a gateway route", folders: [shimFolder("claude"), "real"], named: "shim", gateway: false },
+  { label: "a script one word from the shim", folders: [shimFolder("claude", installedShim("claude").replace("exec ", "command ")), "real"], named: "shim" },
+  { label: "the unmarked text under codex", kind: "codex", folders: [shimFolder("codex", installedUnmarkedClaudeShim), "real"], named: "shim" },
+] as const) {
+  void test(`launch shim refused: ${row.label}`, { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+    const kind = "kind" in row ? row.kind : "claude";
+    const { started, reply, diagnostics, program } = await startThroughShell(context, kind, row.folders, !("gateway" in row));
+    assert.equal(started, undefined);
+    assert.ok(reply.includes("agent-cli-resolved-to-script"), reply);
+    assert.ok(diagnostics.includes(`Agent CLI resolved to a script: ${program(row.named)}`), diagnostics.join("\n"));
+  });
+}
