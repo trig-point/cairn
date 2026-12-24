@@ -410,8 +410,8 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 #### Scenario: The ready ticket notices are only logged
 
-- **WHEN** the setting is "log", as it is until changed
-- **THEN** the host's log says once for each notice what would be sent and to whom, and nothing about ready tickets is sent or stored as told
+- **WHEN** the setting is "log" (the default)
+- **THEN** the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent or stored as told
 
 #### Scenario: The operator clears the name
 
