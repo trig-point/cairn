@@ -11,6 +11,7 @@ import {
   MAX_MEMBER_PULL_REQUESTS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   type FreeLanes,
+  type KeelNotReadReason,
   type PageMember,
   type NotReportingMachine,
   type ProjectDetail,
@@ -33,8 +34,8 @@ import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention
 import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
-import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
-import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { outsideCategories, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
+import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import { readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
@@ -89,6 +90,8 @@ export type PageInput = Readonly<{
   asks?: readonly PageAsk[];
   /** A connection's stored answers about plan tickets that no tracked project holds. */
   outsideTickets?: (connectionId: string) => OutsideEntries;
+  /** False when the connection is gone, or its team list is read and lacks this team key. */
+  readsTeam?: (connectionId: string, teamKey: string) => boolean;
   /** An open ticket's stored pull requests, looked up when no lane, ask or review state decides whether it can move. */
   pullRequestsOf?: StatusInput["pullRequestsOf"];
   /** True for the first minutes after a host start, while a machine that is not connected may still come back. */
@@ -110,6 +113,24 @@ type KeelTickets = Readonly<{ place: (identifier: string) => TicketPlace; namedE
 /** A plan's tickets outside this project, by uppercase key. */
 type PlacedTickets = Readonly<{ tracked: ReadonlyMap<string, TicketHolder>; outside: ReadonlySet<string> }>;
 type Categories = ReadonlyMap<string, WorkflowCategory>;
+/** Why a ticket has no state: a confirmed absence, or the reason nothing current is known. */
+type UnreadTicket = Readonly<{ state: "not-found" }> | Readonly<{ state: "not-read"; notRead: KeelNotReadReason }>;
+
+/** For a key `outsideCategories` leaves out. `teamRead` is false when the connection is gone, or its team list is read and lacks the key's team. */
+function unreadTicket(entry: OutsideEntry | undefined, teamRead: boolean, now: number, staleAfterMs: number | null): UnreadTicket {
+  const answer = entry?.answer ?? null;
+  if (answer?.ticket === null && !tooOld(answer.readAt, now, staleAfterMs)) return { state: "not-found" };
+  const notRead = (reason: KeelNotReadReason) => ({ state: "not-read", notRead: reason }) as const;
+  if (!teamRead) return notRead("no-connection");
+  const failure = entry?.failure ?? null;
+  // A single read's own request cap is not Linear's hourly limit.
+  if (failure !== null) return notRead(failure.reason !== "request-budget" && OPEN_LINKS_REFUSALS.has(failure.reason) ? "hourly-limit" : "failed");
+  return notRead(answer === null ? "never-read" : "too-old");
+}
+
+/** What Linear said about a connection's outside tickets; `unread` and `urlOf` take an uppercase key. */
+type OutsideAnswers = Readonly<{ categories: Categories; unread: (key: string) => UnreadTicket; urlOf: (key: string) => string | undefined }>;
+const NO_ANSWERS: OutsideAnswers = { categories: new Map(), unread: () => ({ state: "not-read", notRead: "never-read" }), urlOf: () => undefined };
 
 function sameProject(left: TrackedItem, right: TrackedItem): boolean {
   const projectId = left.canonicalProjectId ?? linearUuid(left.projectRef.externalId);
@@ -193,19 +214,27 @@ export function plannedTickets(items: readonly KeelItem[]): Readonly<{ named: Re
 type KeelTaskState = PageKeel["tasks"][number]["state"];
 
 /** The one rule for a task's state, "ready" included: the page shows it and the refresher reads by it. */
-export function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories) {
+export function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories, unread = NO_ANSWERS.unread) {
   const elsewhere = [...[...placed.tracked.values()].map(({ member: { identifier, category } }) => ({ identifier, category })),
     ...[...placed.outside].flatMap((identifier) => { const category = answered.get(identifier); return category === undefined ? [] : [{ identifier, category }]; })];
   const plan = planKeelTasks(snapshot.tasks, present, elsewhere);
   const planned = new Map(plan.tasks.map((entry) => [entry.task, entry]));
   const ready = new Set(plan.ready);
   const started = new Set([...(present ?? []), ...elsewhere].filter(({ category }) => category === "started").map(({ identifier }) => identifier.toUpperCase()));
+  // A key the host never asks for belongs to a project on the board, so that project's read must settle it.
+  const gaps = new Map(snapshot.tasks.flatMap(({ task, ticket }): [string, UnreadTicket & { ticket: string }][] => {
+    if (ticket === null || planned.get(task)!.state !== "unknown") return [];
+    const key = ticket.toUpperCase();
+    return [[task, { ticket, ...placed.outside.has(key) ? unread(key) : { state: "not-read", notRead: "project-not-read" } as const }]];
+  }));
   const states = new Map(snapshot.tasks.map(({ task, ticket }): [string, KeelTaskState] => {
+    const gap = gaps.get(task);
+    if (gap !== undefined) return [task, gap.state];
     if (planned.get(task)!.state === "finished") return [task, "done"];
     if (ticket !== null && started.has(ticket.toUpperCase())) return [task, "in-flight"];
     return [task, ready.has(task) ? "ready" : "waiting"];
   }));
-  return { plan, planned, states };
+  return { plan, planned, states, gaps };
 }
 
 /** The tickets of every project's ready tasks, by `refKey`, whichever tracked project holds the ticket. `answersOf` gives a connection's categories of outside tickets, which decide states but are never listed. */
@@ -404,7 +433,7 @@ type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly Kee
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, tickets?: KeelTickets,
-  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answered: Categories = new Map()): Selection {
+  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
@@ -426,7 +455,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: Fre
     item, present, delivery, startedNoAccess, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
     startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
-    resolvedTickets: placed.tracked, ...keelView(snapshot, present, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answered, tickets?.namedElsewhere),
+    resolvedTickets: placed.tracked, ...keelView(snapshot, present, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, tickets?.namedElsewhere),
     keelLink: keelLinkUnreadable(item, newestConfirmed(evidence.project)) ? { keelLinkUnreadable: true } : {},
   };
 }
@@ -443,8 +472,15 @@ const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean =
 
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, closedSince: ClosedSince): Selected {
   const { connectionId } = derived.item.projectRef;
-  const answered = answersFor(input, connectionId);
-  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answered);
+  const { staleAfterMs } = input.policyFor(connectionId);
+  const entries: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
+  const teamRead = (key: string) => input.readsTeam?.(connectionId, key.slice(0, key.lastIndexOf("-"))) ?? true;
+  const answers: OutsideAnswers = {
+    categories: outsideCategories(entries, input.evaluatedAt, staleAfterMs),
+    unread: (key) => unreadTicket(entries.get(key), teamRead(key), input.evaluatedAt, staleAfterMs),
+    urlOf: (key) => entries.get(key)?.answer?.ticket?.url,
+  };
+  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answers);
   const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready: readyTicketRows(input.readyWaits?.get(derived.item.itemId), selection.keel, heldMembers),
     keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
@@ -503,9 +539,9 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
  * task has an open-prerequisite warning.
  */
 function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly PresentMember[] | null, freeLanes: number | null, worked: ReadonlySet<string> | null,
-  placed: PlacedTickets, answered: Categories, namedElsewhere?: ReadonlySet<string>): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
+  placed: PlacedTickets, answers: OutsideAnswers, namedElsewhere?: ReadonlySet<string>): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
   if (snapshot === null) return { keel: null, taskMapping: [], notInKeel: [] };
-  const { plan, planned, states } = planTaskStates(snapshot, present, placed, answered);
+  const { plan, planned, states, gaps } = planTaskStates(snapshot, present, placed, answers.categories, answers.unread);
   const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
   const taskMapping = snapshot.tasks.flatMap(({ task, ticket }) => {
     const member = ticket === null ? undefined : byIdentifier.get(ticket.toUpperCase());
@@ -524,16 +560,33 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
     const key = identifier.toUpperCase();
     if (byIdentifier.has(key)) return { ticket: { identifier, where: "here" } };
     const holder = placed.tracked.get(key);
-    if (holder === undefined) return present === null ? {} : { ticket: { identifier, where: "external" } };
+    if (holder === undefined) {
+      const url = placed.outside.has(key) ? answers.urlOf(key) : undefined;
+      return present === null ? {} : { ticket: { identifier, where: "external", ...(url === undefined ? {} : { url }) } };
+    }
     const { item, projectName, member } = holder;
     return { ticket: { where: "tracked", itemId: item.itemId, projectName,
       identifier: member.identifier, category: member.category, workflowStateName: member.workflowStateName, url: member.url } };
+  };
+  const dependencies = new Map(snapshot.tasks.map(({ task, dependsOn }) => [task, dependsOn]));
+  // A finished task between does not hide the ticket; an open one already keeps the task waiting.
+  const afterUnread = (task: string): Pick<PageKeel["tasks"][number], "afterUnread"> => {
+    const reached = new Set(dependencies.get(task));
+    for (const reachedTask of reached) if (states.get(reachedTask) === "done") for (const next of dependencies.get(reachedTask) ?? []) reached.add(next);
+    const found = new Map([...reached].flatMap((reachedTask) => { const gap = gaps.get(reachedTask); return gap === undefined ? [] : [[gap.ticket, gap.state] as const]; }));
+    return found.size === 0 || states.get(task) === "done" ? {} : { afterUnread: [...found].map(([ticket, gapState]) => ({ ticket, state: gapState })) };
+  };
+  const notRead = (task: string): Pick<PageKeel["tasks"][number], "notRead"> => {
+    const gap = gaps.get(task);
+    return gap?.state === "not-read" ? { notRead: gap.notRead } : {};
   };
   const tasks = snapshot.tasks.map((entry) => ({
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
     ...(entry.waitsFor === undefined || state(entry) === "done" ? {} : { waitsFor: entry.waitsFor }),
     ...ticketOf(entry.ticket),
+    ...notRead(entry.task),
+    ...afterUnread(entry.task),
     ...(state(entry) === "in-flight" ? warning(entry) : {}),
   } as const));
   // Built once here, so the page and the summary carry the same parts.

@@ -163,10 +163,11 @@ A project on the Tracked work page has two views, **Issues** and **Map**. Map dr
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
 (`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
 
-- Each task shows **Done**, **In flight**, **Ready** or **Waiting**. In a section or wave view,
-  click a task with a linked ticket to open its panel.
+- Each task shows **Done**, **In flight**, **Ready**, **Waiting**, **Not read** or **Not found**
+  ([what they mean](tracked-work-states.md#tasks-whose-ticket-is-not-read-or-not-found)). In a
+  section or wave view, click a task with a linked ticket to open its panel.
 - **Show** picks **All sections and waves** (boxes per section and wave, each reading `N of M
-  done`), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
+  done`, with a count of tasks not read or not found), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
   are limited.
 - The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
 - Tasks with no dependency links sit in a **Not linked to other tasks** list.
