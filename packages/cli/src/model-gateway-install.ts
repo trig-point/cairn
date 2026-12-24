@@ -889,7 +889,9 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
 type ClaudeSetup = Readonly<{ problem?: string | undefined; signIn?: string | undefined }>;
 
 async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<ClaudeSetup> {
-  const { plan, existingContainers, certificate } = preflight;
+  const { existingContainers, certificate } = preflight;
+  // A login container left by an older run keeps its own version; a new one takes the server's.
+  const plan = { ...preflight.plan, teamClaudeLogin: onPin(preflight.plan.teamClaudeLogin, preflight.plan.teamClaude.image) };
   const server = existingContainers.get(plan.teamClaude.name);
   const helper = existingContainers.get(plan.teamClaudeLogin.name);
   const directoryProblem = await installWait(inputs, "preparing gateway directories", inputs.clock ?? admissionClock, () => createCaDirectory(inputs, plan.publicCaPath));
@@ -1002,15 +1004,18 @@ function uncancelled(inputs: ModelGatewayResourceInputs): ModelGatewayResourceIn
   return runCleanup === undefined ? inputs : { ...inputs, adapter: Object.create(inputs.adapter, { run: { value: runCleanup } }) as ModelGatewayDockerAdapter };
 }
 
-/** Starts a server that this run, or one before it, stopped for a sign-in. One its owner stopped carries no mark, and stays stopped. */
-async function startOwedServer(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string): Promise<string | undefined> {
-  if (!inputs.record.modelGateway?.unfinished?.includes("claude")) return undefined;
+/**
+ * Starts a server that this run stopped for a sign-in. One stopped by its owner has no mark and stays stopped. A running server
+ * may already be stopping, so only a start made here counts as `started`.
+ */
+async function startOwedServer(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, serverId: string): Promise<Readonly<{ started: boolean; problem?: string }>> {
+  if (!inputs.record.modelGateway?.unfinished?.includes("claude")) return { started: false };
   const now = await inspectContainerById(inputs.adapter, plan.teamClaude, serverId);
-  if (!("reason" in now) && now.exists && (now.running || now.settings.restarting)) return undefined;
-  if (await runDiscardingOutput(inputs.adapter, ["container", "start", serverId]) === undefined) return undefined;
+  if (!("reason" in now) && now.exists && (now.running || now.settings.restarting)) return { started: false };
+  if (await runDiscardingOutput(inputs.adapter, ["container", "start", serverId]) === undefined) return { started: true };
   const problem = `Docker could not start container ${plan.teamClaude.name}.`;
   inputs.print(problem);
-  return problem;
+  return { started: false, problem };
 }
 
 const ACCOUNT_USABLE = Symbol("usable account");
@@ -1276,17 +1281,17 @@ async function signInPersonally(inputs: ModelGatewayResourceInputs, plan: ModelG
   const onInterrupt = (): void => { interruption.abort(); };
   // Keep the parent alive long enough to start the server and print the retry after a stop, and end the login and its paste file.
   for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
-  let startProblem: string | undefined;
+  let start: Awaited<ReturnType<typeof startOwedServer>> = { started: false };
   let problem: string | undefined;
   try { problem = await stopAndSignIn(inputs, plan, serverId, interruption.signal); }
   finally {
-    try { startProblem = serverId === undefined ? undefined : await startOwedServer(uncancelled(inputs), plan, serverId); }
+    try { if (serverId !== undefined) start = await startOwedServer(uncancelled(inputs), plan, serverId); }
     finally { for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt); }
   }
   // A login container still in the record is removed by the next run, which needs the mark to come back here.
   const helperLeft = findResource(inputs.record, "container", plan.teamClaudeLogin.name) !== undefined;
-  if (startProblem === undefined && !helperLeft && serverId !== undefined) await recordFinished(inputs, "claude");
-  if (problem !== undefined || startProblem !== undefined) return problem ?? startProblem;
+  if (start.started && !helperLeft) await recordFinished(inputs, "claude");
+  if (problem !== undefined || start.problem !== undefined) return problem ?? start.problem;
   if (serverId === undefined) return undefined;
   const unhealthy = await installWait(inputs, "waiting for model gateway", inputs.clock ?? admissionClock,
     () => waitForTeamClaudeHealth(inputs.adapter, serverId, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING));
@@ -1965,8 +1970,13 @@ async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, 
     return `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.`;
   }
   if (current.running || current.settings.restarting) {
-    const stopProblem = await runDiscardingOutput(inputs.adapter, ["container", "stop", current.settings.id]);
-    if (stopProblem !== undefined) return `Docker could not stop TeamClaude without an account (${stopProblem}).`;
+    const stop = ["container", "stop", current.settings.id];
+    const stopProblem = await runDiscardingOutput(inputs.adapter, stop);
+    if (stopProblem !== undefined) {
+      // Docker finishes a stop whose client was cancelled. A second one ends only once the server is down.
+      await runDiscardingOutput(uncancelled(inputs).adapter, stop);
+      return `Docker could not stop TeamClaude without an account (${stopProblem}).`;
+    }
   }
   const stopped = await inspectContainerById(inputs.adapter, plan.teamClaude, current.settings.id);
   if ("reason" in stopped) return stopped.reason;

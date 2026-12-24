@@ -5,10 +5,10 @@ import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
-import { runInNewContext } from "node:vm";
+import { constants, runInNewContext, runInThisContext } from "node:vm";
 import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
@@ -4259,8 +4259,8 @@ for (const { label, rows, owned, expected, serves } of [
 }));
 
 for (const version of ["the current", "an earlier"] as const)
-void test(`CAI-6884 a crash-looping server on ${version} version that looks running at first is repaired`, async (t) => withTemporaryDirectory(async (directory) => {
-  const { adapter, server, record } = earlierTeamClaude(t, directory);
+void test(`CAI-6884 a crash-looping server on ${version} version that looks running at first is repaired`, async (testContext) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierTeamClaude(testContext, directory);
   if (version === "the current") {
     server.image = TEAMCLAUDE_IMAGE;
     record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.map((entry) => entry.kind === "container" ? { ...entry, image: TEAMCLAUDE_IMAGE } : entry) };
@@ -4302,8 +4302,41 @@ void test("CAI-6884 a sign-in ended by force leaves a start owed, and the next r
   assert.deepEqual(serverChanges(adapter), ["start"]);
 }));
 
-void test("CAI-6884 a server that never ran gets the current version, whatever version an old login helper has", async (t) => withTemporaryDirectory(async (directory) => {
-  const { pin, adapter, server, record } = earlierTeamClaude(t, directory);
+for (const { label, answers, running, unfinished } of [
+  { label: "is waited out before the start", answers: true, running: true, unfinished: undefined },
+  { label: "that Docker never confirms leaves a start owed for the next run", answers: false, running: false, unfinished: ["claude"] },
+]) void test(`CAI-6884 a cancelled stop ${label}`, async () => withTemporaryDirectory(async (directory) => {
+  const adapter = new FakeDockerAdapter();
+  adapter.accountFileExists = false;
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
+  const run = adapter.run.bind(adapter);
+  const stop = ["container", "stop", fakeContainerId("teamclaude")];
+  let stops = 0;
+  adapter.run = (argumentsList, mode) => {
+    if (argumentsList[1] !== "stop") return run(argumentsList, mode);
+    stops += 1;
+    if (stops === 1) process.emit("SIGINT");
+    return stops > 1 && answers ? run(argumentsList, mode) : Promise.resolve({ exitCode: 130, stdout: "" });
+  };
+  const attempt = (signIn: boolean) => installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "unused",
+    clock: new SteppedAdmissionClock(), persist: () => Promise.resolve(), print: () => undefined, confirmTeamClaudeLogin: () => Promise.resolve(signIn) });
+  assert.notEqual(await attempt(true), undefined);
+  // Docker finishes a stop after its client is gone.
+  if (stops === 1 || !answers) await run(stop);
+  assert.deepEqual([adapter.containers.get("teamclaude")?.running, record.modelGateway?.unfinished], [running, unfinished]);
+  assert.equal(await attempt(false), "TeamClaude login incomplete.");
+  assert.deepEqual([adapter.containers.get("teamclaude")?.running, record.modelGateway?.unfinished], [true, undefined]);
+}));
+
+void test("CAI-6884 a new volume that cannot be prepared ends the install before a server is made", async () => withTemporaryDirectory(async (directory) => {
+  const adapter = Object.assign(new FakeDockerAdapter(), { accountFileExists: false, prepareExitCode: 1 });
+  const output: string[] = [];
+  assert.equal(await install(adapter, directory, { ...emptyRecord(), agentKinds: ["claude"] }, output), "TeamClaude could not be prepared.");
+  assert.deepEqual([adapter.containers.size, output], [0, []]);
+}));
+
+void test("CAI-6884 a server that never ran gets the current version, whatever version an old login helper has", async (testContext) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, server, record } = earlierTeamClaude(testContext, directory);
   const helper = { ...server, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {}, effectivePorts: {},
     command: ["/bin/sleep", "infinity"], entrypoint: ["/usr/local/bin/docker-entrypoint.sh"] };
   adapter.containers.clear();
@@ -4314,6 +4347,8 @@ void test("CAI-6884 a server that never ran gets the current version, whatever v
   assert.equal(await install(adapter, directory, record, []), undefined);
   assert.equal(adapter.containers.get("teamclaude")?.image, TEAMCLAUDE_IMAGE);
   assert.equal(adapter.containers.has("teamclaude-login"), false);
+  const signedInWith = adapter.calls.filter(({ argumentsList }) => argumentsList[0] === "run" && argumentsList.includes("teamclaude-login"));
+  assert.deepEqual(signedInWith.map(({ argumentsList }) => argumentsList.includes(TEAMCLAUDE_IMAGE)), [true], "the new login container has the server's version");
 }));
 
 void test("CAI-6884 an account saved before the server ever started gets its certificate from the first start", async () => withTemporaryDirectory(async (directory) => {
@@ -4326,9 +4361,17 @@ void test("CAI-6884 an account saved before the server ever started gets its cer
   assert.deepEqual(accountRows(adapter), rows, "a volume with an account gets no placeholder");
 }));
 
-void test("CAI-6884 the company account's name cannot be the placeholder's", () => {
+void test("CAI-6884 the company account's name cannot be the placeholder's", async () => {
   assert.deepEqual([companyName(TEAMCLAUDE_PLACEHOLDER_ACCOUNT), companyName(""), companyName("mine")], [undefined, "company", "mine"]);
-  assert.ok(TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT.includes(`const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = "${TEAMCLAUDE_PLACEHOLDER_ACCOUNT}";`));
+  // The container's copy checks again. Outside a container an accepted name gets as far as TeamClaude's missing files.
+  const script = runInThisContext(`(async (process) => {${TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT}\n})`,
+    { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER }) as (process: object) => Promise<void>;
+  const answers: string[] = [];
+  for (const name of [TEAMCLAUDE_PLACEHOLDER_ACCOUNT, "mine"]) {
+    const account = { name, upstream: "https://company.example", modelMap: null, order: "last", apiKey: "fixture" };
+    await script({ argv: ["node", "save", "0"], stdin: Readable.from([JSON.stringify(account)]), stdout: { write: (line: string) => answers.push(line.trim()) } });
+  }
+  assert.deepEqual(answers, ["Company account input is invalid.", "Could not save the company account."]);
 });
 
 const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; atConsent?: (adapter: FakeDockerAdapter) => void;

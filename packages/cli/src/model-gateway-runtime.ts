@@ -13,7 +13,6 @@ export type ModelGatewayDockerAdapter = Readonly<{
   run: (argumentsList: readonly string[], outputMode?: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
   /** An output callback replaces terminal output; `input` supplies the one line written to stdin before it closes. */
   runWithInput?: (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<DockerCommandResult>;
-  /** Stops only an identified login helper, using the caller's independent cleanup signal. */
   /** `run` for work that must still reach Docker after the caller cancelled. */
   runCleanup?: ModelGatewayDockerAdapter["run"];
   hostPath: (path: string) => Promise<string>;
