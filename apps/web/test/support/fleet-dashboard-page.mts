@@ -402,7 +402,7 @@ export async function openDashboardPage(
         const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)].map(withOrchestrator);
         const tooLarge = (request.project ?? rail[0]?.itemId) === "tracker";
         // Installer carries a keel, as a project with a Keel link does; Antigravity has none and its keel is not set up.
-        const keel = { sections: [{ section: 1, title: "Build" }], criticalPath: ["1.1", "1.2"], tasks: [
+        const keel = { sections: [{ section: 1, title: "Build" }], criticalPath: ["1.1", "1.2"], openCriticalPath: ["1.2"], tasks: [
           { task: "1.1", section: 1, wave: 1, line: "Read the link", title: "Read the link", flag: null, complexity: "standard", dependsOn: [], state: "done" },
           { task: "1.2", section: 1, wave: 2, line: "Show the keel", title: "Show the keel", flag: null, complexity: "standard", dependsOn: ["1.1"], state: "ready" },
         ] };

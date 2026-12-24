@@ -350,6 +350,8 @@ const keelSchema = zod.object({
     ]).optional(),
   }).strict()),
   criticalPath: zod.array(taskNumber),
+  /** The longest chain among tasks that are not finished; the map marks it. */
+  openCriticalPath: zod.array(taskNumber),
 }).strict();
 
 /** One PR linked to one member; a shared PR has a row per member. `merge` is null until a merge read confirms anything. */

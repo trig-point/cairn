@@ -99,6 +99,7 @@ export type RestartHandlerOptions = Readonly<{
   isConnectedFor: (nodeId: string) => boolean;
   resumeFor: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
+  accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   geminiRouteFor?: (nodeId: string) => LaunchRoutes["gemini"];
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
@@ -370,7 +371,8 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = this.#geminiRouteRefusal(message.nodeId, kind);
+    const routeRefusal = this.#geminiRouteRefusal(message.nodeId, kind)
+      ?? this.#options.accountRefusalFor(message.nodeId, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",

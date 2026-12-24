@@ -293,7 +293,7 @@ void test("CAI-6069: tracked-work show prints one escaped line for each waiting 
     ({ task, section: 1, wave: 1, line: task, title: task, flag: null, complexity: null, dependsOn: [], state, ticket: null, ...(waitsFor === undefined ? {} : { waitsFor }) });
   const tasks = [row("1.1", "waiting", "three green nights"), row("1.2", "in-flight", "a vendor reply"), row("1.3", "waiting"), row("1.4", "waiting", HOSTILE), row("1.5", "ready")];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
-    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [] }) }] });
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [], openCriticalPath: [] }) }] });
   context.after(plane.close);
   const cairn = await member(context, plane.endpoint.url, secret);
   assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.includes("Waits for")), ["Task 1.1  Waits for: three green nights", `Task 1.4  Waits for: ${HOSTILE_ESCAPED}`]);
@@ -309,7 +309,7 @@ void test("tracked-work show prints each task whose ticket was not read or not f
   const tasks = [row("1.1", "not-read", { ticket: external("PER-1"), notRead: "hourly-limit", waitsFor: "a vendor reply" }), row("1.2", "not-found", { ticket: external(HOSTILE) }), row("1.3", "not-read", { notRead: "project-not-read" }),
     row("1.4", "waiting", { afterUnread: [{ ticket: "PER-1", state: "not-read" }, { ticket: HOSTILE, state: "not-found" }] }), row("1.5", "ready")];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
-    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [] }) }] });
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [], openCriticalPath: [] }) }] });
   context.after(plane.close);
   const cairn = await member(context, plane.endpoint.url, secret);
   assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.startsWith("Task ")), [

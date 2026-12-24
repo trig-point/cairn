@@ -438,7 +438,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 7.3. Part of taking the Claude and Codex sign-in out of setup. Its own line for each case: no account, kind not installed, usage not read yet, codex-lb without a login for Cairn, gateway not reachable, Gemini without a key. "No accounts" only from a fresh empty reading. The account buttons work while usage lags. No new reading, no button that creates a container, no Gemini key field. Tests: each case shows its line; a stale or missing reading never reads "No accounts". Operator check: Settings, Providers on a host whose gateway has no account.
 
-- [ ] 7.33 A Claude or Codex agent is not started on a gateway without an account, and Fleet Health says so (CAI-6880)
+- [x] 7.33 A Claude or Codex agent is not started on a gateway without an account, and Fleet Health says so (CAI-6880)
 
   Uses the usage reading of 7.1 and 7.18. One check for the start and for Fleet Health: a fresh empty reading, from the gateway that the target machine uses, for a start that takes that route. Every other reading starts as before. It comes before a pane is made, before a restart stops the agent and before the wrap-up of a permission switch. After an account is added, a reading that began before no longer counts. An agent started by hand still gets the gateway's own 429. Tests: refused with nothing changed; stale, missing and unconfigured readings start; own login starts; the start after an added account. Operator check: Fleet Health and one start on a host whose gateway has no account.
 

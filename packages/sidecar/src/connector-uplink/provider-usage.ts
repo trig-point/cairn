@@ -184,6 +184,20 @@ export class ProviderUsageReadings {
       nextFreshnessInMs: next === Infinity ? null : Math.floor(next), providers };
   }
 
+  /** True only for a fresh, empty list read from this gateway; any other reading proves nothing. */
+  public hasNoAccount(provider: UsageProvider, gatewayNodeId: string | undefined): boolean {
+    // An explicit source can be another balancer on the same machine.
+    const source = this.options.sourceFor(provider);
+    if (gatewayNodeId === undefined || source?.nodeId !== gatewayNodeId || source.mode !== "managed") return false;
+    const state = this.read().providers[provider];
+    return state.status === "fresh" && state.accounts.length === 0;
+  }
+
+  /** A new grant follows, so a poll sent before an account change can no longer be received. */
+  public discard(provider: UsageProvider): void {
+    this.withdraw(this.currentSlot(provider), "waiting-for-observation");
+  }
+
   private currentSlot(provider: UsageProvider): Slot {
     const slot = this.slots[provider];
     const source = this.options.sourceFor(provider);

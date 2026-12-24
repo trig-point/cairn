@@ -29,7 +29,7 @@ function spawnMessage(
 }
 
 function handlerFor(harness: IdentityHarness, launches: Array<Readonly<{ model?: string; effort?: string }>> = []): SpawnHandler {
-  return new SpawnHandler({
+  return new SpawnHandler({ accountRefusalFor: () => undefined,
     recordLaunch: (_nodeId, _paneId, launch) => { launches.push(launch); },
     machines: { isConnected: () => true },
     port: harness.port,
