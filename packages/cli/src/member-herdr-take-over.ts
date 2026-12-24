@@ -172,7 +172,8 @@ export async function recoverInterruptedTakeOver(request: MemberInstallRequest, 
   const old = retirement(calm, external, undefined);
   if (!await old.disabled() && !await externalHerdrStopped(calm.manager, external)) return undefined;
   try {
-    // The install lock has already put Herdr's own restore setting back, so the old Herdr restores its agents itself.
+    // Herdr's own restore setting goes back first, so the old Herdr restores its agents itself.
+    await recoverMemberHerdrConfig(plan.paths, calm.platform, calm.writeOperations);
     await restartOldHerdr(calm, external, old);
     const unanswered = await memberHerdrRestore(plan, configSchema.parse(plan.config), calm)?.answering();
     if (unanswered !== undefined) throw new Error(unanswered);

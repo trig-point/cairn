@@ -187,7 +187,7 @@ async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: 
   const external = planned.record.member?.externalHerdr;
   if (external === undefined) return;
   if (request.takeOverHerdr !== true) return;
-  // Before the lock, which already puts Herdr's settings back.
+  // Refused before the recovery changes anything.
   if (insideTakeOverHerdr(context, external)) return { status: "refused", reason: "Run the take-over from a terminal outside this Herdr session." };
   return withTakeOverSignal(context, async own => {
     const refusal = await withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own));
