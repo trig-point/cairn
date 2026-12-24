@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { GATEWAY_MOVE_LABEL, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerAvailable, teamClaudeCaPath } from "./model-gateway-install.ts";
 import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, leftoverDockerLine, removeContainer, removeVolume } from "./uninstall-docker.ts";
@@ -131,8 +131,9 @@ export async function previewGateway(gateway: ModelGatewayInstallRecord | undefi
 }
 
 function createdImages(gateway: ModelGatewayInstallRecord): string[] {
-  return [...new Set(gateway.resources.flatMap((resource) => resource.kind === "container" && resource.created
-    && findGatewayPin("gemini", resource.image) === undefined ? [resource.image] : []))];
+  return [...new Set([...gateway.resources.flatMap((resource) => resource.kind === "container" && resource.created
+    && findGatewayPin("gemini", resource.image) === undefined ? [resource.image] : []),
+  ...gateway.move === undefined ? [] : [gateway.move.newImage]])];
 }
 
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,
@@ -148,6 +149,24 @@ function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: Dock
   for (const line of new Set(leftovers)) { reported.add(line); print(line); }
 }
 
+/** Both containers of an unfinished update go by ID: neither has a name that says which one it is. */
+async function removeMoveContainers(adapter: ModelGatewayDockerAdapter, move: GatewayMove, print: (line: string) => void, problems: string[]): Promise<string[]> {
+  const list = async (filter: string) => adapter.run(["container", "ls", "--all", "--no-trunc", "--quiet", "--filter", filter]);
+  const labelled = await list(`label=${GATEWAY_MOVE_LABEL}=${move.oldId}`);
+  if (labelled.exitCode !== 0) {
+    problems.push("Docker could not list the TeamClaude update's containers");
+    return [];
+  }
+  const ids = [...new Set([move.oldId, ...(move.newId === undefined ? [] : [move.newId]), ...labelled.stdout.split(/\s+/u).filter((id) => id !== "")])];
+  for (const id of ids) {
+    await adapter.run(["container", "rm", "--force", id]);
+    const left = await list(`id=${id}`);
+    if (left.exitCode !== 0 || left.stdout.trim() !== "") problems.push(`Docker container ${id} removal failed`);
+    else print(`Removed Docker container ${id.slice(0, 12)}.`);
+  }
+  return ids;
+}
+
 export async function removeGateway(gateway: ModelGatewayInstallRecord | undefined, adapter: ModelGatewayDockerAdapter,
   print: (line: string) => void, problems: string[], reported: Set<string> = new Set()): Promise<void> {
   if (gateway === undefined || !gateway.resources.some((resource) => resource.created)) return;
@@ -160,7 +179,9 @@ export async function removeGateway(gateway: ModelGatewayInstallRecord | undefin
   }
   const before = problems.length;
   const foreign = new Set<string>();
+  const moved = gateway.move === undefined ? [] : await removeMoveContainers(adapter, gateway.move, print, problems);
   for (const resource of gateway.resources) {
+    if (resource.kind === "container" && moved.includes(resource.containerId ?? "")) continue;
     if (resource.kind === "container" && resource.created && !await removeContainer(adapter, resource, print, problems)) foreign.add(resource.name);
   }
   if (problems.length > before) return;

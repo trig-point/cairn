@@ -778,7 +778,7 @@ void test("tunnel routing is persisted, identical reruns change no byte or job, 
       resources: [{ kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], created: true }] } }));
     const gatewayLines = () => fixture.output.filter((line) => line.startsWith("TeamClaude"));
     try {
-      for (const [answers, expected] of [[false, []], [true, [`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}.`]]] as const) {
+      for (const [answers, expected] of [[false, []], [true, [`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}. Update with: cairn model-gateway update`]]] as const) {
         const run = () => answers ? Promise.resolve({ exitCode: 0, stdout: `${pin.reference}\n` }) : Promise.reject(new Error("unreachable"));
         await installed({ ...fixture, context: { ...fixture.context, docker: { ...fixture.context.docker, run } } }, rerun);
         assert.deepEqual(gatewayLines(), expected);

@@ -2,6 +2,9 @@ import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } f
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
 export const CAIRN_CREATED_LABEL = "cairn.created=1";
+/** Its value is the ID of the container that the new one replaces. */
+export const GATEWAY_MOVE_LABEL = "cairn.move";
+export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
 /** Setup reads these two lines from the install's output. */
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
@@ -27,7 +30,8 @@ export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): st
   const current = MODEL_GATEWAY_IMAGES[kind].reference;
   if (pin === undefined || pin.reference === current) return undefined;
   const name = kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
-  return `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
+  const line = `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
+  return kind === "claude" ? `${line} Update with: cairn model-gateway update` : line;
 }
 
 type ModelGatewayVolumeRecord = Readonly<{
@@ -48,7 +52,29 @@ export type ModelGatewayContainerRecord = Readonly<{
 
 export type ModelGatewayResourceRecord = ModelGatewayVolumeRecord | ModelGatewayContainerRecord;
 
+const GATEWAY_MOVE_STEPS = ["draining", "stopping", "renaming", "creating", "starting", "accepted", "returning"] as const;
+
+export type GatewayMoveAccount = Readonly<{ name: string; state: string; disabled: boolean }>;
+
+/** A TeamClaude being replaced. Account names are saved to compare them, and are never printed. */
+export type GatewayMove = Readonly<{
+  step: (typeof GATEWAY_MOVE_STEPS)[number];
+  oldId: string;
+  oldImage: string;
+  oldDigest: string;
+  newId?: string;
+  newImage: string;
+  newDigest: string;
+  accounts: readonly GatewayMoveAccount[];
+}>;
+
+/** The move until its new container is accepted; until then nothing else may touch TeamClaude. */
+export function openGatewayMove(gateway: ModelGatewayInstallRecord | undefined): GatewayMove | undefined {
+  return gateway?.move?.step === "accepted" ? undefined : gateway?.move;
+}
+
 export type ModelGatewayInstallRecord = Readonly<{
+  move?: GatewayMove;
   resources: readonly ModelGatewayResourceRecord[];
   balancers?: readonly ModelBalancerId[];
   /** Kinds whose setup, sign-in included, has started and not finished. Absent when there are none. */
@@ -78,7 +104,17 @@ export function validModelGatewayRecord(value: unknown): value is ModelGatewayIn
       || !resource.ports.every(validPort)
       || resource.containerId !== undefined && (typeof resource.containerId !== "string" || !validContainerId(resource.containerId))) return false;
   }
+  if (value.move !== undefined && !validGatewayMove(value.move)) return false;
   return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
+}
+
+function validGatewayMove(move: unknown): boolean {
+  if (!isRecord(move) || !GATEWAY_MOVE_STEPS.some((step) => step === move.step)) return false;
+  const ids = [move.oldId, ...(move.newId === undefined ? [] : [move.newId])];
+  return ids.every((id) => typeof id === "string" && validContainerId(id))
+    && [move.oldImage, move.oldDigest, move.newImage, move.newDigest].every((image) => typeof image === "string" && validImage(image))
+    && Array.isArray(move.accounts) && move.accounts.length > 0 && move.accounts.every((account: unknown) => isRecord(account)
+      && typeof account.name === "string" && typeof account.state === "string" && typeof account.disabled === "boolean");
 }
 
 function validCodexOnboarding(onboarding: unknown, resources: readonly unknown[]): boolean {

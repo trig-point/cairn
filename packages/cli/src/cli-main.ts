@@ -30,6 +30,7 @@ import { SETTINGS_USAGE, runSettingsCommand } from "./settings.ts";
 import { parseGatewayKinds } from "./gateway-kind-selection.ts";
 import { INSTALL_OPTIONS } from "./install-command.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
+import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
@@ -91,6 +92,7 @@ const USAGE = [
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
+  "  cairn model-gateway update [--yes]",
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn review-request < request.json",
@@ -320,6 +322,9 @@ async function runCli(): Promise<number> {
     case "model-gateway": {
       const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
       if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, commandContext.signal);
+      if (argumentList[1] === "update") return runModelGatewayUpdateCommand(argumentList.slice(1), {
+        environment: process.env, platform: process.platform, adapter, print: (line) => { process.stdout.write(`${line}\n`); },
+      });
       return runModelGatewayLoginCommand(argumentList.slice(1), {
         environment: process.env, platform: process.platform, adapter,
         dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),

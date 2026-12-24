@@ -148,6 +148,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
+- `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
+  puts the old one back if the new one fails. Run it again if it was stopped partway.
 - The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
   lanes keep their machine's own login. Setup doesn't ask about it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
