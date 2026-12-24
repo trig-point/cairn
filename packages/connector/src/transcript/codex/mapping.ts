@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 
+import { findSentIds } from "@cairn/contract";
 import { DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import { Deadline, type MonotonicClock } from "@cairn/herdr-client";
 import { serializeFrame, type TranscriptItem } from "@cairn/contract/fleet";
 
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import { SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
 import {
   fitTranscriptPage,
   TranscriptReadRefusal,
@@ -14,7 +16,7 @@ import {
   type TranscriptReaderPage,
   type TranscriptReadRequest,
 } from "../registry.ts";
-import { CodexAppServerError, isRecord, type CodexAppServerClient } from "./app-server.ts";
+import { CodexAppServerError, isRecord, type CodexTranscriptServer } from "./app-server.ts";
 
 /** How codex 0.159.0 answers thread/items/list for a thread with no rollout written yet. */
 const CODEX_NOT_SUPPORTED_YET_CODE = -32601;
@@ -48,7 +50,7 @@ const VENDOR_KIND_SHAPE = /^[A-Za-z][A-Za-z0-9]{0,39}$/u;
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "declined"]);
 
 export type CodexTranscriptReaderOptions = Readonly<{
-  server: CodexAppServerClient;
+  server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
   onDiagnostic: (message: string) => void;
@@ -118,6 +120,8 @@ export class CodexTranscriptReader implements TranscriptReader {
   readonly #options: CodexTranscriptReaderOptions;
   readonly #now: () => number;
   readonly #reportedDrops = new Map<string, string>();
+  /** Per thread, its counts and the items already in them, because every poll maps the newest items again. */
+  readonly #sentIdProblems = new Map<string, Readonly<{ counts: SentIdCounts; counted: Set<string> }>>();
 
   public constructor(options: CodexTranscriptReaderOptions) {
     this.#options = options;
@@ -443,6 +447,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     const dropped = new Map<string, number>();
     for (const [index, entry] of raw.entries()) {
       const mapped = mapCodexEntry(entry);
+      this.#countSentIds(threadId, entry);
       if (mapped.item !== undefined) {
         entries.push({ item: mapped.item, resumeCursor: resumeCursor(entry, index) });
       } else if (mapped.unknownKind !== undefined) {
@@ -450,7 +455,21 @@ export class CodexTranscriptReader implements TranscriptReader {
       }
     }
     this.#reportDrops(threadId, dropped);
+    this.#sentIdProblems.get(threadId)?.counts.report(this.#options.onDiagnostic, `codex transcript ${threadId}`);
     return entries;
+  }
+
+  #countSentIds(threadId: string, entry: RawEntry): void {
+    if (entry.kind !== "userMessage") return;
+    // The record names no version, so the count carries this reader's own; a dropped one is the bare session line.
+    const problems = sentIdProblems(findSentIds(userText(entry.item.content)), true, "codex, version of the reader", this.#options.server.codexVersion);
+    const held = this.#sentIdProblems.get(threadId) ?? { counts: new SentIdCounts(), counted: new Set<string>() };
+    if (problems.length === 0 || held.counted.has(entry.itemId)) return;
+    held.counted.add(entry.itemId);
+    held.counts.add(problems);
+    this.#sentIdProblems.set(threadId, held);
+    const oldest = this.#sentIdProblems.keys().next().value;
+    if (this.#sentIdProblems.size > MAX_DIAGNOSED_SESSIONS && oldest !== undefined) this.#sentIdProblems.delete(oldest);
   }
 
   /** One line per session whenever the set of unmapped kinds it holds changes, not on every poll. */
@@ -573,7 +592,13 @@ function mapCodexEntry(entry: RawEntry): MappedEntry {
       if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
         return {};
       }
-      return { item: { ...base, revision: 0, kind: "you", text, clip: { clipped: false }, abandoned: false } };
+      const { ids } = findSentIds(text);
+      return {
+        item: {
+          ...base, revision: 0, kind: "you", text, clip: { clipped: false }, abandoned: false,
+          ...(ids.length === 0 ? {} : { sentIds: ids }),
+        },
+      };
     }
     case "agentMessage":
       return {
