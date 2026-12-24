@@ -1313,4 +1313,6 @@ void test("CAI-4909: an uninstall that stopped early does not block the one afte
   assert.equal((await runMemberInstall(takeOver, install)).status, "written");
   fixture.output.length = 0;
   assert.equal(await runUninstallCommand(["--yes"], uninstall), 0, fixture.output.join("\n"));
+  // Left as it was: a rewrite frees an inode the plan still protects.
+  assert.match(await readFile(saved, "utf8"), /externalHerdr/u);
 });

@@ -366,7 +366,8 @@ export async function saveRetainedMember(plan: UninstallPlan): Promise<void> {
   if (member?.retainedAdmission === undefined) throw new Error("Retained member record is missing.");
   const prior = await readRetainedMember(plan.paths.cairnState);
   if (prior !== undefined && retainedMemberChanged(prior.member, member)) throw new Error("Retained member ownership changed.");
-  if (prior !== undefined && isDeepStrictEqual(prior.member, member) && isDeepStrictEqual(prior.retainedGatewayPaths, plan.retainedGatewayPaths)) return;
+  // The plan protects this file by inode, so an unneeded rewrite could hand that inode to a file it must remove.
+  if (prior !== undefined && isDeepStrictEqual(prior.retainedGatewayPaths, plan.retainedGatewayPaths)) return;
   await writeInstallRecord(retainedOwnershipPath(plan.paths.cairnState), { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, member,
     ...(plan.retainedGatewayPaths === undefined ? {} : { retainedGatewayPaths: plan.retainedGatewayPaths }) });
 }
