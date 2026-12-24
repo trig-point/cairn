@@ -497,10 +497,11 @@ async function signInRig(context: test.TestContext, accounts: Stored[]) {
       const code = input.code!;
       codes.push(code);
       if (!waiting) return reply(404, { error: "made-up@fixture" });
-      if (code === "bad") return reply(400, { error: "made-up@fixture" });
-      if (code === "lost") return response.destroy();
+      const head = code.split(".")[0]!;
+      if (head === "bad") return reply(400, { error: "made-up@fixture" });
+      if (head === "lost") return response.destroy();
       // "a.text" is identity a; ".stale" answers ok and saves nothing.
-      const who = code.replace("-lost", "").split(".")[0]!;
+      const who = head.replace("-lost", "");
       const next = read();
       const found = next.findIndex((entry) => entry.accountUuid === `uuid-${who}`);
       const { name } = next[found] ?? {};
@@ -509,7 +510,7 @@ async function signInRig(context: test.TestContext, accounts: Stored[]) {
       if (found < 0) next.push(saved); else next[found] = saved;
       if (!code.endsWith(".stale")) write(next);
       waiting = false;
-      return code.endsWith("-lost") ? response.destroy() : reply(200, { ok: true, account: saved.name, action: found < 0 ? "added" : "updated" });
+      return head.endsWith("-lost") ? response.destroy() : reply(200, { ok: true, account: saved.name, action: found < 0 ? "added" : "updated" });
     });
   });
   context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
@@ -576,34 +577,42 @@ void test("a targeted sign-in changes only the chosen account, and another accou
   assert.doesNotMatch(JSON.stringify([link, refused, done, rig.logged, rig.stdout]), /Zq9vKx|Wm4tRc/u);
   const signInOutput = rig.stdout.filter((line) => line.includes("finished") || line.includes(`"url"`));
   assert.equal(signInOutput.length, 3);
-  assert.doesNotMatch(JSON.stringify([refused, done, rig.logged, signInOutput]), /@|Made Up|token-|First/u);
+  assert.doesNotMatch(JSON.stringify([refused, done, rig.logged]), /@|Made Up|token-|First/u);
+  assert.doesNotMatch(JSON.stringify(signInOutput), /@|Made Up|token-/u);
 });
 
 void test("an expired or reused code changes nothing, and a refused paste leaves the sign-in waiting", options, async (context) => {
   const rig = await signInRig(context, [person("a", "First", { revoked: true })]);
   const link = await rig.start("First");
   const before = rig.read();
-  assert.deepEqual(await rig.paste(link, "bad"), { status: "unavailable", reason: "paste-refused" });
+  const refused = await rig.paste(link, "bad.Qk3nVt");
+  assert.deepEqual(refused, { status: "unavailable", reason: "paste-refused" });
   assert.deepEqual(rig.read(), before);
-  assert.deepEqual(await rig.paste(link, "a"), { status: "done" });
+  assert.deepEqual(await rig.paste(link, "a.Rk5tBn"), { status: "done" });
   const signedIn = rig.read();
-  assert.deepEqual(await rig.paste(link, "a"), { status: "unconfirmed" });
-  assert.deepEqual(rig.codes, ["bad", "a"], "a finished sign-in sends nothing");
+  assert.deepEqual(await rig.paste(link, "a.Rk5tBn"), { status: "unconfirmed" });
+  assert.deepEqual(rig.codes, ["bad.Qk3nVt", "a.Rk5tBn"], "a finished sign-in sends nothing");
   assert.deepEqual(rig.read(), signedIn);
   rig.write([person("a", "First", { revoked: true })]);
   const late = await rig.start("First");
   rig.expire();
   const waiting = rig.read();
-  assert.deepEqual(await rig.paste(late, "a"), { status: "unavailable", reason: "sign-in-expired" });
+  const expired = await rig.paste(late, "a.Vc9hZs");
+  assert.deepEqual(expired, { status: "unavailable", reason: "sign-in-expired" });
   assert.deepEqual(rig.read(), waiting);
+  assert.doesNotMatch(JSON.stringify([refused, expired, rig.logged, rig.stdout]), /Qk3nVt|Rk5tBn|Vc9hZs/u);
 });
 
 void test("a lost finish reply is settled by reading, and an unclear one reads not confirmed", options, async (context) => {
   const rig = await signInRig(context, [person("a", "First", { revoked: true })]);
-  assert.deepEqual(await rig.paste(await rig.start("First"), "lost"), { status: "unconfirmed" });
-  assert.deepEqual(await rig.paste(await rig.start("First"), "a-lost"), { status: "done" });
-  assert.equal((await rig.paste(await rig.start(), "c-lost")).status, "done");
-  assert.deepEqual(rig.codes, ["lost", "a-lost", "c-lost"], "no code is sent twice");
+  const lost = await rig.paste(await rig.start("First"), "lost.Jd2wXe");
+  assert.deepEqual(lost, { status: "unconfirmed" });
+  const read = await rig.paste(await rig.start("First"), "a-lost.Hs8dLw");
+  assert.deepEqual(read, { status: "done" });
+  const added = await rig.paste(await rig.start(), "c-lost.Pf6yGm");
+  assert.equal(added.status, "done");
+  assert.deepEqual(rig.codes, ["lost.Jd2wXe", "a-lost.Hs8dLw", "c-lost.Pf6yGm"], "no code is sent twice");
+  assert.doesNotMatch(JSON.stringify([lost, read, added, rig.logged, rig.stdout]), /Jd2wXe|Hs8dLw|Pf6yGm/u);
 });
 
 void test("only one stored, unique, identified account that needs it is signed in again", options, async (context) => {
@@ -661,6 +670,13 @@ void test("an add is judged against the accounts listed when its code is sent", 
 void test("an add TeamClaude calls a refresh is done with no new account", options, async (context) => {
   const rig = await signInRig(context, [person("a", "First")]);
   assert.deepEqual(await rig.paste(await rig.start(), "a"), { status: "done" });
+  for (const [label, entries] of [
+    ["still needs sign-in", [person("a", "First", { revoked: true })]],
+    ["two rows of that name", [person("a", "First"), person("b", "First")]],
+  ] as const) {
+    const other = await signInRig(context, [...entries]);
+    assert.deepEqual(await other.paste(await other.start(), "a.stale"), { status: "unconfirmed" }, label);
+  }
 });
 
 void test("success is not claimed for an account that still needs sign-in, or one signed in elsewhere", options, async (context) => {

@@ -7,7 +7,7 @@
  * only after its label rule.
  *
  * `INPUT.op` "start" and "finish" drive TeamClaude's own sign-in. Its error texts hold email addresses,
- * so a finish answers with a fixed word and, for another account, the new link alone.
+ * so a finish answers with a fixed word, plus the saved account's name for the private pipe or, for another account, the new link.
  */
 export const TEAMCLAUDE_ACCOUNTS_SCRIPT = String.raw`
 import { readFileSync } from "node:fs";
@@ -39,8 +39,8 @@ async function run() {
   }
   if (INPUT.op === "finish") {
     try {
-      const { status, ok, url, action } = await login("finish", { id: loginId, code: pasted });
-      if (status === 200 && ok === true) return { finished: "ok", action: ["added", "updated"].find((word) => word === action) };
+      const { status, ok, url, action, account } = await login("finish", { id: loginId, code: pasted });
+      if (status === 200 && ok === true) return { finished: "ok", action: ["added", "updated"].find((word) => word === action), name: account };
       if (status === 409 && url) return { finished: "wrong-account", url };
       return { finished: { 400: "paste-refused", 404: "sign-in-expired", 409: "busy", 502: "sign-in-failed" }[status] ?? "unclear" };
     } catch {

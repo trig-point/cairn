@@ -138,7 +138,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
 
   /**
    * What the read after a code shows this sign-in did, judged against the read just before it. An add TeamClaude calls a
-   * refresh leaves the same ids; any other add leaves exactly one new one.
+   * refresh leaves the same ids and names its row; any other add leaves exactly one new one.
    */
   async function judged(current: Attempt, before: Inventory, reply: Record<string, unknown> | undefined,
     signal: AbortSignal, deadline: number): Promise<ProviderAccountsResult> {
@@ -154,8 +154,11 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
     const had = before.entries.map((entry) => entry.id);
     const added = after.entries.filter((entry) => !had.includes(entry.id));
     if (!had.every((id) => after.entries.some((entry) => entry.id === id))) return unconfirmed;
-    if (ok && reply.action === "updated") return added.length === 0 ? { status: "done" } : unconfirmed;
-    return added.length === 1 ? { status: "done", handle: added[0]!.handle } : unconfirmed;
+    if (ok && reply.action === "updated") {
+      const named = after.entries.filter((entry) => entry.name !== "" && entry.name === reply.name);
+      return added.length === 0 && named.length === 1 && named[0]!.signedIn ? { status: "done" } : unconfirmed;
+    }
+    return added.length === 1 && added[0]!.signedIn ? { status: "done", handle: added[0]!.handle } : unconfirmed;
   }
 
   async function finish(request: Extract<ClaudeAccountsSignIn, { op: "sign-in-code" }>, signal: AbortSignal): Promise<ProviderAccountsResult> {
