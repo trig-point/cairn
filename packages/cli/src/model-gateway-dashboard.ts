@@ -81,6 +81,21 @@ export async function withinGatewayReadiness<Result>(clock: AdmissionClock, dead
   }
 }
 
+/** Three times the minute in which the host's service looks for a missing client key. */
+export const GATEWAY_KEY_WAIT_MILLISECONDS = 3 * 60_000;
+
+/** False when the gateways still accept no key at the limit. */
+export async function waitForGatewayKey(clock: AdmissionClock, signal: AbortSignal, accepted: (signal: AbortSignal) => Promise<boolean>): Promise<boolean> {
+  const [wait] = await Promise.allSettled([withinGatewayReadiness(clock, clock.now() + GATEWAY_KEY_WAIT_MILLISECONDS, async (limit) => {
+    while (!await accepted(limit)) {
+      limit.throwIfAborted();
+      await clock.wait(2_000, limit);
+    }
+  }, false, signal)]);
+  signal.throwIfAborted();
+  return wait.status === "fulfilled";
+}
+
 function requestSession(url: URL, signal: AbortSignal): Promise<unknown> {
   if (process.env.NODE_TEST_CONTEXT !== undefined) throw new Error("Tests must inject the dashboard transport");
   return createDashboardSessionTransport(get)(url, signal);

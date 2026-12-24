@@ -17,6 +17,7 @@ import { checkHostReadiness } from "./host-install-readiness.ts";
 import { inspectGatewayContainers, recordHoldsGemini } from "./model-gateway-install.ts";
 import type { ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { checkHostGatewayKey, checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
+import { waitForGatewayKey } from "./model-gateway-dashboard.ts";
 import { ADD_ACCOUNTS_WITH } from "./model-gateway-record.ts";
 import { GATEWAY_KINDS_DIFFER } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
@@ -247,20 +248,6 @@ function localGatewayInstall({ adapter, signal }: ReturnType<typeof setupGateway
   return { docker: adapter, modelGatewayRuntime: { signal } };
 }
 
-/** Three times the minute in which the host's service looks for a missing key. */
-export const GATEWAY_KEY_WAIT_MILLISECONDS = 3 * 60_000;
-const GATEWAY_KEY_POLL_MILLISECONDS = 2_000;
-
-async function waitForGatewayKey(accepted: () => Promise<boolean>, clock: AdmissionClock, signal: AbortSignal): Promise<boolean> {
-  const deadline = clock.now() + GATEWAY_KEY_WAIT_MILLISECONDS;
-  for (;;) {
-    signal.throwIfAborted();
-    if (await accepted()) return true;
-    if (clock.now() + GATEWAY_KEY_POLL_MILLISECONDS > deadline) return false;
-    await clock.wait(GATEWAY_KEY_POLL_MILLISECONDS, signal);
-  }
-}
-
 function setupInstallContext(context: HostSetupContext, print: (line: string) => void, legacySetup?: LegacySetup): HostInstallContext {
   return { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX, runningNodeVersion: process.versions.node,
     progress: bindInstallProgress(), print, warn: print, host: { guidedSetup: true, deferLauncher: context.deferLauncher === true, ...(legacySetup === undefined ? {} : { legacySetup }) } };
@@ -317,7 +304,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
         }
         if (reading.state !== "done-and-ours") throw new SetupStepFailed("reason" in reading ? reading.reason : `A gateway is not running. Start it, then rerun ${command}.`);
         const clock = operations.clock ?? admissionClock;
-        if (!await installWait({ ...installContext, signal }, "waiting for the gateway key", clock, () => waitForGatewayKey(() => keyAccepted(signal), clock, signal), (made) => made)) {
+        if (!await installWait({ ...installContext, signal }, "waiting for the gateway key", clock, () => waitForGatewayKey(clock, signal, keyAccepted), (made) => made)) {
           throw new SetupStepFailed(`The gateways have no key yet. Rerun ${command} in a few minutes.`);
         }
       },

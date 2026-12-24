@@ -18,7 +18,7 @@ accepts, and what it prints. The install pages link here for details.
 
 Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
 
-`cairn install --role host` asks for no sign-in. It ends with `Gateways running. Add accounts with: cairn model-gateway login`. Run that command in a terminal on the host; it asks as described below. A host that already has accounts keeps them.
+`cairn install --role host` asks for no sign-in. It ends with `Gateways running. Add accounts with: cairn model-gateway login`, or `Gateways installed.` and the same command when it leaves a gateway alone. A stopped gateway is named with the command to start it. For Gemini alone, the command is `cairn model-gateway login gemini`. Run that command in a terminal on the host; it asks as described below. A host that already has accounts keeps them.
 
 On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
 
