@@ -173,6 +173,9 @@ const told = (store: TrackedWorkStore, itemId: string, key: string) =>
   store.saveKeelNotices(itemId, [{ issueId: issue(key).externalId, outsideSince: at(NOW), crew: "boss", toldTimes: 1, directorToldAt: null, lastNoticeAt: at(NOW) }]).kind;
 const ticketsIn = (text: string) => [...text.matchAll(/\b([A-Z][A-Z0-9]*-\d+) "/gu)].map((match) => match[1]);
 
+/** How each notice to the director ends. */
+const ENDS = " A ticket leaves this notice once it is in the keel, closed or in another project.";
+
 /** CAI-1 is keeled and claimed; CAI-2 and CAI-3 are open outside the keel; CAI-4 is closed and CAI-5 in triage. */
 const BOARD: Reads = { members: [member("CAI-1", "started"), member("CAI-2"), member("CAI-3", "backlog"), member("CAI-4", "completed"), member("CAI-5", "triage")], keel: ["CAI-1"] };
 
@@ -541,14 +544,17 @@ void test("CAI-6840: a waiting notice is withdrawn and changes no row when its p
   assert.deepEqual(store.keelNotices(itemId), before);
 });
 
-void test("CAI-6840: the director does not hear of a ticket that a crew was told of", (context) => {
+void test("CAI-6841: with no orchestrator left, the director hears of a told ticket only once its day is over", (context) => {
   const { store, run } = oneOutside(context);
   directedSibling(store);
   run.evaluate();
   run.deliver();
   run.state.fleet = { ...run.state.fleet, roster: [withOccurrence(agent({ id: "loner", ticket: "CAI-1" }), "occ-loner")] };
-  run.round(READY + 2 * DAY);
+  run.round(READY + DAY - 1);
   assert.deepEqual(run.sent.map(({ target }) => target), [BOSS_TARGET]);
+  run.round(READY + DAY);
+  assert.deepEqual(run.sent.map(({ target }) => target), [BOSS_TARGET, DIRECTOR]);
+  assert.ok(run.sent[1]!.text.endsWith(` No orchestrator could be reached for it.${ENDS}`), run.sent[1]!.text);
 });
 
 void test("CAI-6840: a restart keeps the hour between two notices of a project, and so does a told ticket that enters the plan", (context) => {
@@ -839,8 +845,8 @@ void test("CAI-5428: the page and the notices read a stored name the same way, a
     { name: "running, while another machine's list is old", fleet: { roster: [BOSS, BUILDER, named("providers-orch")], notReporting: silent("roster-stale") }, state: "running", to: target("providers-orch") },
     { name: "none, while another machine sends no list", fleet: { notReporting: silent("roster-not-sent") }, state: "unknown", to: null },
     { name: "running with no session yet", fleet: { roster: [BOSS, BUILDER, { ...noSession, message: { ...noSession.message, sessionId: null } }] }, state: "running", to: null },
-    { name: "two agents of that name", fleet: { roster: [BOSS, BUILDER, named("providers-orch"), agent({ id: "providers-orch" })] }, state: "ambiguous", to: DIRECTOR, why: "More than one agent is named providers-orch, its orchestrator." },
-    { name: "none, with its machine offline", fleet: { notReporting: silent("offline") }, state: "not-running", to: DIRECTOR, why: "Its orchestrator providers-orch is not running." },
+    { name: "two agents of that name", fleet: { roster: [BOSS, BUILDER, named("providers-orch"), agent({ id: "providers-orch" })] }, state: "ambiguous", to: DIRECTOR, why: `Its orchestrator providers-orch could not be reached: more than one agent has that name.${ENDS}` },
+    { name: "none, with its machine offline", fleet: { notReporting: silent("offline") }, state: "not-running", to: DIRECTOR, why: `Its orchestrator providers-orch could not be reached: it is not running.${ENDS}` },
     { name: "none, with a stale roster", fleet: { notReporting: silent("roster-stale") }, state: "unknown", to: null },
     { name: "none, and no machine can stamp", fleet: { stamping: new Set() }, state: "not-running", to: null },
   ];
@@ -982,4 +988,191 @@ void test("CAI-6819: a waiting director notice is withdrawn once the orchestrato
   const doubled = waiting(context, "providers-orch", [LONER]);
   doubled.run.state.fleet = { ...doubled.run.state.fleet, roster: [LONER, agent({ id: "providers-orch" }), agent({ id: "providers-orch", node: "mini" })] };
   assert.equal(doubled.wanted(), false, "another reason");
+});
+
+const ORCH = withOccurrence(agent({ id: "providers-orch", role: "orchestrator", node: "mini" }), "occ-orch");
+const ORCH_TARGET: NoticeTarget = { nodeId: "mini", sessionId: "s", occurrenceId: "occ-orch" };
+const SESSIONLESS = { ...ORCH, message: { ...ORCH.message, sessionId: null } } as typeof ORCH;
+const LANES = [BOSS, withOccurrence(agent({ id: "builder", ticket: "CAI-2", parent: "boss" }), "occ-builder")];
+const TOLD_ENDING = ` Its orchestrator providers-orch was told at least a day ago.${ENDS}`;
+
+/** At READY, no crew was told of CAI-2, and `crew` was told of CAI-3 a day ago and of CAI-4 `since` ago. */
+function toldBoard(context: TestContext, { roster = [ORCH], crew = "providers-orch", since = HOUR, crews = ["providers-orch"], named = true }: Partial<{ roster: FleetReading["roster"]; crew: string; since: number; crews: string[]; named: boolean }> = {}) {
+  const store = storeFor(context);
+  const itemId = named ? directedSibling(store, "project-1") : register(store);
+  if (!named) directedSibling(store);
+  observe(store, "project-1", { members: ["CAI-2", "CAI-3", "CAI-4"].map((key) => member(key)), keel: [] });
+  const row = { outsideSince: at(READY - 3 * DAY), directorToldAt: null };
+  assert.equal(store.saveKeelNotices(itemId, [
+    { ...row, issueId: "id-CAI-2", crew: null, toldTimes: 0, lastNoticeAt: null },
+    { ...row, issueId: "id-CAI-3", crew, toldTimes: 1, lastNoticeAt: at(READY - DAY) },
+    { ...row, issueId: "id-CAI-4", crew, toldTimes: 1, lastNoticeAt: at(READY - since) },
+  ]).kind, "saved");
+  const run = harness(store, { roster }, false, crews);
+  run.reads.policy = LASTING;
+  const heard = (from = 0) => run.sent.slice(from).map(({ target, text }) => [target.occurrenceId, ...ticketsIn(text)]);
+  const deliver = () => run.sent.forEach((_, index) => run.deliver(index));
+  return { store, itemId, run, crews, heard, deliver, directorTold: () => store.keelNotices(itemId).flatMap(({ issueId, directorToldAt }) => directorToldAt === null ? [] : [issueId]) };
+}
+
+void test("CAI-6841: who hears of a never-told, a day-old and an hour-old ticket follows the crew's state and its place under the director", async (context) => {
+  const cases: readonly Readonly<{ name: string; board: Parameters<typeof toldBoard>[1]; quiet?: true; heard: readonly (readonly string[])[]; ending?: string }>[] = [
+    { name: "running", board: {}, heard: [["occ-orch", "CAI-2", "CAI-3"], ["occ-director", "CAI-3"]], ending: TOLD_ENDING },
+    { name: "not running", board: { roster: [LONER] }, heard: [["occ-director", "CAI-2", "CAI-3"]], ending: `could not be reached: it is not running.${ENDS}` },
+    { name: "two agents of one name", board: { roster: [ORCH, agent({ id: "providers-orch" })] }, heard: [["occ-director", "CAI-2", "CAI-3"]], ending: `could not be reached: more than one agent has that name.${ENDS}` },
+    { name: "unknown", board: { roster: [LONER] }, quiet: true, heard: [] },
+    { name: "running, not directed", board: { crews: ["other-orch"] }, heard: [["occ-orch", "CAI-2", "CAI-3"]] },
+    { name: "not running, not directed", board: { roster: [LONER], crews: ["other-orch"] }, heard: [] },
+    { name: "not named, its lanes' orchestrator not directed, in a directed project's repository", board: { named: false, crew: "boss", roster: LANES }, heard: [["occ-boss", "CAI-2", "CAI-3"]] },
+    { name: "not named, its lanes' orchestrator directed", board: { named: false, crew: "boss", roster: LANES, crews: ["boss"] }, heard: [["occ-boss", "CAI-2", "CAI-3"], ["occ-director", "CAI-3"]] },
+    { name: "newly named and running", board: { crew: "old-orch" }, heard: [["occ-orch", "CAI-2", "CAI-3", "CAI-4"]] },
+    { name: "newly named and not running", board: { crew: "old-orch", roster: [LONER] }, heard: [["occ-director", "CAI-2", "CAI-3"]] },
+  ];
+  for (const row of cases) await context.test(row.name, (inner) => {
+    const { run, heard, deliver, directorTold } = toldBoard(inner, { since: HOUR, ...row.board });
+    if (row.quiet) run.state.fleet = { ...run.state.fleet, notReporting: STALE };
+    run.round(READY);
+    assert.deepEqual(heard(), row.heard);
+    const toDirector = run.sent.find(({ target }) => target === DIRECTOR);
+    if (row.ending !== undefined) assert.ok(toDirector!.text.endsWith(row.ending), toDirector!.text);
+    deliver();
+    assert.deepEqual(directorTold(), toDirector === undefined ? [] : ticketsIn(toDirector.text).map((key) => `id-${key}`));
+  });
+});
+
+void test("CAI-6841: the director gets one copy a day after the crew was told, in the round of the crew's second notice, and none after that", (context) => {
+  const { store, itemId, run, row } = oneOutside(context, { roster: [ORCH] });
+  assert.equal(store.setOrchestratorName(itemId, "providers-orch").kind, "saved");
+  const targets = () => run.sent.map(({ target }) => target);
+  run.evaluate();
+  run.deliver();
+  run.round(READY + DAY - 1);
+  assert.deepEqual(targets(), [ORCH_TARGET]);
+  run.round(READY + DAY);
+  assert.deepEqual(targets(), [ORCH_TARGET, ORCH_TARGET, DIRECTOR]);
+  run.sent[1]!.receipts.settled("not-written");
+  const copied = READY + DAY + INTERVAL;
+  run.round(copied);
+  assert.equal(run.sent.length, 3, "the copy still waits for its pane");
+  run.deliver(2);
+  run.round(copied + HOUR);
+  assert.deepEqual(targets().slice(3), [ORCH_TARGET], "the copy does not put off the crew's refused second notice");
+  run.deliver(3);
+  assert.deepEqual([row().toldTimes, row().directorToldAt], [2, at(copied)]);
+  for (const days of [2, 8, 30]) run.round(copied + days * DAY);
+  assert.equal(run.sent.length, 4);
+});
+
+void test("CAI-6841: after a restart a crew that came back hears of the tickets only the director was told of, an hour after the director", (context) => {
+  const { store, run, heard, deliver } = toldBoard(context, { roster: [LONER] });
+  run.round(READY);
+  deliver();
+  assert.deepEqual(heard(), [["occ-director", "CAI-2", "CAI-3"]]);
+  const after = harness(store, { roster: [ORCH] });
+  after.reads.policy = LASTING;
+  after.round(READY + HOUR - 1);
+  assert.equal(after.sent.length, 0);
+  after.round(READY + HOUR);
+  assert.deepEqual(after.sent.map(({ target, text }) => [target, ...ticketsIn(text)]), [[ORCH_TARGET, "CAI-2", "CAI-3"]]);
+});
+
+void test("CAI-6841: a refused copy comes again an hour after the crew's notice, and one that may have been typed a day after", (context) => {
+  for (const [outcome, wait, copy] of [["not-written", HOUR, ["CAI-3", "CAI-4"]], ["possibly-written", DAY, ["CAI-2", "CAI-3", "CAI-4"]]] as const) {
+    // CAI-4 was told in the same notice as CAI-3, so no other ticket falls due in between.
+    const { run, heard } = toldBoard(context, { since: DAY });
+    run.round(READY);
+    assert.deepEqual(heard()[1], ["occ-director", "CAI-3", "CAI-4"]);
+    run.deliver(0);
+    run.sent[1]!.receipts.settled(outcome);
+    run.round(READY + wait - 1);
+    assert.equal(run.sent.length, 2, outcome);
+    run.round(READY + wait);
+    assert.deepEqual(heard(2).at(-1), ["occ-director", ...copy], outcome);
+  }
+});
+
+void test("CAI-6841: a copy that may have been typed does not put off the crew's refused second notice", (context) => {
+  const { run, heard } = toldBoard(context, { since: DAY });
+  run.round(READY);
+  run.sent[0]!.receipts.settled("not-written");
+  run.sent[1]!.receipts.settled("possibly-written");
+  run.round(READY + HOUR - 1);
+  assert.equal(run.sent.length, 2);
+  run.round(READY + HOUR);
+  assert.deepEqual(heard(2), [["occ-orch", "CAI-2", "CAI-3", "CAI-4"]]);
+  run.deliver(2);
+  run.round(READY + DAY - 1);
+  assert.equal(run.sent.length, 3);
+  run.round(READY + DAY);
+  assert.deepEqual(heard(3), [["occ-director", "CAI-3", "CAI-4"]]);
+});
+
+void test("CAI-6841: a refused copy does not shorten the hour after the crew's notice, even when the told tickets enter the plan", (context) => {
+  const { store, itemId, run, heard } = toldBoard(context);
+  run.round(READY);
+  run.deliver(0);
+  run.sent[1]!.receipts.settled("not-written");
+  observe(store, "project-1", { members: ["CAI-2", "CAI-3", "CAI-4", "CAI-9"].map((key) => member(key)), keel: ["CAI-2", "CAI-3", "CAI-4"], readAt: NOW + MINUTE });
+  run.wait(READY + INTERVAL);
+  run.round(READY + INTERVAL);
+  assert.deepEqual([run.sent.length, store.keelNotices(itemId).map(({ issueId }) => issueId)], [2, ["id-CAI-9"]]);
+  run.round(READY + HOUR);
+  assert.deepEqual(heard(2), [["occ-orch", "CAI-9"]]);
+});
+
+void test("CAI-6841: an orchestrator without a session counts as unreachable in the second round that finds it so, and a round that cannot judge counts for neither side", async (context) => {
+  type Step = "no session" | "session, nothing due" | "unknown" | "refused";
+  const cases: readonly Readonly<{ name: string; steps: readonly Step[]; director: boolean }>[] = [
+    { name: "one round", steps: ["no session"], director: false },
+    { name: "two rounds", steps: ["no session", "no session"], director: true },
+    { name: "two with a skipped one between", steps: ["no session", "unknown", "no session"], director: true },
+    { name: "one and a skipped one", steps: ["no session", "unknown"], director: false },
+    { name: "a session between, with nothing to send", steps: ["no session", "session, nothing due", "no session"], director: false },
+    { name: "two refused messages and one round", steps: ["refused", "refused", "no session"], director: false },
+  ];
+  for (const row of cases) await context.test(row.name, (inner) => {
+    const { store, run } = toldBoard(inner, { since: DAY });
+    const members = ["CAI-2", "CAI-3", "CAI-4"];
+    row.steps.forEach((step, index) => {
+      const time = READY + index * INTERVAL;
+      const nothingDue = step === "session, nothing due";
+      observe(store, "project-1", { members: members.map((key) => member(key, nothingDue ? "triage" : "unstarted")), keel: [], readAt: NOW + index * MINUTE });
+      const [found, notReporting] = step === "unknown" ? [LONER, STALE] : [step === "no session" ? SESSIONLESS : ORCH, new Map()];
+      run.state.fleet = { ...run.state.fleet, roster: [found], notReporting };
+      run.round(time);
+      if (step === "refused") run.sent.slice(-2).forEach(({ receipts }) => receipts.settled("not-written"));
+    });
+    const unreachable = run.sent.filter(({ text }) => text.endsWith(` Its orchestrator providers-orch could not be reached: it has no session.${ENDS}`));
+    assert.deepEqual(unreachable.map(({ target }) => target), row.director ? [DIRECTOR] : []);
+    if (!row.steps.includes("refused")) assert.equal(run.sent.length, unreachable.length);
+  });
+});
+
+void test("CAI-6841: a ticket told twice in a project that is not directed reads no fleet", (context) => {
+  const { store, itemId, run } = toldBoard(context, { crews: ["other-orch"] });
+  assert.equal(store.saveKeelNotices(itemId, store.keelNotices(itemId).map((row) => ({ ...row, crew: "providers-orch", toldTimes: 2, lastNoticeAt: at(READY - DAY) }))).kind, "saved");
+  run.round(READY);
+  assert.deepEqual([run.counts.fleet, run.sent.length], [0, 0]);
+});
+
+void test("CAI-6841: a waiting copy is checked again right before it is typed", async (context) => {
+  type Board = ReturnType<typeof toldBoard>;
+  const cases: readonly Readonly<{ name: string; change: (board: Board) => void; wanted: boolean }>[] = [
+    { name: "nothing changed", change: () => {}, wanted: true },
+    { name: "the crew's own notice was typed first", change: ({ run }) => run.deliver(0), wanted: true },
+    { name: "the crew can no longer be reached", change: ({ run }) => { run.state.fleet = { ...run.state.fleet, roster: [LONER] }; }, wanted: false },
+    { name: "the project went to a crew the director does not direct", change: ({ store, itemId }) => { store.setOrchestratorName(itemId, "other-orch"); }, wanted: false },
+    { name: "the operator unticked the crew", change: ({ crews }) => { crews.length = 0; }, wanted: false },
+    { name: "the ticket entered the plan", change: ({ store }) => observe(store, "project-1", { members: ["CAI-2", "CAI-3", "CAI-4"].map((key) => member(key)), keel: ["CAI-3"], readAt: NOW + MINUTE }), wanted: false },
+  ];
+  for (const row of cases) await context.test(row.name, (inner) => {
+    const board = toldBoard(inner);
+    board.run.round(READY);
+    assert.deepEqual(board.run.sent[1]!.target, DIRECTOR);
+    row.change(board);
+    assert.equal(board.run.sent[1]!.receipts.wanted!(), row.wanted);
+    if (row.wanted) return;
+    board.run.sent[1]!.receipts.settled("not-written");
+    assert.deepEqual(board.directorTold(), []);
+  });
 });

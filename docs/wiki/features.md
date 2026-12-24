@@ -75,8 +75,9 @@ reply goes back to the agent's pane.
   listed name that no orchestrator has reads **Not found**; clear its tick to remove it. Until you
   change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects, when no orchestrator can take it. A project with no named orchestrator counts when
-  its plan is in the same repository as a listed orchestrator's project. With no directed crew, the director
+  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
+  Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
+  in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
 
 ### Running an ask's command
@@ -294,7 +295,8 @@ each with its reason and, where one can be given, the command that resumes it on
 `--machine <node>` for another machine or `--all` for every machine.
 `cairn lane not-back dismiss <agent id>` drops an entry, or says why it did not and exits 1. An agent
 stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
-unless it is set to resume agents after a Herdr restart.
+unless it is set to resume agents after a Herdr restart. The director session reads the same list
+with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
 
 ## Corpus and agent documents
 
