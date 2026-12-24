@@ -76,13 +76,25 @@ function missingReason(step: DerivedResult["decidedAtStep"], evidence: ItemEvide
 /** Only a fresh read of the tickets can say that nothing moves, and a finished ticket's open pull request still can. */
 function canJudge(input: StatusInput): boolean {
   const { membership: [membership], merges } = input.evidence;
-  return isFresh(input, membership) && linksTried(input.evidence) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
+  return isFresh(input, membership) && finishedTried(input) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
 }
 
-/** Whether each finished ticket's links were asked for since it finished. A failed try counts, or a lasting failure would hide Blocked for good. */
-function linksTried({ links, ...evidence }: ItemEvidence): boolean {
-  const tried = new Set(links.flatMap(({ subject, rows }) => rows.map(({ scope }) => requestKey({ role: "links", subject, scope }))));
-  return (confirmedMembers(evidence) ?? []).every(({ issueRef, completion }) => completion === null || tried.has(requestKey({ role: "links", subject: issueRef, scope: { role: "links", completion } })));
+/**
+ * Whether each finished ticket's links and their pull requests were asked for. A failed try counts, and a pull request nobody
+ * asks for is waited for one refresh interval at most: from the finish, or from the read that first showed its link.
+ */
+function finishedTried({ evidence, now, policy }: StatusInput): boolean {
+  const linkRows = new Map(evidence.links.flatMap(({ subject, rows }) => rows.map((row) => [requestKey({ role: "links", subject, scope: row.scope }), row] as const)));
+  const tried = new Set(evidence.merges.flatMap(({ subject, rows }) => rows.map(({ scope }) => requestKey({ role: "merge", subject, scope }))));
+  const recent = (at: string) => now - Date.parse(at) <= policy.refreshIntervalMs.membership;
+  return (confirmedMembers(evidence) ?? []).every(({ issueRef, completion }) => {
+    if (completion === null) return true;
+    const row = linkRows.get(requestKey({ role: "links", subject: issueRef, scope: { role: "links", completion } }));
+    if (row?.confirmed?.outcome !== "read") return row !== undefined;
+    const { sequence, readAt, snapshot } = row.confirmed;
+    return snapshot.links.every(({ prRef, linkGeneration }) => tried.has(requestKey({ role: "merge", subject: prRef, scope: { role: "merge", memberRef: issueRef, completion, linkGeneration } }))
+      || !(recent(completion.startedAt) || (sequence === linkGeneration && recent(readAt))));
+  });
 }
 
 /** Confirmed, within the connection's stale limit, with no later attempt that failed or was lost to a busy store. */

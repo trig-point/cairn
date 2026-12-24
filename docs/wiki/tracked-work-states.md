@@ -57,7 +57,7 @@ A project reads **Blocked**, with its reason, when none of its open tickets can 
 - **The reason** is one of "Waiting on you, and on CAI-n", "Waiting on you and an outside event", "Waiting on you", "Waits for CAI-n" and "Waits for: <event>". The ticket is the one at the end of the chain of blockers.
 - **A lane's question** counts in "needs you" but does not hold its ticket, since its orchestrator may answer it.
 - **Machines.** A machine without a connection counts as switched off and does not prevent Blocked; the status names it as not connected. A connected machine that gives no current lanes does prevent it, and so does a machine that is not connected in the first 5 minutes after the host starts.
-- **Old reads.** A project never reads Blocked on a failed or old read of its tickets, while a finished ticket still has an open pull request, or before the first try to read a finished ticket's links.
+- **Old reads.** A project never reads Blocked on a failed or old read of its tickets, while a finished ticket still has an open pull request, or before the first try to read a finished ticket's links. It waits for the first read of a linked pull request too, for one refresh interval at most.
 - **Two readers.** The command line may not see asks, so it can show a different status from the operator's page.
 - **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.

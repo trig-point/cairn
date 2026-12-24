@@ -764,6 +764,12 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
   const pullRequest = (state: "open" | "closed-unmerged") => (rows: ItemEvidence): ItemEvidence =>
     ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [row(read!.scope, { repositoryRef: ref("cairn", "github"), state })] })) });
   const linksFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: [], links: rows.links.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "linear: 502")] })) });
+  const prFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "github: 502")] })) });
+  /** One minute after the links' read and eleven after the finish; `sequence` 2 means a later read than the one that found the link. */
+  const unreadPr = (sequence: number, membership: number): StatusSetup => ({
+    evaluatedAt: T0 + 60_000, policyFor: () => ({ ...policy, derive: { ...policy.derive, refreshIntervalMs: { project: membership, membership } } }),
+    change: (rows) => ({ ...rows, merges: [], links: rows.links.map(({ subject, rows: [read] }) => ({ subject, rows: [{ ...read!, confirmed: { ...read!.confirmed!, sequence } }] })) }),
+  });
   const event: StatusSetup = { plan: planFor("CAI-3", "a vendor reply") };
   const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
     ["at the stale limit", [[waiting], limit(60_000)], "Waits for CAI-50"],
@@ -775,6 +781,11 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
     ["it is closed", [[waiting], { change: pullRequest("closed-unmerged") }], "Waits for CAI-50"],
     ["a finished ticket's links were never read", [[waiting], { change: (rows) => ({ ...rows, links: [] }) }], "in-progress"],
     ["their first read failed", [[waiting], { change: linksFailed }], "Waits for CAI-50"],
+    ["a linked pull request was never read, one interval after its link", [[waiting], unreadPr(1, 60_000)], "in-progress"],
+    ["longer ago", [[waiting], unreadPr(1, 59_999)], "Waits for CAI-50"],
+    ["its links were read again, one interval after the finish", [[waiting], unreadPr(2, 11 * 60_000)], "in-progress"],
+    ["longer after it", [[waiting], unreadPr(2, 11 * 60_000 - 1)], "Waits for CAI-50"],
+    ["its first read failed", [[waiting], { change: prFailed }], "Waits for CAI-50"],
   ];
   for (const [name, input, expected] of cases) assert.equal(reasonOf(...input), expected, name);
 });

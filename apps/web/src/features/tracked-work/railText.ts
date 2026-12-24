@@ -67,7 +67,7 @@ const NOT_REPORTING_TEXT = {
   "offline": "Offline. Start the machine or its Cairn connector.",
   "never-connected": "Never connected. Finish setup on this machine.",
   "connector-too-old": "Cairn is too old here to report lanes. Update Cairn on this machine.",
-  "roster-not-sent": "Has not sent its lane list. If this lasts, update Cairn on this machine.",
+  "roster-not-sent": "Has not sent its lane list. If this lasts, check Herdr and Cairn there.",
   "roster-stale": "Lane list is out of date. Check the machine's connection.",
   "host-not-set-up": "This host has no connector set up.",
 } as const satisfies Readonly<Record<NotReportingReason, string>>;
