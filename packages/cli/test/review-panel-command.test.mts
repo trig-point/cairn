@@ -696,7 +696,7 @@ async function slotFixture(context: TestContext, panelSlots: number) {
     await launch(id);
     admission.endBurst(id);
   };
-  const phases = () => Object.fromEntries(database.prepare("SELECT id, phase FROM panels").all().map(row => [row.id, row.phase]));
+  const phases = () => Object.fromEntries(database.prepare("SELECT id, phase FROM panels").all().map(row => [String(row.id), String(row.phase)]));
   return { directory, clock, admission, database, signal, launch, run, phases };
 }
 

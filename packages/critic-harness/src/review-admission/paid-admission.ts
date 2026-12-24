@@ -45,7 +45,7 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
   const permit: PaidReviewPermit = {
     supervise(work) {
       checkPaidReviewTime(window, signal);
-      const guarded: SeatProcessGate = (start, role) => {
+      const guarded: SeatProcessGate = start => {
         checkPaidReviewTime(window, signal);
         return gate(start, signal);
       };
