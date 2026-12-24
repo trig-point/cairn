@@ -4247,7 +4247,7 @@ void test("the Neon seat starts only for a trig-point origin and a present sign-
   }
   // A remote that only this worktree's own config names.
   const linked = neonFixture(context, `${neonGithub}/trig-point/cairn`);
-  appendFileSync(join(linked.repo, ".git", "config"), "[extensions]\n\tworktreeConfig = true\n");
+  appendFileSync(join(linked.repo, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n");
   writeFileSync(join(linked.repo, ".git", "config.worktree"), `[remote "side"]\n\turl = ${neonGithub}/other/cairn\n`);
   assert.match(((await linked.launch("answer")).outcome as { reason: string }).reason, /remote\.side\.url is not one/u);
   assert.equal(linked.started(), false);
