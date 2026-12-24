@@ -31,3 +31,5 @@
 - 2026-12-24 | 10.103 | added | missed | The judge's setting names the account by its address, and one address can have a team and a personal plan.
 - 2026-12-24 | 10.104 | added | bug | A trial score on the host Mac's Team login was refused, because Claude Code loads its own guard plugin there.
 - 2026-12-24 | 10.64 | dependency | bug | It now waits for 10.104.
+- 2026-12-24 | 10.105 | added | bug | The round gate refused a first round, because it reads every old run folder and nothing removes one.
+- 2026-12-24 | 10.106 | added | missed | The store records the account of a judge run but does not compare it on a later claim.

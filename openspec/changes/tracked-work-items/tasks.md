@@ -214,7 +214,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Split from 6.48. A ticket that waits only for an earlier task, where only the plan says so, counts as able to move today, and the project reads "In progress". Tests: pairs that differ in one fact; an old read of the plan never gives Blocked.
 - [ ] 6.55 agent-config: the skills write no Linear links between two tasks of a plan on the board, and a canceled blocker no longer refuses a lane start (CAI-6852)
   Split from 6.48, and the last of the three: until 6.6 runs on every machine, Linear's links are the only check of the order. It ships in trig-point/agent-config.
-- [ ] 6.56 The board reads Linear with far fewer requests, so 20 projects fit the hourly limit and the board stops going stale (CAI-6904)
+- [x] 6.56 The board reads Linear with far fewer requests, so 20 projects fit the hourly limit and the board stops going stale (CAI-6904) (merged: #726)
   Labels and states are read once for a round of polls, and the light batches ask for 25 tickets a request. Tests: the requests of a quiet round; one missing ticket in a batch leaves the others stored; the host's log names the hour's requests.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
