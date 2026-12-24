@@ -1,3 +1,4 @@
+export { quotePowerShell, shellCommandLine } from "./shell-command.ts";
 export { transportDebugEnabled } from "./transport-debug.ts";
 export { DARWIN_CONNECTED_PEER } from "./darwin-socket-peer.ts";
 export type {
@@ -21,7 +22,7 @@ export type {
   ServiceTarget,
   VerifiedAntigravityPaths,
 } from "./service.ts";
-export { serviceName } from "./service.ts";
+export { serviceName, servicePathLead } from "./service.ts";
 export { AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY, definitionHasAntigravity, validAntigravityPaths } from "./antigravity-service.ts";
 export { parseWindowsTaskName, windowsTaskHostPath, windowsTaskLauncherPath, type WindowsTaskName } from "./windows-task-name.ts";
 export { releaseLinkLines } from "./windows-task-startup.ts";
@@ -30,12 +31,13 @@ export { gracefulStopNote, jobWaitUntilGoneLines, stopTaskJobLines, readTaskJobP
 export { listenForWindowsStop, windowsStopPipePath, WINDOWS_STOP_REQUEST, type WindowsStopListener } from "./windows-stop-pipe.ts";
 export type { AgentCliLookup, AgentCliResolution, AgentCliResolver } from "./agent-cli-lookup.ts";
 export { createAgentCliResolver, createWindowsAgentCliResolver, resolveAgentCliInLoginShell, resolveServiceAgentCli, runResolvedAgentCli, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath } from "./agent-cli-lookup.ts";
+export type { AgentCliLookupRunners, LoginShellOutput, LoginShellStep } from "./agent-cli-lookup.ts";
 export { MANAGED_HERDR_DIRECTORY, MANAGED_HERDR_RELEASE, isWindowsDrivePath, windowsPathRefreshSource } from "./windows-path.ts";
 export { darwinProcessProbeArguments, parseDarwinProcessProbe } from "./darwin-process-evidence.ts";
 export type { LaunchdServiceOptions, ToolRun, ToolRunner } from "./launchd.ts";
 export { createLaunchdServiceManager, launchdDaemonRestartInvocation, launchdServiceEnvironment, LAUNCHD_SYSTEM_PATH, SERVICE_ENVIRONMENT_KEYS } from "./launchd.ts";
 export { LAUNCH_DAEMONS_DIRECTORY } from "./launchd-daemon.ts";
-export { connectorAgentKinds, keepAgentWinners, launchdPriorAgents, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
+export { connectorAgentKinds, keepAgentWinners, launchdPathStillServes, launchdPriorAgents, launchdRecordedEnvironment, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
 export { launchdPlistDifferences, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
 export { resolveDarwinExecutable } from "./darwin-executable.ts";
 export { qualifyDarwinConnector, readDarwinJobArguments, verifyDarwinHerdrOwner, verifyDarwinStandalonePublisher, verifyQualifiedHerdr, darwinProcessGone, darwinOwnerAlive, runDarwinLaunchctl, type QualifiedDarwinConnector, type DarwinHerdrVerificationTools, type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type DarwinConnectorInspectionOptions } from "./darwin-connector-qualification.ts";

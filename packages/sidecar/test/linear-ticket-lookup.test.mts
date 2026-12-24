@@ -12,7 +12,7 @@ import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIG
 const ticket: LinearTicket = { key: "CAI-1", title: "One", status: { name: "Todo", category: "unstarted" }, project: null, updatedAt: "2026-12-05T12:00:00.000Z" };
 const SCOPE = { holder: "work", context: "cairn" };
 const running = () => new AbortController().signal;
-const found: TicketRead = { kind: "read", ticket };
+const found: TicketRead = { kind: "read", ticket, earlierKeys: [], project: null };
 
 async function startRoute(options: Readonly<{ access?: boolean; accessKeySet?: ReturnType<typeof createLocalJWKSet> }> = {}) {
   const asked: string[] = [];

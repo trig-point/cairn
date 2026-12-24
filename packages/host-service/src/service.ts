@@ -43,6 +43,8 @@ export type ServiceSpec = Readonly<{
   connectorSnapshot?: ConnectorSnapshot;
   /** Launchd upgrade: the owned prior PATH, kept when the render lists the same directories in a different order. */
   keptPath?: string;
+  /** Launchd: render with exactly this PATH and these Antigravity paths, reading neither; used to compare with a recorded definition. */
+  recordedEnvironment?: Readonly<{ path: string; antigravityPaths?: VerifiedAntigravityPaths }>;
   run: ServiceRun;
   logPath?: string;
   logNode?: string;
@@ -86,7 +88,9 @@ export type ServiceResult =
   /** `alreadyRunning` means the supervisor was running the expected definitions, so nothing was started. */
   | Readonly<{ outcome: "started"; name: string; definitionPath: string; alreadyRunning?: true }>
   | Readonly<{ outcome: "refused"; name: string } & ServiceRefusal>
-  | Readonly<{ outcome: "failed"; name: string; step: string; message: string; previousJob?: PreviousJobState; recovery?: ServiceRecovery }>;
+  | Readonly<{ outcome: "failed"; name: string; step: string; message: string; previousJob?: PreviousJobState; recovery?: ServiceRecovery;
+    /** A restore started the previous definition again; "restored" alone also covers a job that was not running. */
+    previousStarted?: true }>;
 
 /**
  * A failed replacement's recovery result. Inspect the actual definition and supervisor state

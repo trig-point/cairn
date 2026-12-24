@@ -72,6 +72,10 @@ Choose a free local port from 1024 to 65535. With `cairn` already on PATH, rerun
 
 Use these flags when the model gateway runs on another machine. Keep any `--join`, `--answers`, or adoption flags from the original command.
 
+## Codex keeps reconnecting on a member
+
+`Cairn gateway down on 127.0.0.1:<port>` means the connector or the gateway isn't answering. Codex keeps retrying. Start the connector, or bring the gateway back, and Codex continues.
+
 ## Model gateway flags
 
 If a member's gateway flag doesn't match what the host chose, the member stops with one of these lines:

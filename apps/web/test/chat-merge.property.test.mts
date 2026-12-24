@@ -206,3 +206,15 @@ void test("two runs no link joins are reported as unlinked and shown past a gap 
   const linked = mergeAllWithGaps([earlierRun, laterRun, runForPage({ start: 2, end: 4, revisions: [1, 1], anchor: "after" }, 4)]);
   assert.deepEqual(linked.unlinkedAfter, []);
 });
+
+void test("of two copies of one revision, the one naming its sends is kept, in either order", () => {
+  const plain: TranscriptItem = { kind: "you", itemId: "prompt", revision: 1, recordedAt: null, text: "z", clip: { clipped: false }, abandoned: false };
+  const labelled: TranscriptItem = { ...plain, sender: { kind: "operator", via: "web" } };
+  const named: TranscriptItem = { ...plain, text: "a", sends: ["0123456789abcdef"] };
+  for (const other of [plain, labelled]) {
+    for (const arrival of [[named, other], [other, named]]) {
+      const thread = arrival.reduce((merged, item) => mergeTranscriptRun(merged, { items: [item], links: [] }), emptyTranscriptThread);
+      assert.deepEqual(orderedTranscript(thread).items, [named]);
+    }
+  }
+});

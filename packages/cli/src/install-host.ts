@@ -40,7 +40,7 @@ import {
 import { inspectHostCredential, publishHostCredential } from "./host-install-materials.ts";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "./windows-private-publication.ts";
 import {
-  applyServicePlan, digest, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
+  applyServicePlan, digest, HERDR_ADDITION_KEPT, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
   ROLLBACK_INPUTS_UNVERIFIED, ROLLBACK_TARGET_INCOMPATIBLE,
   type InstallRecord, type ServicePlan,
 } from "./host-install-record.ts";
@@ -82,7 +82,7 @@ function hostServiceManager(context: HostInstallContext, paths: HostPaths, resol
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
-type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[] };
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -214,9 +214,13 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (legacyRefusal !== undefined) return legacyRefusal;
     await requireNoMemberHandoff(context.environment);
     await chmod(paths.lockPath, 0o600);
-    await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     const lockedFront = await installWait(context, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "locked"), result => result.kind !== "refused");
     if (lockedFront.kind === "refused") return { status: "refused", reason: lockedFront.reason };
+    // Completing an admission writes the record, so the Herdr question is asked on a plan that writes nothing first.
+    if (lockedFront.kind === "completion" && lockedFront.decision.resolution === "admitted" && request.restartHerdr !== true) {
+      const preview = await planHostApplication(request, context, paths, programs, manager, "check");
+      if (preview.refusal?.reasonCode !== undefined) return preview.refusal;
+    }
     const completion = lockedFront.kind === "completion" ? await completeHostAdmission(lockedFront, context, paths, manager) : undefined;
     const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt);
     if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
@@ -224,7 +228,9 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
-    return withHerdrResume(stage === "services" && finish ? await finish(outcome, lock.lock) : outcome, attempt.resumeIssues);
+    const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
+    reportKeptAddition(finished, attempt, context);
+    return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
     if (error instanceof MemberHandoffPending || error instanceof MemberHerdrConfigRecoveryError) {
       return withHerdrResume({ status: "refused", reason: error.message }, attempt.resumeIssues);
@@ -236,6 +242,10 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     context.herdrResume?.push(...attempt.resumeIssues);
     lock.lock.release();
   }
+}
+
+function reportKeptAddition(outcome: InstallOutcome, attempt: HostInstallAttempt, context: HostInstallContext): void {
+  if (outcome.status === "written" && attempt.additionKeptBack === true) context.print?.(HERDR_ADDITION_KEPT);
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {
@@ -517,6 +527,8 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const consent = request.restartHerdr === true;
   const serviceRefusal = await hostServicePlanRefusal(manager, plans, stage, consent);
   if (serviceRefusal !== undefined) return { refusal: serviceRefusal };
+  // An interrupted Herdr restore is put back only once the Herdr question is past, and before prepare reads its config.
+  if (stage !== "check") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
   const restoreHerdr = hostHerdrRestore({ paths, priorText: configPlan.priorConfigText }, config, context, stage, consent);
   if (stage !== "configuration") {
     const missingRestore = missingHerdrRestoreHandler(plans, consent, restoreHerdr !== undefined);
@@ -598,6 +610,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));
     const issues = readiness.status === "written" ? await restoreHerdr?.finish() : await restoreHerdr?.interrupted("Host services did not start");
     attempt.resumeIssues.push(...issues ?? []);
+    attempt.additionKeptBack = plans.some((plan) => plan.keptBack === true);
     if (readiness.status === "written") {
       await completeVerifiedUpgrade(backupPath, backup, context);
       step = "retired corpus sync cleanup";
@@ -727,6 +740,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
     ...(context.modelGatewayRuntime?.loginPrompt === undefined ? {} : { loginPrompt: context.modelGatewayRuntime.loginPrompt }),
+    ...(context.modelGatewayRuntime?.acceptLiveCodexSignIn === undefined ? {} : { acceptLiveCodexSignIn: true as const }),
     ...(context.modelGatewayRuntime?.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.modelGatewayRuntime.dashboardBrowser }),
     ...(context.progress === undefined ? {} : { progress: context.progress }),
     ...(context.modelGatewayRuntime?.telemetry === undefined ? {} : { telemetry: context.modelGatewayRuntime.telemetry }),
@@ -897,7 +911,7 @@ async function checkedHostServicePlans(request: HostInstallRequest, context: Hos
   const required = await requiredHostServices(config, text, tunnelText, paths, context, programs.cloudflared, programs.herdr, problems, record);
   const plans: ServicePlan[] = [];
   for (const service of required) {
-    const plan = await planService(manager, service.spec, service.digest, record, request.overwrite, problems);
+    const plan = await planService(manager, service.spec, service.digest, record, request.overwrite, problems, undefined, request.restartHerdr === true);
     if (plan !== undefined) plans.push(plan);
   }
   if (context.platform !== "win32") await checkHerdrSocket(manager, plans, config.daemon.stateFeedUrl, problems);
@@ -1008,14 +1022,22 @@ async function stagedHostBaseline(path: string, operations: ConfigWriteOperation
   return baseline;
 }
 
-function pinInstallRecordWrites(path: string, expected: ConfigFileBaseline, operations: ConfigWriteOperations): ConfigWriteOperations {
+export function pinInstallRecordWrites(path: string, expected: ConfigFileBaseline, operations: ConfigWriteOperations): ConfigWriteOperations {
   return {
     ...operations,
     async commitReplacing(source, target, baseline) {
       if (target !== path) return operations.commitReplacing(source, target, baseline);
       const staged = await stagedHostBaseline(source, operations);
-      if (expected === null) await operations.commitWithoutReplacing(source, target, expected);
-      else await operations.commitReplacing(source, target, expected);
+      try {
+        if (expected === null) await operations.commitWithoutReplacing(source, target, expected);
+        else await operations.commitReplacing(source, target, expected);
+      } catch (error) {
+        // A write can land and still throw; the next save has to replace what is there now.
+        const found = await stagedHostBaseline(target, operations).catch((unread: unknown) => unread instanceof Error ? unread : new Error(String(unread)));
+        if (!(found instanceof Error)) { if (found.identity === staged.identity && found.digest === staged.digest) expected = found; }
+        else if (error instanceof Error) error.message += `. The record could not be read back: ${found.message}`;
+        throw error;
+      }
       expected = staged;
     },
   };

@@ -15,6 +15,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "agent.kill",
   // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
   "agent.parent.set",
+  // The not-back list and a dismiss, for whoever may release a stuck start.
+  "agent.restarts.request",
   // Writes the lane's ticket record and never its pane, so it needs the machine credential and no lease.
   "agent.ticket.set",
   "agent.spawn",
@@ -42,6 +44,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",
+  "tracked-work.may-start.get",
 ]);
 
 /** The suffix the plane adds to a lane's prompt, so the target sees which machine sent it. */

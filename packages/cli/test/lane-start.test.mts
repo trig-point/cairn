@@ -446,6 +446,14 @@ void test("managed resume reports a capacity refusal on its explicit node", () =
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay" }; };
   assert.match((await callCli(resumeFlags)).stderr, /Start unconfirmed/u);
   assert.deepEqual(lastPlacement(), requests[before + 2]);
+  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", reason: "Start unconfirmed after 3 minutes" }; };
+  const unconfirmed = (await callCli(resumeFlags)).stderr;
+  assert.match(unconfirmed, /Start unconfirmed after 3 minutes[^]*Repeat the same command and brief/u);
+  assert.doesNotMatch(unconfirmed, /choosing a new lane name/u);
+  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", message: "Terminal closed before the start was confirmed" }; };
+  const settled = (await callCli(resumeFlags)).stderr;
+  assert.match(settled, /Terminal closed before the start was confirmed[^]*Confirm no lane started before choosing a new lane name/u);
+  assert.doesNotMatch(settled, /Repeat the same command/u);
 }));
 
 void test("standalone with parent refuses", () => {
@@ -513,6 +521,29 @@ void test("a managed standalone start makes no grouping read and has no parent",
     assert.equal(output.at(-1), "No parent orchestrator");
     assert.equal(plane.handshakeHeaders.length, before[1]);
     assert.ok(requests.slice(before[0]).every(request => request.parentName === undefined));
+  } finally { hooks.onRelay = relayHook; }
+}));
+
+void test("a repeated standalone start prints the same grouping text as the first for delivery unconfirmed", () => withSharedPowerShell(async () => {
+  const { args, hooks, facts, lastPlacement, placementOffer, callCli } = managedStarts();
+  const relayHook = hooks.onRelay;
+  const receipt = { nodeId: facts.nodeId, agentId: facts.agentId, paneId: facts.paneId, occurrenceId: facts.occurrenceId,
+    sessionId: null, name: "repeated-cai-4200", parentAgentId: null };
+  hooks.onRelay = () => {
+    const { placement } = lastPlacement();
+    hooks.reply = placement.confirmation === undefined
+      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
+      : { ...facts, outcome: "delivery-unconfirmed" };
+  };
+  try {
+    const command = args.map(value => value === "worker" ? "repeated" : value);
+    const standalone = ["--managed", "--ticket", "CAI-4200", "--standalone"];
+    const first = await callCli(standalone, command);
+    hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", result: receipt }; };
+    const repeat = await callCli(standalone, command);
+    const startedLine = (stdout: string) => stdout.split("\n").find(line => line.startsWith("started "));
+    assert.equal(startedLine(first.stdout), "started repeated-cai-4200 on member in w1:p1 standalone; brief delivery unconfirmed", first.stderr);
+    assert.equal(startedLine(repeat.stdout), startedLine(first.stdout), repeat.stderr);
   } finally { hooks.onRelay = relayHook; }
 }));
 

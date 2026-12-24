@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
 import { costProposal, tokenReport } from "./report-tokens.ts";
-import { reportTimeZone, reportWindows, type Window } from "./report-window.ts";
+import { reportWindows, type Window } from "./report-window.ts";
+import { reportTimeZone } from "@cairn/contract/review-report";
 
 const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
 const unreviewedShare = 0.1;
@@ -57,7 +58,7 @@ function countSelected(seats: Map<string, Tally>, detail: RoundDetail) {
 
 function countReviews(seats: Map<string, Tally>, detail: RoundDetail) {
   for (const [id, entry] of detail.seats) {
-    if (!entry.reviewed) continue;
+    if (!entry.reviewed || !entry.votes) continue;
     const { votes } = tally(seats, id);
     votes[entry.vote === "SHIP" ? "ship" : entry.vote === "HOLD" ? "hold" : "notRecorded"] += 1;
   }
@@ -72,7 +73,7 @@ function countReviews(seats: Map<string, Tally>, detail: RoundDetail) {
 }
 
 function countOnlyHold(seats: Map<string, Tally>, round: ReportRound, detail: RoundDetail, history: readonly ReportRound[]) {
-  const holds = [...detail.seats].filter(([, entry]) => entry.reviewed && entry.vote === "HOLD");
+  const holds = [...detail.seats].filter(([, entry]) => entry.reviewed && entry.votes && entry.vote === "HOLD");
   const [only] = holds;
   if (only === undefined || holds.length > 1) return;
   if (!history.some((later) => later.at > round.at && later.commit !== round.commit)) return;
@@ -101,8 +102,9 @@ function median(values: number[]): number | null {
 }
 
 function lost(detail: RoundDetail): boolean {
-  const selected = detail.selected.filter((seat) => !callerSeat(seat));
-  const returned = [...detail.seats].filter(([seat, entry]) => !callerSeat(seat) && entry.reviewed);
+  // A seat outside the vote can neither save a round nor lose it.
+  const selected = detail.selected.filter((seat) => !callerSeat(seat) && detail.seats.get(seat)?.votes !== false);
+  const returned = [...detail.seats].filter(([seat, entry]) => !callerSeat(seat) && entry.reviewed && entry.votes);
   return selected.length >= 2 && returned.length < 2;
 }
 

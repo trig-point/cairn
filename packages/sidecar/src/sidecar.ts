@@ -2,6 +2,8 @@ import type { GitHubAccessRoutes } from "./github-access.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
+import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
+import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
 import { createRepositoryLayoutHandler, createRepositoryMapHandler, createRepositoryOnboardingHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
@@ -133,6 +135,8 @@ export type StartSidecarOptions = Readonly<{
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
   providerSettingsPaths?: ProviderSettingsPaths | undefined;
+  providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
+  providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   readRecentLanes?: (() => readonly RecentClosedLane[]) | undefined;
   readTeamKeys?: (() => LinearTeamKeysResponse) | undefined;
   readRepositories?: RepositoryRecordRead | undefined;
@@ -177,6 +181,10 @@ export async function startSidecar(
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
   const providerSettings = options.providerSettingsPaths === undefined ? undefined
     : createProviderSettingsHandler(validatedConfig, options.providerSettingsPaths, accessVerifier);
+  const providerAccounts = options.providerAccounts === undefined ? undefined
+    : createProviderAccountsHandler(validatedConfig, options.providerAccounts.dispatch, accessVerifier, options.providerAccounts.onDiagnostic);
+  const providerEndpoints = options.providerEndpoints === undefined ? undefined
+    : createProviderEndpointsHandler(validatedConfig, options.providerEndpoints.dispatch, accessVerifier, options.providerEndpoints.onDiagnostic);
   const recentLanes = options.readRecentLanes === undefined ? undefined
     : createRecentLanesHandler(validatedConfig, options.readRecentLanes, accessVerifier);
   const teamKeys = options.readTeamKeys === undefined ? undefined
@@ -248,6 +256,8 @@ export async function startSidecar(
     if (options.githubAccess?.handleHttp(request, response, accessVerifier) === true) return;
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
     if (providerSettings?.(request, response) === true) return;
+    if (providerAccounts?.(request, response) === true) return;
+    if (providerEndpoints?.(request, response) === true) return;
     if (recentLanes?.(request, response) === true) return;
     if (teamKeys?.(request, response) === true) return;
     if (repositories?.(request, response) === true) return;

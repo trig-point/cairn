@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage } from "@cairn/contract";
+import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
@@ -14,7 +15,7 @@ import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/s
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import type { InstallProgress } from "../src/install-progress.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
-import { ORCHESTRATOR_STATES } from "../src/tracked-work-items.ts";
+import { MAY_START_NOT_READ_EXIT, ORCHESTRATOR_STATES, runTrackedWorkItems } from "../src/tracked-work-items.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 
@@ -33,12 +34,12 @@ async function member(context: TestContext, uplinkUrl: string, secret: string, p
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
-  return async (...args: string[]) => {
+  return Object.assign(async (...args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
     const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
     return { code, out, err };
-  };
+  }, { environment });
 }
 
 /** A real host with one tracked item; its Linear key file is missing, so no read leaves the machine. */
@@ -118,12 +119,93 @@ void test("tracked-work prints one line for a too-soon reply and for a host with
   assert.equal(plane.received.filter(message => message.type.startsWith("tracked-work.")).length, 1, "no read on an unsupported host");
 });
 
+/** The address of a door to the host on `port` that drops its first connection, as a restarting host does. */
+async function behindRestart(context: TestContext, port: number): Promise<string> {
+  let restarting = true;
+  const door = createServer(socket => {
+    socket.on("error", () => undefined);
+    if (restarting) { restarting = false; socket.destroy(); return; }
+    socket.pipe(connect(port, "127.0.0.1").on("error", () => undefined)).pipe(socket);
+  });
+  await new Promise<void>(listening => door.listen(0, "127.0.0.1", listening));
+  context.after(() => door.close());
+  return `ws://127.0.0.1:${String((door.address() as AddressInfo).port)}`;
+}
+
+/** Runs may-start against a fake host that gives these replies in turn, on a clock the test owns. */
+async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], closeAfterReplies = false, dropsFirst = false) {
+  const secret = randomBytes(32).toString("base64url");
+  const left = [...replies];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
+    trackedWorkReplies: (message: ClientMessage) => { const reply = left.shift(); if (closeAfterReplies && left.length === 0) setImmediate(() => plane.closePeers()); return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage]; } });
+  context.after(plane.close);
+  const { environment } = await member(context, dropsFirst ? await behindRestart(context, Number(new URL(plane.endpoint.url).port)) : plane.endpoint.url, secret);
+  const out: string[] = [];
+  const waits: number[] = [];
+  const code = await runTrackedWorkItems(["may-start", "cai-1", ...args], { environment, progress: undefined, print: line => out.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); } });
+  return { code, out, waits, asked: plane.received.flatMap(message => (message.type === "tracked-work.may-start.get" ? [message.key] : [])) };
+}
+const answered = (answer: object) => ({ type: "tracked-work.may-start.result", answer });
+
+// Purpose: each kind has its own words, exits 0 and reaches a script unchanged; only not-read has the other exit code.
+void test("tracked-work may-start prints each answer in words and as JSON, and only not-read exits with its own code", SOCKET, async context => {
+  for (const [answer, words] of [
+    [{ kind: "ready" }, "ready"], [{ kind: "already-started" }, "already started"], [{ kind: "finished" }, "finished"],
+    [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
+    [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],
+    [{ kind: "waits-for-event", event: "a vendor reply" }, "waits for: a vendor reply"],
+    [{ kind: "not-in-plan", repository: "acme/app", ref: null, file: "openspec/changes/plan/tasks.md" }, "not in the plan: acme/app openspec/changes/plan/tasks.md on the default branch"],
+    [{ kind: "no-project" }, "has no project"], [{ kind: "project-not-on-board" }, "project is not on the board"], [{ kind: "project-has-no-plan" }, "project has no plan"],
+    [{ kind: "not-read", reason: "Host ran out of time" }, "not read: Host ran out of time"],
+  ] as const satisfies readonly (readonly [MayStartAnswer, string])[]) {
+    const code = answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
+    const plain = await mayStart(context, [answered(answer)]);
+    assert.deepEqual([plain.code, plain.out, plain.asked], [code, [`CAI-1  ${words}`], ["CAI-1"]]);
+    const json = await mayStart(context, [answered(answer)], ["--json"]);
+    assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [code, { key: "CAI-1", ...answer }]);
+  }
+});
+
+// Purpose: a host that cannot answer never gives a kind a script would refuse on, and too-soon gets exactly one more try.
+void test("tracked-work may-start asks again once after too-soon, and an older host, an unknown kind and a second too-soon are not read", SOCKET, async context => {
+  const tooSoon = () => ({ type: "error", code: "too-soon", message: "Too many reads" });
+  const kindOf = (run: Awaited<ReturnType<typeof mayStart>>) => [run.code, (JSON.parse(run.out[0]!) as { kind: string }).kind, run.asked.length, run.waits.length];
+  assert.deepEqual(kindOf(await mayStart(context, [tooSoon(), answered({ kind: "ready" })], ["--json"])), [0, "ready", 2, 1]);
+  assert.deepEqual(kindOf(await mayStart(context, [tooSoon(), tooSoon(), answered({ kind: "ready" })], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 2, 1]);
+  assert.deepEqual(kindOf(await mayStart(context, [{ type: "error", code: "unknown-message-type", message: "Unknown message type" }], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
+  // The deadline never passes here: the host sends the unknown kind and then closes, so the command has read it before it gives up.
+  assert.deepEqual(kindOf(await mayStart(context, [answered({ kind: "added-later" })], ["--json"], true)), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
+});
+
+// Purpose: a host that restarts for a few seconds costs a wait, not the answer, as in the MCP tool.
+void test("tracked-work may-start connects again when the host drops its first connection", SOCKET, async context => {
+  const run = await mayStart(context, [answered({ kind: "ready" })], ["--json"], false, true);
+  assert.deepEqual([run.code, run.out, run.asked, run.waits.length], [0, ['{"key":"CAI-1","kind":"ready"}'], ["CAI-1"], 1]);
+});
+
+// Purpose: a JSON error quotes the text it could not parse, and this file holds the machine's secret.
+void test("tracked-work may-start prints nothing from a damaged credential file", SOCKET, async context => {
+  const cairn = await member(context, "ws://127.0.0.1:1", "unused");
+  const config = JSON.parse(await readFile(resolveConfigFilePath(cairn.environment), "utf8")) as { connector: { uplink: { credentialPath: string } } };
+  await writeFile(config.connector.uplink.credentialPath, "made-up text that is not JSON", { mode: 0o600 });
+  assert.deepEqual(await cairn("may-start", "CAI-1", "--json"), { code: MAY_START_NOT_READ_EXIT, out: ['{"key":"CAI-1","kind":"not-read","reason":"Cannot reach the host"}'], err: ["cairn tracked-work: Could not load the Cairn connection"] });
+});
+
+// Purpose: a member's question crosses the real lane uplink and router to the host's handler.
+void test("tracked-work may-start reaches a real host over the lane uplink, and refuses a word that is no ticket key", SOCKET, async context => {
+  const { cairn } = await hostWithItem(context);
+  const asked = await cairn("may-start", "CAI-1", "--json");
+  assert.deepEqual([asked.code, asked.out], [MAY_START_NOT_READ_EXIT, ['{"key":"CAI-1","kind":"not-read","reason":"Linear teams are not read yet"}']], asked.err.join("\n"));
+  assert.equal((await cairn("may-start", "not a key")).code, 64);
+});
+
 const HOSTILE = "\u001b[2J\u009b31m\u202e\u{e0041}\u2028end";
 const HOSTILE_ESCAPED = "\\u001b[2J\\u009b31m\\u202e\\udb40\\udc41\\u2028end";
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** The sample tracker project as a summary, with a hostile string in every field the CLI prints. */
-function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDetail["keel"] = null): string {
+function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDetail["keel"] = null, readyTickets?: SummaryDetail["readyTickets"]): string {
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
   const { pullRequests, keelNotes, members, ...rest } = page.selection.detail;
@@ -131,7 +213,7 @@ function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDeta
   const first = members?.[0];
   if (entry === undefined || entry.project === null || entry.orchestrator === null || first === undefined || rest.nextStep === null) return assert.fail("the sample project changed");
   assert.ok(pullRequests.length > 0 && keelNotes !== undefined);
-  const detail = { ...rest, keel, nextStep: { ...rest.nextStep, identifier: HOSTILE },
+  const detail = { ...rest, keel, readyTickets, nextStep: { ...rest.nextStep, identifier: HOSTILE },
     members: [{ ...first, identifier: HOSTILE, title: HOSTILE, workflowStateName: HOSTILE, classChanges: { earlier: 0, unreadableComments: 1,
       records: [{ record: "matched" as const, changedAt: "2026-12-07T01:44:33.544Z", from: "standard", to: "judgment", actor: HOSTILE, reason: HOSTILE }] } }], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } };
@@ -237,6 +319,45 @@ void test("tracked-work show prints each task whose ticket was not read or not f
   const { detail } = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { detail: SummaryDetail };
   assert.deepEqual(detail.keel?.tasks.map(({ state, notRead, afterUnread }) => [state, notRead, afterUnread?.length]),
     [["not-read", "hourly-limit", undefined], ["not-found", undefined, undefined], ["not-read", "project-not-read", undefined], ["waiting", undefined, 2], ["ready", undefined, undefined]]);
+});
+
+// Purpose: the command names the tickets, times, reasons and machines that the page shows, and --json carries them as data.
+void test("tracked-work show prints the project's waits and each ticket's time or reason, plain and --json", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const readyWaits = { waiting: 1, longestSince: "2026-12-24T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"] };
+  const issueRef = { connectionId: "linear", externalId: "id-1" };
+  const readyTickets = [{ issueRef, identifier: "CAI-1", task: "1.1", since: "2026-12-24T12:00:00.000Z" }, { issueRef, identifier: HOSTILE, task: null, reason: "lanes-not-read" as const }];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({ readyWaits }, null, readyTickets) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const { out } = await cairn("show", "tracker");
+  const first = out.findIndex(line => line.includes("ready, no lane"));
+  assert.deepEqual(out.slice(first, first + 5), ["1 ready, no lane, oldest seen Dec 24, 7:00 AM ET", "Cannot tell if waiting: 1 ticket",
+    "  CAI-1  Ready, no lane, seen since Dec 24, 7:00 AM ET", `  ${HOSTILE_ESCAPED}  Cannot tell if waiting: lanes not read`, "mini not connected"]);
+  const parsed = JSON.parse((await cairn("show", "tracker", "--json")).out[0]!) as { item: object; detail: object };
+  assert.deepEqual([Reflect.get(parsed.item, "readyWaits"), Reflect.get(parsed.detail, "readyTickets")], [readyWaits, readyTickets]);
+});
+
+// Purpose: list and show say why nothing moves, whom it needs and which machines were not seen, on one escaped line.
+void test("tracked-work prints a Blocked project's reason, its need-you count and the machines not connected, and a count on Not started", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  let status: RailEntry["status"] = { word: "not-started" };
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({ status }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const cases: readonly [RailEntry["status"], string][] = [
+    [{ word: "blocked", reason: "Waits for CAI-50" }, "blocked: Waits for CAI-50"],
+    [{ word: "blocked", reason: "Waiting on you, and on CAI-50", needYou: 1, notConnected: ["laptop", HOSTILE] }, `blocked: Waiting on you, and on CAI-50 (1 need you, laptop, ${HOSTILE_ESCAPED} not connected)`],
+    [{ word: "not-started", needYou: 2 }, "not started (2 need you)"],
+    [{ word: "not-started" }, "not started"],
+  ];
+  for (const [next, expected] of cases) {
+    status = next;
+    assert.equal((await cairn("show", "tracker")).out[0], `tracker  ${expected}`);
+    assert.equal((await cairn("list")).out[0], `tracker  ${HOSTILE_ESCAPED}  ${expected}  ${HOSTILE_ESCAPED}`);
+  }
 });
 
 // Purpose: a state added later cannot print without its own words.

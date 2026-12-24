@@ -4,7 +4,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 1. **Finish the Gemini balancer:** 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in when the connector there restarts anyway. 4.46 fits in anywhere.
 2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
-3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27 and 7.4, then 7.30, 7.3, 7.31 and 7.5, which start after 9.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.4, 9.5 and 9.2.
 
@@ -158,13 +158,13 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 4.27 Later: each lane has a secret of its own for the local gateway ports (CAI-6610)
 
-  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes.
+  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. A Codex started by hand on a member calls the port with no secret (4.29), so it needs one too. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes. The secret has to cover the port that 4.49 keeps open too.
 
-- [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
+- [x] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
 
   The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead, and reads its number from the file of 4.49. Starts after 4.22 and 4.49.
 
-- [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
+- [x] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
 
   Starts after 4.22, which changes the same installer. Covers a Codex that Cairn did not start. Its approach gate of Dec 8, 2026 assumed a key command that CAI-5609 removed since, so it needs a new gate.
 
@@ -244,7 +244,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 4.45. First find out why the page is switched off and whether the pinned version includes it in the image or downloads it on startup. If its own page cannot meet the ticket, Cairn's Usage page shows the same facts. Only the gateway machine can reach the page, and no key is shown in full.
 
-- [ ] 4.49 The connector keeps one Claude port open for programs started by hand, and writes its number to a file (CAI-6834)
+- [x] 4.49 The connector keeps one Claude port open for programs started by hand, and writes its number to a file (CAI-6834)
 
   Split from 4.28. The cairn half: 4.28 reads the number from the file. Lane ports do not change.
 
@@ -314,21 +314,21 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 4.22 and 7.22. Adds one state per account from a closed list to both readers, the plane's snapshot (wire version 2, no acceptance of 1), `cairn usage` and the page. The approach gate of Dec 23 set the list and the mapping; both are on the ticket. The account list in Settings is 7.23.
 
-- [ ] 7.2 The operator adds a codex-lb account and signs one in again from Settings (CAI-5012, rescoped)
+- [x] 7.2 The operator adds a codex-lb account and signs one in again from Settings (CAI-5012, rescoped)
 
   Starts after 7.29. Both use codex-lb's device flow. Settings shows the link and the code and the operator opens it; the agent-browser approval of row 7.2's first version waits until it is qualified against codex-lb. Adding an identity that is already listed refreshes that account, and Settings says so before the code shows. Sign in again is offered only for an account that a fresh read shows as needing sign-in. There is no cancel: the code works until it expires. Tests: disposable add and targeted re-login, mismatched identity, expired flow and a lost reply. Operator check: both actions on a disposable gateway; the PR says how it gets an account that needs sign-in. Properties: a targeted flow may change only the selected account.
 
-- [ ] 7.3 Manage TeamClaude accounts from Settings (CAI-5014, rescoped)
+- [ ] 7.3 The operator adds a Claude account and signs one in again from Settings (CAI-5014, rescoped)
 
-  Reuse the operator action path from 7.2 and the native TeamClaude admin API. Add via dashboard sign-in with agent-browser where qualified. Enable remove and re-login after the owner API can target and verify the exact account. TeamClaude 1.1.33 and later sign one named account in again and refuse a different one (CAI-5013), so 7.4 comes first. Tests: disposable add, exact-target remove and re-login, mismatched login leaves the account intact and a client key cannot manage accounts. Operator check: exercise the qualified actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
+  Starts after 7.30. Settings shows Anthropic's link; the operator signs in, copies the code Anthropic shows and pastes it into Settings. Sign in again is offered only for an account that a fresh read shows as needing sign-in, and it changes only that account: a sign-in with another account changes nothing. Tests: disposable add, exact-target sign-in, a mismatched sign-in, an expired or reused code, a lost reply, and a client key cannot manage accounts. Never an MCP tool. Operator check: both actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
 
-- [ ] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
+- [x] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
 
   Only the pin; the old one moves to the list of earlier versions from 7.26. Starts after 7.24, which can replace the container, and 7.27. The quota probe is 7.25. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 7.24 makes no copy.
 
 - [ ] 7.5 OPS (no PR): on the live gateway, the operator sees every account and signs one Claude and one Codex account in again from the web app (CAI-4482)
 
-  Closes the parent ticket of 7.1 to 7.3, 7.28 and 7.29. The Codex sign-in waits until a live account needs one.
+  Closes the parent ticket of 7.1 to 7.3 and 7.28 to 7.30. The Codex sign-in waits until a live account needs one.
 
 - [ ] 7.6 Later: Cairn signs a rejected TeamClaude account in again without the operator (CAI-4440)
 
@@ -402,7 +402,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 7.1. Uses the snapshot and the account row of the Usage page. View only; 7.2 and 7.3 add the actions.
 
-- [ ] 7.24 One command moves a TeamClaude container that Cairn runs to the pinned version, and a failed move puts the previous container back (CAI-6727)
+- [x] 7.24 One command moves a TeamClaude container that Cairn runs to the pinned version, and a failed move puts the previous container back (CAI-6727)
 
   Starts after 7.26. The command `cairn model-gateway update` runs after a yes; a Cairn upgrade never runs it. Cairn makes no copy of the data volume and restores none: a copy could overwrite the only sign-ins that still work, and user-config-resolution forbids copying provider credentials. Only this command continues a stopped move. codex-lb and the Gemini balancer are not moved by it. The approach gate of Dec 23 set this.
 
@@ -414,17 +414,25 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Comes before 7.24. Today Cairn knows only the current pin, so after a new pin it refuses the container it made. It gets a list of its earlier versions, and the upgrade prints one line with the 7.24 command.
 
-- [ ] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
+- [x] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
 
   Comes before 7.4. Today the entry of a missing container on an earlier version looks like the entry of a container that its owner made. An uninstall then keeps Cairn's own volume, sign-ins included. A container on the current version is not remembered at all, so after a later version change the new version would start on the old volume. A test fails when a version changes and the old one is not listed.
 
-- [ ] 7.28 Settings acts on codex-lb accounts through one operator path, and lists them from it (CAI-6831)
+- [x] 7.28 Settings acts on codex-lb accounts through one operator path, and lists them from it (CAI-6831)
 
   The operator action path that 7.3 and 9.5 reuse, the admin login read from a private file on the gateway machine with the narrowest role that a probe on a disposable codex-lb allows and that needs no write into codex-lb's database, and one owner read that gives each row its handle, label, state and usage. The approach gate of Dec 24 set this. Setting the config key needs a connector restart, which cuts running turns.
 
-- [ ] 7.29 The operator renames and removes a codex-lb account in Settings (CAI-6832)
+- [x] 7.29 The operator renames and removes a codex-lb account in Settings (CAI-6832)
 
   Starts after 7.28. Rename is here because accounts without a safe label look alike before a removal. A write is confirmed by reading the list back and is never sent again. Tests: disposable rename and removal, a retired handle and a lost reply.
+
+- [ ] 7.30 Settings lists the gateway's Claude accounts, read from TeamClaude (CAI-6874)
+
+  Starts after 9.5. The operator action path of 7.28, with a script inside the TeamClaude container: safe name, state and usage, view only. A gateway on an earlier TeamClaude keeps the Usage rows and says it needs an update.
+
+- [ ] 7.31 The operator removes a Claude account in Settings, and renames one if TeamClaude can (CAI-6875)
+
+  Starts after 7.3. Rename is included only if a probe shows that a reload keeps the running accounts.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -432,7 +440,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Answered on Dec 23, 2026: it can, and it can hold paid Claude and OpenAI keys too. Two endpoints with the same model name share the requests, and a failed Gemini request can go on to an endpoint, unless each endpoint has a prefix and the balancer insists on it. 9.4 and 9.5 build on it. The answers are on the ticket.
 
-- [ ] 9.2 The program in front of yo moves from agent-config into Cairn (CAI-6617)
+- [x] 9.2 The program in front of yo moves from agent-config into Cairn (CAI-6617)
 
   An optional service on the machine that has yo. agent-config drops its copy afterwards (CAI-6624).
 
@@ -444,9 +452,13 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   With a command on the gateway machine, the only place where an endpoint's key is entered or replaced. The spec gets the rules first, then an approach gate. Every write carries `If-Match`, and a stored key never leaves the gateway machine. An endpoint needs at least one model in its list; without one the balancer answers 400. The rules also cover taking Gemini out of the gateway: it deletes the endpoints and their keys, and the warning before it names them.
 
-- [ ] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
+- [x] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
 
-  Uses the operator action path of 7.28, and its rename and remove controls of 7.29. The path carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show. The director gets the same through an MCP tool.
+  Uses the operator action path of 7.28, and its rename and remove controls of 7.29. The path carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show.
+
+- [ ] 9.6 The director reads, renames, turns off and turns on these endpoints through an MCP tool (CAI-6867)
+
+  Every session that sees the account usage tool can read the list, and the host refuses lanes. Only the named director writes. The tool has no remove for now: it comes when 6.35 and 6.37 of `tracked-work-items` are proven.
 
 ## Tasks that left the plan
 
@@ -542,7 +554,7 @@ Their numbers are not used again.
     { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.29"], "complexity": "judgment", "gate": null },
-    { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.2", "7.4", "7.23"], "complexity": "judgment", "gate": null },
+    { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.30"], "complexity": "judgment", "gate": null },
     { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "7.24", "7.27"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
@@ -569,11 +581,14 @@ Their numbers are not used again.
     { "task": "7.27", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["7.26"], "complexity": "judgment", "gate": "none" },
     { "task": "7.28", "ticket": "CAI-6831", "noPr": null, "dependsOn": ["7.23"], "complexity": "judgment", "gate": "none" },
     { "task": "7.29", "ticket": "CAI-6832", "noPr": null, "dependsOn": ["7.28"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.30", "ticket": "CAI-6874", "noPr": null, "dependsOn": ["7.4", "7.23", "9.5"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.31", "ticket": "CAI-6875", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "The operator decides how a Codex lane chooses a company endpoint.", "complexity": "judgment", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-6765", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.5", "ticket": "CAI-6766", "noPr": null, "dependsOn": ["7.29", "9.4"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.5", "ticket": "CAI-6766", "noPr": null, "dependsOn": ["7.29", "9.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-6867", "noPr": null, "dependsOn": ["9.5"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

@@ -16,7 +16,7 @@ import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCr
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, launchSeat, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
@@ -286,6 +286,94 @@ void test("a run records each seat that finished a review, also one whose result
   assert.deepEqual(recorded, [["panel-kept", "reviewed", 1], ["panel-discarded", "config_error", 1], ["approach-kept", 0, 1]]);
 });
 
+void test("a patch too large for a signed-in seat starts no seat and leaves the request ID free", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = (message: string) => {
+    gitIn(repo, ["add", "-A"]);
+    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message]);
+  };
+  const lines = (count: number) => Array.from({ length: count }, (_, line) => `const line${line} = "0123456789012345678901234567890123456789";`).join("\n") + "\n";
+  gitIn(repo, ["init", "-q"]);
+  writeFileSync(join(repo, "removed.ts"), lines(1_500));
+  writeFileSync(join(repo, "large.ts"), lines(2_500));
+  commit("base");
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  // Stand-ins, so no seat can reach a signed-in CLI of this machine.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  for (const name of ["claude", "codex"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  // Deleting a file puts its bytes in the patch and leaves no post-image to drop.
+  rmSync(join(repo, "removed.ts"));
+  commit("remove");
+  let requests = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.method === "GET") return void response.writeHead(404).end();
+    requests += 1;
+    void text(request).then(() => response.writeHead(400).end());
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, file: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.file === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.file;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  const errors: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
+  const header = writeGatewayHeader(scratch, baseUrl);
+  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8") => {
+    writeFileSync(prompt, "x".repeat(promptBytes));
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
+    errors.length = 0;
+    requests = 0;
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
+      "--include", include], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const sizes = /no seat started\. (?:sonnet|conventions): Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
+    const seats = output[0] ? (JSON.parse(output[0]) as { seats: unknown[] }).seats.length : 0;
+    return { exitCode, sizes, seats, requests };
+  };
+  const far = 100_000;
+  const over = await run("patch-fit", far);
+  assert.ok(over.sizes, "the refusal names both sizes");
+  assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
+  // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
+  const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));
+  const byOne = await run("patch-fit", fitting + 1);
+  assert.equal(Number(byOne.sizes?.[1]) - Number(byOne.sizes?.[2]), 1);
+  assert.deepEqual([byOne.exitCode, byOne.seats, byOne.requests], [2, 0, 0]);
+  const fits = await run("patch-fit", fitting);
+  assert.deepEqual([fits.sizes, fits.seats], [null, 2]);
+  assert.ok(fits.requests > 0, "the gateway seat started");
+
+  // Codex holds this prompt and conventions, with its longer focus, does not.
+  process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
+  rmSync(join(bin, "claude"));
+  const uninstalled = await run("patch-no-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([uninstalled.sizes, uninstalled.seats], [null, 3]);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const replayed = await run("patch-no-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([replayed.sizes, replayed.seats, replayed.requests], [null, 3, 0]);
+  const installed = await run("patch-claude", fitting, "codex-gpt-6.2-sol,conventions,qwen3.8");
+  assert.deepEqual([installed.exitCode, installed.seats, installed.requests], [2, 0, 0]);
+  assert.ok(installed.sizes, "conventions does not fit once it can run");
+
+  writeFileSync(join(repo, "large.ts"), lines(2_500) + "const added = 1;\n");
+  commit("touch a large file");
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD~1"]);
+  const leftOut = await run("patch-left-out", 100);
+  assert.deepEqual([leftOut.sizes, leftOut.seats], [null, 2]);
+});
+
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-ended-panel-")));
   const profile = process.env.USERPROFILE;
@@ -308,6 +396,18 @@ void test("a start that admission refuses has still removed an ended panel's sea
   assert.equal(existsSync(ended), false);
 });
 
+void test("a panel on a machine never activated prints the command that sets it up", posix, async context => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-panel-unset-")));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const prompt = join(base, "prompt.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const messages: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
+  const args = ["--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
+  assert.equal(await runReviewPanelCommand(args, () => {}, { openAdmission: () => ReviewAdmission.open(join(base, "admission")) }), 2);
+  assert.deepEqual(messages, ["cairn review-panel: Review admission is not set up on this machine; run cairn review-panel activate\n"]);
+});
+
 void test("rejects an API stage outside the credential budget and invalid seat IDs", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "options-check", "--include", "qwen3.8,musewonder-1.0"];
   const options = parseReviewPanelOptions(args);
@@ -327,6 +427,77 @@ void test("Ember remains selectable by its caller ID", () => {
   const ember = parseReviewPanelOptions([...args, "--include", "ember1"]);
   if (ember === "help") assert.fail("Expected review options");
   assert.deepEqual(ember.seats.map(seat => seat.id), ["ember1-gw"]);
+});
+
+void test("the default panel and a named include carry both Codex seats", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "codex-seats"];
+  const selected = (...extra: string[]) => {
+    const options = parseReviewPanelOptions([...args, ...extra]);
+    if (options === "help") assert.fail("Expected review options");
+    return options.seats.map(seat => [seat.id, seat.model, seat.pool, seat.metered]).filter(([id]) => String(id).startsWith("codex-"));
+  };
+  const both = [["codex-gpt-6.2-sol", "gpt-6.2-sol", "codex-cap", false], ["codex-gpt-6.1-terra", "gpt-6.1-terra", "codex-cap", false]];
+  assert.deepEqual(selected(), both);
+  assert.deepEqual(selected("--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"), both);
+});
+
+// Echoes the model and effort it was started with, from the catalog a case chooses.
+function codexFixture(root: string, models: readonly string[]): string {
+  const executable = join(root, "codex");
+  writeFileSync(executable, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.179.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(${JSON.stringify(JSON.stringify({ models: models.map(slug => ({ slug })) }))});
+else process.stdin.resume().on("end", () => {
+  const started = args[args.indexOf("--model") + 1] + " " + args.find(arg => arg.startsWith("model_reasoning_effort="));
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change as " + started + " and found nothing to hold.\\nAPPROVE" }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
+});
+`, { mode: 0o700 });
+  return executable;
+}
+
+async function codexSeatOutcomes(context: TestContext, models: readonly string[]) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-codex-seats-")));
+  const codexHome = process.env.CODEX_HOME;
+  context.after(() => {
+    if (codexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = codexHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  process.env.CODEX_HOME = authority;
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  const repo = join(root, "repo");
+  gitIn(root, ["init", "-q", repo]);
+  emptyCommitCheckout(repo);
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "codex-models", "--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"]);
+  if (options === "help") assert.fail("Expected review options");
+  const codexCommand = codexFixture(root, models);
+  const profile = reviewPanelProfile({ seatIds: options.seats.map(seat => seat.id), codex: codexCommand });
+  const seatContext = { repo, head, baseRef: head, prompt: "Review fixture", timeoutMs: 600_000, signal: context.signal,
+    processGate: <TProcess,>(start: (record: (pid: number | undefined) => void) => TProcess) => Promise.resolve(start(() => undefined)) };
+  const outcomes = [];
+  for (const seat of options.seats) {
+    outcomes.push((await launchSeat(seat, seatContext, { ...options, codexCommand }, { direct: undefined, gateway: undefined }, profile)).outcome);
+  }
+  return outcomes;
+}
+
+const reviewText = (outcome: object | undefined) => (outcome as { text?: string }).text ?? JSON.stringify(outcome);
+
+void test("a Codex seat whose model the CLI does not offer is unavailable by name while Sol runs", posix, async context => {
+  const [sol, terra] = await codexSeatOutcomes(context, ["gpt-6.2-sol"]);
+  assert.match(reviewText(sol), /as gpt-6\.2-sol model_reasoning_effort="xhigh"/u);
+  assert.deepEqual(terra, { status: "unavailable", reason: "Codex CLI bundled model catalog for gpt-6.1-terra check failed (0.179.0)" });
+});
+
+void test("the Terra seat starts its own model at Sol's effort", posix, async context => {
+  const [, terra] = await codexSeatOutcomes(context, ["gpt-6.2-sol", "gpt-6.1-terra"]);
+  assert.match(reviewText(terra), /as gpt-6\.1-terra model_reasoning_effort="xhigh"/u);
 });
 
 void test("a paused seat is refused by name in review and approach modes and stays excludable", { skip: pausedSeatIds.length === 0 && "No seat is paused" }, () => {
@@ -556,7 +727,7 @@ void test("reclaims a dead reservation and retains an unresolved launch", posix,
   await admission.reserve("after-reclaim", "unknown", signal);
   await admission.launch("after-reclaim", signal, () => {});
   identity = "another-successor";
-  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /ownership unknown/u);
+  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /^Error: Review held by run after-reclaim \(process \d+\); restart this machine to clear it$/u);
 });
 
 void test("retains calibration exclusivity through stop and recovery", posix, async context => {
@@ -755,9 +926,9 @@ void test("an unaccounted run stops new starts and leaves a panel under way", po
   await admission.reserve("granted", "seats-two", signal);
   database.exec("INSERT INTO panels (id,boot,pid,birth,profile,phase) SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='under-way'");
   await launch("under-way");
-  await assert.rejects(launch("granted"), /Review ownership unknown/u);
+  await assert.rejects(launch("granted"), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   admission.enqueue("new", "seats-three");
-  await assert.rejects(admission.grant("new", signal), /Review ownership unknown/u);
+  await assert.rejects(admission.grant("new", signal), /^Error: Review held by run uncertain \(process \d+\); restart this machine to clear it$/u);
   assert.deepEqual(phases(), { "under-way": "running", granted: "reserved", uncertain: "unresolved" });
 });
 
@@ -1384,7 +1555,8 @@ type Listing = { status: number; body: unknown; held?: (response: ServerResponse
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
 type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch;
-  opened?: (admission: ReviewAdmission, directory: string) => Promise<void> };
+  opened?: (admission: ReviewAdmission, directory: string) => Promise<void>;
+  prepare?: (scratch: string, repo: string, bin: string) => void };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1396,6 +1568,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  disturbance.prepare?.(scratch, repo, bin);
   const requests: string[] = [];
   const server = createHttpServer((request, response) => {
     void text(request).then(body => {
@@ -1449,6 +1622,32 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   const stopped = stderr.join("").split("\n").filter(line => line.startsWith("Review round stopped: "));
   return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped };
 }
+
+void test("a hung Neon seat is left out at its own limit and the round passes", posix, async context => {
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 300_000 ? limit.signal : timeout(ms));
+  let started = "";
+  const expire = () => {
+    if (existsSync(started)) return limit.abort(new DOMException("fixture", "TimeoutError"));
+    if (!context.signal.aborted) setImmediate(expire);
+  };
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+    prepare: (scratch, repo, bin) => {
+      started = join(scratch, "agy-started");
+      writeFileSync(join(bin, "agy"), `#!/bin/sh\n: > '${started}'\nexec sleep 1000\n`, { mode: 0o700 });
+      writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://${["github", "com"].join(".")}/trig-point/cairn.git\n`);
+      mkdirSync(join(scratch, "cairn"), { recursive: true });
+      const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+        environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+      config.connector!.reviewNeonSignInFolder = scratch;
+      writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+      expire();
+    },
+  });
+  assert.deepEqual(round.seats.get("neon-agy"), ["unavailable", "The Neon seat passed its time limit of 300 s"], round.stderr);
+  assert.equal(round.exitCode, 0, round.stderr);
+});
 
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
 
@@ -1730,6 +1929,16 @@ void test("a seat launch that cannot be recorded stops the round", posix, async 
   assertStopped(round, stop, { "qwen3.8-gw": stop });
 });
 
+void test("a launch refused by a held machine stops the round with the holding run", posix, async context => {
+  const held = "Review held by run approach-1234 (process 4242); restart this machine to clear it";
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
+      () => action(() => { throw new Error(held); }), role, seat),
+  });
+  const stop = `Launch refused for seat qwen3.8-gw: ${held}`;
+  assertStopped(round, stop, { "qwen3.8-gw": stop });
+});
+
 void test("a seat that stalls for the idle limit is retried and the round goes on", posix, async context => {
   let launches = 0;
   let asked = 0;
@@ -1772,7 +1981,7 @@ async function assertSeatsStart(context: TestContext, listing: { status: number;
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
   assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
   assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
-  assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
+  assert.match(round.stderr, /^Yo adapter model list could not be read; gateway seats start unchecked$/mu);
 }
 
 void test("a refused model list lets the gateway seats start", posix, async context => {
@@ -1849,4 +2058,13 @@ void test("a checkout made with CRLF line endings is clean until its content cha
   writeFileSync(file, "first\r\nsecond\r\n");
   writeFileSync(join(repo, "extra.txt"), "untracked\r\n");
   assert.equal(await review("crlf-untracked"), refused);
+});
+
+void test("the Neon seat runs only when named and does not vote", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
+  const full = parseReviewPanelOptions(args);
+  const named = parseReviewPanelOptions([...args, "--include", "neon-agy"]);
+  if (full === "help" || named === "help") assert.fail("Expected review options");
+  assert.equal(full.seats.some(seat => seat.id === "neon-agy"), false);
+  assert.deepEqual(named.seats.map(seat => [seat.id, seat.voteWeight, seat.pool]), [["neon-agy", 0, null]]);
 });

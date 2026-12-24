@@ -311,6 +311,8 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
+    sessionSettings?: ActionExecutorOptions["sessionSettings"];
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
     platform?: NodeJS.Platform;
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
@@ -368,6 +370,8 @@ function actionWorld(
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+    sessionSettings: options.sessionSettings,
+    ...options.accounts,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.terminals,
   });
@@ -855,7 +859,7 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  const world = actionWorld(client, { platform: "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
+  const world = actionWorld(client, { platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
     list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true),
   }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
@@ -961,17 +965,20 @@ void test("native Windows fallback refuses pane input while the shell has a chil
   }
 });
 
-for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
-  void test(`a Windows GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+for (const [system, shell, scenario] of [
+  ["Windows", "powershell.exe", "confirms after 4 s"], ["Windows", "powershell.exe", "never confirms"],
+  ["macOS", "-zsh", "confirms after 4 s"], ["macOS", "-zsh", "never confirms"],
+] as const) {
+  void test(`a ${system} GitHub shell that ${scenario} is waited for, then refused only when silent`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
     const diagnostics: string[] = [];
-    const world = windowsGitHubStart("C:\\private bin", "powershell.exe", undefined, undefined, undefined, 60_000, true, diagnostics);
+    const world = windowsGitHubStart("C:\\private bin", shell, undefined, undefined, undefined, 60_000, true, diagnostics);
     const setupLines = () => diagnostics.filter(line => /setup (confirmed|refused)/u.test(line));
     const input = () => world.client.calls.find(call => call.method === "pane.send_input");
     await until(() => input() !== undefined || replies(world.link).length > 0, context.signal);
     const call = input() ?? assert.fail("No shell setup was sent");
     call.admit();
     await until(() => call.written, context.signal);
-    const ready = /WriteAllText\('([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
+    const ready = /(?:WriteAllText\(|: > )'([^']+ready)'/u.exec(String(call.params.text))?.[1] ?? assert.fail("Missing ready marker");
     context.after(() => rmSync(dirname(ready), { recursive: true, force: true }));
     // Time spent before the marker wait starts, which the logged total must include.
     world.clock.advance(1_000);
@@ -999,7 +1006,7 @@ for (const scenario of ["confirms after 4 s", "never confirms"] as const) {
     assert.deepEqual(setupLines(), [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: GitHub lane shell did not confirm setup.`]);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
       { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane shell did not confirm setup." } });
-    assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS.win32, `Refused after ${world.clock.nowMs} ms`);
+    assert.ok(world.clock.nowMs >= GITHUB_LANE_SHELL_CEILING_MS, `Refused after ${world.clock.nowMs} ms`);
     assert.equal(existsSync(dirname(ready)), true, "A late marker write would land on a missing folder");
   });
 }
@@ -5163,6 +5170,31 @@ void test("a pane that ends while its terminal is read is read again", async () 
   assert.equal(client.calls.filter(call => call.method === "pane.get").length, 2);
 });
 
+void test("only a key that names a terminal is written with the connect, with its terminal check", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  const world = actionWorld(client);
+  for (const request of [
+    actionRequest("pane.input", { paneId: "pane-a", text: "a" }, "agent"),
+    actionRequest("pane.input", { paneId: "pane-t", text: "a", expectedTerminalId: "term-a" }, "plain"),
+    actionRequest("pane.keys", { paneId: "pane-k", keys: ["ctrl+c"], expectedTerminalId: "term-a" }, "keys"),
+  ]) {
+    world.executor.receive(request, world.link);
+    await flushActionWork();
+  }
+  assert.deepEqual(client.calls.map(call => [call.method, call.options.writeWithConnect === true]), [
+    ["pane.send_text", false],
+    ["pane.send_text", true],
+    ["pane.get", true],
+    ["pane.send_keys", false],
+    ["pane.get", false],
+  ]);
+});
+
 const runPayload = { paneId: "pane-t", expectedTerminalId: "term-a", folder: "/work", command: "echo SECRET", nonce: "abc123def456" };
 const canonicalRefusal = new HerdrDaemonResponseError("pane_send_failed",
   "input contains a 4053-byte line but the terminal is in canonical mode with a 1024-byte limit; wait for the shell prompt and retry");
@@ -5307,7 +5339,9 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   const resumeFlags = ["--no-daemon", "resume", sessionId, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"];
   const client = new FakeDaemonClient();
   const diagnostics: string[] = [];
+  const sessionReads: string[] = [];
   const world = actionWorld(client, { diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
+    sessionSettings: target => { sessionReads.push(target.sessionId); return Promise.resolve({ model: "gpt-changed" }); },
     refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
     sessionLister: { find: () => Promise.resolve(true), list: unexpected },
     identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok" as const, records: [{
@@ -5330,6 +5364,7 @@ void test("a pinned Codex resume with no model is left to its pin, not refused f
   // The unmarked fake launch is refused further on; the point is which check refuses it.
   const reply = replies(world.link)[1];
   assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
+  assert.deepEqual(sessionReads, [], "a pinned session is never read for changed settings");
 });
 
 // The two texts agent-config's installer writes, spelled out here so the product's pattern is not its own oracle.
@@ -5516,4 +5551,40 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   await until(() => replies(world.link).length > 0, context.signal);
   assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
     diagnostics.join("\n"));
+});
+
+void test("cancelling a balancer account list aborts the read", async () => {
+  let signal: AbortSignal | undefined;
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { signIn: () => Promise.reject(new Error("unused")), write: () => Promise.reject(new Error("unused")), list: (given) => {
+    signal = given;
+    return new Promise((_resolve, reject) => { given.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
+  } } } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "list" }, "list"), world.link);
+  await flushActionWork();
+  assert.equal(signal?.aborted, false);
+  world.executor.receive(actionRequest("cancel", { targetRequestId: "list" }, "cancel-list"), world.link);
+  await flushActionWork();
+  assert.equal(signal?.aborted, true);
+});
+
+void test("a Claude account list reaches the Claude port, and reads not configured without one", async (context) => {
+  const unused = () => Promise.reject(new Error("unused"));
+  const listed = { status: "unavailable", reason: "unsupported" } as const;
+  for (const [claude, result] of [[{ list: () => Promise.resolve(listed) }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
+    const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
+      codex: { list: unused, write: unused, signIn: unused }, ...(claude === undefined ? {} : { claude }) } } });
+    world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "list" }, "claude-list"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "ok", result });
+  }
+});
+
+void test("a balancer sign-in reaches the sign-in port and not the writes", async (context) => {
+  const asked: unknown[] = [];
+  const unused = () => Promise.reject(new Error("unused"));
+  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { codex: { list: unused, write: unused,
+    signIn: (request) => { asked.push(request); return Promise.resolve({ status: "pending" }); } } } } });
+  world.executor.receive(actionRequest("balancer.accounts", { balancer: "codex", op: "add" }, "add"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.deepEqual(asked, [{ balancer: "codex", op: "add" }]);
 });

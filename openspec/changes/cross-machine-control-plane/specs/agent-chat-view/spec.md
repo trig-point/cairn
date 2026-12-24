@@ -166,7 +166,7 @@ A footer slot below the messages, which never scrolls with them, SHALL show the 
 - **THEN** the footer shows Working with a link to the terminal until the command finishes, and then the tool call (toggle on) or the next reply (toggle off) takes its place
 
 ### Requirement: A sent prompt shows at once and is replaced by its record
-A prompt sent from the agent page's composer SHALL show at once in the chat as "sent, not yet received", in the plain treatment rather than the caution family, because a one-second delay is not a problem. When a poll returns the recorded user message for it, the recorded message SHALL replace the echo in place and SHALL NOT be shown twice; the echo is matched to exactly one recorded user message and is keyed by that record's item id from then on. SEEN IN PANE on the recent-sends line SHALL NOT clear "sent, not yet received", because text seen in the pane is not the session's record of it.
+A prompt sent from the agent page's composer SHALL show at once in the chat as "sent, not yet received", in the plain treatment rather than the caution family, because a one-second delay is not a problem. When a poll returns the recorded user message for it, the recorded message SHALL replace the echo in place and SHALL NOT be shown twice. The page SHALL give each prompt a random delivery id, which the host claims before it saves or types anything and which the agent's record keeps. The id alone SHALL decide the receipt: a send is received when the host's page for its own machine and session names its id, whether or not its chat is open, and one record can receive several sends. The text SHALL NOT be compared. A received send stays received, and a refused one stays refused. After ten minutes without a receipt the echo SHALL go and the send SHALL read "Receipt not confirmed", which a later record still settles. SEEN IN PANE on the recent-sends line SHALL NOT clear "sent, not yet received", because text seen in the pane is not the session's record of it.
 
 #### Scenario: A prompt reaches the session
 - **WHEN** the operator sends a prompt from the composer while the chat is open
@@ -175,6 +175,14 @@ A prompt sent from the agent page's composer SHALL show at once in the chat as "
 #### Scenario: A repeated poll reply
 - **WHEN** two poll replies both carry the recorded message
 - **THEN** the message shows once, where the echo was
+
+#### Scenario: Two prompts in one record
+- **WHEN** the agent records two sent prompts as one message
+- **THEN** both echoes go, because the record holds both ids
+
+#### Scenario: The same id sent again
+- **WHEN** a prompt arrives at the host with an id that an earlier delivery holds
+- **THEN** nothing is typed, the first delivery and its pictures stay, and the send is reported unconfirmed, never refused
 
 ### Requirement: Transcript reads cross the connector inside a frame budget, for sessions the feed lists
 A transcript read SHALL travel to the agent's machine over its connector as request and reply uplink actions: `transcript.read`, a page of items before or after a cursor, and `transcript.item.read`, a chunk of one item's full output. Neither needs a lease, because observation is outside the lease. Each transcript reply frame SHALL be at most 128 KiB, and each item's inline text SHALL be clipped at the inline limit resolved through the config module (between 16 and 64 KiB), because action replies share the connector's single control connection with every other action reply and the feed, and one Codex item measured 1,033,893 characters. A transcript reply SHALL be written only after the previous transcript reply on the same session has drained from that control connection, judged by the control socket's buffered bytes rather than by the terminal's per-observation queue, which transcript replies do not use. Each item SHALL carry a revision that grows whenever the item changes (a tool call gaining its result, assistant text gaining a block, a message gaining its abandoned mark), and the web SHALL keep, for each item id, the highest revision it has seen, so a duplicated or late page never restores older content over newer. The sidecar SHALL refuse a transcript read, before anything is sent to the connector, for a session its feed does not list on that machine, except a pane's last-known session during the configured grace period after the pane's agent departs. Cursors SHALL be opaque to the browser, and refusals SHALL carry a typed code and never a path.

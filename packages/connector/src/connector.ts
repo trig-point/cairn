@@ -1,3 +1,5 @@
+import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
+import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
@@ -36,6 +38,7 @@ import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
 import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
+import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
@@ -91,6 +94,7 @@ import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
+import { HerdrRun } from "./herdr-run.ts";
 import { RestartSweep } from "./restart-sweep.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -305,6 +309,8 @@ export type FleetConnectorOptions = Readonly<{
   corpusReader?: CorpusReaderPort;
   reviewHistory?: ReviewHistoryRoute | undefined;
   subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
+  /** Lets a machine with no judge check that an earlier judge's reservation has ended. */
+  judgeReservationSettled?: (judgeRunId: string) => Promise<boolean>;
   paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
   corpusInbox?: CorpusInboxPort;
@@ -335,6 +341,7 @@ export type FleetConnectorOptions = Readonly<{
    * complete list is stamped from the store. Absent, lists carry no identity fields.
    */
   agentIdentities?: ConnectorAgentIdentities;
+  sessionSettings?: SessionSettingsReader;
   rosterMutation?: ActionRosterMutation;
   /** Absent leaves every spawned Claude pane to meet the workspace trust dialog itself. */
   seedTrust?: ActionExecutorOptions["seedTrust"];
@@ -378,6 +385,8 @@ export type FleetConnectorOptions = Readonly<{
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
+  providerAccounts?: BalancerAccounts;
+  providerEndpoints?: GatewayEndpointsPort;
   laneCredentials?: LaneCredentialReadings;
   sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
   gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
@@ -477,8 +486,12 @@ function processTableOptions(
   };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys"> {
-  return options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys };
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints"> {
+  return {
+    ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
+    ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
+    ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
+  };
 }
 
 function transcriptOptions(
@@ -526,6 +539,14 @@ export function allowsPaidJudgeOperation(operation: ReviewHistoryOperation): boo
     case "judge.fail": return !("subscription" in operation.arguments.details);
     default: return false;
   }
+}
+
+function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): void {
+  if (!tagged) {
+    throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
+  }
+  // The data host holds no subscription claim, and its own history client denies the receipt read.
+  if (link === null) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
 }
 
 export class FleetConnector {
@@ -583,6 +604,7 @@ export class FleetConnector {
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
+  private readonly herdrRun = new HerdrRun();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
   private readonly unroutedGemini: UnroutedGemini | undefined;
@@ -773,8 +795,11 @@ export class FleetConnector {
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+          agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
+            ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
+          sessionSettings: options.sessionSettings,
           ...processTableOptions(options),
           ...launchOptions(options),
           ...transcriptOptions(options),
@@ -958,7 +983,7 @@ export class FleetConnector {
     judgeDrained: boolean,
   ): Promise<void> {
     const gatewayClosed = this.options.stopReviewGateway === undefined || await budget.run(
-      "review gateway stop", this.options.stopReviewGateway, 500, 1_000,
+      "yo adapter stop", this.options.stopReviewGateway, 500, 1_000,
     );
     const reviewClosed = this.localReviewListener === undefined || await budget.run("review listener close", async () => {
       await (await this.localReviewListener)?.close();
@@ -1033,6 +1058,7 @@ export class FleetConnector {
       processInfo: async (paneId) =>
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
+      claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
@@ -1046,6 +1072,7 @@ export class FleetConnector {
       allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,
+      run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
   }
@@ -1274,10 +1301,7 @@ export class FleetConnector {
     const paid = window.paid;
     try {
       const scorer = !skip && !paid && link !== null ? this.options.subscriptionJudge : undefined;
-      if (!skip && !paid && !window.tagged) {
-        throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
-      }
-      if (!skip && !paid && scorer === undefined) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+      if (!skip && !paid) refuseSubscriptionRequest(window.tagged, link);
       if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
         return {
           ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
@@ -1314,11 +1338,16 @@ export class FleetConnector {
         return runPaidJudgeRound(request, callHistory, { ...options, admitExecution: this.options.paidJudge.admit(signal, window.budget, route) });
       }
       if (!skip) {
+        let tier: ReturnType<typeof subscriptionJudgeTier> | undefined;
         const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
           ...options,
-          ...(scorer === undefined || !window.tagged ? {} : { admission: scorer(signal, window.budget) }),
+          onJudge: identity => { tier = subscriptionJudgeTier(identity); },
+          ...(scorer === undefined || !window.tagged ? {
+            refuseUnclaimed: () => { throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine"); },
+            ...(this.options.judgeReservationSettled === undefined ? {} : { settled: this.options.judgeReservationSettled }),
+          } : { admission: scorer(signal, window.budget) }),
         });
-        return recovered === undefined ? undefined : { ...recovered, tier: subscriptionJudgeTier };
+        return recovered === undefined || tier === undefined ? recovered : { ...recovered, tier };
       }
       let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
       const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options,
@@ -1954,7 +1983,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -1970,6 +1999,7 @@ export class FleetConnector {
       ...terminals,
       ...agentParentSet,
       ...this.ticketHello(),
+      ...this.restartsHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2079,6 +2109,10 @@ export class FleetConnector {
     };
   }
 
+  private restartsHello(): Readonly<{ agentRestarts?: true }> {
+    return this.options.daemonClient === undefined ? {} : { agentRestarts: true };
+  }
+
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
     return this.options.daemonClient === undefined || this.laneIdentity() === undefined ? {} : { agentTicketSet: true };
   }
@@ -2130,15 +2164,23 @@ export class FleetConnector {
     const store = identities.cache.current();
     const processes = identities.processes;
     processes?.reader.observe(event, store, identities.port.herdrSession);
+    const generation = this.daemonGeneration;
+    const run = this.restartSweep === undefined ? undefined : this.herdrRun;
+    if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
+      run?.observe(generation, panes, store.kind !== "ok" ? undefined
+        : store.records.filter((record) => record.herdrSession === identities.port.herdrSession), event.agents);
+    }
     const stamped = stampFeedEvent(
       event,
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
-    const queue = identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0;
+    // A write before the run is decided would move the records its missing agents are read from.
+    const early = this.restartSweep !== undefined && generation !== undefined && !this.herdrRun.decided(generation);
+    const queue = !early && (identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0);
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.

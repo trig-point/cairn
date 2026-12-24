@@ -252,6 +252,8 @@ async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
 }
 
 const unitRow = (page: Page, name: string) => page.locator("[data-rail-unit] button.fleet-rail__row", { hasText: name }).first();
+/** The menu gives the focus back in a timer that runs after the menu has left the page. */
+const rowFocused = (page: Page, name: string) => page.locator(`[data-agent-name="${name}"]:focus`).waitFor();
 /** The order of the group's top-level rows, by the first agent name in each. */
 const shownOrder = (page: Page) => page.locator("[data-rail-unit]").evaluateAll((units) =>
   units.map((unit) => unit.querySelector("[data-agent-name]")?.getAttribute("data-agent-name")));
@@ -323,6 +325,7 @@ void test("the keyboard menu moves a row, disables the move an end cannot make, 
   await menuFor("api-orch");
   assert.deepEqual([await disabled("Move up"), await disabled("Move down")], [true, false]);
   await page.keyboard.press("Escape");
+  await rowFocused(page, "api-orch");
   await menuFor("scratch");
   assert.deepEqual([await disabled("Move up"), await disabled("Move down")], [false, true]);
   await page.getByRole("menuitem", { name: "Move up" }).press("Enter");
@@ -414,26 +417,25 @@ void test("focus stays on a row moved from its menu, so the next move needs no t
     const { requestId, operation } = window.railWire.sent.at(-1)!;
     window.railWire.reply({ type: "fleet.rail-groups.snapshot", requestId, groups: operation.action === "replace" ? operation.groups : [] });
   });
-  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-agent-name"));
   await unitRow(page, "api-orch").focus();
   await move("Move down");
   assert.deepEqual(await sentOrders(page), [[away, second, first, last]]);
   await accept();
   await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-orch"]`).waitFor();
-  assert.equal(await focused(), "api-orch");
+  await rowFocused(page, "api-orch");
   await move("Move up");
   await accept();
   await page.locator(`[data-rail-unit]:first-child [data-agent-name="api-orch"]`).waitFor();
-  assert.equal(await focused(), "api-orch");
+  await rowFocused(page, "api-orch");
   assert.deepEqual(await sentOrders(page), [[away, second, first, last], [away, first, second, last]]);
   // A long press opens the menu with a contextmenu event alone, while the focus is on another row.
   await unitRow(page, "scratch").focus();
   await move("Move down", () => unitRow(page, "api-orch").dispatchEvent("contextmenu"));
-  assert.equal(await focused(), "api-orch", "after a long press");
+  await rowFocused(page, "api-orch");
   await accept();
   await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-orch"]`).waitFor();
   await unitRow(page, "scratch").focus();
   await move("Move up", () => unitRow(page, "api-orch").click({ button: "right" }));
-  assert.equal(await focused(), "api-orch", "after a right click");
+  await rowFocused(page, "api-orch");
   await page.context().close();
 });

@@ -26,10 +26,10 @@ export interface SentImageSource {
 /** The app's dialog, opened from the thumbnail, that shows the full-size image. */
 export type SentImageViewer = ComponentType<Readonly<{ url: string; label: string; children: ReactElement }>>;
 
-/** The browser's copies for a recorded message's boxes, each shown until the host's picture is drawn. */
+/** The browser's copies by image ID, each shown until the host's picture is drawn. */
 export interface SentCopies {
-  readonly of: (itemId: string) => readonly (string | undefined)[] | undefined;
-  readonly drawn: (itemId: string, index: number) => void;
+  readonly of: (imageId: string) => string | undefined;
+  readonly drawn: (imageId: string) => void;
 }
 
 const SentCopiesContext = createContext<SentCopies | null>(null);
@@ -178,7 +178,7 @@ function SentImageBox({ image, label, words, copy, onDrawn, watch, Viewer }: {
   const notice = noticeOf(state, load.view);
   const shown = url !== undefined && drawn;
   const standIn = state === "kept" && !shown ? copy : undefined;
-  useEffect(() => { if (shown) onDrawn(); }, [shown, onDrawn]);
+  useEffect(() => { if (shown || state !== "kept") onDrawn(); }, [shown, state, onDrawn]);
   return (
     <li className={BOX_CLASS} data-chat-sent-image={id} ref={boxRef}>
       {shown ? null : standIn !== undefined ? <Picture label={label} url={standIn} /> : (
@@ -202,8 +202,6 @@ function SentImageBox({ image, label, words, copy, onDrawn, watch, Viewer }: {
 export function PromptContent({ item }: { item: Extract<TranscriptItem, { kind: "you" }> }): React.JSX.Element {
   const loading = useContext(SentImagesContext);
   const copies = useContext(SentCopiesContext);
-  const copied = copies?.of(item.itemId);
-  const { itemId } = item;
   const images = loading === null ? [] : item.images ?? [];
   const { text, words } = splitImageWords(item.text, images.length);
   return (
@@ -213,11 +211,11 @@ export function PromptContent({ item }: { item: Extract<TranscriptItem, { kind: 
         <ul aria-label="Sent images" className={LIST_CLASS}>
           {images.map((image, index) => (
             <SentImageBox
-              copy={copied?.[index]}
+              copy={copies?.of(image.id)}
               image={image}
               key={image.id}
               label={imageLabel(images.length, index)}
-              onDrawn={() => copies?.drawn(itemId, index)}
+              onDrawn={() => copies?.drawn(image.id)}
               Viewer={loading.Viewer}
               watch={loading.watch}
               words={words[index] as string}

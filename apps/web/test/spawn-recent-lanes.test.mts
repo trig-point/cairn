@@ -4,7 +4,7 @@ import test, { before } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RecentClosedLane } from "@cairn/contract";
 import type { RecentlyClosedLanesProps } from "../src/features/spawn/components/RecentlyClosedLanes.tsx";
-import { draftFromRecentLane, recentLanesRefreshKey } from "../src/features/spawn/state.ts";
+import { draftFromRecentLane, emptySpawnDraft, recentLanesRefreshKey, updateSpawnDraft } from "../src/features/spawn/state.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
@@ -76,4 +76,13 @@ void test("RecentlyClosedLanes shows a closed Muse row with no reopen button or 
   assert.match(markup, /muse/u);
   assert.equal((markup.match(/<button/gu) ?? []).length, 1);
   assert.equal(/<button[^>]*>[^]*muse-lane[^]*<\/button>/u.test(markup), false);
+});
+
+void test("choosing a Claude or Codex conversation empties model and effort, and a Gemini one keeps them", () => {
+  const lane = { name: "lane", machine: "box-a", endedAt: null, workingDirectory: "/work", sessionId: SESSION, model: "opus", effort: "high" as const };
+  for (const [kind, kept] of [["claude", ["", ""]], ["codex", ["", ""]], ["gemini", ["opus", "high"]]] as const) {
+    const recent = draftFromRecentLane({ ...lane, kind });
+    const chosen = updateSpawnDraft({ ...emptySpawnDraft, kind, model: "opus", effort: "high" }, "resume", SESSION);
+    assert.deepEqual([[recent.model, recent.effort], [chosen.model, chosen.effort]], [kept, kept], kind);
+  }
 });

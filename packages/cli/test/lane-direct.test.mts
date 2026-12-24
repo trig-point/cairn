@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
+import { writeCodexDefault, readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
 import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runLaneDirectCommand } from "../src/lane-direct.ts";
+import { openDirectRuntime } from "../src/lane-direct-runtime.ts";
+import { memberFixture, memberRequest } from "./member-install-fixture.mts";
+import { runMemberInstall } from "./support/isolated-install-commands.mts";
 
 const sessionId = "f6f2e92c-da31-4f0b-8f8b-e2826f65afde";
 const cwd = join(tmpdir(), "cairn-direct-test");
 const pane = { pane_id: "pane", terminal_id: "terminal", cwd };
 const launchProcess = { pid: 11, startedAtMs: 100 };
+const AT_LAUNCH = "2026-12-20T12:00:00.000Z";
 const launchSettings = { permissionMode: "bypass", model: "gemini-4-neon", effort: "high" } as const;
 
 const mismatches: Record<string, NonNullable<Parameters<typeof fixture>[1]>> = {
@@ -53,7 +57,7 @@ function fixture(kind: "claude" | "codex" | "gemini", input: {
   let now = 0;
   let starts = 0;
   const runtime = {
-    allowBypass: input.allowBypass ?? true, socket: "test-socket", now: () => now,
+    allowBypass: input.allowBypass ?? true, socket: "test-socket", now: () => now, startedAtMs: () => Promise.resolve(Date.parse(AT_LAUNCH)),
     wait: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); },
     request: (method: string, params: Readonly<Record<string, unknown>>, _type: string, options?: DaemonRequestOptions) => {
       requests.push(method);
@@ -169,6 +173,7 @@ void test("register writes a missing record and reuses a matching record", async
   assert.equal(first.kind, "ok");
   assert.equal(first.records.length, 1);
   const prior = first.records[0]!;
+  assert.equal(prior.launchedAtMs, Date.parse(AT_LAUNCH), "an adopted agent's launch time is its process start");
   await registerAgentIdentity(storePath, { ...prior, launchSettings }, []);
   assert.ok(prior.launchTerminalId);
   await rewriteIdentityHints(storePath, [{
@@ -237,3 +242,28 @@ for (const [scenario, warning] of registerRefusals) {
     assert.deepEqual(await readAgentIdentities(storePath), before);
   });
 }
+
+void test("a direct local-login Codex lane names the openai provider only over Cairn's block", { skip: process.platform === "win32" }, async (context) => {
+  const input = await memberFixture("darwin");
+  context.after(() => input.close());
+  input.control.admission = { kind: "admitted", nodeId: memberRequest.nodeId!,
+    modelGateway: { mode: "gateway", gatewayNodeId: "host", relayUrl: "ws://127.0.0.1:9", balancers: ["codex"] } };
+  const installed = await runMemberInstall({ ...memberRequest, gatewayClientPorts: { codex: 23_457 } }, input.context);
+  assert.equal(installed.status, "written", JSON.stringify(installed));
+  const written = JSON.parse(await readFile(input.paths.configPath, "utf8")) as { connector: { transcript?: Record<string, unknown> } };
+  written.connector.transcript = { ...written.connector.transcript, codexExecutablePath: process.execPath };
+  await writeFile(input.paths.configPath, JSON.stringify(written));
+  const codexHome = join(input.root, "lane-codex");
+  await mkdir(codexHome);
+  const config = join(codexHome, "config.toml");
+  const flags = async () => {
+    const runtime = await openDirectRuntime({ environment: { ...input.context.environment, CODEX_HOME: codexHome }, print: () => undefined, warn: () => undefined });
+    return (await runtime.prepareStart({ kind: "codex", name: "direct-test", args: [], bypass: false, flags: [], settings: launchSettings })).routeFlags;
+  };
+  await writeFile(config, "model_provider = 'mine'\n");
+  assert.deepEqual(await flags(), [], "the person's own provider");
+  await writeFile(config, "");
+  assert.deepEqual(await flags(), [], "no block");
+  await writeCodexDefault(config, { port: 1, node: "/node", entry: "/bin.js" });
+  assert.deepEqual(await flags(), ["-c", "model_provider='openai'"], "the block");
+});

@@ -75,6 +75,32 @@ void test("CAI-5554: Blocked tickets lists every open ticket with an open blocke
   assert.match(unlaned, /Blocked tickets 1 CAI-5411 waits for CAI-5126 Other project/u);
 });
 
+void test("a counted ticket whose task is Not read or Not found says why its wait is not known in that row, and is not listed again", () => {
+  const worst = selected(webV1WorstCasePage);
+  const unread = (["not-read", "not-found"] as const).map((state, index) => ({ ...worst.keel!.tasks[0]!, task: `99.${index + 1}`, state, dependsOn: [],
+    ticket: { where: "external" as const, identifier: `EXT-${index + 1}` }, ...(state === "not-read" ? { notRead: "never-read" as const } : {}) }));
+  const readyTickets = unread.map(({ task, ticket }) => ({ issueRef: { connectionId: "linear", externalId: `id-${task}` }, identifier: ticket.identifier, task, reason: "readiness-not-confirmed" as const }));
+  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, members: [], taskMapping: [], assignments: [], keel: { ...worst.keel!, tasks: unread }, readyTickets } }));
+  const rows = markup.split("<li>").slice(1);
+  assert.deepEqual(readyTickets.map(({ identifier }) => rows.filter((row) => row.includes(`>${identifier}</code>`)).map((row) => row.includes("Cannot tell if waiting: plan or tickets not up to date"))), [[true], [true]]);
+  assert.doesNotMatch(markup, /Other ready tickets/u);
+});
+
+void test("Blocked tickets also lists a ticket that only the plan holds, with its open earlier tasks", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const [first] = tracker.members ?? [];
+  assert.ok(first);
+  const open = { ...first, category: "unstarted" as const, blockedBy: [] };
+  const shown = (earlierTasks?: NonNullable<ProjectDetail["members"]>[number]["earlierTasks"]) => text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, ...(earlierTasks === undefined ? {} : { earlierTasks }) }] } });
+  assert.ok(shown([{ task: "4.1", ticket: "CAI-7" }, { task: "4.12" }]).includes(`Blocked tickets 1 ${first.identifier} waits for Task 4.1 · CAI-7 Task 4.12`));
+  assert.match(shown(), /Blocked tickets 0 No blocked tickets/u);
+  const [blocker] = tracker.members?.[1]?.blockedBy ?? [];
+  assert.ok(blocker);
+  const both = text(sections.BlockedBy, { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...open, blockedBy: [blocker], earlierTasks: [{ task: "4.1", ticket: blocker.identifier }, { task: "4.12" }] }] } });
+  assert.equal(both.split(blocker.identifier).length - 1, 1, both);
+  assert.match(both, / Task 4\.12/u);
+});
+
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
   assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
 });
@@ -236,4 +262,34 @@ void test("CAI-6174: a task with no ticket reads No ticket in every Issues list,
   assert.match(text(sections.OtherOpenIssues, { detail: only(task("1.1", "ready", null), task("1.2", "ready")) }), / 1\.1 Title 1\.1 No ticket No lane 1\.2 Title 1\.2 No lane /u);
   assert.match(text(sections.CompletedIssues, { detail: only(task("1.1", "done", null), task("1.2", "done")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
   assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", null), task("1.2", "waiting")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
+});
+
+void test("a ready row says since when nobody has been on its ticket, or why that is not known, and an unlisted one reads No lane", () => {
+  const worst = selected(webV1WorstCasePage);
+  const [waiting, unclear, other] = worst.keel!.tasks.filter((task) => task.state === "ready").map(({ task }) => task);
+  const ref = { issueRef: { connectionId: "linear", externalId: "id-1" }, identifier: "CAI-1" };
+  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, readyTickets: [
+    { ...ref, task: waiting!, since: "2026-12-24T12:00:00.000Z" }, { ...ref, task: unclear!, reason: "lanes-not-read" }] } }));
+  const row = (task: string) => markup.split("<li>").find((item) => item.includes(`<code>${task}</code>`))?.replace(/<[^>]+>/gu, " ") ?? "";
+  assert.match(row(waiting!), /Ready, no lane, seen since Dec 24, 7:00 AM ET/u);
+  assert.match(row(unclear!), /Cannot tell if waiting: lanes not read/u);
+  assert.match(row(other!), /No lane/u);
+  assert.doesNotMatch(row(other!), /Ready, no lane|Cannot tell/u);
+});
+
+void test("every ticket the project counts is on the page once with its key and its time or reason, whatever row it has", () => {
+  const worst = selected(webV1WorstCasePage);
+  const taskIn = (state: string) => worst.keel!.tasks.find((task) => task.state === state)!.task;
+  const outside = outsideKeel(worst).openUnassigned[0]!;
+  const ticket = (identifier: string, task: string | null) => ({ issueRef: { connectionId: "linear", externalId: `internal-${identifier}` }, identifier, task, reason: "readiness-not-confirmed" as const });
+  // Only a task whose ticket another project holds has a row under In flight.
+  const elsewhere = { ...worst.keel!.tasks[0]!, task: "99.1", state: "in-flight" as const, dependsOn: [],
+    ticket: { where: "tracked" as const, identifier: "AAA-7", itemId: "billing", projectName: "Billing", category: "started" as const, workflowStateName: "In Progress", url: worst.members![0]!.url } };
+  const readyTickets = [ticket("AAA-7", elsewhere.task), ticket("AAA-1", taskIn("ready")), ticket("AAA-2", taskIn("waiting")), ticket("AAA-3", taskIn("in-flight")), ticket("AAA-4", taskIn("done")), ticket("AAA-5", null),
+    ticket("AAA-6", taskIn("ready")), { ...ticket(outside.identifier, null), issueRef: (outside as unknown as { issueRef: { connectionId: string; externalId: string } }).issueRef }];
+  const markup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: { ...worst, keel: { ...worst.keel!, tasks: [...worst.keel!.tasks, elsewhere] }, readyTickets } }));
+  const rows = markup.split("<li>").filter((row) => row.includes("Cannot tell if waiting: plan or tickets not up to date"));
+  assert.deepEqual(readyTickets.map(({ identifier }) => rows.filter((row) => row.includes(`>${identifier}</code>`)).length), readyTickets.map(() => 1));
+  assert.doesNotMatch(markup, /internal-/u);
+  assert.equal(hasOtherOpen({ ...selected(trackedWorkSamplePage("muse")), readyTickets: [ticket("AAA-5", null)] }), true);
 });

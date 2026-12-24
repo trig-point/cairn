@@ -1,0 +1,287 @@
+import type { ExternalRef, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
+import { currentKeelReads, keelObservation } from "./tracked-work-keel-notes.ts";
+import { KEEL_NOTICE_STARTUP_GRACE_MS } from "./tracked-work-keel-notices.ts";
+import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
+import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
+import { buildKeelTicketResolver, placeTickets, planTaskStates } from "./tracked-work-page.ts";
+import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
+import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { ReadyWaitRow, TrackedWorkStore, WaitCover } from "./tracked-work-store.ts";
+
+/** A ready ticket's links are checked every half hour, so adding half as much again leaves room for a late read. */
+const READY_LINKS_MAX_AGE_MS = 1.5 * READY_LINKS_INTERVAL_MS;
+
+type LaneDoubt = "lanes-not-read" | "machine-list-not-current" | "last-lane-machine-not-reporting" | "lane-ticket-not-read" | "host-just-started";
+type PullRequestDoubt = "pull-requests-not-read" | "pull-requests-refused" | "pull-requests-failed" | "pull-requests-too-old";
+type WaitDoubt = "readiness-not-confirmed" | LaneDoubt | PullRequestDoubt;
+
+/** `waits` is longest first. `planKey` is the key the plan last named the ticket by. `switchedOff` names the machines whose lanes nobody can see now. */
+export type ReadyWaitsAnswer = Readonly<{
+  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
+  cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: WaitDoubt }>[];
+  switchedOff: readonly string[];
+}>;
+
+/** `ready` is null when a read it depends on is missing, failed or old. */
+type Readiness = Readonly<{ issueRef: ExternalRef; planKey: string; ready: boolean | null }>;
+
+export type ReadyWaitsInput = Readonly<{
+  rows: readonly ReadyWaitRow[];
+  readiness: readonly Readiness[];
+  /** Undefined when the lanes could not be read. */
+  fleet: FleetReading | undefined;
+  issueOf: TicketIndex;
+  /** The tracked ticket's own key, to recognize a lane whose key names two issues. */
+  keyOf: (issueRef: ExternalRef) => string | undefined;
+  prReadsOf: (issueRef: ExternalRef) => TicketPrReads;
+  now: number;
+  startedAt: number;
+}>;
+
+type Assessed = Readiness & Readonly<{ row: ReadyWaitRow | undefined; cover: WaitCover | null; doubt: WaitDoubt | null }>;
+
+/** The project's tickets that wait with nobody on them, and those it cannot judge. Pure: it reads no store and no clock. */
+function readyWaits(input: ReadyWaitsInput): ReadyWaitsAnswer {
+  const open = assess(input).filter(({ ready, row, cover }) => ready !== false && row !== undefined && cover === null);
+  return {
+    waits: open.flatMap(({ issueRef, planKey, row, doubt }) => doubt === null && row!.since !== null ? [{ issueRef, planKey, since: row!.since }] : [])
+      .sort((left, right) => Date.parse(left.since) - Date.parse(right.since)),
+    cannotTell: open.flatMap(({ issueRef, planKey, doubt }) => doubt === null ? [] : [{ issueRef, planKey, reason: doubt }]),
+    switchedOff: notConnected(input.fleet).sort(),
+  };
+}
+
+function assess(input: ReadyWaitsInput): Assessed[] {
+  const rows = new Map(input.rows.map((row) => [refKey(row.issueRef), row]));
+  return input.readiness.map((ticket) => {
+    const { issueRef, ready } = ticket;
+    const row = rows.get(refKey(issueRef));
+    if (ready === false) return { ...ticket, row, cover: null, doubt: null };
+    const pullRequests = pullRequestsOf(input.prReadsOf(issueRef), input.now);
+    const cover = laneOn(issueRef, input) ?? pullRequests.cover;
+    return { ...ticket, row, cover, doubt: cover !== null ? null : ready === null ? "readiness-not-confirmed" : laneDoubt(issueRef, row, input) ?? pullRequests.doubt };
+  });
+}
+
+function laneOn(issueRef: ExternalRef, { fleet, issueOf }: ReadyWaitsInput): WaitCover | null {
+  const wanted = refKey(issueRef);
+  const lane = fleet?.roster.find(({ nodeId, message: { ticket } }) => {
+    const issue = ticket?.status === "known" && fleet.stamping.has(nodeId) ? issueOf(ticket.key) : undefined;
+    return issue !== undefined && refKey(issue) === wanted;
+  });
+  return lane === undefined ? null : { kind: "lane", node: lane.nodeId, name: lane.message.name };
+}
+
+function laneDoubt(issueRef: ExternalRef, row: ReadyWaitRow | undefined, { fleet, issueOf, keyOf, now, startedAt }: ReadyWaitsInput): LaneDoubt | null {
+  if (fleet === undefined || fleet.stamping.size === 0) return "lanes-not-read";
+  const last = row?.cover?.kind === "lane" ? row.cover : undefined;
+  if (last !== undefined && fleet.notReporting.has(last.node)) return "last-lane-machine-not-reporting";
+  if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return "machine-list-not-current";
+  if (now - startedAt < KEEL_NOTICE_STARTUP_GRACE_MS && notConnected(fleet).length > 0) return "host-just-started";
+  const key = keyOf(issueRef)?.toUpperCase();
+  const unread = fleet.roster.some(({ nodeId, message: { name, ticket } }) => fleet.stamping.has(nodeId) && (ticket?.status === "known"
+    ? ticket.key.toUpperCase() === key && issueOf(ticket.key) === undefined
+    // Review and design lanes never name a ticket, so only this ticket's last lane leaves doubt without one.
+    : nodeId === last?.node && name === last.name));
+  return unread ? "lane-ticket-not-read" : null;
+}
+
+const notConnected = (fleet: FleetReading | undefined): string[] =>
+  [...fleet?.notReporting.values() ?? []].filter(({ reason }) => reason === "offline" || reason === "never-connected").map(({ machine }) => machine);
+
+/** An open pull request in a recent read counts even when a later read failed; "none" needs the latest reads to have succeeded. */
+function pullRequestsOf({ latest, confirmed }: TicketPrReads, now: number): Readonly<{ cover: WaitCover | null; doubt: PullRequestDoubt | null }> {
+  const doubtful = (doubt: PullRequestDoubt) => ({ cover: null, doubt });
+  const recent = (readAt: string, limitMs: number) => now - Date.parse(readAt) <= limitMs;
+  const linksRecent = confirmed !== null && recent(confirmed.readAt, READY_LINKS_MAX_AGE_MS);
+  const pullRequests = (confirmed?.pullRequests ?? []).map(({ prRef, row }) => ({ prRef, row, status: confirmedPrStatus(row) }));
+  const open = pullRequests.filter(({ status }) => status?.snapshot.state === "open");
+  const seen = open.find(({ status }) => recent(status!.readAt, PR_STATUS_MAX_AGE_MS));
+  if (linksRecent && seen !== undefined) return { cover: { kind: "pull-request", id: seen.prRef.externalId }, doubt: null };
+  if (latest === "refused") return doubtful("pull-requests-refused");
+  if (latest === "failed") return doubtful("pull-requests-failed");
+  if (confirmed === null) return doubtful("pull-requests-not-read");
+  if (!linksRecent) return doubtful("pull-requests-too-old");
+  if (pullRequests.some(({ row }) => "latest" in row && row.latest.outcome === "failed")) return doubtful("pull-requests-failed");
+  if (pullRequests.some(({ row }) => !("latest" in row))) return doubtful("pull-requests-not-read");
+  return open.length > 0 ? doubtful("pull-requests-too-old") : { cover: null, doubt: null };
+}
+
+/** The row to store for a ticket, or its stored row when nothing confirmed changes it. */
+function nextRow({ issueRef, planKey, ready, row, cover, doubt }: Assessed, { fleet, now }: ReadyWaitsInput): ReadyWaitRow | undefined {
+  if (row === undefined && ready !== true) return undefined;
+  if (cover !== null) {
+    // A pull request does not prove that the lane on a silent machine ended.
+    const laneUnseen = row?.cover?.kind === "lane" && cover.kind === "pull-request" && fleet?.stamping.has(row.cover.node) !== true;
+    return { issueRef, since: null, cover: laneUnseen ? row.cover : cover, planKey };
+  }
+  const starts = ready === true && doubt === null && (row?.since ?? null) === null;
+  // A new wait forgets the last cover: its end was seen, so its machine going silent later raises no doubt.
+  return starts ? { issueRef, since: new Date(now).toISOString(), cover: null, planKey } : { issueRef, since: row?.since ?? null, cover: row?.cover ?? null, planKey };
+}
+
+type Board = Readonly<{ stamp: number; ticketsOf: ReturnType<typeof buildKeelTicketResolver>; issueOf: TicketIndex; keys: ReadonlyMap<string, string> }>;
+
+/**
+ * Whether each ticket in the project's plan, and each stored one, is still ready. False needs a confirmed reason: started,
+ * finished, waiting for an event or an open task, or no longer in the plan.
+ */
+function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonly ReadyWaitRow[], board: Board, outside: OutsideEntries,
+  { now, staleAfterMs, holderIsCurrent }: Readonly<{ now: number; staleAfterMs: number | null; holderIsCurrent: (item: TrackedItem) => boolean }>): Readiness[] {
+  const project = newestConfirmed(evidence.project);
+  const keel = keelObservation(item, evidence);
+  if (keel === undefined) {
+    const latest = evidence.project[0]?.latest;
+    const current = latest?.outcome === "read" && (staleAfterMs === null || now - Date.parse(latest.readAt) <= staleAfterMs);
+    const confirmed = current && !keelLinkUnreadable(item, project) && keelSourceOf(item, project) === null;
+    return rows.map(({ issueRef, planKey }) => ({ issueRef, planKey, ready: confirmed ? false : null }));
+  }
+  const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
+  if (reads.kind !== "current") return rows.map(({ issueRef, planKey }) => ({ issueRef, planKey, ready: null }));
+  const answered = outsideCategories(outside, now, staleAfterMs);
+  const placed = placeTickets(reads.keel, reads.present, board.ticketsOf(item));
+  const { planned, states } = planTaskStates(reads.keel, reads.present, placed, answered);
+  const own = new Map(reads.present.map((member) => [member.identifier.toUpperCase(), member]));
+  const tasks = new Map(reads.keel.tasks.map((task) => [task.task, task]));
+  const isCurrent = ({ ticket }: KeelTask): boolean => {
+    if (ticket === null) return true;
+    const key = ticket.toUpperCase();
+    const holder = placed.tracked.get(key);
+    return own.has(key) || (holder === undefined ? answered.has(key) && outside.get(key)?.failure === null : holderIsCurrent(holder.item));
+  };
+  const memberOf = ({ ticket }: KeelTask) => ticket === null ? undefined : own.get(ticket.toUpperCase()) ?? placed.tracked.get(ticket.toUpperCase())?.member;
+  const readyOf = (task: KeelTask): boolean | null => {
+    const before = earlierTasks(task, tasks);
+    const settled = isCurrent(task) && (planned.get(task.task)!.state === "finished" || states.get(task.task) === "in-flight");
+    if (settled || task.waitsFor !== undefined || before.some((earlier) => planned.get(earlier.task)!.state === "open" && isCurrent(earlier))) return false;
+    return states.get(task.task) === "ready" && [task, ...before].every(isCurrent) ? true : null;
+  };
+  const inPlan = new Map(reads.keel.tasks.flatMap((task) => {
+    const member = memberOf(task);
+    return member === undefined ? [] : [[refKey(member.issueRef), { issueRef: member.issueRef, planKey: task.ticket!.toUpperCase(), ready: readyOf(task) }] as const];
+  }));
+  const named = new Set(reads.keel.tasks.flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]));
+  const dropped = ({ issueRef, planKey }: ReadyWaitRow): boolean => !named.has(planKey) && !named.has(board.keys.get(refKey(issueRef)) ?? planKey);
+  return [...inPlan.values(), ...rows.filter(({ issueRef }) => !inPlan.has(refKey(issueRef))).map((row) => ({ issueRef: row.issueRef, planKey: row.planKey, ready: dropped(row) ? false : null }))];
+}
+
+type KeelTask = StoredSnapshot<"keel">["tasks"][number];
+
+function earlierTasks(task: KeelTask, tasks: ReadonlyMap<string, KeelTask>): KeelTask[] {
+  const found = new Set(task.dependsOn);
+  for (const id of found) for (const earlier of tasks.get(id)!.dependsOn) found.add(earlier);
+  return [...found].map((id) => tasks.get(id)!);
+}
+
+type Evidence = Pick<ItemEvidence, "project" | "membership" | "keel">;
+
+export type ReadyWaitsOptions = Readonly<{
+  store: TrackedWorkStore;
+  fleet: () => FleetReading;
+  now?: () => number;
+  diagnostics?: (message: unknown) => void;
+}>;
+
+/** Tracks, for each project, when each ready ticket first had nobody on it. */
+export class ReadyWaits {
+  readonly #options: ReadyWaitsOptions;
+  readonly #now: () => number;
+  readonly #startedAt: number;
+  #board: Board | undefined;
+  #lanes: string | undefined;
+
+  constructor(options: ReadyWaitsOptions) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+    this.#startedAt = this.#now();
+  }
+
+  /** Writes only what a confirmed read changed. It never throws, and a busy store is retried on the next pass. */
+  evaluate(item: TrackedItem, staleAfterMs: number | null, fleet = this.readFleet()): void {
+    if (item.abandonment !== null) return;
+    try {
+      const input = this.#load(item, staleAfterMs, fleet);
+      const assessed = assess(input);
+      const gone = assessed.flatMap(({ issueRef, ready, row }) => ready === false && row !== undefined ? [issueRef] : []);
+      const kept = assessed.flatMap((ticket) => {
+        const next = ticket.ready === false ? undefined : nextRow(ticket, input);
+        return next === undefined || sameRow(next, ticket.row) ? [] : [next];
+      });
+      if (gone.length + kept.length === 0) return;
+      if (this.#options.store.saveReadyWaits(item.itemId, kept, gone).kind === "busy") this.#report(item.itemId, "were not stored: the store was busy");
+    } catch (error) {
+      this.#report(item.itemId, `failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** An abandoned project has no waits. `loaded` hands over the reads this same synchronous pass took from the store; they also feed the kept index, so never pass older ones. */
+  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence): ReadyWaitsAnswer {
+    if (item.abandonment !== null) return { waits: [], cannotTell: [], switchedOff: [] };
+    return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded));
+  }
+
+  /** The current lanes when they differ from the last call's, so a repeated list skips a pass. */
+  changedLanes(): FleetReading | undefined {
+    const fleet = this.readFleet();
+    const lanes = fleet === undefined ? "" : JSON.stringify([[...fleet.stamping].sort(), [...fleet.notReporting].map(([node, { reason }]) => [node, reason]).sort(),
+      fleet.roster.map(({ nodeId, message }) => JSON.stringify([nodeId, message.agentId, message.ticket])).sort()]);
+    if (lanes === this.#lanes) return undefined;
+    this.#lanes = lanes;
+    return fleet;
+  }
+
+  readFleet(): FleetReading | undefined {
+    try {
+      return this.#options.fleet();
+    } catch (error) {
+      this.#options.diagnostics?.(`Tracked work: the lanes of ready tickets were not read: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  #report(itemId: string, what: string): void {
+    this.#options.diagnostics?.(`Tracked work: the waits of ${itemId} ${what}.`);
+  }
+
+  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded?: (item: TrackedItem) => Evidence): ReadyWaitsInput {
+    const { store } = this.#options;
+    const readsOf = loaded ?? ((wanted: TrackedItem) => evidenceOf(store, wanted));
+    const now = this.#now();
+    const board = this.#boardNow(readsOf);
+    const rows = store.readyWaits(item.itemId);
+    const holders = new Map<string, boolean>();
+    // A membership read can be half a megabyte, so each holder is read once for all the tickets it holds.
+    const holderIsCurrent = (holder: TrackedItem): boolean => {
+      const known = holders.get(holder.itemId);
+      if (known !== undefined) return known;
+      const read = loaded === undefined ? store.readObservation(holder.projectRef, { role: "membership" }) : loaded(holder).membership[0];
+      const current = isCurrentRead(read, now, staleAfterMs);
+      holders.set(holder.itemId, current);
+      return current;
+    };
+    const readiness = readinessOf(item, readsOf(item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
+    return { rows, readiness, fleet, issueOf: board.issueOf, keyOf: (issueRef) => board.keys.get(refKey(issueRef)), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
+      now, startedAt: this.#startedAt };
+  }
+
+  /** Who holds each ticket across the projects, rebuilt only after a project or membership read landed. */
+  #boardNow(readsOf: (item: TrackedItem) => Evidence): Board {
+    const { store } = this.#options;
+    const stamp = store.membershipStamp();
+    if (this.#board?.stamp === stamp) return this.#board;
+    const items = store.listItems().map((item) => ({ item, evidence: { ...readsOf(item), links: [], merges: [] } }));
+    const keys = new Map(items.flatMap(({ evidence }) => (newestConfirmed(evidence.membership)?.snapshot?.members ?? [])
+      .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member.identifier.toUpperCase()] as const] : [])));
+    return this.#board = { stamp, ticketsOf: buildKeelTicketResolver(items, 0, () => null), issueOf: ticketIndex(items), keys };
+  }
+}
+
+const evidenceOf = (store: TrackedWorkStore, { projectRef }: TrackedItem) => ({
+  project: store.listObservations("project", projectRef),
+  membership: store.listObservations("membership", projectRef),
+  keel: store.listObservations("keel", projectRef),
+});
+
+const sameRow = (next: ReadyWaitRow, row: ReadyWaitRow | undefined): boolean =>
+  row !== undefined && next.since === row.since && next.planKey === row.planKey && JSON.stringify(next.cover) === JSON.stringify(row.cover);

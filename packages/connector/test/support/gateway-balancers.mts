@@ -13,9 +13,12 @@ export const capturedBalancers = JSON.parse(
 ) as Readonly<{ images: { claude: { reference: string; repoDigest: string } }; exchanges: readonly CapturedExchange[] }>;
 
 export const PREVIOUS_TEAMCLAUDE_IMAGE = capturedBalancers.images.claude;
-export const teamClaudeImageInspect = JSON.parse(
-  readFileSync(new URL("../fixtures/teamclaude-1.1.32-image-inspect.json", import.meta.url), "utf8"),
-) as Readonly<{ Id: string; RepoTags: readonly [string, ...string[]]; RepoDigests: readonly string[] }>;
+type ImageInspect = Readonly<{ Id: string; RepoTags: readonly [string, ...string[]]; RepoDigests: readonly [string, ...string[]] }>;
+function readImageInspect(version: string): ImageInspect {
+  return JSON.parse(readFileSync(new URL(`../fixtures/teamclaude-${version}-image-inspect.json`, import.meta.url), "utf8")) as ImageInspect;
+}
+export const teamClaudeImageInspect = readImageInspect("1.1.37");
+export const earlierTeamClaudeImageInspect = readImageInspect("1.1.32");
 
 export function fingerprintOf(key: string): string {
   return createHash("sha256").update(key).digest("hex");

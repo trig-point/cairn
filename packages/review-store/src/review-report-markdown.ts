@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
 import type { TokenSum } from "./report-tokens.ts";
-import { reportTimeZone } from "./report-window.ts";
+import { reportTimeZone } from "@cairn/contract/review-report";
 import { reportData, shortReason, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
 const eastern = new Intl.DateTimeFormat("en-US", {

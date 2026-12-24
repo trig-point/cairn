@@ -1,0 +1,50 @@
+import { z } from "zod";
+
+export const PROVIDER_ENDPOINTS_PATH = "/settings/provider-endpoints";
+
+const MAX_PROVIDER_ENDPOINTS = 50;
+const MAX_ENDPOINT_MODELS = 100;
+
+/** Loose on purpose: a hand-made entry can have any name, and must still be listed and acted on. */
+const name = z.string().max(200);
+/** Changes whenever the stored entry does, its key included, and carries nothing of it. */
+const revision = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+const endpoint = z.strictObject({
+  name, baseUrl: z.string().max(2048), models: z.array(z.string().max(200)).max(MAX_ENDPOINT_MODELS), enabled: z.boolean(), revision,
+});
+const reason = z.enum([
+  "not-configured", "unreachable", "unsupported", "read-failed", "container-stopped", "too-large", "busy", "conflict",
+  "name-invalid", "name-reserved", "name-taken", "name-is-model", "write-refused", "not-saved",
+]);
+
+const balancer = z.literal("endpoints");
+export const providerEndpointsRequestSchema = z.discriminatedUnion("op", [
+  z.strictObject({ balancer, op: z.literal("list") }),
+  z.strictObject({ balancer, op: z.literal("rename"), name, revision, newName: z.string().min(1).max(200) }),
+  z.strictObject({ balancer, op: z.literal("on"), name, revision }),
+  z.strictObject({ balancer, op: z.literal("off"), name, revision }),
+  z.strictObject({ balancer, op: z.literal("remove"), name, revision }),
+]);
+export const providerEndpointsResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("available"), endpoints: z.array(endpoint).max(MAX_PROVIDER_ENDPOINTS) }),
+  z.strictObject({ status: z.literal("unavailable"), reason }),
+  z.strictObject({ status: z.literal("done") }),
+  z.strictObject({ status: z.literal("changed") }),
+  z.strictObject({ status: z.literal("unconfirmed") }),
+]);
+
+export type ProviderEndpointsRequest = z.infer<typeof providerEndpointsRequestSchema>;
+export type ProviderEndpointsWrite = Exclude<ProviderEndpointsRequest, { op: "list" }>;
+export type ProviderEndpointsResult = z.infer<typeof providerEndpointsResultSchema>;
+export type ProviderEndpoint = z.infer<typeof endpoint>;
+export type ProviderEndpointsUnavailable = z.infer<typeof reason>;
+
+/** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
+export async function requestProviderEndpoints(request: ProviderEndpointsRequest, signal?: AbortSignal): Promise<ProviderEndpointsResult> {
+  const response = await fetch(PROVIDER_ENDPOINTS_PATH, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+    cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null,
+  });
+  if (!response.ok) throw new Error(`Provider endpoints request failed (${response.status})`);
+  return providerEndpointsResultSchema.parse(await response.json());
+}

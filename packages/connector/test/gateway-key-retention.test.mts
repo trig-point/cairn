@@ -961,8 +961,8 @@ void test("a Gemini gateway on an earlier pin is managed with that pin's image u
   const repository = MODEL_GATEWAY_IMAGES.gemini.repoDigest.split("@")[0]!;
   const pin = { reference: `${repository}:v1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
   const list = MODEL_GATEWAY_IMAGES.gemini.earlier as EarlierGatewayPin[];
-  list.push(pin);
-  context.after(() => { list.length = 0; });
+  const added = list.push(pin) - 1;
+  context.after(() => { list.splice(added, 1); });
   writeFileSync(record, readFileSync(record, "utf8").replace(MODEL_GATEWAY_IMAGES.gemini.repoDigest, pin.repoDigest));
   const images: string[] = [];
   const docker: DockerRunner = async (...args) => {
@@ -972,6 +972,6 @@ void test("a Gemini gateway on an earlier pin is managed with that pin's image u
   const create = () => new BalancerKeyAdmin({ ...settings, ports: {}, findGemini: installedGeminiKeys(docker, record, "cairn-probe-gemini") });
   assert.equal((await create().issue("alpha")).kind, "ok");
   assert.deepEqual([...new Set(images)], [pin.repoDigest]);
-  list.splice(0, 1, { ...pin, keys: false });
+  list.splice(added, 1, { ...pin, keys: false });
   assert.equal((await create().issue("bravo")).kind, "refused");
 });

@@ -1,5 +1,6 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
+import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
@@ -728,6 +729,21 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       return { ...recovered, startRevokedAndPaneEmpty: true };
     }
     return recovered;
+  }
+
+  /** Only a gone pane that did not move counts: a moved pane takes a new ID while its agent runs on. */
+  public async checkPaneGone(row: Readonly<{ phase: string; request: { nodeId: string }; binding?: WorkspaceCreateActionResult }>,
+    proof: RecoveredAttempt): Promise<RecoveredAttempt> {
+    const { binding: pane, request: { nodeId } } = row;
+    const { outcome } = proof;
+    if (row.phase !== "start" || pane === undefined || outcome.kind !== "bound" || outcome.start !== "consumed" || outcome.settlement !== undefined) return proof;
+    const read = this.#authority.dispatch(nodeId, spawnCaller(nodeId, { ownerId: "sidecar-recovery", requestId: pane.paneId }),
+      "terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] }, { deadline: this.callDeadline(), mutation: false });
+    if (read.kind === "refused") return proof;
+    const { settlement } = await read.settled;
+    if (settlement.outcome !== "ok" || proof.isCurrent?.() !== true) return proof;
+    const found = settlement.result.panes.find(entry => entry.paneId === pane.paneId);
+    return found?.state === "gone" && found.movedTo === undefined ? { ...proof, paneGone: true } : proof;
   }
 
   // Every exit other than an acknowledged fence on the same leg is a miss, never a throw.

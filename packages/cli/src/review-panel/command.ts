@@ -7,8 +7,8 @@ import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -126,7 +126,7 @@ async function billingFor(options: PanelOptions, git: ReturnType<typeof reviewGi
   const underWorkRoot = Boolean(workRoot) && workPath !== ".." && !workPath.startsWith(`..${sep}`) && !isAbsolute(workPath);
   const detected = workRemote || underWorkRoot ? "work" : "personal";
   const chargedPools = git === undefined ? [] : [...new Set(options.seats.filter(seat => (seat.kind !== "muse" || museBound) &&
-    (seat.kind !== "gateway" && seat.kind !== "direct" || routes[seat.kind])).map(seat => seat.pool))];
+    (seat.kind !== "gateway" && seat.kind !== "direct" || routes[seat.kind])).flatMap(seat => seat.pool ?? []))];
   const warnings = override === "personal" && chargedPools.includes("gateway-budget")
     ? ["Gateway-only seats still draw the work budget."] : [];
   for (const warning of warnings) process.stderr.write(`${warning}\n`);
@@ -161,9 +161,11 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
   operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
   if (login.refusal !== undefined) return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
+  // The operator's shared rules are left off the personal account on purpose.
+  if (seat.kind === "neon") return launchNeonReviewSeat(context);
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
-    return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,
+    return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, expectedLauncher,
       ...(login.claudeRoute && { claudeRoute: login.claudeRoute }),
       ...(login.codexRoute && { codexRoute: login.codexRoute }),
       ...(operatorRules !== undefined && { operatorRules }),
@@ -361,6 +363,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     return {
       key: approach.key, fingerprint: () => approach.fingerprint,
       verifyReplay: (result: ReviewRequestResult) => verifyApproachReplay(result, root, options),
+      patchRefusal: undefined,
       run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
@@ -372,6 +375,10 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   const login = readSeatLogin(options.seats, config);
   const profile = panelProfile(options, billing, routes, login);
   let commits = execution.commits;
+  // The patch check and the run must measure with the same tools and rules.
+  const enabled = execution.calibration === undefined;
+  let setup: Promise<SeatSetup> | undefined;
+  const seatSetup = (repo: string | undefined) => setup ??= readSeatSetup(repo, enabled);
   return {
     key: profile.key,
     fingerprint: async () => {
@@ -382,11 +389,39 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       return requestFingerprint(options, prompt, billing, routes, commits, login);
     },
     verifyReplay: undefined,
+    patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { login, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
+}
+
+async function readSeatSetup(repo: string | undefined, enabled: boolean) {
+  const seatTools = process.platform === "win32" ? { tools: undefined, warnings: ["Optional review tools are unavailable on Windows"] }
+    : await defaultSeatTools(repo, enabled);
+  return { seatTools, rules: readSharedRules(enabled) };
+}
+
+type SeatSetup = Awaited<ReturnType<typeof readSeatSetup>>;
+
+async function patchRefusal(options: PanelOptions, prompt: string, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
+  seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal) {
+  // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
+  const seats = options.seats.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
+    profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
+  const { head, base } = commits ?? {};
+  if (!seats.length || !head || !base) return undefined;
+  try {
+    const repo = realpathSync.native(options.repo);
+    const { seatTools: { tools }, rules: { text } } = await seatSetup(repo);
+    return await findPatchRefusal({ repo, head, baseRef: base, prompt, seats, signal,
+      ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }) });
+  } catch (error) {
+    // Each seat still measures for itself, so a failed check only loses the early refusal.
+    process.stderr.write(`Review panel: patch size not checked (${error instanceof Error ? error.message : "unknown error"})\n`);
+    return undefined;
+  }
 }
 
 async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: ReviewRequestResult) => Promise<void>) {
@@ -430,6 +465,12 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
       const fingerprint = await start.fingerprint();
+      // Before admission, so a refused ID stays free. A recorded ID is replayed without measuring.
+      const refused = admission.lookup(runId, fingerprint) ? undefined : await start.patchRefusal?.(abort.signal);
+      if (refused) {
+        process.stderr.write(`Review panel: no seat started. ${refused.id}: ${refused.reason}\n`);
+        return 2;
+      }
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
@@ -530,7 +571,7 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
   // No gateway seat starts after a list process whose end is unknown.
   if (!drained) throw new Error("Gateway model list exit unverified");
   if (!(listed instanceof Error)) return listed;
-  process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
+  process.stderr.write("Yo adapter model list could not be read; gateway seats start unchecked\n");
   return undefined;
 }
 
@@ -538,7 +579,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
-    evidenceDirectory: string | undefined;
+    evidenceDirectory: string | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -581,9 +622,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
       ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
-    const seatTools = windows ? { tools: undefined, warnings: ["Optional review tools are unavailable on Windows"] }
-      : await defaultSeatTools(context?.repo, !calibration);
-    const rules = readSharedRules(!calibration);
+    const { seatTools, rules } = await execution.seatSetup(context?.repo);
     const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
@@ -643,7 +682,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       if (result.status === "rejected") throw result.reason;
       return result.value.seatResult;
     });
-    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" ? [seat.value] : []));
+    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
     const stopReason = roundStopReason(signal);
     const envelope = buildPanelEnvelope(results, {

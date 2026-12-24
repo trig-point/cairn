@@ -16,12 +16,11 @@ export function checkoutGitEnvironment(): NodeJS.ProcessEnv {
 
 export async function checkoutGit(
   repo: string, deadlineAt: number, argumentList: string[], env = checkoutGitEnvironment(), command = "git",
-  supervised?: { signal: AbortSignal; gate: SeatProcessGate; unverifiedDrain?: () => void },
+  supervised?: { signal: AbortSignal; gate: SeatProcessGate },
 ): Promise<string> {
   const timeout = Math.max(1, deadlineAt - Date.now());
   const output = supervised ? (await runReviewPreparation({ command, args: argumentList, cwd: repo, env, limit: 1_048_576,
-    ...(supervised.gate.windowsPreparation && { windowsDeadline: deadlineAt }),
-    unverifiedDrain: supervised.unverifiedDrain },
+    ...(supervised.gate.windowsPreparation && { windowsDeadline: deadlineAt }) },
     AbortSignal.any([supervised.signal, AbortSignal.timeout(timeout)]), supervised.gate)).toString("utf8") : execFileSync(command, argumentList, {
     cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env,
     timeout, windowsHide: true,
