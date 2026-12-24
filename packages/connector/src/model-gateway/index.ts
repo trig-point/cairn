@@ -48,9 +48,9 @@ export type ModelGatewayOptions = Readonly<{
 
 const claudeIngressPortPath = (stateRoot: string): string => join(stateRoot, "claude-ingress-port");
 
-/** A machine whose config no longer has a gateway builds no ModelGateway, and still has to drop the old port file. */
-export function dropClaudePortWithoutGateway(gateway: object | undefined, stateRoot: string, onDiagnostic: (message: string) => void): void {
-  if (gateway === undefined) removeClaudePortFile(claudeIngressPortPath(stateRoot), onDiagnostic);
+/** Runs before the gateway starts, so a start that fails, or a config with no gateway at all, leaves no old port file. */
+export function dropClaudePortWithoutClaude(config: Readonly<{ claude?: unknown }> | undefined, stateRoot: string, onDiagnostic: (message: string) => void): void {
+  if (config?.claude === undefined) removeClaudePortFile(claudeIngressPortPath(stateRoot), onDiagnostic);
 }
 
 /**
@@ -85,7 +85,7 @@ export class ModelGateway {
       routeDirectory: directories.connector,
       retireKeyedIn: [directories.profile],
       codexIngressPortPath: join(options.stateRoot, "codex-ingress-port"),
-      claudeIngressPortPath: claudeIngressPortPath(options.stateRoot),
+      ...(config.claude === undefined ? {} : { claudeIngressPortPath: claudeIngressPortPath(options.stateRoot) }),
       ...(config.gemini === undefined ? {} : { geminiIngressPortPath: join(options.stateRoot, "gemini-ingress-port") }),
       ...(this.geminiRestoreGate === undefined ? {} : { geminiRestoreGate: this.geminiRestoreGate }),
       onDiagnostic: options.onDiagnostic,

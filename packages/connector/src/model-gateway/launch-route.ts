@@ -303,8 +303,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public async openClaudeIngress(): Promise<void> {
     const upstreamPort = this.gatewayOptions.ports.claude;
     const portPath = this.gatewayOptions.claudeIngressPortPath;
-    if (portPath === undefined) return;
-    if (upstreamPort === undefined) return removeClaudePortFile(portPath, this.gatewayOptions.onDiagnostic);
+    if (upstreamPort === undefined || portPath === undefined) return;
     this.claudeIngress ??= this.listenRemembered("Claude", { upstreamPort, protocol: "connect", readKey: this.ingressKey }, portPath);
     try {
       await this.claudeIngress;

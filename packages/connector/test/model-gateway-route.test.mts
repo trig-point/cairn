@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutGateway } from "../src/model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude } from "../src/model-gateway/index.ts";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
@@ -1318,25 +1318,15 @@ function leftPortFile(context: TestContext, text = "18999\n"): Scratch {
   return paths;
 }
 
-function codexOnlyGateway(paths: Scratch, diagnostics: string[]): ModelGateway {
-  return new ModelGateway({
-    secret: FLEET_SECRET, nodeId: "test-node", stateRoot: join(paths.root, "state"), claudeHome: paths.root,
-    onDiagnostic: (line) => { diagnostics.push(line); },
-    config: { mode: "gateway", relayUrl: "ws://127.0.0.1:9", clientKeyPath: paths.keyPath, codex: { port: 18455 } },
-  });
-}
-
-void test("a start with Claude taken out of the gateway removes the Claude port file", posixOnly, async (context) => {
+void test("a start with Claude taken out of the gateway removes the Claude port file", posixOnly, (context) => {
   const paths = leftPortFile(context);
-  const gateway = codexOnlyGateway(paths, []);
-  context.after(() => gateway.stop());
-  await gateway.start();
+  dropClaudePortWithoutClaude({}, join(paths.root, "state"), () => undefined);
   assert.equal(existsSync(claudePortFile(paths)), false);
 });
 
 void test("a start with no gateway removes the Claude port file", posixOnly, (context) => {
   const paths = leftPortFile(context);
-  dropClaudePortWithoutGateway(undefined, join(paths.root, "state"), () => undefined);
+  dropClaudePortWithoutClaude(undefined, join(paths.root, "state"), () => undefined);
   assert.equal(existsSync(claudePortFile(paths)), false);
 });
 
@@ -1355,7 +1345,7 @@ void test("a failed Claude port opening removes the saved port file", posixOnly,
 void test("a Claude port file that cannot be removed is one line and a missing one is none", posixOnly, (context) => {
   const paths = scratch(context);
   const lines: string[] = [];
-  const start = () => dropClaudePortWithoutGateway(undefined, join(paths.root, "state"), (line) => { lines.push(line); });
+  const start = () => dropClaudePortWithoutClaude(undefined, join(paths.root, "state"), (line) => { lines.push(line); });
   start();
   assert.deepEqual(lines, [], "a missing file");
   mkdirSync(claudePortFile(paths), { recursive: true });
