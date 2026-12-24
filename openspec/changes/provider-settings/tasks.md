@@ -402,7 +402,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 7.1. Uses the snapshot and the account row of the Usage page. View only; 7.2 and 7.3 add the actions.
 
-- [ ] 7.24 One command moves a TeamClaude container that Cairn runs to the pinned version, and a failed move puts the previous container back (CAI-6727)
+- [x] 7.24 One command moves a TeamClaude container that Cairn runs to the pinned version, and a failed move puts the previous container back (CAI-6727)
 
   Starts after 7.26. The command `cairn model-gateway update` runs after a yes; a Cairn upgrade never runs it. Cairn makes no copy of the data volume and restores none: a copy could overwrite the only sign-ins that still work, and user-config-resolution forbids copying provider credentials. Only this command continues a stopped move. codex-lb and the Gemini balancer are not moved by it. The approach gate of Dec 23 set this.
 
@@ -414,7 +414,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Comes before 7.24. Today Cairn knows only the current pin, so after a new pin it refuses the container it made. It gets a list of its earlier versions, and the upgrade prints one line with the 7.24 command.
 
-- [ ] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
+- [x] 7.27 Cairn remembers which version a missing gateway container ran, without taking its volume for someone else's (CAI-6807)
 
   Comes before 7.4. Today the entry of a missing container on an earlier version looks like the entry of a container that its owner made. An uninstall then keeps Cairn's own volume, sign-ins included. A container on the current version is not remembered at all, so after a later version change the new version would start on the old volume. A test fails when a version changes and the old one is not listed.
 
