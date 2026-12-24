@@ -268,7 +268,7 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/local-review-history.test.mts": {
-    "count": 23,
+    "count": 24,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/model-gateway-lazy.test.mts": {
@@ -354,6 +354,10 @@
   "packages/journeys/test/gateway-supervisor.test.mts": {
     "count": 29,
     "reason": "measured when this guard was added; not reduced yet"
+  },
+  "packages/mcp/test/director-tools.test.mts": {
+    "count": 2,
+    "reason": "the review report case starts the shared session that sets its fixture's Windows rights, and one native-file helper for the listener and its client"
   },
   "packages/sidecar/test/compose-lane.test.mts": {
     "count": 9,
