@@ -14,7 +14,7 @@ import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-wo
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
-import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
@@ -723,10 +723,18 @@ export class TrackedWorkRefresher {
     const link = this.#keepKeelLink(ref, read.project);
     const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
     if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
-    const stored = this.#commit(membership.ticket, read.membership);
+    const stored = this.#commit(membership.ticket, this.#keepContentFailure(ref, read.membership));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
+  }
+
+  /** The store keeps only the latest attempt, so a content failure is written again over a later refusal, until a good read. */
+  #keepContentFailure(ref: ExternalRef, result: RefreshResult<"membership">): RefreshResult<"membership"> {
+    if (result.outcome !== "failed" || !leavesContentUnquestioned(result.failure)) return result;
+    const row = this.#store.readObservation(ref, { role: "membership" });
+    const held = "latest" in row && row.latest.outcome === "failed" ? row.latest.failure : null;
+    return held === null || leavesContentUnquestioned(held) ? result : { ...result, failure: held };
   }
 
   #log(ref: ExternalRef, outcome: string, cost: ReadCost, cause = ""): void {
@@ -753,7 +761,7 @@ export class TrackedWorkRefresher {
   }
 
   /**
-   * The accepted members, reusable only when the latest membership attempt is that read. A completed member's stored
+   * The accepted members, reusable unless a later membership attempt failed in a way that questions the content. A completed member's stored
    * blockers are due when its link scope is, so they share the hourly sweep; a signal's read asks only for those of the tickets it names. No lane assignment reaches the refresher yet.
    */
   #baseline(ref: ExternalRef, intervalMs: number, named?: ReadonlySet<string>): MembershipBaseline | undefined {
@@ -762,7 +770,8 @@ export class TrackedWorkRefresher {
     const { members } = observation.confirmed.snapshot;
     const blockersDue = new Set(members.flatMap((member) => member.presence === "present" && member.completion !== null && member.blockedBy.length > 0
       && (named?.has(member.issueRef.externalId) ?? this.#linkDue(member.issueRef, member.completion, intervalMs)) ? [member.issueRef.externalId] : []));
-    return { members, reusable: observation.latest.sequence === observation.confirmed.sequence, blockersDue };
+    const { latest, confirmed } = observation;
+    return { members, reusable: latest.sequence === confirmed.sequence || leavesContentUnquestioned(latest.failure), blockersDue };
   }
 
   /** A link scope is due when never read, when its last attempt failed, or on the hourly sweep. */

@@ -140,6 +140,8 @@ void test("a read with a baseline stores what a full read stores, reading in det
     ...changes,
   });
   const [a, b, c] = source().issues;
+  const moved = (elsewhere: readonly string[]) => source({ teamStates: { [team]: states, "team-old": elsewhere },
+    details: { a: { relations: [blocker("started")] }, c: { history: [move("m1", earlier, "triage", "started"), ...completedHistory] } } });
   const rows: readonly { name: string; before: Source; after: Source; hydrated: readonly string[]; placed?: readonly string[]; blockersRead?: readonly string[];
     due?: readonly string[]; staleBlocker?: string }[] = [
     { name: "nothing changed", before: source(), after: source(), hydrated: [] },
@@ -163,6 +165,8 @@ void test("a read with a baseline stores what a full read stores, reading in det
     { name: "a completed member that gains a lane is read again that poll", hydrated: [], due: ["c"], blockersRead: ["a", "b", "c"],
       before: source(), after: source({ details: { a: { relations: [blocker("started")] }, c: { history: completedHistory, relations: [blocker("started")] } } }) },
     { name: "a state the history moved out of is gone", before: source(), after: source({ teamStates: { [team]: ["state-backlog", "state-completed"] } }), hydrated: ["c"] },
+    { name: "a history that went through another team's state", hydrated: [], before: moved(["state-triage"]), after: moved(["state-triage"]) },
+    { name: "another team's state that the history went through is gone", hydrated: ["c"], before: moved(["state-triage"]), after: moved([]) },
   ];
   for (const row of rows) {
     await context.test(row.name, async () => {
@@ -211,7 +215,7 @@ void test("review states are checked across every page of their team, and an emp
   for (const { reviewStates, outcome, asked } of cases) {
     const { read, calls } = linear({ issues: [issue("a")], teamStates }, { reviewStates });
     assert.equal(failure(await read()), outcome, JSON.stringify(reviewStates));
-    assert.equal(calls.some((call) => call.name === "TeamStates"), asked);
+    assert.equal(calls.some((call) => call.name === "WorkspaceStates"), asked);
   }
 });
 

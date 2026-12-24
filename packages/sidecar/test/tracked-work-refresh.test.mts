@@ -17,7 +17,7 @@ import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type Tracke
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
-import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
@@ -113,10 +113,10 @@ async function detailsAfterPoll(refresher: TrackedWorkRefresher, calls: readonly
   return askedIds(calls.slice(sent), "IssueDetails");
 }
 
-void test("a poll that fails mid-read keeps the complete last good membership, the next poll reads every member in detail, and the one after reads none", async (context) => {
+void test("a poll that fails mid-read keeps the complete last good membership, the next poll reads details only after a failure that questions the content", async (context) => {
   const rows = [
-    { name: "an interrupted page", failure: "source-error", reply: () => ({ errors: [{ message: "boom" }], data: null }) },
-    { name: "a rate limit", failure: "rate-limited", reply: () => new Response(JSON.stringify({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }] }),
+    { name: "an interrupted page", failure: "source-error", next: ["a", "b", "c"], reply: () => ({ errors: [{ message: "boom" }], data: null }) },
+    { name: "a rate limit", failure: "rate-limited", next: [], reply: () => new Response(JSON.stringify({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }] }),
       { status: 429, headers: { "retry-after": "60" } }) },
   ];
   for (const row of rows) {
@@ -137,7 +137,45 @@ void test("a poll that fails mid-read keeps the complete last good membership, t
       assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.outcome, "read");
       failing = false;
       clock = new Date(NOW.getTime() + 15 * 60_000);
-      assert.deepEqual([await poll(), await poll()], [["a", "b", "c"], []]);
+      assert.deepEqual([await poll(), await poll()], [row.next, []]);
+    });
+  }
+});
+
+void test("polls the points budget refuses before any request leave the stored tickets reusable, unless a content failure came before them", async (context) => {
+  const rows = [
+    { name: "two refusals after a good read", broken: false, next: [] },
+    { name: "a refusal after a content failure", broken: true, next: ["a", "b", "c"] },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let failing = false;
+      let clock = NOW;
+      const quota = new LinearQuota(() => clock);
+      const { refresher, calls } = linearRefresher(store, () => ({ issues: [issue("a"), issue("b"), issue("c")],
+        respond: () => failing ? { errors: [{ message: "boom" }], data: null } : undefined }), undefined, () => clock, quota);
+      const poll = () => detailsAfterPoll(refresher, calls, itemId);
+      const later = (minutes: number) => { clock = new Date(clock.getTime() + minutes * 60_000); };
+      assert.deepEqual(await poll(), ["a", "b", "c"]);
+      if (row.broken) {
+        failing = true;
+        await poll();
+        failing = false;
+      }
+      later(61);
+      const admitted = quota.admit();
+      quota.settle("spend" in admitted ? admitted.spend : assert.fail(admitted.refusal), POINTS_BUDGET + 1);
+      const sent = calls.length;
+      await poll();
+      later(15);
+      await poll();
+      assert.equal(calls.length, sent);
+      assert.equal(stored(membershipOf(store)).latest.failure, row.broken ? "source-error" : "hourly-points-budget");
+      assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.failure, "hourly-points-budget");
+      later(61);
+      assert.deepEqual([await poll(), await poll()], [row.next, []]);
     });
   }
 });
