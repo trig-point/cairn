@@ -275,7 +275,8 @@ Call an endpoint's model as `name/model` on the gateway's API. The one exception
 `auto`, which lets the gateway pick any model it serves, endpoints included. Every machine's
 gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
 asks for the key again. The base URL must work from inside the gateway's container, where
-`127.0.0.1` is the container itself. Cairn's lanes don't use these endpoints.
+`127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
+keeps it. Cairn's lanes don't use these endpoints.
 
 ## Linux limitation
 

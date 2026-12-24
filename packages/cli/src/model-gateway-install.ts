@@ -11,7 +11,7 @@ import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } f
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
-import { GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
+import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
@@ -637,9 +637,8 @@ async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: Mod
 
 async function warnOfEndpoints(inputs: ModelGatewayResourceInputs, target: ContainerPlan, print: (line: string) => void): Promise<void> {
   const { readCliproxyEndpointNames } = await import("@cairn/host-service/cliproxy-endpoints");
-  const names = await readCliproxyEndpointNames(inputs.adapter, target, inputs.signal);
-  if (names instanceof Error) print("Any endpoints and their keys are deleted too.");
-  else if (names.length > 0) print(`Endpoints and their keys are deleted too: ${names.join(", ")}.`);
+  const line = endpointLine(await readCliproxyEndpointNames(inputs.adapter, target, inputs.signal));
+  if (line !== undefined) print(line);
 }
 
 // Docker keeps a volume any container mounts, so a rerun cannot get past another container's mount.

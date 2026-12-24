@@ -12,10 +12,14 @@ type Entry = Record<string, unknown>;
 function balancer() {
   const config = { gemini: [{ name: "cairn-pool", keys: [{ "api-key": secret() }] }], openai: undefined as Entry[] | undefined, forced: false };
   const writes: Array<{ path: string; ifMatch: string }> = [];
-  const faults = { beforeWrite: undefined as (() => void) | undefined, lose: undefined as "applied" | "dropped" | undefined };
+  const faults = { beforeWrite: undefined as (() => void) | undefined, lose: undefined as "applied" | "dropped" | undefined,
+    loseFlag: undefined as "applied" | "dropped" | undefined, status: {} as Record<string, number>, reads: Infinity };
   const etag = () => `"${createHash("sha256").update(JSON.stringify(config)).digest("hex")}"`;
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
+    const forced = faults.status[`${request.method} ${request.path}`];
+    if (forced !== undefined) return { status: forced, body: "" };
     if (request.method === "GET") {
+      if (request.path === "/config/api-keys" && faults.reads-- <= 0) throw new Error(CLIPROXY_HELPER_FAILURE);
       if (request.path === "/config/routing/force-model-prefix") return { status: 200, etag: etag(), body: JSON.stringify(config.forced) };
       const openai = config.openai?.map(entry => ({ ...entry, "auth-index": "7",
         keys: (entry.keys as Entry[]).map(key => ({ ...key, auth_index: "8" })) }));
@@ -25,7 +29,7 @@ function balancer() {
     writes.push({ path: request.path, ifMatch: request.ifMatch });
     if (request.ifMatch !== etag()) return { status: 412, body: "" };
     const list = request.path === "/config/api-keys/openai-compatibility";
-    const lost = list ? faults.lose : undefined;
+    const lost = list ? faults.lose : faults.loseFlag;
     if (lost !== "dropped") {
       if (list) config.openai = structuredClone(request.body) as Entry[];
       else config.forced = request.body as boolean;
@@ -140,13 +144,71 @@ void test("the endpoint list carries no key, header or URL secret", async () => 
   assert.equal(JSON.stringify(await endpoints.list()).includes(hidden), false);
 });
 
-void test("a lost endpoint write reply is read back or reported unknown", async () => {
+void test("a lost endpoint write reply is read back, and an unchanged list says it was not saved", async () => {
   const { faults, endpoints } = balancer();
   faults.lose = "applied";
   await endpoints.change(add("local"));
   faults.lose = "dropped";
+  await assert.rejects(endpoints.change({ action: "off", name: "local" }), refusal("notSaved"));
+  await assert.rejects(endpoints.change({ action: "remove", name: "local" }), refusal("notSaved"));
+  faults.reads = 1;
   await assert.rejects(endpoints.change({ action: "off", name: "local" }), refusal("unknown"));
-  await assert.rejects(endpoints.change({ action: "remove", name: "local" }), refusal("unknown"));
+});
+
+void test("an unclear key change says to run it again, and the second run writes nothing", async () => {
+  const { faults, writes, endpoints } = balancer();
+  await endpoints.change(add("local"));
+  const change = { action: "change", name: "local", key: secret() } as const;
+  faults.lose = "applied";
+  faults.reads = 1;
+  await assert.rejects(endpoints.change(change), refusal("keyUnknown"));
+  faults.lose = undefined;
+  faults.reads = Infinity;
+  const count = writes.length;
+  await endpoints.change(change);
+  assert.equal(writes.length, count);
+});
+
+void test("a lost reply on the prefix flag is read back, and the write goes on", async () => {
+  const applied = balancer();
+  applied.faults.loseFlag = "applied";
+  await applied.endpoints.change(add("local"));
+  assert.deepEqual(applied.config.openai?.map(entry => entry.name), ["local"]);
+  const dropped = balancer();
+  dropped.faults.loseFlag = "dropped";
+  await assert.rejects(dropped.endpoints.change(add("local")), refusal("prefixes"));
+  assert.equal(dropped.config.openai, undefined);
+});
+
+void test("a refused read, a refused write and an unconfirmed flag each have their own text", async () => {
+  const rows = [["GET /config/api-keys", "readRefused"], ["PUT /config/api-keys/openai-compatibility", "writeRefused"],
+    ["PUT /config/routing/force-model-prefix", "prefixes"]] as const;
+  for (const [request, problem] of rows) {
+    const { faults, endpoints } = balancer();
+    faults.status[request] = 500;
+    await assert.rejects(endpoints.change(add("local")), refusal(problem), request);
+  }
+});
+
+void test("the refusal table holds exactly these texts", () => {
+  assert.deepEqual(ENDPOINT_INVALID, {
+    name: "Name: lowercase letters, digits and hyphens.",
+    reserved: "That name is reserved.",
+    url: "Base URL: http or https, without user, query or fragment.",
+    models: "Give each model once, and none named like the endpoint.",
+    key: "Invalid endpoint API key.",
+    exists: "That endpoint already exists.",
+    missing: "No endpoint has that name.",
+    keyRequired: "A new base URL needs the key again.",
+    changed: "Endpoints changed. Run again.",
+    unknown: "Result unknown. Check with: cairn model-gateway endpoint list",
+    keyUnknown: "Result unknown. Run endpoint key again.",
+    notSaved: "Not saved. Run it again.",
+    invalidList: "Invalid CLIProxyAPI endpoint list.",
+    readRefused: "CLIProxyAPI refused the endpoint read.",
+    writeRefused: "CLIProxyAPI refused the endpoint update.",
+    prefixes: "Forced model prefixes not confirmed.",
+  });
 });
 
 void test("endpoint names come from the volume, and an unreadable config gives an error", async () => {

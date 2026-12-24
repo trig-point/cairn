@@ -234,17 +234,29 @@ void test("uninstall keeps a volume the record gives to its owner, whatever the 
   assert.ok(fixture.output.includes("Left Docker volume codex-lb-data: Cairn did not create it."), fixture.output.join("\n"));
 }));
 
-void test("uninstall warns about endpoints only when the Gemini volume goes", async () => {
-  const adapter = { run: () => Promise.resolve({ exitCode: 1, stdout: "" }) } as unknown as ModelGatewayDockerAdapter;
-  const preview = (name: string, created: boolean) => previewGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name, created }] }, adapter);
-  const line = "Removing the Gemini volume also deletes its endpoints and their keys.";
-  assert.ok((await preview("cliproxyapi-data", true)).includes(line));
-  assert.equal((await preview("cliproxyapi-data", false)).includes(line), false);
-  assert.equal((await preview("codex-lb-data", true)).includes(line), false);
+void test("uninstall names the endpoints in the preview and before removal, only for the Gemini volume", async () => {
+  const gemini = (listed: string, config: string, exitCode = 0) => ({
+    run: (args: readonly string[]) => Promise.resolve({ exitCode: 0, stdout: args[0] === "info" ? "29.0.0" : args[1] === "ls" ? listed : "" }),
+    runWithInput: (_args: readonly string[], _input: unknown, _signal: unknown, output?: (chunk: string, stream: "stdout") => void) => {
+      output?.(`\0${config}`, "stdout");
+      return Promise.resolve({ exitCode });
+    },
+  }) as unknown as ModelGatewayDockerAdapter;
+  const record = (name: string, created = true) => ({ publicCaPath: "/unused", resources: [{ kind: "volume" as const, name, created }] });
+  const stored = JSON.stringify({ "api-keys": { "openai-compatibility": [{ name: "local" }] } });
+  const named = "Endpoints and their keys are deleted too: local.";
+  const mentions = (lines: readonly string[]) => lines.filter((line) => line.includes("ndpoints"));
+  const present = gemini("cliproxyapi-data", stored);
+  assert.deepEqual(mentions(await previewGateway(record("cliproxyapi-data"), present)), [named]);
   const printed: string[] = [];
-  const docker = { run: (args: readonly string[]) => Promise.resolve({ exitCode: 0, stdout: args[0] === "info" ? "29.0.0" : "" }) } as unknown as ModelGatewayDockerAdapter;
-  await removeGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name: "cliproxyapi-data", created: true }] }, docker, (entry) => printed.push(entry), []);
-  assert.equal(printed[0], line, printed.join("\n"));
+  await removeGateway(record("cliproxyapi-data"), present, (line) => printed.push(line), []);
+  assert.equal(printed[0], named, printed.join("\n"));
+  for (const [gateway, adapter, expected] of [
+    [record("cliproxyapi-data", false), present, []], [record("codex-lb-data"), present, []],
+    [record("cliproxyapi-data"), gemini("", stored), []], [record("cliproxyapi-data"), gemini("cliproxyapi-data", "{}"), ["Any endpoints and their keys are deleted too."]],
+    [record("cliproxyapi-data"), gemini("cliproxyapi-data", JSON.stringify({ "api-keys": {} })), []],
+    [record("cliproxyapi-data"), gemini("cliproxyapi-data", stored, 1), ["Any endpoints and their keys are deleted too."]],
+  ] as const) assert.deepEqual(mentions(await previewGateway(gateway, adapter)), expected);
 });
 
 void test("the preview's removal command for an owner's volume uses the gateway's Docker command", async () => {

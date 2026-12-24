@@ -2,7 +2,7 @@ import { parse } from "yaml";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { readVolume } from "./cliproxy-install.ts";
 import { CLIPROXY_ENDPOINTS_PATH, CLIPROXY_FORCE_PREFIX_PATH, CLIPROXY_HELPER_FAILURE, CLIPROXY_PROVIDERS_PATH, CliproxyInvalidWriteReceipt,
-  CliproxyReadError, cliproxyHttpReadFailure, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
+  type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 
 export type CliproxyEndpoint = Readonly<{ name: string; baseUrl: string; models: readonly string[]; enabled: boolean }>;
 
@@ -30,6 +30,12 @@ export const ENDPOINT_INVALID = {
   keyRequired: "A new base URL needs the key again.",
   changed: "Endpoints changed. Run again.",
   unknown: "Result unknown. Check with: cairn model-gateway endpoint list",
+  keyUnknown: "Result unknown. Run endpoint key again.",
+  notSaved: "Not saved. Run it again.",
+  invalidList: "Invalid CLIProxyAPI endpoint list.",
+  readRefused: "CLIProxyAPI refused the endpoint read.",
+  writeRefused: "CLIProxyAPI refused the endpoint update.",
+  prefixes: "Forced model prefixes not confirmed.",
 } as const;
 
 const refuse = (problem: keyof typeof ENDPOINT_INVALID, cause?: unknown): CliproxyEndpointRefusal =>
@@ -68,8 +74,10 @@ export function createCliproxyEndpoints(manage: CliproxyManagement) {
       else entries[index] = next;
       // A write of the same list keeps the ETag, which reads as an unconfirmed write.
       if (next !== undefined && change.action !== "add" && same(before.entries[index]!, next)) return;
-      const etag = next === undefined ? before.etag : await forcePrefixes(manage, before.etag, signal);
-      await write(manage, { entries, etag }, change.name, next, signal);
+      const etag = next === undefined ? before.etag : await forcePrefixes(manage, before, signal);
+      // The list reads the same with either key, so only another run can tell.
+      const keyOnly = change.action === "change" && change.key !== undefined && change.baseUrl === undefined && change.models === undefined;
+      await write(manage, { entries, etag }, { name: change.name, intended: next, unknown: keyOnly ? "keyUnknown" : "unknown" }, signal);
     },
   };
 }
@@ -132,9 +140,9 @@ function same(left: Entry, right: Entry): boolean {
 
 async function read(manage: CliproxyManagement, signal: AbortSignal | undefined): Promise<Snapshot> {
   const result = await manage({ method: "GET", path: CLIPROXY_PROVIDERS_PATH }, signal);
-  const invalid = () => new CliproxyReadError("Invalid CLIProxyAPI endpoint list.", "malformed-response");
-  if (result.status !== 200) throw new CliproxyReadError("CLIProxyAPI refused the endpoint read.", cliproxyHttpReadFailure(result.status));
-  if (result.etag === undefined) throw new CliproxyReadError("CLIProxyAPI endpoint list has no ETag.", "missing-etag");
+  const invalid = () => refuse("invalidList");
+  if (result.status !== 200) throw refuse("readRefused");
+  if (result.etag === undefined) throw invalid();
   const { value: providers, error } = parseJson(result.body);
   if (error !== undefined || !isObject(providers)) throw invalid();
   const list = providers["openai-compatibility"] ?? [];
@@ -154,31 +162,53 @@ function withoutIndexes(value: Entry): Entry {
 }
 
 /** Forced prefixes keep a bare model name away from every endpoint, so they go on first. */
-async function forcePrefixes(manage: CliproxyManagement, etag: string, signal: AbortSignal | undefined): Promise<string> {
-  const flag = await manage({ method: "GET", path: CLIPROXY_FORCE_PREFIX_PATH }, signal);
-  if (flag.status === 200 && parseJson(flag.body).value === true) return etag;
-  const result = await manage({ method: "PUT", path: CLIPROXY_FORCE_PREFIX_PATH, ifMatch: etag, body: true }, signal);
-  if (result.status === 409 || result.status === 412) throw refuse("changed");
-  if (!confirmed(result, etag)) throw new Error("CLIProxyAPI did not confirm forced model prefixes.");
-  return result.etag!;
+async function forcePrefixes(manage: CliproxyManagement, before: Snapshot, signal: AbortSignal | undefined): Promise<string> {
+  if (await prefixesForced(manage, signal)) return before.etag;
+  let failure: unknown;
+  try {
+    const result = await manage({ method: "PUT", path: CLIPROXY_FORCE_PREFIX_PATH, ifMatch: before.etag, body: true }, signal);
+    if (result.status === 409 || result.status === 412) throw refuse("changed");
+    if (result.status !== 200) throw refuse("prefixes");
+    if (confirmed(result, before.etag)) return result.etag!;
+  } catch (error) {
+    if (!lostReply(error)) throw error;
+    failure = error;
+  }
+  const unconfirmed = (cause: unknown): never => { throw refuse("prefixes", cause); };
+  if (!await prefixesForced(manage, signal).catch(unconfirmed)) throw refuse("prefixes", failure);
+  const after = await read(manage, signal).catch(unconfirmed);
+  // The fresh ETag would otherwise write over another change.
+  if (JSON.stringify(after.entries) !== JSON.stringify(before.entries)) throw refuse("changed");
+  return after.etag;
 }
 
-async function write(manage: CliproxyManagement, { entries, etag }: Snapshot, name: string, intended: Entry | undefined,
+async function prefixesForced(manage: CliproxyManagement, signal: AbortSignal | undefined): Promise<boolean> {
+  const flag = await manage({ method: "GET", path: CLIPROXY_FORCE_PREFIX_PATH }, signal);
+  return flag.status === 200 && parseJson(flag.body).value === true;
+}
+
+function lostReply(error: unknown): boolean {
+  return error instanceof CliproxyInvalidWriteReceipt || (error instanceof Error && error.message === CLIPROXY_HELPER_FAILURE);
+}
+
+type Intent = Readonly<{ name: string; intended: Entry | undefined; unknown: "unknown" | "keyUnknown" }>;
+
+async function write(manage: CliproxyManagement, { entries, etag }: Snapshot, { name, intended, unknown }: Intent,
   signal: AbortSignal | undefined): Promise<void> {
   let failure: unknown;
   try {
     const result = await manage({ method: "PUT", path: CLIPROXY_ENDPOINTS_PATH, ifMatch: etag, body: entries }, signal);
     if (result.status === 409 || result.status === 412) throw refuse("changed");
-    if (result.status !== 200) throw new Error("CLIProxyAPI refused the endpoint update.");
+    if (result.status !== 200) throw refuse("writeRefused");
     if (confirmed(result, etag)) return;
   } catch (error) {
-    if (!(error instanceof CliproxyInvalidWriteReceipt) && !(error instanceof Error && error.message === CLIPROXY_HELPER_FAILURE)) throw error;
+    if (!lostReply(error)) throw error;
     failure = error;
   }
   // The write may have landed, so only the list can say.
-  const after = await read(manage, signal).catch((cause: unknown) => { throw refuse("unknown", cause); });
+  const after = await read(manage, signal).catch((cause: unknown) => { throw refuse(unknown, cause); });
   const found = after.entries.find(entry => entry.name === name);
-  if (intended === undefined ? found !== undefined : found === undefined || !same(found, intended)) throw refuse("unknown", failure);
+  if (intended === undefined ? found !== undefined : found === undefined || !same(found, intended)) throw refuse("notSaved", failure);
 }
 
 function confirmed(result: Readonly<{ status: number; etag?: string; body: string }>, previous: string): boolean {
@@ -192,6 +222,7 @@ export async function readCliproxyEndpointNames(adapter: CliproxyDocker,
   const unreadable = () => new Error("CLIProxyAPI endpoint names could not be read.");
   try {
     const { config } = await readVolume(adapter, target, signal);
+    if (config === "") return [];
     const root = parse(config, { maxAliasCount: 0 }) as unknown;
     if (!isObject(root) || !isObject(root["api-keys"])) return unreadable();
     const list = root["api-keys"]["openai-compatibility"] ?? [];
