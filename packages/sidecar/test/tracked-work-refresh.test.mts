@@ -3134,10 +3134,14 @@ void test("removing a connection or replacing its key during a ticket read relea
   }
 });
 
-void test("removing a connection or stopping lookups ends a running may-start question at once", async () => {
-  for (const [name, end, reason] of [
-    ["removed", (run: Awaited<ReturnType<typeof startWith>>, row: ReturnType<typeof settingsRow>) => run.started.linear!.change([row], [], () => Promise.resolve()), "Host stopped the read"],
-    ["stopped", (run: Awaited<ReturnType<typeof startWith>>) => Promise.resolve(run.started.stopLookups()), "Host stopped the read"],
+void test("removing a connection, replacing its key or stopping lookups ends a running may-start question at once", async () => {
+  type Run = Awaited<ReturnType<typeof startWith>>;
+  type Row = ReturnType<typeof settingsRow>;
+  const change = (next: (row: Row) => Row[]) => (run: Run, row: Row) => run.started.linear!.change([row], next(row), () => Promise.resolve());
+  for (const [name, end] of [
+    ["removed", change(() => [])],
+    ["replaced", change((row) => [{ ...row, generation: randomUUID() }])],
+    ["stopped", (run: Run) => Promise.resolve(run.started.stopLookups())],
   ] as const) {
     const linear = linearWithHeldTickets();
     const row = settingsRow("first", "lin_api_a");
@@ -3146,7 +3150,7 @@ void test("removing a connection or stopping lookups ends a running may-start qu
     const asked = run.access.mayStart!("CAI-1", (work) => work());
     await linear.sent;
     const ended = end(run, row);
-    assert.deepEqual(await asked, { kind: "not-read", reason }, name);
+    assert.deepEqual(await asked, { kind: "not-read", reason: "Host stopped the read" }, name);
     linear.answer.resolve();
     await ended;
     await run.started.stop();
