@@ -190,14 +190,14 @@ void test("each state of the ticket, its plan and its earlier tasks gives its ow
   for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
 });
 
-void test("one question asks for the ticket, one plan and its earlier tickets ten to a request, and stores nothing", async (context) => {
-  const earlier = Array.from({ length: 12 }, (_, index) => ({ task: `1.${index + 1}`, ticket: `CAI-${index + 10}` }));
+void test("one question asks for the ticket, one plan and its earlier tickets twenty-five to a request, and stores nothing", async (context) => {
+  const earlier = Array.from({ length: 27 }, (_, index) => ({ task: `1.${index + 1}`, ticket: `CAI-${index + 10}` }));
   const run = setup(context, { tickets: { "CAI-2": "backlog", ...Object.fromEntries(earlier.map(({ ticket }) => [ticket, "completed"])) },
     plans: { "board-plan": [...earlier, { task: "2.1", ticket: "CAI-2", dependsOn: earlier.map(({ task }) => task) }] } });
   const kept = () => run.store.listItems().map((item) => (["project", "membership", "keel"] as const).map((role) => run.store.listObservations(role, item.projectRef)));
   const before = kept();
   assert.deepEqual(await run.ask("CAI-2"), { kind: "ready" });
-  assert.deepEqual([run.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), run.plansAsked], [["TicketByKey 1", "IssueTickets 10", "IssueTickets 2"], [["board-plan"]]]);
+  assert.deepEqual([run.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), run.plansAsked], [["TicketByKey 1", "IssueTickets 25", "IssueTickets 2"], [["board-plan"]]]);
   assert.deepEqual([kept(), run.store.outsideTickets("work").size], [before, 0]);
   const wide = setup(context, { tickets: { "CAI-2": "backlog" }, plans: { "board-plan": [], "other-plan": [] }, extraProjects: 9 });
   assert.deepEqual(await wide.ask("CAI-2"), notInPlan);

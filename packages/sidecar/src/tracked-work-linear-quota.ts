@@ -66,10 +66,16 @@ export class LinearQuota {
   #short(sends: number): string | null {
     const now = this.#now().getTime();
     if (now < this.#retryAt) return "rate-limited";
-    const live = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
-    if (live.length + sends + POLL_RESERVE_REQUESTS > HOURLY_REQUEST_BUDGET) return "hourly-request-budget";
-    const points = live.reduce((sum, spend) => sum + spend.points, 0) + sends * RESERVED_SEND_POINTS;
-    return points + POLL_RESERVE_POINTS > POINTS_BUDGET ? "hourly-points-budget" : null;
+    const { requests, points } = this.used();
+    if (requests + sends + POLL_RESERVE_REQUESTS > HOURLY_REQUEST_BUDGET) return "hourly-request-budget";
+    return points + sends * RESERVED_SEND_POINTS + POLL_RESERVE_POINTS > POINTS_BUDGET ? "hourly-points-budget" : null;
+  }
+
+  /** The last hour's sends, one without a reported cost counted at the reserve. */
+  used(): Readonly<{ requests: number; points: number }> {
+    const since = this.#now().getTime() - HOUR_MS;
+    const live = this.#spends.filter((spend) => spend.at > since);
+    return { requests: live.length, points: live.reduce((sum, spend) => sum + spend.points, 0) };
   }
 
   /** Counts the reply's reported cost in place of the reserve; a reply without one keeps the reserve. */
