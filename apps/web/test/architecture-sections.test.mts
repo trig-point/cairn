@@ -595,13 +595,21 @@ const foldingMap = (last: "waiting" | "done"): MapInput => {
 
 const finishedCard = '.react-flow__node[data-id="fold:finished"]';
 
+/** Open work several columns long, marked at its far end, so the map opens with the finished box far out of view. */
+const longMap = (last: "waiting" | "done"): MapInput => {
+  const { tasks } = foldingMap(last);
+  const more = [5, 6, 7, 8].map((wave) => ({ ...tasks[3]!, task: `1.${String(wave)}`, wave, dependsOn: [`1.${String(wave - 1)}`] }));
+  return { criticalPath: last === "done" ? [] : ["1.8"], tasks: [...tasks, ...more] };
+};
+
 void test("the finished box opens on a click and folds again, the keyboard following, and a refresh that finishes the work keeps the box in view", async () => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
-    await openMap(page, foldingMap("waiting"));
-    await page.locator(finishedCard).click();
+    await openMap(page, longMap("waiting"));
+    // Out of the view, where a pointer cannot reach it.
+    await page.locator(finishedCard).dispatchEvent("click");
     const fold = page.getByRole("button", { name: "Fold 2 done" });
     await page.locator('.react-flow__node[data-id="fold:1:1"]').waitFor();
     assert.equal(await fold.evaluate((button) => button === document.activeElement), true);
@@ -612,8 +620,8 @@ void test("the finished box opens on a click and folds again, the keyboard follo
     await page.evaluate(async ([origin, input]) => {
       const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
       harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as MapInput);
-    }, [sharedWebTestServerUrl(), JSON.stringify(foldingMap("done"))]);
-    await page.getByText("All 4 tasks done").waitFor();
+    }, [sharedWebTestServerUrl(), JSON.stringify(longMap("done"))]);
+    await page.getByText("All 8 tasks done").waitFor();
     await page.waitForFunction((selector) => {
       const box = document.querySelector(selector)?.getBoundingClientRect();
       const canvas = document.querySelector(".tracked-map__canvas")?.getBoundingClientRect();
