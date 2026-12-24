@@ -456,6 +456,9 @@ void test("pasted prompts after blank lines show their sender and text only, alo
   assert.deepEqual(annotate(store, pasted(SEND_ONE, "one")), [["one\n", OPERATOR]]);
   assert.deepEqual(annotate(store, pasted(SEND_ONE, "one") + pasted(SEND_TWO, "two")), [["one\ntwo\n", OPERATOR]]);
   assert.deepEqual(annotate(store, pasted(SEND_ONE, "one") + pasted(SEND_THREE, "three")), [["one", OPERATOR], ["three\n", AUTOMATION]]);
+  // A label the operator typed as his last line is his own; only one on the line right before a sender line is the next prompt's.
+  assert.deepEqual(annotate(store, pasted(SEND_ONE, "one\n[Image #7]") + pasted(SEND_THREE, "three")), [["one\n[Image #7]", OPERATOR], ["three\n", AUTOMATION]]);
+  assert.deepEqual(annotate(store, `\n\n[Image #1]\n\n${stamp(SEND_ONE)}\none`), [["[Image #1]\none", OPERATOR]]);
   const unknown = pasted("eeeeeeeeeeeeeeee", "one");
   assert.deepEqual(annotate(store, unknown), [[unknown, undefined]]);
 });

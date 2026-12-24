@@ -25,7 +25,7 @@ export type PromptSender = Readonly<{
 const MAX_HEADER_TOKEN_CHARS = 64;
 // Claude Code puts blank lines of its own before a pasted prompt, so any number of them may precede a sender line.
 const SENDER_LINE_PATTERN = /^(?:[ \t]*\r?\n)*(?:((?:\[Image #\d+\] ?)+(?:\r?\n)?)(?:[ \t]*\r?\n)*)?\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$)/u;
-const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)(?:((?:\[Image #\d+\] ?)+(?:\r?\n)?)(?:[ \t]*\r?\n)*)?\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$)/gu;
+const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)((?:\[Image #\d+\] ?)+(?:\r?\n)?)?\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$)/gu;
 
 function sanitizeToken(raw: string): string {
   let safe = "";
