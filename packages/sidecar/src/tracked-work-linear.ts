@@ -10,7 +10,7 @@ import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
-import type { KeelLink, TicketRead } from "./linear-ticket-lookup.ts";
+import type { KeelLink, ProjectLinkReads, TicketRead } from "./linear-ticket-lookup.ts";
 import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -71,7 +71,7 @@ const VIEWER_QUERY = "query SettingsCheck { viewer { organization { id urlKey } 
 const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
   organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
 const TICKET_QUERY = `query TicketByKey($id: String!) {
-  issue(id: $id) { identifier title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } } } }`;
+  issue(id: $id) { identifier previousIdentifiers title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } } } }`;
 const WEBHOOK_QUERY = "query WebhookState($id: String!) { webhook(id: $id) { enabled archivedAt } }";
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
@@ -85,21 +85,24 @@ const DAY_MS = 86_400_000;
 const ATTACHMENTS_QUERY = `query IssueAttachments($id: String!, $first: Int!, $after: String) {
   issue(id: $id) { attachments(first: $first, after: $after) { nodes { url } ${PAGE_INFO} } } }`;
 
-type BatchShape = Readonly<{ name: string; fields: string; variables: string }>;
+type BatchShape = Readonly<{ name: string; fields: string; variables: string; entity?: "Project" }>;
 const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FIELDS, variables: "" };
 const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "" };
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "" };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!" };
 const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "" };
+const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "" };
 
 function batchQuery(shape: BatchShape, count: number): string {
+  const { entity = "Issue" } = shape;
+  const root = entity.toLowerCase();
   const indexes = Array.from({ length: count }, (_, index) => index);
   const parameters = [...indexes.map((index) => `$id${index}: String!`), ...shape.variables === "" ? [] : [shape.variables]];
   return `query ${shape.name}(${parameters.join(", ")}) {
-    ${indexes.map((index) => `issue${index}: issue(id: $id${index}) { ...Fields }`).join("\n    ")}
+    ${indexes.map((index) => `${root}${index}: ${root}(id: $id${index}) { ...Fields }`).join("\n    ")}
   }
-  fragment Fields on Issue { ${shape.fields} }`;
+  fragment Fields on ${entity} { ${shape.fields} }`;
 }
 
 /**
@@ -504,10 +507,11 @@ export class LinearDriver implements TrackerDriver {
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
       const state = fields(issue.state);
       const project = issue.project == null ? null : fields(issue.project);
+      if (!Array.isArray(issue.previousIdentifiers)) return malformed();
       return { kind: "read", ticket: {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
-      }, project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) } };
+      }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) } };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.
@@ -519,8 +523,20 @@ export class LinearDriver implements TrackerDriver {
    * Plan tickets by key, archived ones included, never from the share of the hour kept for the polls. The whole
    * read ends after one request timeout, so a slow Linear cannot hold back the connection's next pass.
    */
-  async readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
-    const reads = new Map<string, OutsideReads["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never>();
+  readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
+    return this.#readNow(TICKET_BATCH_SHAPE, keys, (reply) => ({ kind: "answered", ticket: outsideTicket(reply) } as const), signal);
+  }
+
+  /** Where each project's Keel link points now, under the same limits as `readTickets`. */
+  async readProjectLinks(projectIds: readonly string[], signal: AbortSignal): Promise<ProjectLinkReads> {
+    return (await this.#readNow(PROJECT_LINK_BATCH_SHAPE, projectIds, (reply) => {
+      if (reply instanceof ReadFailure) throw reply;
+      return { kind: "answered", link: reply === MISSING ? null : keelFieldsOfLinks(reply.externalLinks) } as const;
+    }, signal)).reads;
+  }
+
+  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply) => Answer, signal: AbortSignal) {
+    const reads = new Map<string, Answer | Readonly<{ kind: "failed"; reason: string }>>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const limit = AbortSignal.any([signal, timeout]);
     const failed = (error: unknown) => ({ kind: "failed", reason: signal.aborted ? "aborted" : timeout.aborted ? "timeout" : error instanceof ReadFailure ? error.reason : "read-error" }) as const;
@@ -534,13 +550,13 @@ export class LinearDriver implements TrackerDriver {
       const batch = keys.slice(start, start + DETAIL_BATCH);
       const replies: BatchReplies = new Map();
       try {
-        await this.#batch(session, TICKET_BATCH_SHAPE, batch, {}, replies);
+        await this.#batch(session, shape, batch, {}, replies);
       } catch (error) {
         for (const key of batch) reads.set(key, failed(error));
       }
       for (const [key, reply] of replies) {
         try {
-          reads.set(key, { kind: "answered", ticket: outsideTicket(reply) });
+          reads.set(key, answerOf(reply));
         } catch (error) {
           reads.set(key, failed(error));
         }
@@ -869,15 +885,17 @@ export class LinearDriver implements TrackerDriver {
 
   /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. `results` keeps the replies that came before a throw. */
   async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields, results: BatchReplies = new Map()): Promise<BatchReplies> {
+    const { entity = "Issue" } = shape;
+    const root = entity.toLowerCase();
     const reply = await this.#post(session, batchQuery(shape, batch.length), { ...Object.fromEntries(batch.map((id, index) => [`id${index}`, id])), ...variables });
     if (reply.errors.length === 0 || batch.length === 1) {
-      batch.forEach((id, index) => results.set(id, single(reply, `issue${index}`, "Issue")));
+      batch.forEach((id, index) => results.set(id, single(reply, `${root}${index}`, entity)));
       return results;
     }
-    // One alias error nulls the whole reply, so each issue is asked for alone to tell a missing one from its siblings.
+    // One alias error nulls the whole reply, so each one is asked for alone to tell a missing one from its siblings.
     for (const id of batch) {
       try {
-        results.set(id, single(await this.#post(session, batchQuery(shape, 1), { id0: id, ...variables }), "issue0", "Issue"));
+        results.set(id, single(await this.#post(session, batchQuery(shape, 1), { id0: id, ...variables }), `${root}0`, entity));
       } catch (error) {
         if (!(error instanceof ReadFailure)) throw error;
         results.set(id, error);

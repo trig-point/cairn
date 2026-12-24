@@ -5,9 +5,9 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {MAX_USAGE_REPLY_BYTES, mayStartAnswerOf, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
-import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
+import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
@@ -29,8 +29,6 @@ const LANE_STARTERS = ["director", "orchestrator"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
-/** Past the host's own limit of 10 seconds, so its reason arrives first. */
-const MAY_START_REPLY_MILLISECONDS = 15_000;
 const MAX_REPLY_BYTES = 256 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
@@ -192,8 +190,17 @@ function gatewayKeysAnswer(reply: ServerMessage) {
 const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
 
-const readMayStart = (options: DirectorToolOptions, key: string) => readHost(options, MAX_REPLY_BYTES, MAY_START_REPLY_MILLISECONDS,
-	{type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, reply => line(JSON.stringify({key, ...mayStartAnswerOf(reply)})));
+/** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
+async function readMayStart(options: DirectorToolOptions, key: string) {
+	const answerWith = (read: MayStartAnswer) => line(JSON.stringify({key, ...read}));
+	const link = await connectHost(options, MAX_REPLY_BYTES, MAY_START_DEADLINE_MS);
+	if (typeof link === "string") return answerWith(link === "host-unreachable" ? MAY_START_UNREACHABLE : mayStartNotRead(FAILURE[link]));
+	try {
+		return answerWith(await askMayStart(() => sendAndWait(link.connection, {type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, link.signal),
+			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
+			error => { console.error("[cairn-mcp] no answer to a may-start read:", error instanceof Error ? error.name : typeof error); }));
+	} finally { link.connection.close("terminate"); }
+}
 
 type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
 type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];

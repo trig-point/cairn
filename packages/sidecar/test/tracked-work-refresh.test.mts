@@ -3091,7 +3091,7 @@ function linearWithHeldTickets() {
     counts.tickets += 1;
     sent.resolve();
     await answer.promise;
-    return Response.json({ data: { issue: { identifier: "CAI-1", title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { id: PROJECT_UUID, slugId: "project-1", name: "Board" } } } });
+    return Response.json({ data: { issue: { identifier: "CAI-1", previousIdentifiers: [], title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { id: PROJECT_UUID, slugId: "project-1", name: "Board" } } } });
   }) as typeof fetch;
   return { fetchRequest, answer, sent: sent.promise, counts };
 }

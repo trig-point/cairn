@@ -9,8 +9,11 @@ import { createOperatorLookupHandler, type KeptReads, type KeptScope } from "./o
 export type KeelLink = Pick<SourceSnapshot<"project">, "keelSource" | "keelLinkUnreadable">;
 /** The ticket's project as the board finds it: Linear's UUID, or the slug a pasted project URL gives. */
 export type TicketProject = Readonly<{ id: string; slugId: string; link: KeelLink }>;
+/** One answer per asked project; `link` is null when Linear has no such project. */
+export type ProjectLinkReads = ReadonlyMap<string, Readonly<{ kind: "answered"; link: KeelLink | null }> | Readonly<{ kind: "failed"; reason: string }>>;
 export type TicketRead =
-  | Readonly<{ kind: "read"; ticket: LinearTicket; project: TicketProject | null }>
+  /** `earlierKeys` are the keys it had in other teams, which a plan may still name. */
+  | Readonly<{ kind: "read"; ticket: LinearTicket; earlierKeys: readonly string[]; project: TicketProject | null }>
   | Readonly<{ kind: "not-found" }>
   | Readonly<{ kind: "quota" | "failed"; reason: string }>;
 

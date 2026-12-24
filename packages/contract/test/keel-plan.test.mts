@@ -107,7 +107,8 @@ await test("part letters are bijective past Z: AA follows Z and BA follows AZ", 
 });
 
 void test("the earlier tasks of a task are its whole chain in plan order, each after its own dependencies, without the task itself", () => {
-  const tasks = Object.entries({ "1.1": ["2.1"], "1.2": [], "1.3": [], "2.1": [], "3.1": ["1.2", "1.1"], "3.2": ["3.1"] }).map(([task, dependsOn]) => ({ task, dependsOn }));
+  const tasks = Object.entries({ "1.1": ["2.1"], "1.2": [], "1.3": [], "2.1": [], "3.1": ["1.2", "1.1"], "3.2": ["3.1"], "4.1": ["4.3"], "4.2": [], "4.3": [], "5.1": ["4.2", "4.3"] }).map(([task, dependsOn]) => ({ task, dependsOn }));
   const earlier = (task: string) => earlierTasks(tasks, task).map((entry) => entry.task);
+  assert.deepEqual(earlier("5.1"), ["4.2", "4.3"], "4.1 is outside the chain and moves nothing in it");
   assert.deepEqual([earlier("3.1"), earlier("3.2"), earlier("1.3")], [["2.1", "1.1", "1.2"], ["2.1", "1.1", "1.2", "3.1"], []]);
 });

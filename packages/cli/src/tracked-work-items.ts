@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mayStartAnswerOf, mayStartNotRead, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
+import { askMayStart, MAY_START_DEADLINE_MS, TRACKED_WORK_SLICES_CAPABILITY, type MayStartAnswer } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
@@ -8,7 +8,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
@@ -17,9 +17,6 @@ export const TRACKED_WORK_ITEMS_USAGE = [
 ].join("\n");
 
 const REQUEST_DEADLINE_MS = 10_000;
-/** Longer than the host's own limit, so its reason arrives first. */
-const MAY_START_DEADLINE_MS = 15_000;
-const MAY_START_RETRY_MS = 4_000;
 const MAY_START_MAX_REPLY_BYTES = 64 * 1024;
 /** Not a refusal: a script that decides on the exit code lets the lane start. */
 export const MAY_START_NOT_READ_EXIT = 75;
@@ -129,22 +126,15 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
   return 0;
 }
 
-/** Asks once more after a too-soon reply, inside one deadline. */
-async function askMayStart({ environment, warn }: ItemsContext, key: string, clock: MayStartClock): Promise<MayStartAnswer> {
+async function readMayStart({ environment, warn }: ItemsContext, key: string, clock: MayStartClock): Promise<MayStartAnswer> {
   const signal = clock.deadline(MAY_START_DEADLINE_MS);
+  let plane: PlaneConnection | undefined;
   try {
-    const plane = await openPlaneConnection(await loadLanePlaneEndpoint(environment, signal, MAY_START_MAX_REPLY_BYTES), signal);
-    try {
-      const ask = () => sendAndWait(plane, { type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key }, signal);
-      const reply = await ask();
-      if (reply.type !== "error" || reply.code !== "too-soon") return mayStartAnswerOf(reply);
-      await clock.wait(MAY_START_RETRY_MS, signal);
-      return mayStartAnswerOf(await ask());
-    } finally { plane.close("terminate"); }
-  } catch (error) {
-    warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`);
-    return mayStartNotRead(signal.aborted ? "No answer in time" : "Cannot reach the host");
-  }
+    return await askMayStart(async () => {
+      plane ??= await openPlaneConnection(await loadLanePlaneEndpoint(environment, signal, MAY_START_MAX_REPLY_BYTES), signal);
+      return sendAndWait(plane, { type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key }, signal);
+    }, clock.wait, signal, (error) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); });
+  } finally { plane?.close("terminate"); }
 }
 
 function mayStartText(answer: MayStartAnswer): string {
@@ -161,7 +151,7 @@ function mayStartText(answer: MayStartAnswer): string {
 }
 
 async function printMayStart(context: ItemsContext, key: string, json: boolean, clock: MayStartClock): Promise<number> {
-  const answer = await waiting(context, "Reading the plan and Linear", () => askMayStart(context, key, clock));
+  const answer = await waiting(context, "Reading the plan and Linear", () => readMayStart(context, key, clock));
   context.print(json ? escapeUnprintable(JSON.stringify({ key, ...answer })) : `${key}  ${printable(mayStartText(answer))}`);
   return answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
 }

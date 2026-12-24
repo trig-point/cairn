@@ -121,17 +121,17 @@ void test("tracked-work prints one line for a too-soon reply and for a host with
 type MayStartClock = NonNullable<Parameters<typeof runTrackedWorkItems>[2]>;
 
 /** Runs may-start against a fake host that gives these replies in turn, on a clock the test owns. */
-async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], clock: Partial<MayStartClock> = {}) {
+async function mayStart(context: TestContext, replies: readonly object[], args: readonly string[] = [], closeAfterReplies = false) {
   const secret = randomBytes(32).toString("base64url");
   const left = [...replies];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
-    trackedWorkReplies: (message: ClientMessage) => { const reply = left.shift(); return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage]; } });
+    trackedWorkReplies: (message: ClientMessage) => { const reply = left.shift(); if (closeAfterReplies && left.length === 0) setImmediate(() => plane.closePeers()); return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage]; } });
   context.after(plane.close);
   const { environment } = await member(context, plane.endpoint.url, secret);
   const out: string[] = [];
   const waits: number[] = [];
   const code = await runTrackedWorkItems(["may-start", "cai-1", ...args], { environment, progress: undefined, print: line => out.push(line), warn: () => undefined },
-    { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); }, ...clock });
+    { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); } });
   return { code, out, waits, asked: plane.received.flatMap(message => (message.type === "tracked-work.may-start.get" ? [message.key] : [])) };
 }
 const answered = (answer: object) => ({ type: "tracked-work.may-start.result", answer });
@@ -162,10 +162,8 @@ void test("tracked-work may-start asks again once after too-soon, and an older h
   assert.deepEqual(kindOf(await mayStart(context, [tooSoon(), answered({ kind: "ready" })], ["--json"])), [0, "ready", 2, 1]);
   assert.deepEqual(kindOf(await mayStart(context, [tooSoon(), tooSoon(), answered({ kind: "ready" })], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 2, 1]);
   assert.deepEqual(kindOf(await mayStart(context, [{ type: "error", code: "unknown-message-type", message: "Unknown message type" }], ["--json"])), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
-  // The deadline passes once the host has sent the kind this command does not know.
-  const deadline = new AbortController();
-  const unknown = { type: "tracked-work.may-start.result", get answer() { setImmediate(() => deadline.abort()); return { kind: "added-later" }; } };
-  assert.deepEqual(kindOf(await mayStart(context, [unknown], ["--json"], { deadline: () => deadline.signal })), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
+  // The deadline never passes here: the host sends the unknown kind and then closes, so the command has read it before it gives up.
+  assert.deepEqual(kindOf(await mayStart(context, [answered({ kind: "added-later" })], ["--json"], true)), [MAY_START_NOT_READ_EXIT, "not-read", 1, 0]);
 });
 
 // Purpose: a member's question crosses the real lane uplink and router to the host's handler.

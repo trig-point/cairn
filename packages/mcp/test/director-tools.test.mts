@@ -244,17 +244,25 @@ void test("the gateway keys read returns the host's list, and says so when the h
 	}
 });
 
-void test("the may-start read returns the host's answer as JSON, and an older or busy host reads as not-read", async context => {
+void test("the may-start read returns the host's answer as JSON, asks again once after too-soon, and an older, busy or unreachable host reads as not-read", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
+	const unreachable = {kind: "not-read", reason: "Cannot reach the host"};
 	const waits = {kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it"};
-	for (const [reply, answer] of [
-		[{type: "tracked-work.may-start.result", answer: waits}, waits],
-		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, {kind: "not-read", reason: "Update Cairn on the host"}],
-		[{type: "error", code: "too-soon", message: "detail"}, {kind: "not-read", reason: "Host is busy"}],
-	] as const) {
-		const sidecar = await host(context, () => reply);
+	const ready = {type: "tracked-work.may-start.result", answer: {kind: "ready"}};
+	for (const [replies, options, asked, answer] of [
+		[[{type: "tracked-work.may-start.result", answer: waits}], {}, 1, waits],
+		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, {kind: "not-read", reason: "Update Cairn on the host"}],
+		[[tooSoon, ready], {}, 2, {kind: "ready"}],
+		[[tooSoon, tooSoon, ready], {}, 2, {kind: "not-read", reason: "Host is busy"}],
+		[[ready], {closeOnRequest: 1011}, 1, unreachable],
+		[[ready], {startingConnections: Number.POSITIVE_INFINITY}, 0, unreachable],
+	] as [Record<string, unknown>[], FakeOptions, number, object][]) {
+		const sidecar = await host(context, () => replies.shift(), options);
 		const {call} = await machine(context, sidecar.port, {});
 		assert.deepEqual(await call(MAY_START), {text: JSON.stringify({key: "CAI-1", ...answer}), isError: false});
-		assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {type: "tracked-work.may-start.get", version: "1", key: "CAI-1"});
+		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.may-start.get");
+		assert.deepEqual(frames.map(({version, key}) => [version, key]), Array.from({length: asked}, () => ["1", "CAI-1"]));
 	}
 });
 

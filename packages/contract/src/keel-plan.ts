@@ -120,7 +120,8 @@ export function earlierTasks<Task extends Pick<KeelPlanInput, "task" | "dependsO
   walkDependenciesFirst([task], edges, (id) => chain.add(id));
   chain.delete(task);
   const ordered: Task[] = [];
-  walkDependenciesFirst([...edges.keys()], edges, (id) => { if (chain.has(id)) ordered.push(byId.get(id)!); });
+  // Only the chain's own rows start a walk: another row would pull its dependencies ahead of their place in the plan.
+  walkDependenciesFirst([...edges.keys()].filter((id) => chain.has(id)), edges, (id) => { ordered.push(byId.get(id)!); });
   return ordered;
 }
 

@@ -52,8 +52,8 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 | `no-project`, `project-not-on-board`, `project-has-no-plan` | No plan on the board names the ticket, and its own project has none to add it to. |
 | `not-read` | The host could not tell, and `reason` says why. It says nothing about the ticket. |
 
-- **Which plan.** The ticket's own project's plan first, then every other plan on the same Linear connection.
-- **A broken plan.** While one plan cannot be read, a ticket that no other plan names reads `not-read` instead of `not-in-plan`. The reason names that plan's project and file; repair it there.
+- **Which plan.** The ticket's own project's plan first, then every other plan on the same Linear connection. The host asks Linear for their Keel links at that moment, so a link changed a minute ago counts. A ticket that moved to another team is also found by its earlier keys.
+- **A broken plan.** While one plan or one project's Keel link cannot be read, a ticket that no other plan names reads `not-read` instead of `not-in-plan`. The reason names that project, and the file when there is one; repair it there.
 - **Exit code.** 75 for `not-read`, which includes an older host, a host that cannot be reached and an answer this version does not know. 0 for every other kind.
 - **Time.** The host gives up after 10 seconds, and the command after 15.
 
