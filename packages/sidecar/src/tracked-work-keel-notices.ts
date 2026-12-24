@@ -32,8 +32,8 @@ export type KeelNoticeOptions = Readonly<{
   reports: Pick<ReportPrompts, "submitNotice">;
   fleet: () => FleetReading;
   director: Readonly<{
-    /** `sidecar.directorCopyCrews`: the crews the director directs, the only ones whose projects it is told about. */
-    crews: readonly string[] | undefined;
+    /** The crews the director directs now, the only ones whose projects it is told about. */
+    crews: () => readonly string[];
     /** The designated director's live pane, or undefined when there is none. */
     pane: () => NoticeTarget | undefined;
   }>;
@@ -203,7 +203,8 @@ export class KeelNotices {
 
   /** A named orchestrator decides; without one, a plan repository shared with a directed orchestrator's project does. */
   #directed(item: TrackedItem, evidence: ItemEvidence): boolean {
-    const { store, director: { crews = [] } } = this.#options;
+    const { store, director } = this.#options;
+    const crews = this.#read("directed crews", director.crews) ?? [];
     const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
     if (item.orchestratorName !== undefined) return named(item);
     const repository = planRepository(item, evidence.project);

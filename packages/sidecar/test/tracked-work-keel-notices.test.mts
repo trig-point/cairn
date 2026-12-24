@@ -143,7 +143,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
       if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
-    director: { crews: crews ?? undefined, pane: () => { counts.director += 1; return DIRECTOR; } },
+    director: { crews: () => [...(crews ?? [])], pane: () => { counts.director += 1; return DIRECTOR; } },
     now: () => state.clock,
     diagnostics: (message) => diagnostics.push(message),
   });
@@ -955,6 +955,14 @@ void test("CAI-6819: a waiting director notice is withdrawn without a lane list 
   run.state.fleet = { ...run.state.fleet, notReporting: STALE };
   assert.equal(store.updateInputs(sibling, store.item(sibling)!.version, { abandoned: true }).kind, "updated");
   assert.equal(run.sent[0]!.receipts.wanted!(), false);
+});
+
+void test("CAI-6891: a crew unticked after the start no longer decides a keel notice", (context) => {
+  const crews = ["providers-orch"];
+  const { wanted } = waiting(context, "providers-orch", [LONER], crews);
+  assert.equal(wanted(), true);
+  crews.length = 0;
+  assert.equal(wanted(), false);
 });
 
 void test("CAI-6819: a waiting notice is withdrawn when another recipient or none is determined", (context) => {

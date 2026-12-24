@@ -642,6 +642,11 @@ void test("the operator answer to an inbox escalation is sent to the director's 
   const designation = await exchange(browser, { type: "operator.ask.request", requestId: "set-director",
     operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
   assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+  await exchange(browser, { type: "operator.ask.request", requestId: "tick-crew",
+    operation: { action: "set-directed", crew: "providers-orch", directed: true } });
+  const directed = await exchange(lane, { type: "tracked-work.director.request", requestId: "directed", paneId: PANE_ID,
+    operation: { action: "directed-crews" } });
+  assert.deepEqual(directed?.type === "tracked-work.director.result" && directed.result, { kind: "directed-crews", crews: ["providers-orch"] });
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });

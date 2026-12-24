@@ -1358,7 +1358,7 @@ void test("refused director writes are logged by operation, code and machine, up
   const { direct, diagnostics } = harness(context, { clock, checkDirector: () => check() });
   const line = "Tracked work director add refused: not-the-director, machine member-a";
   for (let index = 0; index < REFUSAL_LOG_LIMIT + 5; index += 1) direct({ action: "add", url: "secret-argument" });
-  assert.deepEqual(diagnostics, [...Array.from({ length: REFUSAL_LOG_LIMIT }, () => line), "More refused director writes are left out of the log for up to a minute"]);
+  assert.deepEqual(diagnostics, [...Array.from({ length: REFUSAL_LOG_LIMIT }, () => line), "More refused director requests are left out of the log for up to a minute"]);
   const refusing = check;
   check = () => { throw new Error("disk I/O error"); };
   for (let index = 0; index < 2; index += 1) assert.deepEqual(direct({ action: "add", url: "secret-argument" }), { kind: "error", code: "unavailable" });

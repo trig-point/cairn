@@ -10,6 +10,8 @@ import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
 import { AskCommand } from "./AskCommand.tsx";
+import { listOrchestrators } from "../../features/parent/state.ts";
+import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
@@ -155,10 +157,31 @@ function HistoryRow({ ask }: { ask: Pick<OperatorAsk, "id" | "title" | "crew" | 
   </li>;
 }
 
-type SetDirector = Extract<AskOperation, { action: "set-director" }>;
+type SetDirector = Extract<AskOperation, { action: "set-director" | "set-directed" }>;
 
-export function DirectorRow({ director, changingFrom, change, submit, pending }: {
-  director: DirectorSnapshot; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
+/** `complete` is false while a roster is still to come, when a missing name proves nothing. */
+type LiveNames = Readonly<{ names: readonly string[]; complete: boolean }>;
+
+function DirectedList({ director, live, submit, pending }: {
+  director: DirectorSnapshot; live: LiveNames | undefined; submit: (operation: SetDirector) => void; pending: boolean;
+}): React.JSX.Element {
+  const known = [...(live?.names ?? []), ...director.tracked];
+  const names = [...new Set([...known, ...director.directed])].sort((left, right) => left.localeCompare(right));
+  return <ul aria-label="Directed crews" className="m-0 grid max-h-64 list-none gap-2 overflow-y-auto p-0">
+    {names.map(name => <li className="flex min-w-0 flex-wrap items-center gap-3" key={name}>
+      <span className="break-words">{name}</span>
+      {live?.complete === true && !known.includes(name) && <span>Not found</span>}
+      <label className="flex items-center gap-1">
+        <input type="checkbox" aria-label={`Directed ${name}`} checked={director.directed.includes(name)} disabled={!director.canSet || pending}
+          onChange={event => submit({ action: "set-directed", crew: name, directed: event.target.checked })} />
+        Directed
+      </label>
+    </li>)}
+  </ul>;
+}
+
+export function DirectorRow({ director, live, changingFrom, change, submit, pending }: {
+  director: DirectorSnapshot; live?: LiveNames | undefined; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
 }): React.JSX.Element {
   const { designation, state, candidates, canSet } = director;
   const replacements = state === "Gone" && designation !== null
@@ -192,6 +215,7 @@ export function DirectorRow({ director, changingFrom, change, submit, pending }:
           </li>)}
         </ul>)}
     </>}
+    <DirectedList director={director} live={live} submit={submit} pending={pending} />
   </section>;
 }
 
@@ -199,6 +223,9 @@ function AskDirector({ client, connection }: { client: OperatorAskClient; connec
   const queryClient = useQueryClient();
   const queryKey = [...askQueryKey(connection), "director"] as const;
   const [changingFrom, setChangingFrom] = useState<string | null>();
+  const agents = useFleetSnapshot().data?.agents;
+  const live = agents && { names: orchestratorNames(listOrchestrators(agents), agents),
+    complete: agents.length > 0 && !agents.some(agent => agent.rosterPending === true) };
   const read = useQuery({ queryKey, retry: false, refetchInterval: ASK_POLL_MILLISECONDS, queryFn: async () => {
     const result = await client.request({ action: "get-director" });
     if (result.kind !== "director") throw new Error("Director designation unavailable");
@@ -218,7 +245,7 @@ function AskDirector({ client, connection }: { client: OperatorAskClient; connec
   }, onError: () => queryClient.invalidateQueries({ queryKey }) });
   return <>
     {read.isError ? <p role="alert">{read.error.message}</p> : read.data === undefined ? <p role="status">Loading director</p>
-      : <DirectorRow director={read.data} changingFrom={changingFrom} change={() => {
+      : <DirectorRow director={read.data} live={live} changingFrom={changingFrom} change={() => {
         const revision = read.data?.designation?.updatedAt ?? null;
         setChangingFrom(value => value === revision ? undefined : revision);
       }}

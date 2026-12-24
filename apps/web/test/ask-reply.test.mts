@@ -126,7 +126,7 @@ void test("clears the selected option and keeps the note when an open ask change
 void test("offers the one matching director launch and submits its displayed occurrence", () => {
   const candidate = { ref: { kind: "cairn" as const, node: "m5", value: "new" },
     name: "cairn-director", paneId: "wZ1:p1", occurrenceId: "new-launch" };
-  const snapshot: DirectorSnapshot = { kind: "director", state: "Gone", canSet: true,
+  const snapshot: DirectorSnapshot = { kind: "director", state: "Gone", canSet: true, directed: [], tracked: [],
     designation: { ref: { ...candidate.ref, value: "old" }, label: candidate.name, updatedAt: "old-revision" },
     candidates: [candidate, { ...candidate, ref: { ...candidate.ref, node: "m1" } }] };
   const sent: unknown[] = [];
@@ -154,7 +154,7 @@ void test("offers the one matching director launch and submits its displayed occ
 
 void test("a new designation closes the picker for the superseded revision", () => {
   const ref = { kind: "cairn" as const, node: "m5", value: "current" };
-  const director: DirectorSnapshot = { kind: "director", state: "Live", canSet: true,
+  const director: DirectorSnapshot = { kind: "director", state: "Live", canSet: true, directed: [], tracked: [],
     designation: { ref, label: "Director", updatedAt: "old-revision" },
     candidates: [{ ref, name: "Candidate", paneId: "pane", occurrenceId: "launch" }] };
   const render = (snapshot: DirectorSnapshot, changingFrom: string) => renderToStaticMarkup(renderDirector({
@@ -166,6 +166,22 @@ void test("a new designation closes the picker for the superseded revision", () 
   assert.match(updated, /New director/);
   assert.doesNotMatch(updated, /Choose director/);
   assert.match(render(refreshed, "new-revision"), /Choose director/);
+});
+
+void test("a directed name that no orchestrator has reads Not found and only a signed-in operator can untick it", () => {
+  const director: DirectorSnapshot = { kind: "director", state: "Not set", designation: null, canSet: false, candidates: [],
+    directed: ["old-name"], tracked: ["planned-orch"] };
+  const render = (complete: boolean) => renderToStaticMarkup(renderDirector({
+    director, live: { names: ["new-name"], complete }, changingFrom: undefined, change: () => undefined, submit: () => undefined, pending: false,
+  }));
+  assert.doesNotMatch(render(false), /Not found/);
+  const markup = render(true);
+  const items: string[] = markup.split("<li").slice(1);
+  const rows = new Map(items.map(row => [/<span[^>]*>([^<]*)</.exec(row)?.[1] ?? "", row]));
+  assert.deepEqual([...rows.keys()], ["new-name", "old-name", "planned-orch"]);
+  assert.match(rows.get("old-name") ?? "", /Not found.*checked=""/);
+  assert.doesNotMatch(`${rows.get("new-name")}${rows.get("planned-orch")}`, /Not found|checked=""/);
+  assert.equal(markup.match(/disabled=""/g)?.length, 3);
 });
 
 /**
