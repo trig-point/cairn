@@ -758,6 +758,8 @@ void test("a ticket that waits only for an earlier task of the plan is held, unl
     ["only the plan says so", [[first, second], { plan: planOf(...rows) }], "Waits for: a vendor reply"],
     ["a ready ticket beside them", [[first, second, free], { plan: planOf(...rows) }], "in-progress"],
     ["an old read of the plan", [[first, second], oldPlan(planOf(...rows))], "in-progress"],
+    ["the first held by a link", [[waiting, second], { plan: planOf(...rows) }], "Waits for CAI-50"],
+    ["the same with an old read of the plan", [[waiting, second], oldPlan(planOf(...rows))], "in-progress"],
     ["a started ticket behind an open task", [[first, member("CAI-2", "doing")], { plan: planOf(...rows) }], "in-progress"],
     ["a ready task without a ticket", [[first, second], { plan: planOf(...rows, ["1.3", null]) }], "in-progress"],
     ["one that waits too", [[first, second], { plan: planOf(...rows, ["1.3", null, ["1.2"]]) }], "Waits for: a vendor reply"],
