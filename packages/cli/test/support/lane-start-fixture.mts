@@ -122,7 +122,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
       let stdout = "", stderr = "";
       // A launch has a start time of its own, after every earlier start settled; the next millisecond guarantees that here.
       const invokedAt = Math.floor(performance.timeOrigin + performance.now()) + 1;
-      const commandOptions = { invokedAt, environment: { ...environment }, heartbeat: true, signal: new AbortController().signal,
+      const commandOptions = { invokedAt, environment: { ...environment }, checkPane: options.checkPane, heartbeat: true, signal: new AbortController().signal,
         progress: { isTerminal: false, write: (text: string) => { stderr += text; } },
         print: (line: string) => { stdout += `${line}\n`; }, warn: (line: string) => { stderr += `${line}\n`; } };
       const [first, ...rest] = [...command, ...extra];
