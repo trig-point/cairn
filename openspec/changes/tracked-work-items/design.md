@@ -144,6 +144,10 @@ What each place does with `WORKITEM-12`, and the pull request below that changes
 | Web address, `packages/contract/src/tracked-work.ts:196` and `:283` | Required for a ticket and a project | 4: optional |
 | Odd and even split of the model choice, the private lane tooling | Reads the number after any prefix | None |
 | Approval list and class, the private lane tooling | Reads them for a Linear ticket | 3: read the record |
+| Review of an approach, `packages/cli/src/review-panel/approach.ts:41` | Accepts it: any key of up to 80 letters, digits, dots and dashes | None |
+| Requirements for a pull request's reviewers, the private review instructions | Come from the linked Linear ticket | 3: come from `cairn work show` |
+| Moving a ticket after a merge, the private lane tooling | Looks for CAI keys only and reports that there is none | None: `cairn work done` writes a record's status |
+| Ledger of a pull request | Retired; nothing reads a key for it | None |
 
 ### Pull requests
 
@@ -151,7 +155,7 @@ Sizes are estimates of hand-written lines. The order is the order of work.
 
 1. **Read and check, about 700.** The format, the reader, the prefix, `work show` and `work list`, the check of a record, and reads from a member. Alone it gives: a file written by hand on the host starts a lane on any machine without Linear. Until pull request 3, the approval list does not cover records, so `AGENTS.md` says that they are not for work on `trig-point/cairn` or `trig-point/agent-config`.
 2. **Write, about 800.** `work create`, `change` and `done`, the numbers, the MCP tools, the refusal in the general tools, and writes from a member. If it grows past 800, the writes from a member become their own pull request. Alone it gives: nobody edits a record by hand, and work can be finished from every machine.
-3. **The private lane tooling reads records, about 500.** The approval list, the class, the check before the merge, and done after the merge. Alone it gives: a record goes through the same start, review and merge as a ticket.
+3. **The private lane tooling reads records, about 500.** The approval list, the class, the requirements for the reviewers, the check before the merge, and done after the merge. Alone it gives: a record goes through the same start, review and merge as a ticket.
 4. **A source without Linear, about 700.** The board accepts a project with no connection and no web address. Alone it gives: a person without Linear can open the board and add a project.
 5. **Records on the board, about 600.** The board reads a project's records as its tickets. Alone it gives: lanes, blockers, asks and pull requests of records are visible beside those of Linear tickets.
 
