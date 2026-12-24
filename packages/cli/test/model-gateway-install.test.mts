@@ -4321,7 +4321,6 @@ void test("a Windows Docker check that hangs ends with the call that started it"
   const limit = new AbortController();
   const adapter = createModelGatewayDockerAdapter("win32", (_program, _argumentsList, _outputMode, signal) => new Promise((resolve) => {
     const end = () => resolve({ exitCode: 1, stdout: "" });
-    // With no limit on the check, Docker answers late and the call goes through.
     if (signal === undefined) return resolve({ exitCode: 0, stdout: "1" });
     if (signal.aborted) return end();
     signal.addEventListener("abort", end);
