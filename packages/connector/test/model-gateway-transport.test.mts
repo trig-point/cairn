@@ -287,7 +287,7 @@ void test("a refused review stream names the reason in the log and HTTP response
         });
         const request = { method: "POST", body, duplex: "half" as const, signal: context.signal };
         const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, request).catch((error: unknown) => error);
-        assert.deepEqual(diagnostics, [`review gateway: stream refused: ${reason} (503)`]);
+        assert.deepEqual(diagnostics, [`yo adapter: stream refused: ${reason} (503)`]);
         assert.ok(response instanceof Response, String(response));
         assert.equal(response.status, 503);
         assert.equal(response.headers.get(MODEL_RELAY_REFUSAL_HEADER), reason);
@@ -297,7 +297,7 @@ void test("a refused review stream names the reason in the log and HTTP response
         const mismatched = reason === "state-stale";
         reply = mismatched ? reply.replace("503", "502") : reply.replace(`${MODEL_RELAY_REFUSAL_HEADER}: ${reason}\r\n`, "");
         await assert.rejects(fetch(`http://127.0.0.1:${port}/v1/models`, { signal: context.signal }), /fetch failed/);
-        assert.equal(diagnostics.at(-1), `review gateway: stream refused: ${mismatched ? "state-stale (502)" : "unreadable (503)"}`);
+        assert.equal(diagnostics.at(-1), `yo adapter: stream refused: ${mismatched ? "state-stale (502)" : "unreadable (503)"}`);
       } finally {
         await client.stop();
         await relay.close();

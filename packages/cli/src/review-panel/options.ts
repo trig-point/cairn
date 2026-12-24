@@ -34,6 +34,7 @@ Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
 On Windows, use ${windowsCredentialOwner} --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ...
 For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions with --timeout-ms up to 7200000.
 Muse also runs on Windows when named: --include musewonder-1.0.
+Gemini 4 Neon through agy runs only when named (--include neon-agy), for trig-point repositories, and does not vote.
 
 Admitted runs print a versioned JSON result. Review coverage determines panelStatus.`;
 
