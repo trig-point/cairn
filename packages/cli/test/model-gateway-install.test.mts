@@ -128,6 +128,7 @@ type FakeContainer = {
   command: readonly string[] | null;
   entrypoint: readonly string[] | null;
   extraMounts?: readonly Readonly<{ Type: string; Name?: string; Destination: string; RW: boolean }>[];
+  tmpfs?: Record<string, string>;
 };
 
 const MOVE_ACCOUNTS = [{ name: "private-account-one", status: "active" }, { name: "private-account-two", status: "active", disabled: true }];
@@ -373,6 +374,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       String(container.running), String(container.restarting), JSON.stringify(container.command), JSON.stringify(container.entrypoint),
       ...(inspectionFormat.includes(".HostConfig.PortBindings") ? [JSON.stringify(container.ports)] : []),
       ...(inspectionFormat.includes("{{.Image}}") ? [container.imageId ?? fixtureImageId(container.image)] : []),
+      ...(inspectionFormat.includes(".HostConfig.Tmpfs") ? [JSON.stringify(container.tmpfs ?? null)] : []),
     ].join("|");
     return { exitCode: 0, stdout: inspectedValues };
   }
@@ -477,6 +479,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       ? repository === TEAMCLAUDE_IMAGE.split(":")[0] ? ["docker-entrypoint.sh", "teamclaude"]
         : repository === CODEX_LB_IMAGE.split(":")[0] ? ["/app/scripts/docker-entrypoint.sh"] : null
       : entrypoint;
+    const tmpfs = argumentsList.flatMap((argument, index) => argument === "--tmpfs" ? [argumentsList[index + 1]!.split(":") as [string, string]] : []);
     this.volumes.add(volumeName ?? "");
     const effectivePorts: NonNullable<FakeContainer["effectivePorts"]> = { ...ports };
     if (this.reportUnpublishedTeamClaudeExposure && image === TEAMCLAUDE_IMAGE && ports["3456/tcp"] === undefined) {
@@ -485,7 +488,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (!this.labelMoved(argumentsList, name)) return { exitCode: 125, stdout: "" };
     this.containers.set(name, { containerId: fakeContainerId(name), name, image, restart, ports, networkMode: "bridge", effectivePorts,
       volume: volumeName ?? "", mountPath: mountPath ?? "", volumeReadOnly: mode === "ro",
-      running: argumentsList[0] === "run", restarting: false, command, entrypoint: effectiveEntrypoint });
+      running: argumentsList[0] === "run", restarting: false, command, entrypoint: effectiveEntrypoint,
+      ...(tmpfs.length > 0 ? { tmpfs: Object.fromEntries(tmpfs) } : {}) });
     if (argumentsList.includes("--label")) this.labelled.add(name);
     return { exitCode: 0, stdout: fakeContainerId(name) };
   }
@@ -2534,6 +2538,29 @@ void test("Gemini installs through native and WSL Docker and resumes without rep
     assert.ok(state.deadlines > 0);
     assert.equal(output.join("\n").includes(secret) || output.join("\n").includes(key), false);
   }
+});
+
+void test("Gemini's container keeps its log folder in memory, and one without that is reported as different", async () => {
+  const { adapter, docker, state } = fakeGemini("darwin");
+  const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} } as const;
+  assert.equal(await installModelGatewayProduction(options), undefined);
+  const created = docker.calls.find(call => call.argumentsList[0] === "create")!.argumentsList;
+  assert.equal(created[created.indexOf("--tmpfs") + 1], "/data/auth/logs:size=16m");
+  const container = docker.containers.get("cliproxyapi")!;
+  for (const tmpfs of [undefined, { "/data/auth/logs": "size=1g" }]) {
+    if (tmpfs === undefined) delete container.tmpfs;
+    else container.tmpfs = tmpfs;
+    assert.match(await installModelGatewayProduction(options) ?? "", /differs.*tmpfs at \/data\/auth\/logs.*remove container cliproxyapi and run the same command again/u);
+  }
+  const volumes = [...docker.volumes];
+  const { secret, config } = state;
+  docker.containers.delete("cliproxyapi");
+  assert.equal(await installModelGatewayProduction(options), undefined);
+  assert.deepEqual(docker.containers.get("cliproxyapi")?.tmpfs, { "/data/auth/logs": "size=16m" });
+  assert.equal(docker.containers.get("cliproxyapi")?.volume, "cliproxyapi-data");
+  assert.deepEqual([...docker.volumes], volumes);
+  assert.equal(state.secret === secret && state.config === config, true);
 });
 
 void test("Gemini preflight refuses transport debugging before any Docker call", async () => {

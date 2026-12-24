@@ -3,9 +3,9 @@ import type { DatabaseSync } from "node:sqlite";
 import type { BulkMoveHoldResult, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { performance } from "node:perf_hooks";
-import type { AuthorityCaller, MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { AuthorityCaller, MachineAuthorityRegistry, ManagedStart } from "./connector-uplink/machine-authority.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
-import { RestartJournal, type RestartEffect, type RestartPhase } from "./restart/journal.ts";
+import { RestartHolds, type RestartEffect, type RestartPhase } from "./restart/holds.ts";
 
 type SourceHold = "held" | "clear" | "unknown";
 
@@ -35,7 +35,7 @@ type MoveReceipt = Readonly<{
 
 export class BulkMoveStore {
   private readonly database: DatabaseSync;
-  public readonly restarts: RestartJournal;
+  public readonly restarts = new RestartHolds();
 
   public constructor(database: DatabaseSync) {
     this.database = database;
@@ -52,11 +52,8 @@ export class BulkMoveStore {
         operation_id TEXT NOT NULL REFERENCES bulk_move_operations(id),
         evidence_key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(operation_id, evidence_key)
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS bulk_move_restarts (
-        node_id TEXT NOT NULL, restart_id TEXT NOT NULL, PRIMARY KEY(node_id, restart_id)
-      ) STRICT;
+      DROP TABLE IF EXISTS bulk_move_restarts;
     `);
-    this.restarts = new RestartJournal(database);
   }
 
   public begin(request: InitialRequest, connectorClear: () => boolean): BeginResult {
@@ -67,7 +64,7 @@ export class BulkMoveStore {
     const database = this.database;
     database.exec("BEGIN IMMEDIATE");
     try {
-      if (this.restartPending(sourceNodeId)) return { kind: "restart-unsettled" };
+      if (this.restarts.running(sourceNodeId)) return { kind: "restart-unsettled" };
       const prior = database.prepare("SELECT id, digest FROM bulk_move_operations WHERE principal = ? AND request_id = ?")
         .get(principal, requestId);
       if (prior !== undefined) return prior.digest === digest
@@ -93,10 +90,6 @@ export class BulkMoveStore {
   public source(operationId: string): string | undefined {
     const row = this.database.prepare("SELECT source FROM bulk_move_sources WHERE operation_id = ?").get(operationId);
     return row === undefined ? undefined : String(row.source);
-  }
-
-  public restartPending(nodeId: string): boolean {
-    return this.restarts.pending(nodeId);
   }
 
   public recordAttempt(operationId: string, laneId: string, attemptId: string, destination: string): void {
@@ -138,11 +131,13 @@ export class BulkMoveStore {
 }
 
 export function managedStartRefusal(nodeId: string, store: BulkMoveStore | undefined, connectorHold: string | null | undefined,
-  action?: string, paneId?: string, effect?: RestartEffect): UplinkRefusalCode | undefined {
+  start?: ManagedStart, effect?: RestartEffect): UplinkRefusalCode | undefined {
   if (typeof connectorHold === "string") return "source-held";
   try {
     if (store?.active(nodeId) !== undefined) return "source-held";
-    if (store?.restartPending(nodeId) === true && !store.restarts.permits(nodeId, action ?? "", paneId, effect)) return "source-held";
+    // A switch holds only its own pane and conversation, against every start but its relaunch.
+    if (start?.action === "agent.start"
+      && store?.restarts.refusesStart(nodeId, start.paneId, start.resumeSessionId, effect) === true) return "source-held";
     return undefined;
   } catch { return "internal"; }
 }
@@ -171,7 +166,7 @@ export class BulkMoves {
   }
 
   public restartAdmission(leases: Pick<LeaseRegistry, "releasedOnDeparture">) {
-    return { admitRestart: (nodeId: string, target: { paneId: string; terminalId: string; sessionId: string }, caller: AuthorityCaller) => {
+    return { admitRestart: (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
       const { leg, acknowledgedFence } = this.authority.controlReadiness(nodeId);
       const { remoteGeneration } = this.authority.inspect(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;
@@ -192,7 +187,7 @@ export class BulkMoves {
     try {
       const connector = this.connectorHold(nodeId);
       if (typeof connector === "string" || this.store.active(nodeId) !== undefined) return "held";
-      return connector === null && !this.store.restartPending(nodeId) ? "clear" : "unknown";
+      return connector === null ? "clear" : "unknown";
     } catch {
       return "unknown";
     }
@@ -202,14 +197,13 @@ export class BulkMoves {
     const result = this.store.begin(request, () => this.connectorHold(request.sourceNodeId) === null);
     if (result.kind === "accepted" && !this.store.hasHoldReceipt(result.operationId, result.sourceNodeId)) {
       await this.checkInventory(result.operationId, true);
-      if (this.store.restartPending(request.sourceNodeId)) return { kind: "restart-unsettled" };
     }
     return result;
   }
 
   public async checkInventory(operationId: string, initial = false): Promise<CheckResult> {
     const source = this.store.source(operationId);
-    if (source === undefined || this.store.restartPending(source) || this.connectorHold(source) === undefined) {
+    if (source === undefined || this.connectorHold(source) === undefined) {
       return { kind: "unknown", reason: "source-unavailable" };
     }
     const { leg, acknowledgedFence } = this.authority.controlReadiness(source);
@@ -224,7 +218,7 @@ export class BulkMoves {
     if (outcome.kind === "refused") return { kind: "unknown", reason: "source-unavailable" };
     const { settlement } = await outcome.settled;
     if (settlement.outcome !== "ok") return { kind: "unknown", reason: "source-unavailable" };
-    if (settlement.result.operationId !== operationId || this.store.restartPending(source) || this.store.active(source) !== operationId
+    if (settlement.result.operationId !== operationId || this.store.active(source) !== operationId
       || !this.authority.ownsMutation(source, leg, acknowledgedFence, remoteGeneration)) {
       return { kind: "unknown", reason: "stale-check" };
     }

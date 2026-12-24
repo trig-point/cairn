@@ -52,6 +52,6 @@ export function createToolRegistrar(server: McpServer, environment: NodeJS.Proce
 			}
 			cairnTools.push(server.registerTool(name, {...config, description: `[${roles.join(", ")}] ${description}`}, callback));
 		},
-		describe: () => `Role: ${role === undefined ? "none" : JSON.stringify(role)}. Tools: ${registered.join(", ")}. Hidden: ${hidden.join(", ") || "none"}.`,
+		describe: () => `Role: ${role === undefined || role === "" ? "none" : JSON.stringify(role)}. Tools: ${registered.join(", ")}. Hidden: ${hidden.join(", ") || "none"}.`,
 	};
 }
