@@ -17,7 +17,8 @@ const EXIT_UNREADABLE = 3;
 
 /** Hooks test these words, so a new one is added and an old one is never reworded. */
 type UnreadableReason = "no-pane" | "timeout" | "plane-unavailable" | "feed-unavailable" | "pane-not-listed"
-  | "parent-links-unavailable" | "roster-unreadable" | "parent-unresolved" | "parent-name-ambiguous";
+  | "parent-links-unavailable" | "roster-unreadable" | "parent-unresolved" | "parent-name-ambiguous"
+  | "agent-name-lost";
 type Answer = Readonly<{ status: "parent"; name: string; machine: string }> | Readonly<{ status: "none" }>
   | Readonly<{ status: "unreadable"; reason: UnreadableReason }>;
 
@@ -70,7 +71,10 @@ async function readParent(runtime: LaneParentRuntime, pane: string, signal: Abor
     const lane = roster.agents.find(agent => agent.nodeId === opened.nodeId && agent.paneId === pane);
     if (lane === undefined) return unreadable("pane-not-listed");
     if (lane.parentLinksUnavailable === true) return unreadable("parent-links-unavailable");
-    if (lane.parentRef === undefined && lane.parentAgentId === null) return await noParent(runtime, lane);
+    if (lane.parentRef === undefined && lane.parentAgentId === null) {
+      // The connector stamps no roster parent on a row that lost its name, so nothing was read for it.
+      return lane.agentName === undefined ? unreadable("agent-name-lost") : await noParent(runtime, lane);
+    }
     const reference = lane.parentRef === undefined ? undefined : fleetParentRefFromWire(lane.parentRef);
     if (reference !== undefined && reference.kind !== "id" && roster.feed(reference.node) !== "available") return unreadable("feed-unavailable");
     const parent = parentOf(roster.agents, lane);
@@ -81,7 +85,8 @@ async function readParent(runtime: LaneParentRuntime, pane: string, signal: Abor
   } catch (error) {
     runtime.warn(`cairn: lane parent: ${messageOf(error)}`);
     return unreadable("plane-unavailable");
-  } finally { plane?.close(); }
+    // A polite close waits on the host, and a stalled one would keep the process alive past the answer.
+  } finally { plane?.close("terminate"); }
 }
 
 async function noParent(runtime: LaneParentRuntime, lane: FleetAgent): Promise<Answer> {

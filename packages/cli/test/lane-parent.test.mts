@@ -5,9 +5,8 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { AgentParentLinks, DispatchRosterReader, stampAgentReadings } from "@cairn/connector";
 import type { AgentFeedStatusMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import { fleetParentRefFromWire, fleetParentRefToWire, type FleetParentRef, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
-import { mapRawAgentSnapshot } from "../../sidecar/src/feed/mapping.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runLaneParentCommand, type LaneParentRuntime } from "../src/lane-parent.ts";
 
@@ -26,7 +25,28 @@ const firstParent = snapshot("first-orch", ids.first);
 const secondParent = snapshot("second-orch", ids.second);
 const link = (value: string, label: string) => ({ ref: { kind: "cairn" as const, node: NODE, value }, label });
 
-/** A roster and parent-links file on disk, stamped and mapped by the connector's and sidecar's own code. */
+/** The sidecar's row, built by hand because the source-import fence keeps its mapping out of this package. */
+function wireRow(agent: RawAgentSnapshot, listed: readonly RawAgentSnapshot[]): AgentStateMessage {
+  const parentAgentId = agent.parent_agent_id ?? null;
+  const named = (node: string, name: string): FleetParentRef => ({ kind: "name", node, name });
+  const local = (id: string): FleetParentRef => {
+    if (id.startsWith("name:")) return named(NODE, id.slice("name:".length));
+    const live = listed.find(other => other.terminal_id === id)?.name;
+    return live ? named(NODE, live) : { kind: "id", node: NODE, id };
+  };
+  const reference = agent.parent_link !== undefined
+    ? agent.parent_link === null ? undefined : fleetParentRefFromWire(agent.parent_link.ref)
+    : agent.parent_node && agent.parent_name ? named(agent.parent_node, agent.parent_name)
+    : parentAgentId === null ? undefined : local(parentAgentId);
+  return { type: "agent.state", nodeId: NODE, state: "starting", sessionId: null, questionId: null,
+    agentId: agent.terminal_id, occurrenceId: `${agent.terminal_id}-occurrence`, paneId: agent.pane_id, parentAgentId,
+    name: agent.name || `unnamed agent (${agent.pane_id})`,
+    ...(agent.name ? { agentName: agent.name } : agent.restored_name ? { restoredName: agent.restored_name } : {}),
+    ...(reference === undefined ? {} : { parentRef: fleetParentRefToWire(reference) }),
+    ...(agent.cairn_agent_id_status === undefined ? {} : { cairnAgentId: agent.cairn_agent_id ?? null, cairnAgentIdStatus: agent.cairn_agent_id_status }) };
+}
+
+/** A roster and parent-links file on disk, stamped by the connector's own code. */
 async function machine(context: TestContext, roster: Record<string, unknown> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "lane-parent-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -38,19 +58,15 @@ async function machine(context: TestContext, roster: Record<string, unknown> = {
     const stamped = stampAgentReadings({ event: "agent.list", agents }, { unroutedGemini: undefined, identities: undefined, laneTickets: undefined,
       dispatchRoster, parentLinks, launchReadback: undefined, claudeSessionStatus: undefined, livePermissionMode: undefined, slashCommands: undefined, activeRuns: undefined });
     assert.equal(stamped.event, "agent.list");
-    return stamped.agents.flatMap(agent => {
-      const row = mapRawAgentSnapshot(agent, `${agent.terminal_id}-occurrence`, undefined, undefined, undefined,
-        { nodeId: NODE, nameForTerminalId: id => stamped.agents.find(other => other.terminal_id === id)?.name ?? undefined });
-      return row === undefined ? [] : [{ ...row, nodeId: NODE }];
-    });
+    return stamped.agents.map(agent => wireRow(agent, stamped.agents));
   };
   const assign = (parent: ReturnType<typeof link> | null) => parentLinks.set(lane, parent, () => undefined);
   return { rosterPath, rows, assign };
 }
 
-function plane(messages: readonly ServerMessage[]): PlaneConnection {
+function plane(messages: readonly ServerMessage[], overrides: Partial<PlaneConnection> = {}): PlaneConnection {
   return { send: () => undefined, history: () => [...messages], closedError: () => undefined, close: () => undefined,
-    waitFor: () => Promise.resolve(true as never) };
+    waitFor: () => Promise.resolve(true as never), ...overrides };
 }
 
 async function ask(rows: readonly AgentStateMessage[], rosterPath: string, overrides: Partial<LaneParentRuntime> = {},
@@ -152,4 +168,31 @@ void test("lane parent answers timeout by itself when the plane never opens", as
   const answer = ask([], "unused", { clock, connect: signal => { connectSignal = signal; queueMicrotask(() => expire()); return new Promise(() => undefined); } });
   assert.deepEqual(await answer, unreadable("timeout"));
   assert.deepEqual([limits, connectSignal?.aborted], [[3_000], true]);
+});
+
+void test("lane parent answers unreadable and never none for a lane whose name is lost", async context => {
+  const { rows, assign, rosterPath } = await machine(context, { "build-1": { parentName: "first-orch", pane: lane.pane_id, cairnAgentId: ids.lane } });
+  const nameless = { ...lane, name: null };
+  assert.deepEqual(await ask(rows([nameless, firstParent]), rosterPath), unreadable("agent-name-lost"));
+  await assign(link(ids.first, "first-orch"));
+  assert.deepEqual(await ask(rows([nameless, firstParent]), rosterPath), under("first-orch"));
+});
+
+void test("lane parent drops the connection at once after an answer and after a timeout", async context => {
+  const { rows, rosterPath } = await machine(context);
+  const closes: unknown[] = [];
+  const answered = plane([feed(NODE, "feed-available"), ...rows([lane])], { close: mode => { closes.push(mode); } });
+  await ask([], rosterPath, { connect: () => Promise.resolve({ nodeId: NODE, plane: answered }) });
+  assert.deepEqual(closes, ["terminate"]);
+
+  let expire = (): void => undefined;
+  const clock: AdmissionClock = { now: () => 0, wait: () => Promise.resolve(), schedule: callback => { expire = callback; return () => undefined; } };
+  let dropped: (mode: unknown) => void = () => undefined;
+  const closed = new Promise<unknown>(resolve => { dropped = resolve; });
+  const stalled = plane([], { close: mode => { dropped(mode); }, waitFor: (_match, signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    queueMicrotask(() => expire());
+  }) });
+  assert.deepEqual(await ask([], rosterPath, { clock, connect: () => Promise.resolve({ nodeId: NODE, plane: stalled }) }), unreadable("timeout"));
+  assert.equal(await closed, "terminate");
 });
