@@ -125,7 +125,6 @@ export {
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsExpectedRepository,
   EXPECTED_REPOSITORY_REFUSALS,
-  supportsReviewSeatProtocol,
   type HelloBypass,
   RELEASE_BUILD_NOT_REPORTED,
   RELEASE_BUILD_UNKNOWN,
@@ -284,7 +283,6 @@ export {
   isFleetRelayUrl,
   isRefusalLastFolder,
 } from "./fleet/uplink-wire.ts";
-export * from "./fleet/review-seat-relay.ts";
 export {
   MEMBER_QUALIFICATION_PATH, MEMBER_QUALIFICATION_REPLY, memberQualificationUrl, readMemberQualificationTarget, type MemberLaunchExpectation,
 } from "./fleet/member-qualification.ts";

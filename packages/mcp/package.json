@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@cairn/connector": "workspace:*",
     "@cairn/contract": "workspace:*",
     "@cairn/corpus-core": "workspace:*",
     "@cairn/host-service": "workspace:*",
