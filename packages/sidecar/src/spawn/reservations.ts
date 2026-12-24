@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
-import { isGatewayKeyNodeId } from "@cairn/contract/fleet";
+import { isGatewayKeyNodeId, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
@@ -73,6 +73,10 @@ type Row = {
   replyFields?: SpawnReplyFields;
   refusal?: string;
   failure?: StartFailure;
+  /** What the start handler said went wrong while the row was not done. */
+  cause?: string;
+  /** The bound pane was proved gone before the start was confirmed. */
+  paneGone?: { at: string };
   fenced?: true;
   operatorRelease?: { by: string; at: string; legacyCleanup?: true };
   createdAt?: string;
@@ -84,6 +88,7 @@ export type RecoveredAttempt = Readonly<{
   isCurrent?: () => boolean;
   launch?: LaunchKey;
   startRevokedAndPaneEmpty?: true;
+  paneGone?: true;
 }>;
 
 export class ReservationRefused extends Error {}
@@ -91,6 +96,7 @@ export class StartIdUsed extends ReservationRefused {}
 export class StartAlreadyPending extends ReservationRefused {
   public constructor() { super("Start already pending"); }
 }
+export class StartUnconfirmed extends ReservationRefused {}
 export class OnboardingAlreadyStarted extends ReservationRefused {
   public constructor() { super("Onboarding already started"); }
 }
@@ -102,14 +108,18 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
     && (newestPullRequest === null || typeof newestPullRequest === "number" && Number.isSafeInteger(newestPullRequest) && newestPullRequest > 0);
 }
 
-type StartFailure = { kind: "no-write" | "exited"; reason: string; dispatch?: string };
+type StartFailure = { kind: "no-write" | "exited" | "pane-gone"; reason: string; dispatch?: string };
+export const PANE_GONE_REASON = "Terminal closed before the start was confirmed";
+export const UNCONFIRMED_REASON = `Start unconfirmed after ${SPAWN_RELAY_TIMEOUT_MS / 60_000} minutes`;
+/** How long the list keeps a start that a gone pane settled, so a restart does not hide it. */
+const SETTLED_LISTED_MS = 24 * 60 * 60 * 1000;
 export const START_RELEASED_REASON = "Reservation released by operator";
 
 function knownFailure(row: Pick<Row, "failure">): StartFailure | undefined {
   return row.failure?.kind === "no-write" || row.failure?.kind === "exited" ? row.failure : undefined;
 }
 
-type ReplayRecord = Pick<Row, "phase" | "start" | "live" | "launchOccurrence" | "reply" | "failure" | "refusal" | "operatorRelease" | "fenced">;
+type ReplayRecord = Pick<Row, "phase" | "start" | "live" | "launchOccurrence" | "reply" | "failure" | "refusal" | "operatorRelease" | "fenced" | "paneGone">;
 export type LiveFleetInventory = Pick<Observation, "agents" | "panes"> | "stale" | undefined;
 type ReplayFleet = { kind: "unavailable" | "stale" | "absent" | "departed" | "pane-present" }
   | { kind: "present"; occurrence?: AgentStateMessage };
@@ -136,7 +146,7 @@ function decideUnsettled(row: ReplayRecord, fleet: ReplayFleet, proof: ReplayPro
   active: boolean, allowRelease: boolean): ReplayDecision {
   const failure = proof?.kind === "terminal" ? proof.failure : undefined;
   if (failure?.kind === "no-write") return { kind: "replay", failure };
-  if (failure?.kind === "exited") {
+  if (failure?.kind === "exited" || failure?.kind === "pane-gone") {
     return exitContradicted(row, fleet, proof?.kind === "terminal" ? proof.receipt : undefined) ? { kind: "unknown" } : { kind: "replay", failure };
   }
   if (active) return { kind: "unknown" };
@@ -174,7 +184,7 @@ function replaySaved(row: ReplayRecord, reply: AgentSpawnedMessage, fleet: Repla
 
 function legacySettled(row: ReplayRecord): boolean {
   return row.phase === "done" && row.reply === undefined && row.operatorRelease === undefined
-    && row.refusal === undefined && row.fenced !== true && knownFailure(row) === undefined;
+    && row.refusal === undefined && row.fenced !== true && row.paneGone === undefined && knownFailure(row) === undefined;
 }
 
 function pinnedOccurrence(row: ReplayRecord): string | undefined {
@@ -397,6 +407,8 @@ export class LaneReservations {
       this.checkIdentity(existing, requester, request);
       if (managed && existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
       if (existing.reply !== undefined) return { reply: existing.reply };
+      const reason = this.unconfirmedReason(existing);
+      if (reason !== undefined) throw new StartUnconfirmed(reason);
       throw new ReservationRefused(existing.phase === "done" ? "Start already completed" : "Start already pending");
     }
     if (requester.admissionOwner === undefined) throw new ReservationRefused("Start identity unavailable");
@@ -498,6 +510,8 @@ export class LaneReservations {
           } else if (reply !== undefined && current?.reply === undefined) {
             transition({ reply });
             observeLatest();
+          } else if (refusal !== undefined && current?.reply === undefined && (current?.phase === "create" || current?.phase === "start")) {
+            transition({ cause: refusal });
           } else if (refusal !== undefined && current?.phase === "done" && current.reply === undefined) {
             transition({ refusal, ...(managed && failure !== undefined
               ? { failure: { ...failure, reason: refusal, ...(dispatch === undefined ? {} : { dispatch }) } } : {}) });
@@ -594,7 +608,21 @@ export class LaneReservations {
     } catch (error) {
       if (browser === undefined || !(error instanceof ReservationRefused)) throw error;
     }
-    return replayFacts(this.#rows.get(key) ?? row, browser !== undefined, recovered, verified);
+    const latest = this.#rows.get(key) ?? row;
+    return replayFacts(latest, browser !== undefined, recovered, verified,
+      browser !== undefined && recovered !== undefined ? undefined : this.unconfirmedReason(latest));
+  }
+
+  // Why an unseen start reads as failed. Nothing is stored for time, so a late reply or live evidence wins.
+  private unconfirmedReason(row: Row): string | undefined {
+    if (row.reply !== undefined) return undefined;
+    const known = row.cause ?? row.refusal;
+    if (row.paneGone !== undefined) return known ?? PANE_GONE_REASON;
+    if (row.phase !== "create" && row.phase !== "start") return undefined;
+    const key = rowKey(row.placement?.startId ?? row.request.requestId, row.placement !== undefined);
+    if (this.#active.has(key) || this.credits(row.request.nodeId).has(row.id)) return undefined;
+    if (known !== undefined) return known;
+    return row.createdAt === undefined || Date.now() >= Date.parse(row.createdAt) + SPAWN_RELAY_TIMEOUT_MS ? UNCONFIRMED_REASON : undefined;
   }
 
   private runningProofStillApplies(key: string, previous: Row, proof: RecoveredAttempt | undefined): ReplayProof | undefined {
@@ -742,7 +770,7 @@ export class LaneReservations {
     }
   }
 
-  // A slot is every phase but done, and time frees none. An unseen start (create, start) needs evidence about it: no write, exit, revoke with an empty pane, Release or Forget; the roster lists only agents.
+  // A slot is every phase but done, and time frees none. An unseen start (create, start) needs evidence about it: no write, exit, revoke with an empty pane, its pane proved gone, Release or Forget; the roster lists only agents.
   // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred or restarting.
   // Slots are also taken or freed by load, reserve, finish, closed, reconcileSettlement, settleAutoClose, reopenResumedRows, Release, Forget and the launches table.
   private index(row: Row): void {
@@ -1014,10 +1042,13 @@ export class LaneReservations {
     const reservations = [...this.#charged.get(nodeId) ?? []].flatMap((key) => {
       const row = this.#rows.get(key)!;
       if (visible.has(row.id) || !this.canReleaseRow(key, row)) return [];
-      return [{ startAttemptId: row.id, name: row.request.name,
-        ...(row.binding === undefined ? {} : { paneId: row.binding.paneId }),
-        ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }) }];
+      return [this.listedStart(row)];
     });
+    for (const row of this.#rows.values()) {
+      if (row.request.nodeId === nodeId && row.paneGone !== undefined && Date.now() - Date.parse(row.paneGone.at) < SETTLED_LISTED_MS) {
+        reservations.push({ ...this.listedStart(row), settled: true });
+      }
+    }
     const listed = new Set(reservations.map(row => row.startAttemptId));
     return [...reservations, ...(this.withLaunchStore(false, launches => launches.held(nodeId)) ?? []).flatMap(launch => {
       const releasable = this.releasableLaunch(launch);
@@ -1026,6 +1057,14 @@ export class LaneReservations {
       return [{ startAttemptId: launch.id, name: launch.name,
         ...(launch.paneId === null ? {} : { paneId: launch.paneId }), ...(releasable ? {} : { held: true }) }];
     })];
+  }
+
+  private listedStart(row: Row): AgentSpawnStuckListedMessage["starts"][number] {
+    const reason = this.unconfirmedReason(row);
+    return { startAttemptId: row.id, name: row.request.name,
+      ...(row.binding === undefined ? {} : { paneId: row.binding.paneId }),
+      ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }),
+      ...(reason === undefined ? {} : { reason }) };
   }
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
@@ -1195,6 +1234,10 @@ export class LaneReservations {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
     }
     if (settlement?.kind === "fenced" && outcome.start === "consumed") return { kind: "fence" };
+    if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed" && outcome.settlement === undefined
+      && sameBinding(row.binding, outcome.pane)) {
+      return { kind: "terminal", failure: { kind: "pane-gone", reason: PANE_GONE_REASON } };
+    }
     return positiveStartProof(row, outcome);
   }
 
@@ -1244,7 +1287,8 @@ export class LaneReservations {
       ...(decision.kind === "released" && decision.cause === "fence" ? { fenced: true } : {}),
       ...(outcome.kind === "bound" ? { binding: row.binding ?? outcome.pane } : {}),
       ...(refusal === undefined ? {} : { refusal }),
-      ...(row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
+      ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
+        : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
   }
 
   private reconcileOccurrence(row: Row, updated: Row, binding: WorkspaceCreateActionResult,
@@ -1309,15 +1353,17 @@ export function rowMatchesReadySettlement(
   return nameRequired ? proof.name === request.name : raw.name === null || raw.name === request.name;
 }
 
-function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage, verified?: StartFailure) {
+function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage, verified?: StartFailure, reason?: string) {
   const { nodeId } = row.request;
   const reply = row.reply ?? (browser ? recovered : undefined);
   const failure = browser && reply === undefined ? knownFailure(row) ?? verified : undefined;
-  const refusal = row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
+  // The CLI reads a refusal as settled and offers a new lane name, so an unconfirmed start carries only its reason.
+  const refusal = reason !== undefined ? undefined
+    : row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
-    ...(failure === undefined ? {} : { failure }) };
+    ...(failure === undefined ? {} : { failure }), ...(reason === undefined ? {} : { reason }) };
 }
 
 function positiveStartProof(row: Row, outcome: Extract<StartAttemptActionResult, { kind: "bound" }>): ReplayProof | undefined {

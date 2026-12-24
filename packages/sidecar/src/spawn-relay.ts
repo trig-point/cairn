@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ReservationRefused } from "./spawn/reservations.ts";
+import { ReservationRefused, StartUnconfirmed } from "./spawn/reservations.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnPlacementMessage, AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
@@ -430,7 +430,7 @@ export class SpawnRelay {
       });
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
-      return relayRefusal("spawn-failed", error.message, NOT_DISPATCHED);
+      return relayRefusal("spawn-failed", error.message, error instanceof StartUnconfirmed ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
     } finally {
       if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
     }

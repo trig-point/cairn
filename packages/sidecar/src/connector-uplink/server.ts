@@ -294,10 +294,15 @@ function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<Connector
   if (frame.terminalClose === true) leg.terminalClose = true;
   if (frame.terminalRun === true) leg.terminalRun = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
+  if (frame.startReason === true) leg.startReason = true;
 }
 
-function spawnReplyForPeer(result: SpawnRelayReply, leg: Pick<AdmittedLeg, "directorRole">): SpawnRelayReply {
-  return result.outcome === "placement" && leg.directorRole !== true ? spawnRelayReplyForLegacyPeer(result) : result;
+function spawnReplyForPeer(result: SpawnRelayReply, leg: Pick<AdmittedLeg, "directorRole" | "startReason">): SpawnRelayReply {
+  if (result.outcome !== "placement") return result;
+  const readable = { ...result };
+  // An older connector refuses a reply with a field it does not know.
+  if (leg.startReason !== true) delete readable.reason;
+  return leg.directorRole === true ? readable : spawnRelayReplyForLegacyPeer(readable);
 }
 
 type MachineConnection = Readonly<{
@@ -384,6 +389,7 @@ type AdmittedLeg = {
   protocolVersion: number;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
+  startReason?: true | undefined;
   startLaunchProof?: true | undefined;
   capabilities: readonly UplinkActionName[];
   /** Present when this connector qualifies its roster parents with the node they run on. */

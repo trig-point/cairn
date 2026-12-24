@@ -30,7 +30,7 @@ async function listStarts(plane: PlaneConnection, nodeId: string, signal: AbortS
   const reply = await requestStartManagement(plane, { type: "agent.spawn.stuck.list", nodeId, requestId: randomUUID() }, signal);
   if (reply.type !== "agent.spawn.stuck.listed" || reply.nodeId !== nodeId) throw new Error("Invalid start list");
   if (reply.starts.length === 0) print("No unresolved starts");
-  for (const start of reply.starts) print(`${start.startAttemptId}  ${start.name}${start.held === true ? "  launch slot is still held" : ""}`);
+  for (const start of reply.starts) print(`${start.startAttemptId}  ${start.name}${start.held === true ? "  launch slot is still held" : ""}${start.reason === undefined ? "" : `  ${start.reason}`}`);
 }
 
 async function clearStart(plane: PlaneConnection, nodeId: string, startAttemptId: string, signal: AbortSignal): Promise<void> {
