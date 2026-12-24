@@ -687,6 +687,7 @@ void test("CAI-6167: a read sends no notice, the round after a sweep does, and a
   run.wait();
   const reading = refresherWith(run.notices);
   await reading.refreshItem(itemId);
+  await reading.idle();
   assert.equal(run.sent.length, 0);
   reading.reconcile(registry, policies);
   timers.splice(0).filter(({ delayMs }) => delayMs === INTERVAL / SWEEP_TICKS_PER_INTERVAL).forEach(({ callback }) => callback());
