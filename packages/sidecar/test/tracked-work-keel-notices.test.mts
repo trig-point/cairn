@@ -207,6 +207,8 @@ void test("CAI-6167: a roster that is not current, no current roster, an orchest
       const store = storeFor(inner);
       const itemId = register(store);
       observe(store, "project-1", BOARD);
+      // Without a directed project no row could reach the director, whatever the guard does.
+      directedSibling(store);
       const run = harness(store, row.fleet);
       run.evaluate(row.evaluatedAt);
       assert.deepEqual([run.sent.length, run.counts.director, recorded(store, itemId)], [0, 0, []]);
@@ -708,4 +710,61 @@ void test("CAI-6819: a notice for the director is withdrawn when another crew's 
   run.evaluate();
   assert.deepEqual(run.sent.slice(1).map(({ target }) => target.occurrenceId), ["occ-other"], "no wait after a withdrawn notice");
   assert.deepEqual(recorded(store, itemId), []);
+});
+
+const STALE = new Map<string, NotReportingMachine>([["m1", { machine: "m1", reason: "roster-stale" }]]);
+
+/** One notice waiting for its pane: the project's running orchestrator, or the director when `named` is not running. */
+function waiting(context: TestContext, named: string | null, roster: FleetReading["roster"], crews = ["providers-orch"]) {
+  const store = storeFor(context);
+  const itemId = register(store);
+  if (named !== null) assert.equal(store.setOrchestratorName(itemId, named).kind, "saved");
+  observe(store, "project-1", BOARD);
+  const run = harness(store, { roster }, false, crews);
+  run.state.clock = READY;
+  run.evaluate();
+  assert.equal(run.sent.length, 1);
+  return { store, itemId, run, wanted: () => run.sent[0]!.receipts.wanted!() };
+}
+
+void test("CAI-6819: a roster that is not current keeps a waiting notice for a running orchestrator and for a directing director", (context) => {
+  for (const [named, roster, target] of [[null, [BOSS, BUILDER], BOSS_TARGET], ["providers-orch", [LONER], DIRECTOR]] as const) {
+    const { run, wanted } = waiting(context, named, [...roster]);
+    assert.deepEqual(run.sent[0]!.target, target);
+    run.state.fleet = { ...run.state.fleet, notReporting: STALE };
+    assert.equal(wanted(), true, target.sessionId);
+  }
+});
+
+void test("CAI-6819: a waiting director notice is withdrawn without a lane list once its project is not directed", (context) => {
+  const store = storeFor(context);
+  register(store);
+  observe(store, "project-1", BOARD);
+  const sibling = directedSibling(store);
+  const run = harness(store, { roster: [LONER] });
+  run.state.clock = READY;
+  run.evaluate();
+  assert.deepEqual(run.sent.map(({ target }) => target), [DIRECTOR]);
+  run.state.fleet = { ...run.state.fleet, notReporting: STALE };
+  assert.equal(store.updateInputs(sibling, store.item(sibling)!.version, { abandoned: true }).kind, "updated");
+  assert.equal(run.sent[0]!.receipts.wanted!(), false);
+});
+
+void test("CAI-6819: a waiting notice is withdrawn when another recipient or none is determined", (context) => {
+  for (const named of ["other-orch", "stopped-orch"]) {
+    const { store, itemId, run, wanted } = waiting(context, null, [BOSS, BUILDER]);
+    run.state.fleet = { ...run.state.fleet, roster: [BOSS, BUILDER, withOccurrence(agent({ id: "other-orch", node: "mini" }), "occ-other")] };
+    assert.equal(store.setOrchestratorName(itemId, named).kind, "saved");
+    assert.equal(wanted(), false, named);
+  }
+});
+
+void test("CAI-6819: a waiting director notice is withdrawn once the orchestrator it names, or the reason, no longer fits", (context) => {
+  const renamed = waiting(context, "providers-orch", [LONER], ["providers-orch", "second-orch"]);
+  renamed.run.state.fleet = { ...renamed.run.state.fleet, notReporting: STALE };
+  assert.equal(renamed.store.setOrchestratorName(renamed.itemId, "second-orch").kind, "saved");
+  assert.equal(renamed.wanted(), false, "another name");
+  const doubled = waiting(context, "providers-orch", [LONER]);
+  doubled.run.state.fleet = { ...doubled.run.state.fleet, roster: [LONER, agent({ id: "providers-orch" }), agent({ id: "providers-orch", node: "mini" })] };
+  assert.equal(doubled.wanted(), false, "another reason");
 });
