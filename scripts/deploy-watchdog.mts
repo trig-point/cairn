@@ -68,7 +68,7 @@ export function parseMachine(value: unknown): Machine {
   };
 }
 
-export function parseState(value: unknown): State {
+function parseState(value: unknown): State {
   const fields = record(value);
   const deploy = fields?.deploy === null ? null : record(fields?.deploy);
   if (!fields || !isSha(fields.expected) || deploy === undefined) throw new Error("state file is not a deploy record");
@@ -228,7 +228,7 @@ export async function runCycle(machine: Machine, deps: Deps) {
   return { incidents: seen.incidents.map((incident) => incident.what), outcome: seen.outcome, unsent: outbox.pending.length, sendFailure };
 }
 
-export function readHost(sshHost: string, digest: string | undefined, run = hostJson): HostReading {
+function readHost(sshHost: string, digest: string | undefined): HostReading {
   const script = String.raw`$served=$null; $health='unanswered'
 try {
 ${SERVED_BUILD}
@@ -236,9 +236,9 @@ $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz'
 $health=if($body.status -eq 'ok'){'ok'}else{'unhealthy'}
 } catch { $health=if($_.Exception.Response){'unhealthy'}else{'unanswered'} }
 Emit ([pscustomobject]@{served=$served;health=$health})`;
-  const cairn = run(sshHost, "deploy-watchdog-health", script, HOST_TIMEOUT_MS) as HostReading;
+  const cairn = hostJson(sshHost, "deploy-watchdog-health", script, HOST_TIMEOUT_MS) as HostReading;
   if (digest === undefined) return cairn;
-  return { ...cairn, ...run(sshHost, "deploy-watchdog-update", pollScript(digest), HOST_TIMEOUT_MS) };
+  return { ...cairn, ...hostJson(sshHost, "deploy-watchdog-update", pollScript(digest), HOST_TIMEOUT_MS) };
 }
 
 async function accessHeaders(accessFile: string | undefined): Promise<Record<string, string>> {
@@ -253,11 +253,11 @@ async function accessHeaders(accessFile: string | undefined): Promise<Record<str
 }
 
 /** Status 0 means no answer. `open` means a request without credentials got the page instead of the sign-in. */
-export async function readAddress(machine: Machine, request = fetch): Promise<AddressReading> {
+async function readAddress(machine: Machine): Promise<AddressReading> {
   const headers = await accessHeaders(machine.accessFile);
   const status = async (sent: Record<string, string>): Promise<number> => {
     try {
-      const reply = await request(new URL("/healthz", machine.origin), { headers: sent, redirect: "manual", signal: AbortSignal.timeout(ADDRESS_TIMEOUT_MS) });
+      const reply = await fetch(new URL("/healthz", machine.origin), { headers: sent, redirect: "manual", signal: AbortSignal.timeout(ADDRESS_TIMEOUT_MS) });
       await reply.body?.cancel();
       return reply.status;
     } catch (error) {
@@ -270,10 +270,10 @@ export async function readAddress(machine: Machine, request = fetch): Promise<Ad
 }
 
 /** The alert counts as sent only when the command exits 0. */
-export function sendAlert(command: string[], text: string, timeout = SEND_TIMEOUT_MS): Promise<void> {
+function sendAlert(command: string[], text: string): Promise<void> {
   const [program = "", ...args] = command;
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { stdio: ["pipe", "ignore", "ignore"], timeout, windowsHide: true });
+    const child = spawn(program, args, { stdio: ["pipe", "ignore", "ignore"], timeout: SEND_TIMEOUT_MS, windowsHide: true });
     child.on("error", reject);
     child.on("close", (code) => { if (code === 0) resolve(); else reject(new Error(`alert command exited ${String(code)}`)); });
     child.stdin.on("error", (error) => { console.error(`alert command closed its input: ${error.message}`); });
