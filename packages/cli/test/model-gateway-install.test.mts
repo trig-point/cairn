@@ -5086,7 +5086,7 @@ for (const { label, state } of [
   adapter.containers.get("codex-lb")!.running = false;
   adapter.sessionState = new Error("not listening");
   const host = unaskedInstall({ adapter, record, directory }, { balancers: ["codex"] });
-  assert.equal(await host.run(), "codex-lb did not answer. Run again: cairn install");
+  assert.equal(await host.run(), "codex-lb is not ready. Run again: cairn install");
   assert.deepEqual(record.modelGateway?.unfinished, ["codex"]);
   adapter.sessionState = state;
   adapter.sessionReads = [new Error("not listening")];

@@ -846,7 +846,7 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
     if (signInRequired) inputs.onLoginIncomplete?.();
     return claude.signIn;
   };
-  const codexProblem = codexContainer === undefined ? undefined : await (inputs.askForSignIn ? guideCodexLogin : prepareCodexLb)(inputs, plan, codexContainer.id);
+  const codexProblem = codexContainer === undefined ? undefined : await guideCodexLogin(inputs, plan, codexContainer.id);
   if (codexProblem !== undefined) return codexProblem;
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
   if (!plan.balancers.includes("gemini")) return owedSignIn();
@@ -2744,24 +2744,15 @@ async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPor
   }
 }
 
-/** Makes Cairn's logins and waits until codex-lb answers, with or without a password or an account. */
-async function prepareCodexLb(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
-  const dashboardPort = plan.codexLb.ports[0]!.hostPort;
-  const clock = inputs.clock ?? admissionClock;
-  const signal = inputs.signal ?? new AbortController().signal;
-  try {
-    await provisionCodexLogins(inputs, plan, containerId, dashboardPort, signal);
-    await installWait(inputs, "waiting for codex-lb", clock, () =>
-      waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal, readCodexDashboardAnswer));
-    return undefined;
-  } catch (error) {
-    signal.throwIfAborted();
-    if (error instanceof ConfigPublicationError || isAbortError(error)) throw error;
-    // Dashboard responses and Docker diagnostics must stay private.
-    return error instanceof CodexLoginsProblem ? error.message : `codex-lb did not answer. Run again: ${inputs.rerunCommand}`;
-  }
+async function confirmCodexSignIn(inputs: ModelGatewayResourceInputs, firstPassword: boolean, dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
+  const confirm = (firstPassword ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
+    ?? (() => confirmLogin("Finished codex-lb sign-in? [Y/n] ", inputs.loginPrompt, signal));
+  const readiness = await abortableCodexPrompt(signal, () => confirm(signal)) ? await finishCodexLogin(inputs, dashboardPort, containerId, signal) : "not-ready";
+  if (readiness !== "ready") inputs.onLoginIncomplete?.();
+  return readiness;
 }
 
+/** Makes Cairn's logins and guides the sign-in. A run that asks nobody only waits until codex-lb answers, with or without a password or an account. */
 async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
   const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === CODEX_LB_CONTAINER_PORT)?.hostPort;
   if (dashboardPort === undefined) return "codex-lb dashboard unavailable.";
@@ -2772,20 +2763,16 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
   process.on("SIGINT", onInterrupt);
   try {
     const logins = await provisionCodexLogins(inputs, plan, containerId, dashboardPort, signal);
+    if (!inputs.askForSignIn) {
+      await waitForCodexLb(inputs, dashboardPort, signal);
+      return undefined;
+    }
     const outcome = await installWait({ ...inputs, signal }, "checking codex-lb dashboard", inputs.clock ?? admissionClock, () => readCodexOutcome(inputs, containerId, dashboardPort, signal));
     let readiness = await confirmedCodexLoginReady(inputs, outcome.kind, dashboardPort, containerId, signal);
     const signIn = readiness === "not-ready" && canConfirmCodexLogin(outcome.kind);
     await installWait({ ...inputs, signal }, "opening codex-lb dashboard", inputs.clock ?? admissionClock, () => showCodexDashboard(inputs, dashboardPort, signIn && printsToTerminal(inputs), signal));
     printCodexSteps(inputs, outcome, signIn, codexSignInStep(logins.signIn));
-    if (signIn) {
-      const prompt = "Finished codex-lb sign-in? [Y/n] ";
-      const confirm = (outcome.kind === "token-found" || logins.firstPassword ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
-        ?? (() => confirmLogin(prompt, inputs.loginPrompt, signal));
-      if (await abortableCodexPrompt(signal, () => confirm(signal))) {
-        readiness = await finishCodexLogin(inputs, dashboardPort, containerId, signal);
-      }
-      if (readiness !== "ready") inputs.onLoginIncomplete?.();
-    }
+    if (signIn) readiness = await confirmCodexSignIn(inputs, outcome.kind === "token-found" || logins.firstPassword, dashboardPort, containerId, signal);
     signal.throwIfAborted();
     if (readiness === "ready") return undefined;
   } catch (error) {
@@ -2796,8 +2783,15 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
   } finally {
     process.removeListener("SIGINT", onInterrupt);
   }
+  if (!inputs.askForSignIn) return `codex-lb is not ready. Run again: ${inputs.rerunCommand}`;
   inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
   return "codex-lb login incomplete.";
+}
+
+async function waitForCodexLb(inputs: ModelGatewayResourceInputs, dashboardPort: number, signal: AbortSignal): Promise<void> {
+  const clock = inputs.clock ?? admissionClock;
+  await installWait({ ...inputs, signal }, "waiting for codex-lb", clock, () =>
+    waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal, readCodexDashboardAnswer));
 }
 
 /** Only a codex-lb that Cairn created, on this Cairn's own pin, gets Cairn's logins. */
