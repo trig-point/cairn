@@ -2,7 +2,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.47, then 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in when the connector there restarts anyway. 4.46 fits in anywhere.
+1. **Finish the Gemini balancer:** 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in when the connector there restarts anyway. 4.46 fits in anywhere.
 2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
 3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
@@ -236,7 +236,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Today it says that the key is still there, which led to a wrong decision about 4.43.
 
-- [ ] 4.47 The Gemini balancer keeps no prompt of a failed request on disk (CAI-6764)
+- [x] 4.47 The Gemini balancer keeps no prompt of a failed request on disk (CAI-6764)
 
   Comes before 4.45. The balancer writes the whole request of a failed call to a log file, also with its request log off.
 
