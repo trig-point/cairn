@@ -6,7 +6,7 @@ import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
-import { BALANCER_SIGN_OUT, discoverGateway, previewGateway } from "../src/uninstall-gateway.ts";
+import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
@@ -275,6 +275,45 @@ void test("CAI-6752: the preview and the run both call a volume that is gone alr
   const { code, preview, run, output } = await uninstallWithVolume(fixture, { exitCode: 1, stdout: "" }, false);
   const line = "Already absent: Docker volume teamclaude-data.";
   assert.deepEqual([code, preview, run], [0, [line], [line]], output.join("\n"));
+}));
+
+void test("CAI-6752: every leftover command names the gateway's Docker", async () => scratchHome(async ({ root }) => {
+  const state = join(root, "state", "cairn");
+  await put(join(state, "model-gateway", "teamclaude-ca.pem"), "public CA\n");
+  const host = "docker --host ssh://cairn@gateway";
+  const image = `${TEAMCLAUDE_IMAGE.slice(0, TEAMCLAUDE_IMAGE.lastIndexOf(":"))}:1.0.0`;
+  type Answer = Readonly<{ exitCode: number; stdout: string }>;
+  const ok = (stdout = ""): Answer => ({ exitCode: 0, stdout });
+  const fails: Answer = { exitCode: 1, stdout: "" };
+  const table: readonly Readonly<{ answers: Readonly<Record<string, Answer>>; lines: readonly string[] }>[] = [
+    { answers: { "container ls": ok("id\n") }, lines: [
+      `Docker container teamclaude could not be inspected; check it with: ${host} container inspect teamclaude`,
+      `Left Docker volume teamclaude-data: a container uses it. Check with: ${host} container ls --all --filter volume=teamclaude-data`] },
+    { answers: { "container inspect": ok(`id other:1 teamclaude-data\n`) }, lines: [
+      `Left Docker container teamclaude: it runs other:1, not a Cairn balancer image. Remove it with: ${host} container rm --force teamclaude`] },
+    { answers: { "volume ls": fails }, lines: [`Docker volume teamclaude-data could not be listed; check it with: ${host} volume ls`] },
+    { answers: {}, lines: [
+      `Left Docker volume teamclaude-data: no container uses it. Remove it with: ${host} volume rm teamclaude-data`,
+      `Left Docker image ${image}: no container uses it. Remove it with: ${host} image rm ${image}`,
+      `Left Docker image ${TEAMCLAUDE_IMAGE}: Docker refused to remove it. Remove it with: ${host} image rm ${TEAMCLAUDE_IMAGE}`] },
+    { answers: { "container ls": fails }, lines: [
+      `Docker could not list the containers using teamclaude-data; check them with: ${host} container ls --all --filter volume=teamclaude-data`,
+      `Docker could not list the containers using ${image}; check them with: ${host} container ls --all --filter ancestor=${image}`] },
+  ];
+  for (const { answers, lines } of table) {
+    const docker: ModelGatewayDockerAdapter = { commandPrefix: host, hostPath: (path) => Promise.resolve(path), run: (args) => {
+      const command = `${args[0]} ${args[1]}`;
+      const name = args.find((argument) => argument.startsWith("name=^"))?.slice("name=^".length, -1);
+      const usual = command === "volume ls" ? ok(`${name}\n`) : command === "image ls" ? ok(args.at(-1) === image.slice(0, -":1.0.0".length) ? `${image}\n` : "")
+        : command === "container ls" ? ok() : args[0] === "info" ? ok("27") : fails;
+      return Promise.resolve(answers[command] ?? usual);
+    } };
+    const printed: string[] = [];
+    await discoverGateway(state, docker, printed, printed, printed, true);
+    await removeGateway({ publicCaPath: "/unused", resources: [{ kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], created: true }] },
+      docker, (line) => printed.push(line), []);
+    for (const line of lines) assert.ok(printed.includes(line), `${line}\n${printed.join("\n")}`);
+  }
 }));
 
 await finishTests();
