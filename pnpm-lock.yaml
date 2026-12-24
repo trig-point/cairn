@@ -547,6 +547,9 @@ importers:
 
   packages/mcp:
     dependencies:
+      '@cairn/connector':
+        specifier: workspace:*
+        version: link:../connector
       '@cairn/contract':
         specifier: workspace:*
         version: link:../contract

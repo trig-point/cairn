@@ -410,3 +410,19 @@ void test("review_report returns data with its Markdown and refuses a bad date o
   const unreadable = call("2026-12-22");
   assert.deepEqual([unreadable.isError, unreadable.value.code], [true, "STORE_ERROR"]);
 });
+
+void test("review_query says when more rounds match than its limit returned", (context) => {
+  const { writer, open } = fixture(context);
+  loadSql(writer, readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
+  const store = Object.assign(open(), { write: () => assert.fail("a query never writes") });
+  const query = (limit: number) => {
+    const reply = dispatchReviewHistoryTool({ name: "review_query", arguments: { limit } }, store);
+    assert.ok(reply.outcome === "tool-result");
+    const rows = JSON.parse(reply.result.content[0]?.text as string) as { roundKey: string }[];
+    return { rounds: new Set(rows.map((row) => row.roundKey)).size, meta: reply.result._meta };
+  };
+  const { rounds } = query(500);
+  assert.ok(rounds > 1);
+  assert.deepEqual(query(rounds), { rounds, meta: undefined });
+  assert.deepEqual(query(rounds - 1), { rounds: rounds - 1, meta: { moreRoundsMatch: true } });
+});

@@ -2034,8 +2034,6 @@ void test("a null completion_seq arrives absent and a malformed one is refused",
  * member missing from either list fails typecheck (AGENTS.md, totality over a lookup).
  */
 const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
-  "connector.review-seat.request": true,
-  "connector.review-seat.reply": true,
   "connector.hello": true,
   "connector.heartbeat": true,
   "connector.provider-usage": true,
@@ -2058,8 +2056,6 @@ const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
 };
 
 const SIDECAR_FRAME_TYPES: Record<SidecarToConnectorFrame["type"], true> = {
-  "connector.review-seat.request": true,
-  "connector.review-seat.reply": true,
   "connector.hello.ack": true,
   "connector.heartbeat.ack": true,
   "connector.action.request": true,

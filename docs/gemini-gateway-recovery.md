@@ -18,6 +18,8 @@ docker run --rm -i --network none --log-driver none --cap-drop ALL --security-op
   sh management-secret < private-backup-file
 ```
 
+If setup reports that the tmpfs at `/data/auth/logs` is missing or differs, remove the CLIProxyAPI container, keep its volume and run the same command again. Setup creates a new container with your keys and settings.
+
 ## Reissue machine keys after losing ownership records
 
 If Cairn has no record for a machine key, it cannot confirm which CLIProxyAPI entry belongs to that machine. To reset client access on the gateway:

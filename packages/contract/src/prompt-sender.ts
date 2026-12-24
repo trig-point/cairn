@@ -100,6 +100,28 @@ export function parsePromptSenderHeaders(
   return { leading, later };
 }
 
+/** One send's delivery ID and where its marker starts in the prompt's whole text, before any cut. */
+export type SentId = Readonly<{ id: string; offset: number }>;
+/** The most distinct IDs one prompt record reports, so the list always leaves its page room for the text. */
+export const MAX_SENT_IDS = 64;
+const SENDER_MARKER_PATTERN = /cairn-sender:(?:(?!cairn-sender:)[^\r\n\]])*/gu;
+const MARKER_ID_PATTERN = /[ \t]id=([0-9A-Za-z]*)/u;
+
+/**
+ * The ID in every sender marker, wherever it appears and whether or not its bracket closes. An agent can
+ * record typed text before the line, so these are claims to check against the saved deliveries.
+ */
+export function findSentIds(text: string): Readonly<{ ids: readonly SentId[]; unreadable: number }> {
+  const offsets = new Map<string, number>();
+  let unreadable = 0;
+  for (const marker of text.matchAll(SENDER_MARKER_PATTERN)) {
+    const id = MARKER_ID_PATTERN.exec(marker[0])?.[1];
+    if (id === undefined || !PROMPT_SENDER_ID_PATTERN.test(id)) unreadable += 1;
+    else if (!offsets.has(id) && offsets.size < MAX_SENT_IDS) offsets.set(id, marker.index);
+  }
+  return { ids: [...offsets].map(([id, offset]) => ({ id, offset })), unreadable };
+}
+
 const visitKey = (agent: Pick<FleetResolvableAgent, "nodeId" | "agentId">) => `${agent.nodeId}\u0000${agent.agentId}`;
 
 function collectAncestors(

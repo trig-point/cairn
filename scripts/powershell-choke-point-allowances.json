@@ -2120,6 +2120,14 @@
       "arguments": "launch",
       "reason": "sweepTunnelStrays: a parameter reaches hasArguments"
     },
+    "packages/mcp/src/director-tools.ts#registerDirectorTools": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "registerDirectorTools: a parameter reaches readReviewReport"
+    },
     "packages/model-relay/src/follower.ts#RegistryFollower": {
       "value": [
         ""
@@ -3249,6 +3257,14 @@
     "packages/host-service/src/windows-tunnel-strays.ts": {
       "count": 14,
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
+    },
+    "packages/mcp/src/director-tools.ts": {
+      "count": 2,
+      "reason": "readReviewReport in registerDirectorTools; requestLocalReviewHistory in readReviewReport"
+    },
+    "packages/mcp/src/server.ts": {
+      "count": 1,
+      "reason": "registerDirectorTools in module scope"
     },
     "packages/model-relay/src/bin.ts": {
       "count": 1,

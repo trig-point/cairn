@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { compare } from "bcryptjs";
 import { parse } from "yaml";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
-import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
+import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
 import { CliproxyReadError, assertCliproxyDebugSafe, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
 import { createCliproxyClientKeys } from "./cliproxy-client-keys.ts";
@@ -81,7 +81,7 @@ export async function verifyConfig(secret: string, text: string): Promise<unknow
   const quota = object(config["quota-exceeded"]);
   if (management["allow-remote"] !== false || management["disable-control-panel"] !== true
     || server.host !== "" || server.port !== CLIPROXYAPI_HOST_PORT
-    || object(config.oauth)["auth-dir"] !== "/data/auth" || logs["request-log"] !== false
+    || object(config.oauth)["auth-dir"] !== CLIPROXY_AUTH_DIR || logs["request-log"] !== false
     || usage["usage-statistics-enabled"] !== true || quota["switch-project"] !== false || quota["switch-preview-model"] !== false
     || !Array.isArray(keys) || !keys.every(key => typeof key === "string" && key.length > 0)
     || !keys.some(key => typeof key === "string" && key.startsWith(GATEWAY_KEY_PLACEHOLDER_PREFIX)

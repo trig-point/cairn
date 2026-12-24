@@ -41,7 +41,8 @@ function scratch(): Scratch {
 /** Far above any probe here, so only the hop, never the spawn's budget, decides these outcomes. */
 const WAIT_MS = 10_000;
 
-function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, secret: string): ModelGateway {
+function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, secret: string,
+  onDiagnostic: (message: string) => void = () => undefined): ModelGateway {
   return new ModelGateway({
     config,
     secret,
@@ -49,7 +50,7 @@ function gatewayFor(paths: Scratch, clock: StepClock, config: GatewayConfig, sec
     stateRoot: join(paths.root, "state"),
     claudeHome: paths.root,
     clock,
-    onDiagnostic: () => undefined,
+    onDiagnostic,
   });
 }
 
@@ -70,6 +71,7 @@ type Fleet = Readonly<{
   gateway: ModelGateway;
   /** The probe's own clock, so a timer it leaves behind is not hidden among the relay's. */
   probeClock: StepClock;
+  diagnostics: readonly string[];
   close(): Promise<void>;
 }>;
 
@@ -87,6 +89,7 @@ async function startClientFleet(codexAvailable = true, supportsRegistryVersion?:
   pool.start();
   await until(() => harness.relay.counts().idlePool === 2);
   const probeClock = new StepClock();
+  const diagnostics: string[] = [];
   const gateway = gatewayFor(paths, probeClock, {
     mode: "client",
     relayUrl: harness.relayUrl,
@@ -94,9 +97,9 @@ async function startClientFleet(codexAvailable = true, supportsRegistryVersion?:
     claude: { port: await freePort(), caCertPath: paths.caPath },
     codex: { port: await freePort() },
     ...(gemini ? { gemini: { port: await freePort() } } : {}),
-  }, FLEET_SECRET);
+  }, FLEET_SECRET, message => diagnostics.push(message));
   return {
-    paths, harness, balancer, pool, gateway, probeClock,
+    paths, harness, balancer, pool, gateway, probeClock, diagnostics,
     close: async () => {
       await pool.stop();
       await balancer.close();
@@ -525,7 +528,9 @@ void test("Claude Codex and Muse readiness resolves while Gemini ingress startup
       coreReady = true;
       return started;
     });
-    await entered.promise;
+    // A start that fails, or gives up on Gemini, never calls the ingress, so its end has to end this wait too.
+    await Promise.race([entered.promise, starting.then(({ geminiReady }) => geminiReady).then(() =>
+      assert.fail(`startup ended before the Gemini ingress: ${fleet.diagnostics.join("; ")}`))]);
     assert.equal(coreReady, true);
     const { geminiReady } = await starting;
     assert.equal((await fleet.gateway.sampleHealth(["claude", "codex"])).claude?.reachable, true);

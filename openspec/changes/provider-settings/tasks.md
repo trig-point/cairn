@@ -2,7 +2,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.47, then 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in when the connector there restarts anyway. 4.46 fits in anywhere.
+1. **Finish the Gemini balancer:** 4.45 turns Gemini on in the live gateway, once the operator says yes. 4.43 goes in when the connector there restarts anyway. 4.46 fits in anywhere.
 2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
 3. **Subscription accounts in Settings:** 7.2, 7.24, 7.27, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
@@ -162,7 +162,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
 
-  The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead. Starts after 4.22.
+  The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead, and reads its number from the file of 4.49. Starts after 4.22 and 4.49.
 
 - [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
 
@@ -236,9 +236,17 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Today it says that the key is still there, which led to a wrong decision about 4.43.
 
-- [ ] 4.47 The Gemini balancer keeps no prompt of a failed request on disk (CAI-6764)
+- [x] 4.47 The Gemini balancer keeps no prompt of a failed request on disk (CAI-6764)
 
   Comes before 4.45. The balancer writes the whole request of a failed call to a log file, also with its request log off.
+
+- [ ] 4.48 The operator opens the Gemini balancer's own page on the gateway machine, as with TeamClaude and codex-lb (CAI-6824)
+
+  Starts after 4.45. First find out why the page is switched off and whether the pinned version includes it in the image or downloads it on startup. If its own page cannot meet the ticket, Cairn's Usage page shows the same facts. Only the gateway machine can reach the page, and no key is shown in full.
+
+- [ ] 4.49 The connector keeps one Claude port open for programs started by hand, and writes its number to a file (CAI-6834)
+
+  Split from 4.28. The cairn half: 4.28 reads the number from the file. Lane ports do not change.
 
 ## 5. Muse lanes
 
@@ -302,9 +310,9 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Starts after 4.22 and 7.22. Adds one state per account from a closed list to both readers, the plane's snapshot (wire version 2, no acceptance of 1), `cairn usage` and the page. The approach gate of Dec 23 set the list and the mapping; both are on the ticket. The account list in Settings is 7.23.
 
-- [ ] 7.2 Manage codex-lb accounts from Settings (CAI-5012, rescoped)
+- [ ] 7.2 The operator adds a codex-lb account and signs one in again from Settings (CAI-5012, rescoped)
 
-  Reuse CAI-5011's verified account and OAuth APIs and the existing agent-browser sign-in flow. Add through the native account flow and delete by current opaque handle. Re-login is the targeted device flow. Use fixed admin calls and read back the list after writes. Tests: disposable add, delete and targeted re-login, mismatched identity, stale handle, expired flow and an ambiguous reply resolved by readback. Operator check: exercise each action on a disposable gateway. Properties: a targeted flow may change only the selected account.
+  Starts after 7.29. Both use codex-lb's device flow. Settings shows the link and the code and the operator opens it; the agent-browser approval of row 7.2's first version waits until it is qualified against codex-lb. Adding an identity that is already listed refreshes that account, and Settings says so before the code shows. Sign in again is offered only for an account that a fresh read shows as needing sign-in. There is no cancel: the code works until it expires. Tests: disposable add and targeted re-login, mismatched identity, expired flow and a lost reply. Operator check: both actions on a disposable gateway; the PR says how it gets an account that needs sign-in. Properties: a targeted flow may change only the selected account.
 
 - [ ] 7.3 Manage TeamClaude accounts from Settings (CAI-5014, rescoped)
 
@@ -316,7 +324,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 7.5 OPS (no PR): on the live gateway, the operator sees every account and signs one Claude and one Codex account in again from the web app (CAI-4482)
 
-  Closes the parent ticket of 7.1 to 7.3.
+  Closes the parent ticket of 7.1 to 7.3, 7.28 and 7.29. The Codex sign-in waits until a live account needs one.
 
 - [ ] 7.6 Later: Cairn signs a rejected TeamClaude account in again without the operator (CAI-4440)
 
@@ -406,6 +414,14 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   Comes before 7.4. Today the entry of a missing container on an earlier version looks like the entry of a container that its owner made. An uninstall then keeps Cairn's own volume, sign-ins included. A container on the current version is not remembered at all, so after a later version change the new version would start on the old volume. A test fails when a version changes and the old one is not listed.
 
+- [ ] 7.28 Settings acts on codex-lb accounts through one operator path, and lists them from it (CAI-6831)
+
+  The operator action path that 7.3 and 9.5 reuse, the admin login read from a private file on the gateway machine with the narrowest role that a probe on a disposable codex-lb allows and that needs no write into codex-lb's database, and one owner read that gives each row its handle, label, state and usage. The approach gate of Dec 24 set this. Setting the config key needs a connector restart, which cuts running turns.
+
+- [ ] 7.29 The operator renames and removes a codex-lb account in Settings (CAI-6832)
+
+  Starts after 7.28. Rename is here because accounts without a safe label look alike before a removal. A write is confirmed by reading the list back and is never sent again. Tests: disposable rename and removal, a retired handle and a lost reply.
+
 ## 9. Other OpenAI-compatible endpoints
 
 - [x] 9.1 SPIKE (no PR): CLIProxyAPI serves an endpoint that the operator adds (CAI-6618)
@@ -426,7 +442,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
 
-  Uses the operator action path from 7.2, which carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Shows an endpoint whose key was refused: the balancer locks a key for 30 minutes after a 401, and a new key clears the lock. The director gets the same through an MCP tool.
+  Uses the operator action path of 7.28, and its rename and remove controls of 7.29. The path carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Endpoints have the balancer's cooldown off (9.4), so there is no locked state to show. The director gets the same through an MCP tool.
 
 ## Tasks that left the plan
 
@@ -484,7 +500,7 @@ Their numbers are not used again.
     { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22"], "waitsFor": "The operator decides whether the few tool keys stay on the machines.", "complexity": "judgment", "gate": "none" },
     { "task": "4.25", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "4.27", "ticket": "CAI-6610", "noPr": null, "dependsOn": [], "waitsFor": "A program that is not ours runs on a fleet machine and can reach 127.0.0.1.", "complexity": "judgment", "gate": "none" },
-    { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.22", "4.49"], "complexity": "judgment", "gate": "none" },
     { "task": "4.29", "ticket": "CAI-5461", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.30", "ticket": "CAI-4852", "noPr": null, "dependsOn": [], "waitsFor": "The relay refuses streams again, as on Nov 30, 2026.", "complexity": "judgment", "gate": "none" },
     { "task": "4.31", "ticket": "CAI-4912", "noPr": null, "dependsOn": [], "waitsFor": "Leftover processes of the file rights check cause harm again.", "complexity": "judgment", "gate": "none" },
@@ -504,6 +520,8 @@ Their numbers are not used again.
     { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.44", "4.47"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
     { "task": "4.46", "ticket": "CAI-6755", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.47", "ticket": "CAI-6764", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "4.48", "ticket": "CAI-6824", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
@@ -518,7 +536,7 @@ Their numbers are not used again.
     { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6"], "waitsFor": "Somebody needs Antigravity lanes on the gateway.", "complexity": "judgment", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
-    { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.23"], "complexity": "judgment", "gate": null },
+    { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.29"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.2", "7.4", "7.23"], "complexity": "judgment", "gate": null },
     { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "7.24", "7.27"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
@@ -544,11 +562,13 @@ Their numbers are not used again.
     { "task": "7.25", "ticket": "CAI-6728", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "7.26", "ticket": "CAI-6744", "noPr": null, "dependsOn": ["4.39"], "complexity": "judgment", "gate": "none" },
     { "task": "7.27", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["7.26"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.28", "ticket": "CAI-6831", "noPr": null, "dependsOn": ["7.23"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.29", "ticket": "CAI-6832", "noPr": null, "dependsOn": ["7.28"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "The operator decides how a Codex lane chooses a company endpoint.", "complexity": "judgment", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-6765", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.5", "ticket": "CAI-6766", "noPr": null, "dependsOn": ["7.2", "9.4"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.5", "ticket": "CAI-6766", "noPr": null, "dependsOn": ["7.29", "9.4"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

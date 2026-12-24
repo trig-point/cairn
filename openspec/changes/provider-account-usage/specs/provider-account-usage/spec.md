@@ -26,7 +26,7 @@ For each configured provider, Cairn SHALL collect usage on the connector on the 
 
 ### Requirement: Dashboard access stays local and read-only
 
-Cairn SHALL contact only the TeamClaude status and codex-lb account reads and the read-only codex-lb guest login, over configured gateway-machine loopback. The connector SHALL read the guest password only from an owner-only regular file and hold any session cookie in memory. Vendor secrets, raw replies and vendor account identities SHALL stay out of plane messages, user config values, command arguments, environment variables and diagnostics.
+To read usage, Cairn SHALL contact only the TeamClaude status and codex-lb account reads and the read-only codex-lb guest login, over configured gateway-machine loopback. The operator's account actions are a separate client with its own login, under the provider-settings change. The connector SHALL read the guest password only from an owner-only regular file and hold any session cookie in memory. Vendor secrets, raw replies and vendor account identities SHALL stay out of plane messages, user config values, command arguments, environment variables and diagnostics.
 
 #### Scenario: A usage endpoint points to a local relay client port
 
