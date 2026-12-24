@@ -47,6 +47,15 @@ export async function readCodexDashboardSetup(port: number, clock: AdmissionCloc
   }, false, signal);
 }
 
+/** Any answer about the session will do, so this works before a password exists and where the owner turned passwords off. */
+export async function readCodexDashboardAnswer(port: number, clock: AdmissionClock, deadline: number,
+  transport: DashboardSessionTransport = requestSession, signal?: AbortSignal): Promise<void> {
+  await withinGatewayReadiness(clock, deadline, async (operationSignal) => {
+    const value = await transport(new URL(`http://127.0.0.1:${port}/api/dashboard-auth/session`), operationSignal);
+    if (typeof (value as Record<string, unknown> | null)?.bootstrapRequired !== "boolean") throw new Error("Dashboard unavailable");
+  }, false, signal);
+}
+
 export async function withinGatewayReadiness<Result>(clock: AdmissionClock, deadline: number,
   operation: (signal: AbortSignal) => Promise<Result>, waitForSettlement = false, signal?: AbortSignal): Promise<Result> {
   signal?.throwIfAborted();

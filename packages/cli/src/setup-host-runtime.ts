@@ -245,7 +245,7 @@ export async function checkHostReachability(answers: SetupAnswers, request: Host
 }
 
 function localGatewayInstall({ adapter, ...runtime }: ReturnType<typeof setupGatewayTools> & Pick<NonNullable<HostInstallContext["modelGatewayRuntime"]>, "acceptLiveCodexSignIn">): Pick<HostInstallContext, "docker" | "modelGatewayRuntime"> {
-  return { docker: adapter, modelGatewayRuntime: runtime };
+  return { docker: adapter, modelGatewayRuntime: { ...runtime, askForSignIn: true } };
 }
 
 function setupInstallContext(context: HostSetupContext, print: (line: string) => void, legacySetup?: LegacySetup): HostInstallContext {

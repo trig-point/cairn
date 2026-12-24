@@ -822,6 +822,7 @@ async function installMemberBalancers(context: ResolvedMemberContext, plan: Memb
   const problem = await installModelGateway({
     adapter: context.docker,
     codexGatewayImage: plan.config.connector!.codexGatewayImage,
+    askForSignIn: true,
     ...(context.signal === undefined ? {} : { signal: context.signal }),
     stateDirectory: plan.paths.cairnState,
     rerunCommand: memberGatewayRerunCommand(plan.nodeId),

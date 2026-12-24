@@ -726,6 +726,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   const gatewayProblem = await installModelGateway({
     adapter: context.docker,
     codexGatewayImage: config.connector?.codexGatewayImage,
+    askForSignIn: context.modelGatewayRuntime?.askForSignIn === true,
     sidecarPort: config.sidecar.port,
     ...(context.modelGatewayRuntime?.signal === undefined ? {} : { signal: context.modelGatewayRuntime.signal }),
     stateDirectory: paths.cairnState,

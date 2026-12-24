@@ -248,7 +248,7 @@ await test("answers mode stops before signing in to an installed gateway that re
       if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: "teamclaude" });
       if (args[0] === "container" && args[1] === "inspect") {
         return Promise.resolve({ exitCode: 0, stdout: [containerId, TEAMCLAUDE_IMAGE, "unless-stopped", "bridge", ports, mounts,
-          "true", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null"].join("|") });
+          "true", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null", "running"].join("|") });
       }
       if (args[0] === "image" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: `${entrypoint}|${command}|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` });
       assert.fail(`Unexpected Docker call: ${args.join(" ")}`);
@@ -512,6 +512,7 @@ for (const row of signInRows) await test(`local gateway setup: ${row.name}`, opt
   const prompts: unknown[] = [];
   let installed = false;
   let acceptsLiveCodex: boolean | undefined;
+  let asks: boolean | undefined;
   let strict: boolean | undefined;
   const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: (line) => lines.push(line), printJoin: () => undefined,
     runtime: () => createSetupHostRuntime({ ...context, docker: ABSENT_DOCKER }, () => undefined, {
@@ -524,6 +525,7 @@ for (const row of signInRows) await test(`local gateway setup: ${row.name}`, opt
       install: async (_request, installContext) => {
         installed = true;
         acceptsLiveCodex = installContext.modelGatewayRuntime?.acceptLiveCodexSignIn;
+        asks = installContext.modelGatewayRuntime?.askForSignIn;
         // The interactive prompt reads this process's stdin, so only an answers run is asked.
         if (row.mode === undefined) prompts.push(await installContext.modelGatewayRuntime?.loginPrompt?.("Add a company Claude account? [y/N] "));
         if (row.refused) return { status: "refused", reason: "The gateway port is taken." };
@@ -537,7 +539,7 @@ for (const row of signInRows) await test(`local gateway setup: ${row.name}`, opt
       terminalTask: async (instruction: string, operation: () => Promise<void>) => { lines.push(instruction); probed.push("terminal"); await operation(); } };
     await steps[0]!.action(context, handoffs, signal);
     assert.deepEqual(probed, ["terminal"]);
-    assert.equal(acceptsLiveCodex, undefined);
+    assert.deepEqual([acceptsLiveCodex, asks], [undefined, true]);
     return;
   }
   const result = await runSetupSteps([steps[0]!], context, { mode, isTTY: true, print: (line) => lines.push(line) });

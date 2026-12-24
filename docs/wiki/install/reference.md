@@ -18,6 +18,8 @@ accepts, and what it prints. The install pages link here for details.
 
 Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
 
+`cairn install --role host` asks for no sign-in. It ends with `Gateways running. Add accounts with: cairn model-gateway login`. Run that command in a terminal on the host; it asks as described below. A host that already has accounts keeps them.
+
 On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
 
 - For Claude, TeamClaude starts first and runs without an account. On a host, if you decline its sign-in, setup still finishes Codex and Gemini, and you can add accounts later [in Settings](../../claude-accounts-in-settings.md) or with `cairn model-gateway login`. On a member, setup stops there until you sign in; rerun it to continue. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
@@ -261,8 +263,7 @@ own login on each machine. No default includes it, and setup does not ask about 
 
 To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
 have, as described above. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are, and the install
-does not ask for their sign-ins again. Upgrades keep it.
+`cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
 without `gemini`. A gateway member then runs its own install again, after the host install.

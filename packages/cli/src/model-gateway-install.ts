@@ -17,7 +17,7 @@ import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./inst
 import { memberGatewayRerunCommand } from "./install-command.ts";
 import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
-import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
+import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
@@ -66,6 +66,8 @@ type ModelGatewayResourceInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
   codexGatewayImage: string | undefined;
+  /** Whether this run may ask a person to sign in. Without it, an account that is missing or unreadable never ends the run. */
+  askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
   signal?: AbortSignal;
@@ -124,7 +126,7 @@ type ModelGatewayInstallPreflight = Readonly<{
   initializeCaInContainerId?: string;
 }>;
 type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
-type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal" | "dashboardSessionTransport">;
+type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "askForSignIn" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal" | "dashboardSessionTransport">;
 
 export type ModelGatewayHealthPolling = Readonly<{
   now: () => number;
@@ -132,7 +134,7 @@ export type ModelGatewayHealthPolling = Readonly<{
 }>;
 
 // Docker leaves an empty Tmpfs out of its answer and refuses a template that names a missing field; `index` reads null.
-const CONTAINER_INSPECT_FORMAT = '{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}|{{.Image}}|{{json (index .HostConfig "Tmpfs")}}';
+const CONTAINER_INSPECT_FORMAT = '{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}|{{.Image}}|{{json (index .HostConfig "Tmpfs")}}|{{.State.Status}}';
 const IMAGE_INSPECT_FORMAT = "{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{json .RepoDigests}}";
 const TEAMCLAUDE_HEALTH_INSPECT_FORMAT = "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}";
 const TEAMCLAUDE_CA_IN_CONTAINER = "/data/teamclaude-ca.pem";
@@ -391,6 +393,8 @@ export async function installModelGateway(inputs: Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
   codexGatewayImage: string | undefined;
+  /** Whether this run may ask a person to sign in; required, so a caller cannot forget it. */
+  askForSignIn: boolean;
   /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
   everyKind?: boolean;
   signal?: AbortSignal;
@@ -487,10 +491,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   }
   const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan);
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
-  if (removalProblem === undefined) {
-    if (!preflight.plan.balancers.includes("codex")) printStartFirst(inputs, plan, preflight.existingContainers);
-    printSignInOutcome(inputs, balancers, preflight.plan.balancers);
-  }
+  if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
 }
 
@@ -502,8 +503,21 @@ function printStartFirst(inputs: ModelGatewayResourceInputs, plan: ModelGatewayP
   }
 }
 
-function printSignInOutcome(inputs: ModelGatewayResourceInputs, selected: readonly ModelBalancerId[], checked: readonly ModelBalancerId[]): void {
-  const unchecked = selected.filter((kind) => !checked.includes(kind));
+/** Ends a run that asked nobody. The sign-in command works before the web address does, so it is the next step. */
+function printGatewaysRunning(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight): void {
+  const stopped = selectedContainers(plan).filter((container) => {
+    const existing = preflight.existingContainers.get(container.name);
+    return !preflight.plan.balancers.includes(BALANCER_OF[container.kind]) && existing?.exists && !existing.running;
+  });
+  for (const { name } of stopped) inputs.print(`${name} is stopped. Start it with: ${inputs.adapter.commandPrefix ?? "docker"} container start ${name}`);
+  const signIn = plan.balancers.some((kind) => kind !== "gemini") ? "cairn model-gateway login" : "cairn model-gateway login gemini";
+  inputs.print(`${stopped.length === 0 ? "Gateways running" : "Gateways installed"}. Add accounts with: ${signIn}`);
+}
+
+function printSignInOutcome(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight): void {
+  const checked = preflight.plan.balancers;
+  if (!checked.includes("codex")) printStartFirst(inputs, plan, preflight.existingContainers);
+  const unchecked = (inputs.balancers ?? plan.balancers).filter((kind) => !checked.includes(kind));
   if (codexSignInOwed(inputs.record)) inputs.print(`${CODEX_SIGN_IN_OWED} Finish it with: ${loginRetryCommand(inputs)}`);
   else inputs.print(unchecked.length === 0 ? GATEWAY_SIGN_IN_COMPLETE : gatewayPartlyCheckedLine(checked, unchecked, loginRetryCommand(inputs)));
 }
@@ -832,7 +846,7 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
     if (signInRequired) inputs.onLoginIncomplete?.();
     return claude.signIn;
   };
-  const codexProblem = codexContainer === undefined ? undefined : await guideCodexLogin(inputs, plan, codexContainer.id);
+  const codexProblem = codexContainer === undefined ? undefined : await (inputs.askForSignIn ? guideCodexLogin : prepareCodexLb)(inputs, plan, codexContainer.id);
   if (codexProblem !== undefined) return codexProblem;
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
   if (!plan.balancers.includes("gemini")) return owedSignIn();
@@ -909,7 +923,11 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
   };
   // Without a row that Cairn may add, the server cannot start before somebody signs in.
   const running = account.serves ? await start(account.state) : undefined;
-  if (running !== undefined && "reason" in running) return { problem: running.reason };
+  if (running !== undefined && "reason" in running) {
+    const needsAccount = !inputs.askForSignIn && (account.state === "missing" || account.state === "empty");
+    return { problem: needsAccount ? `${running.reason} Sign in with: cairn model-gateway login` : running.reason };
+  }
+  if (!inputs.askForSignIn) return {};
   const signIn = await signInToTeamClaude(inputs, plan, account.state, running?.id);
   if (running !== undefined || signIn !== undefined) return { signIn };
   const started = await start("configured");
@@ -929,26 +947,28 @@ async function startTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGa
 
 /**
  * Reads the account state, and on a volume Cairn made that has no account row adds the switched-off placeholder that lets the
- * server run. `serves` says whether the server can run as the volume is.
+ * server run. `serves` says whether to start it: a run that asks nobody always does, and the server's health decides.
  */
 async function prepareTeamClaudeVolume(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
-  known: ClaudeAccountState | undefined): Promise<Readonly<{ state: ClaudeAccountState; serves: boolean }> | Readonly<{ reason: string }>> {
+  preflightState: ClaudeAccountState | undefined): Promise<Readonly<{ state: ClaudeAccountState; serves: boolean }> | Readonly<{ reason: string }>> {
   const up = server?.exists === true && server.running && !server.restarting;
+  const known = preflightState ?? (up && !inputs.askForSignIn ? "configured" : undefined);
+  const willing = up || !inputs.askForSignIn;
   // Between two of its restarts the server reads the file, so only one that keeps restarting is stopped first.
   if (server?.exists && server.restarting) {
     const stopProblem = await installWait(inputs, "stopping TeamClaude server", inputs.clock ?? admissionClock, () => stopTeamClaudeWithoutAccount(inputs, plan, server.id));
     if (stopProblem !== undefined) return { reason: stopProblem };
   }
-  if (server?.exists && known !== undefined && known !== "empty") return { state: known, serves: known !== "missing" || up };
+  if (server?.exists && known !== undefined && known !== "empty") return { state: known, serves: known !== "missing" || willing };
   const owned = findResource(inputs.record, "volume", plan.teamClaude.volume)?.created === true;
   const state = await runTeamClaudePrepare(inputs, plan, { placeholder: owned, probe: !server?.exists });
   if (typeof state === "object") {
     // The accounts were read already, so only the usage refresh is missing.
     if (known === undefined || known === "empty") return state;
     inputs.print("Idle Claude accounts won't refresh their usage.");
-    return { state: known, serves: known !== "missing" };
+    return { state: known, serves: known !== "missing" || willing };
   }
-  return { state, serves: state === "configured" || state === "held" || up };
+  return { state, serves: state === "configured" || state === "held" || willing };
 }
 
 async function runTeamClaudePrepare(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
@@ -965,7 +985,9 @@ async function runTeamClaudePrepare(inputs: ModelGatewayResourceInputs, plan: Mo
         "--network", "none", "--entrypoint", TEAMCLAUDE_LOGIN_ENTRYPOINT, "--volume", `${plan.teamClaude.volume}:${plan.teamClaude.mountPath}`, plan.teamClaude.image,
         "node", "-e", TEAMCLAUDE_PREPARE_SCRIPT, String(budget), placeholder ? "placeholder" : "-", probe ? "probe" : "-"], "capture", stop), false, inputs.signal),
     value => value.exitCode === 0);
-    return result.exitCode === 0 ? claudeAccountState(result.stdout) : unprepared;
+    if (result.exitCode !== 0) return unprepared;
+    const state = claudeAccountState(result.stdout);
+    return typeof state === "string" || inputs.askForSignIn ? state : "configured";
   } catch (error) {
     inputs.signal?.throwIfAborted();
     if (isAbortError(error)) throw error;
@@ -1158,7 +1180,7 @@ async function prepareTeamClaudeBeforeProvisioning(inputs: GatewayPreflightInput
     : accountPreflight;
   if ("reason" in resolvedPreflight) return resolvedPreflight;
   const server = existingContainers.get(plan.teamClaude.name);
-  if (resolvedPreflight.accountState !== undefined && resolvedPreflight.accountState !== "configured" && server?.exists
+  if (inputs.askForSignIn && resolvedPreflight.accountState !== undefined && resolvedPreflight.accountState !== "configured" && server?.exists
     && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, server.id)) {
     return { reason: `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.` };
   }
@@ -1190,6 +1212,7 @@ async function prepareTeamClaudeAccount(inputs: GatewayPreflightInputs, plan: Mo
   const server = existingContainers.get(plan.teamClaude.name);
   const loginHelper = existingContainers.get(plan.teamClaudeLogin.name);
   if (server?.exists && server.running && !server.restarting) {
+    if (!inputs.askForSignIn) return readRunningTeamClaude(inputs, plan, server.id, existingContainers, teamClaudeVolumeExists);
     const prepared = await prepareTeamClaudeFromContainer(inputs, server.id, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING);
     if ("reason" in prepared && await noticeRestarts(inputs, plan.teamClaude, existingContainers)) return { accountState: undefined, needsVolumeProbe: teamClaudeVolumeExists };
     if ("reason" in prepared || prepared.accountState !== "configured" || prepared.initializeCaInContainerId !== undefined) return prepared;
@@ -1197,11 +1220,19 @@ async function prepareTeamClaudeAccount(inputs: GatewayPreflightInputs, plan: Mo
     if (typeof serving === "object") return serving;
     return serving === "rejected" ? { accountState: "missing" } : prepared;
   }
-  if (loginHelper?.exists && loginHelper.running && !loginHelper.restarting) {
+  if (inputs.askForSignIn && loginHelper?.exists && loginHelper.running && !loginHelper.restarting) {
     return prepareTeamClaudeFromContainer(inputs, loginHelper.id, undefined);
   }
   if (teamClaudeVolumeExists) return { accountState: undefined, needsVolumeProbe: true };
   return { accountState: undefined };
+}
+
+/** The state only says what to print and whether the server is really up; its certificate is read once it is healthy. */
+async function readRunningTeamClaude(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, serverId: string,
+  existingContainers: Map<string, ExistingContainer>, teamClaudeVolumeExists: boolean): Promise<TeamClaudeAccountPreflight> {
+  const accountState = await inspectTeamClaudeAccountState(inputs.adapter, serverId, inputs.clock);
+  if (typeof accountState === "string") return { accountState };
+  return { accountState: undefined, needsVolumeProbe: teamClaudeVolumeExists && await noticeRestarts(inputs, plan.teamClaude, existingContainers) };
 }
 
 async function prepareTeamClaudeFromContainer(inputs: GatewayPreflightInputs, containerId: string,
@@ -1246,12 +1277,12 @@ async function inspectTeamClaudeVolumeProbe(inputs: GatewayPreflightInputs, prob
   const compared = await compareContainer(inputs, probePlan, inspection.settings, { created: true });
   if ("reason" in compared) return compared;
   if (compared.differences.length > 0) return { reason: `Temporary TeamClaude CA check differs: ${compared.differences.join("; ")}.` };
-  return readTeamClaudeStateFromProbe(inputs.adapter, probeId);
+  return readTeamClaudeStateFromProbe(inputs, probeId);
 }
 
-async function readTeamClaudeStateFromProbe(adapter: ModelGatewayDockerAdapter, probeId: string): Promise<TeamClaudeAccountPreflightResult> {
+async function readTeamClaudeStateFromProbe({ adapter, askForSignIn }: GatewayPreflightInputs, probeId: string): Promise<TeamClaudeAccountPreflightResult> {
   const accountState = await inspectTeamClaudeAccountState(adapter, probeId);
-  if (typeof accountState === "object") return accountState;
+  if (typeof accountState === "object") return askForSignIn ? accountState : { accountState: undefined };
   if (accountState !== "configured") return { accountState };
   const caStatus = await inspectTeamClaudeCa(adapter, probeId);
   // A run that ended between the sign-in and the first start left no certificate; the server makes it.
@@ -1717,18 +1748,21 @@ function codexSignInOwed({ modelGateway }: InstallRecord): boolean {
   return modelGateway !== undefined && (modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS).includes("codex") && modelGateway.codexOnboarding === undefined;
 }
 
-/** The kinds on an earlier pin that owe a sign-in and can finish it. A stopped balancer stays stopped, so it is not one. */
+/**
+ * The kinds on an earlier pin that owe a sign-in this run may ask for and can finish, or whose server crash-loops without an
+ * account. A stopped balancer stays stopped, so it is not one.
+ */
 async function earlierPinSignIns(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, existingContainers: Map<string, ExistingContainer>,
   check: boolean): Promise<ModelBalancerId[]> {
   const kinds: ModelBalancerId[] = [];
   const codex = existingContainers.get(plan.codexLb.name);
-  if (plan.balancers.includes("codex") && codex?.exists && codex.running && !codex.restarting
+  if (inputs.askForSignIn && plan.balancers.includes("codex") && codex?.exists && codex.running && !codex.restarting
     && earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined && await codexSignInMissing(inputs, plan, codex.id)) kinds.push("codex");
   const claude = existingContainers.get(plan.teamClaude.name);
   if (plan.balancers.includes("claude") && claude?.exists && earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined
     && containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, claude.id)) {
     const account = claude.running && !claude.restarting ? await readClaudeAccount(inputs, claude.id, true) : undefined;
-    if (account === "missing") kinds.push("claude");
+    if (account === "missing" && inputs.askForSignIn) kinds.push("claude");
     else if ((claude.restarting || account === "unread" && await noticeRestarts(inputs, plan.teamClaude, existingContainers)) && !check) {
       // A server without an account restarts over and over, so only its volume can be read.
       const read = await prepareTeamClaudeFromVolume(inputs, plan);
@@ -2297,6 +2331,7 @@ export async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan:
   if ("reason" in inspected) return { reason: `Docker settings for container ${plan.name} could not be read.` };
   const settings = parseContainerSettings(inspected.stdout);
   if (settings === undefined) return { reason: `Docker settings for container ${plan.name} could not be verified.` };
+  if (settings.leaving) return { reason: `Docker is still removing container ${plan.name}.` };
   return { exists: true, running: settings.running, settings };
 }
 
@@ -2324,6 +2359,8 @@ type ContainerSettings = Readonly<{
   mounts: readonly ContainerMount[];
   running: boolean;
   restarting: boolean;
+  /** Docker is removing the container, or could not finish removing it. */
+  leaving: boolean;
   command: readonly string[] | null;
   entrypoint: readonly string[] | null;
   tmpfs: Readonly<Record<string, unknown>> | null;
@@ -2332,11 +2369,11 @@ type ContainerSettings = Readonly<{
 type ContainerMount = Readonly<{ type: string; name?: string; destination: string; readOnly: boolean }>;
 
 function parseContainerSettings(output: string): ContainerSettings | undefined {
-  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, imageId, rawTmpfs, ...extra] = output.trim().split("|");
+  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, imageId, rawTmpfs, status, ...extra] = output.trim().split("|");
   if (id === undefined || !validContainerId(id) || image === undefined || restart === undefined || networkMode === undefined
     || rawEffectivePorts === undefined || rawMounts === undefined
     || rawRunning === undefined || rawRestarting === undefined || rawCommand === undefined || rawEntrypoint === undefined || rawPortBindings === undefined
-    || imageId === undefined || rawTmpfs === undefined || extra.length > 0) return undefined;
+    || imageId === undefined || rawTmpfs === undefined || status === undefined || extra.length > 0) return undefined;
   const effectivePorts = parseEffectivePorts(rawEffectivePorts);
   const portBindings = parseEffectivePorts(rawPortBindings);
   const mounts = parseContainerMounts(rawMounts);
@@ -2345,7 +2382,7 @@ function parseContainerSettings(output: string): ContainerSettings | undefined {
   const tmpfs = parseNullableRecord(rawTmpfs);
   if (tmpfs === undefined || effectivePorts === undefined || portBindings === undefined || mounts === undefined || command === undefined || entrypoint === undefined
     || (rawRunning !== "true" && rawRunning !== "false") || (rawRestarting !== "true" && rawRestarting !== "false")) return undefined;
-  return { id, image, imageId, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", command, entrypoint, tmpfs };
+  return { id, image, imageId, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", leaving: status === "removing" || status === "dead", command, entrypoint, tmpfs };
 }
 
 function parseContainerMounts(rawMounts: string): readonly ContainerMount[] | undefined {
@@ -2707,6 +2744,24 @@ async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPor
   }
 }
 
+/** Makes Cairn's logins and waits until codex-lb answers, with or without a password or an account. */
+async function prepareCodexLb(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
+  const dashboardPort = plan.codexLb.ports[0]!.hostPort;
+  const clock = inputs.clock ?? admissionClock;
+  const signal = inputs.signal ?? new AbortController().signal;
+  try {
+    await provisionCodexLogins(inputs, plan, containerId, dashboardPort, signal);
+    await installWait(inputs, "waiting for codex-lb", clock, () =>
+      waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal, readCodexDashboardAnswer));
+    return undefined;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ConfigPublicationError || isAbortError(error)) throw error;
+    // Dashboard responses and Docker diagnostics must stay private.
+    return error instanceof CodexLoginsProblem ? error.message : `codex-lb did not answer. Run again: ${inputs.rerunCommand}`;
+  }
+}
+
 async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
   const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === CODEX_LB_CONTAINER_PORT)?.hostPort;
   if (dashboardPort === undefined) return "codex-lb dashboard unavailable.";
@@ -2753,7 +2808,7 @@ async function provisionCodexLogins(inputs: ModelGatewayResourceInputs, plan: Mo
   const clock = inputs.clock ?? admissionClock;
   const { receipt } = inputs;
   return installWait({ ...inputs, signal }, "setting up codex-lb logins", clock, async () => {
-    const passwordSet = await waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal) === "configured";
+    const passwordSet = await waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal, readCodexDashboardSetup) === "configured";
     const codexSignIn = await ensureCodexLogins({ adapter: inputs.adapter, containerId, stateDirectory: inputs.stateDirectory,
       passwordSet, clock, signal, print: inputs.print, writeOperations: inputs.writeOperations,
       makeFolderPrivate: () => createCaDirectory(inputs, plan.publicCaPath),
@@ -2846,10 +2901,11 @@ async function clearCodexConfirmation(inputs: ModelGatewayResourceInputs, signal
 }
 
 /** Docker can report the container running before the dashboard listens. */
-async function waitForCodexDashboard(inputs: ModelGatewayResourceInputs, dashboardPort: number, deadline: number, signal: AbortSignal): Promise<"configured" | "bootstrap-required"> {
+async function waitForCodexDashboard<Answer>(inputs: ModelGatewayResourceInputs, dashboardPort: number, deadline: number, signal: AbortSignal,
+  read: (...request: Parameters<typeof readCodexDashboardSetup>) => Promise<Answer>): Promise<Answer> {
   const clock = inputs.clock ?? admissionClock;
   for (let waiting = false; ; waiting = true) {
-    try { return await readCodexDashboardSetup(dashboardPort, clock, deadline, inputs.dashboardSessionTransport, signal); }
+    try { return await read(dashboardPort, clock, deadline, inputs.dashboardSessionTransport, signal); }
     catch (error) {
       signal.throwIfAborted();
       if (clock.now() >= deadline) throw error;
@@ -2863,7 +2919,7 @@ async function readCodexBootstrap(inputs: ModelGatewayResourceInputs, containerI
   const clock = inputs.clock ?? admissionClock;
   const deadline = clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
   while (true) {
-    const state = await waitForCodexDashboard(inputs, dashboardPort, deadline, signal);
+    const state = await waitForCodexDashboard(inputs, dashboardPort, deadline, signal, readCodexDashboardSetup);
     signal.throwIfAborted();
     if (state === "configured") return { kind: "configured" };
     await clearCodexConfirmation(inputs, signal);
@@ -2873,7 +2929,7 @@ async function readCodexBootstrap(inputs: ModelGatewayResourceInputs, containerI
     const output = `${result.stdout}\n${result.stderr ?? ""}`;
     const token = parseCodexBootstrap(output);
     if (token !== undefined) {
-      return await waitForCodexDashboard(inputs, dashboardPort, deadline, signal) === "configured" ? { kind: "configured" } : { kind: "token-found", token };
+      return await waitForCodexDashboard(inputs, dashboardPort, deadline, signal, readCodexDashboardSetup) === "configured" ? { kind: "configured" } : { kind: "token-found", token };
     }
     if (clock.now() >= deadline) {
       return { kind: "pending" };
