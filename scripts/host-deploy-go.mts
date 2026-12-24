@@ -588,8 +588,14 @@ export function stagePlan(files: StageFile[], mode: Go["mode"]): { problems: str
   return { problems, send };
 }
 
+export function copyToStage(alias: string, uploads: Upload[], folders: string[], command = run): void {
+  const megabytes = uploads.reduce((total, upload) => total + statSync(upload.local).size, 0) / 1e6;
+  console.error(`Copying ${megabytes.toFixed(1)} MB to the host (up to ${limitInWords(BUILD_TRANSFER_TIMEOUT_MS)})`);
+  command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, folders), BUILD_TRANSFER_TIMEOUT_MS);
+}
+
 /** Sends the stage files the plan names, under temp names, then places them; the archive is downloaded and checked first. */
-export function stage(alias: string, asset: Asset, target: string, targetStage: string, kitDir: string, kit: { leaf: string; sha256: string }[], send: string[], command = run, onHost = hostJson): void {
+function stage(alias: string, asset: Asset, target: string, targetStage: string, kitDir: string, kit: { leaf: string; sha256: string }[], send: string[]): void {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-host-deploy-"));
   try {
     const uploads: Upload[] = [];
@@ -606,10 +612,8 @@ export function stage(alias: string, asset: Asset, target: string, targetStage: 
     for (const { leaf, sha256: digest } of kit.filter((file) => send.includes(file.leaf))) {
       uploads.push({ local: join(kitDir, leaf), remote: `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts/${leaf}`, final: literal(`${STAGE_ROOT_WIN}\\${targetStage}\\desktop-receipts\\${leaf}`), sha256: digest });
     }
-    const megabytes = uploads.reduce((total, upload) => total + statSync(upload.local).size, 0) / 1e6;
-    console.error(`Copying ${megabytes.toFixed(1)} MB to the host (up to ${limitInWords(BUILD_TRANSFER_TIMEOUT_MS)})`);
-    command("sftp", ["-b", "-", "-oBatchMode=yes", alias], uploadBatch(uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]), BUILD_TRANSFER_TIMEOUT_MS);
-    onHost(alias, "host-deploy-stage", `${placeScript(uploads)}\nEmit ([pscustomobject]@{staged=$true})`);
+    copyToStage(alias, uploads, [`${STAGE_ROOT_SFTP}/${targetStage}`, `${STAGE_ROOT_SFTP}/${targetStage}/desktop-receipts`]);
+    hostJson(alias, "host-deploy-stage", `${placeScript(uploads)}\nEmit ([pscustomobject]@{staged=$true})`);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, cleanOldStages, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, run, sendGo, stage, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
 import { parseGo, sha256 } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -771,7 +771,7 @@ void test("the build copy gets the long limit and the go file keeps the usual on
   const announced = context.mock.method(console, "error", () => {});
   const limits: (number | undefined)[] = [];
   const command = (_file: string, _args: string[], _input?: string, timeout?: number): string => { limits.push(timeout); return ""; };
-  stage("host", pickAsset(release(), target), target, "cairn-stage-fixture", kitDir, [{ leaf: "go-read-task.ps1", sha256: digest }], ["go-read-task.ps1"], command, () => ({}));
+  copyToStage("host", [{ local: join(kitDir, "go-read-task.ps1"), remote: "/C:/work/stage/go-read-task.ps1", final: "'stage'", sha256: digest }], ["/C:/work/stage"], command);
   sendGo("host", Buffer.from("{}"), digest, command);
   assert.deepEqual(limits, [15 * 60_000, undefined]);
   assert.deepEqual(announced.mock.calls.map((call) => call.arguments), [["Copying 0.2 MB to the host (up to 15 min)"]]);
