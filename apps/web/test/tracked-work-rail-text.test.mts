@@ -7,6 +7,7 @@ import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing
 
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
+import type { LinearPausedLines as LinearPausedLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 void test("CAI-5415: every read and note code has its own line, written out", () => {
@@ -37,6 +38,13 @@ void test("CAI-5693: each reason code has its own text, written out pair by pair
   assert.equal(notReportingText("roster-not-sent"), "Has not sent its lane list. If this lasts, update Cairn on this machine.");
   assert.equal(notReportingText("roster-stale"), "Lane list is out of date. Check the machine's connection.");
   assert.equal(notReportingText("host-not-set-up"), "This host has no connector set up.");
+});
+
+void test("the page shows one line for each connection Linear has paused, and none otherwise", async () => {
+  const [{ LinearPausedLines }] = await loadWebSsrModules(["/src/features/tracked-work/NotReportingLines.tsx"]) as [{ LinearPausedLines: typeof LinearPausedLinesComponent }];
+  const lines = (connections: readonly string[] | undefined) => [...renderToStaticMarkup(createElement(LinearPausedLines, { connections: connections === undefined ? undefined : [...connections] }))
+    .matchAll(/<li[^>]*>(.*?)<\/li>/gu)].map(([, body]) => body!.replace(/<[^>]*>/gu, ""));
+  assert.deepEqual([lines(["personal", "work"]), lines(undefined)], [["personal Linear updates paused", "work Linear updates paused"], []]);
 });
 
 void test("CAI-5428: the rail shows a stored name with its state or machine, and the lanes' orchestrator only when none is stored", () => {

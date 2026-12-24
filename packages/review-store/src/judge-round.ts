@@ -503,6 +503,8 @@ function admissionFailure(error: unknown): Execution {
 }
 
 export type SubscriptionJudgeAdmission = {
+  /** The account the judge's setting names; the seat checks the login against it before the claim. */
+  account?: string;
   settled(judgeRunId: string): Promise<boolean>;
   withSeat<Result>(judgeRunId: string, count: number,
     work: (execute: SubscriptionRound, signal: AbortSignal, phase?: (name: string) => void) => Promise<Result>): Promise<Result>;
@@ -557,7 +559,8 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
     execution = await admission.withSeat(judgeRunId, readiness.receipt.findingCount, async (execute, signal, phase) => {
       phase?.("claim");
       const operation = { name: "judge.claim", operationId: claimOperationId,
-        arguments: { roundKey, judgeRunId, details: { subscription: 1, skip: false } } } satisfies JudgeWrite;
+        arguments: { roundKey, judgeRunId, details: { subscription: 1, skip: false,
+          ...(admission.account !== undefined && { account: admission.account }) } } } satisfies JudgeWrite;
       claimSent = true;
       const claim = await retryHistoryOperation(callHistory, operation, value => {
         const parsed = subscriptionClaimReply.safeParse(value);

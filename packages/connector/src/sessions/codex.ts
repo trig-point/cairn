@@ -3,7 +3,7 @@ import { CodexAppServerError, type CodexAppServerClient } from "../transcript/co
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
   SESSION_LIST_LIMIT,
-  SessionListRefusal,
+  CodexSessionElsewhere, SessionListRefusal,
   sessionTitle,
   type SessionListEntry,
   type SessionListResult,
@@ -140,5 +140,6 @@ export async function findCodexSession(options: FindCodexSessionOptions): Promis
   }
   if (matchesAnyAlias(cwd, options.aliases, options.platform)) return true;
   const realDirectory = await realpath(cwd).catch(() => undefined);
-  return realDirectory !== undefined && samePath(realDirectory, options.resolvedDirectory, options.platform);
+  if (realDirectory !== undefined && samePath(realDirectory, options.resolvedDirectory, options.platform)) return true;
+  throw new CodexSessionElsewhere(cwd);
 }

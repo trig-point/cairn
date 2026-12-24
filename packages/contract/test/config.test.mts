@@ -382,6 +382,10 @@ void test("subscription scoring takes an optional launcher fingerprint and requi
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge }).success, true);
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: unpinned }).success, true);
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...subscriptionJudge, fingerprint: "bad" } }).success, false);
+  const accounted = { ...unpinned, account: "JUDGE@example.invalid" };
+  const named = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: accounted });
+  assert.equal(named.data?.reviewHistory?.subscriptionJudge?.account, "judge@example.invalid");
+  assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...unpinned, account: "judge" } }).success, false);
   assert.equal(parse({ dataHostNodeId: input.daemon.nodeId, databasePath }).success, true);
   const onDataHost = parse({ dataHostNodeId: input.daemon.nodeId, databasePath, subscriptionJudge });
   assert.equal(onDataHost.success, false);
@@ -742,6 +746,13 @@ void test("sidecar config rejects multiline, empty and padded director copy crew
   const config = validConfigInput();
   const result = configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, directorCopyCrews: ["build\nreview", "", " \t", " build\nreview ", " cairn", "cairn ", "build review"] } });
   assert.deepEqual(result.error?.issues.map(issue => issue.path), [0, 1, 2, 3, 4, 5].map(index => ["sidecar", "directorCopyCrews", index]));
+});
+
+void test("sidecar config takes the machines whose sent images are not kept, and refuses a blank or misspelled entry", () => {
+  const config = validConfigInput();
+  const parse = (sentImages: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, sentImages } });
+  assert.deepEqual(parse({ notKeptOn: ["laptop-a"] }).data?.sidecar.sentImages, { notKeptOn: ["laptop-a"] });
+  for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptOn: [], notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
 });
 
 void test("sidecar config accepts only boolean auto-close switches", () => {

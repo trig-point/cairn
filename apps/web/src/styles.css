@@ -451,6 +451,11 @@ h1 {
   background: var(--color-bg-sunk);
 }
 
+/* A hover card's invisible frame and the wrapper Radix sizes to it; the card inside takes the pointer. */
+[data-radix-popper-content-wrapper]:has(> [data-hover-frame]) {
+  pointer-events: none;
+}
+
 /* Route change progress (CAI-2137): hidden for its first 120 ms so a fast switch never flashes it. */
 .route-progress {
   position: fixed;

@@ -25,7 +25,6 @@ import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVers
 import { SlashCommandReader } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
-import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
@@ -64,7 +63,7 @@ import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
 import { PromptAttachmentStore, startPromptAttachmentSweeps } from "./actions/prompt-attachment-store.ts";
 import { ConnectorDirectoryListing } from "./directory/index.ts";
-import { seedClaudeTrust, type ClaudeTrustSeedOptions, type TrustSeedOutcome } from "./trust/claude-trust.ts";
+import { claudeNeverOpened, seedClaudeTrust, type ClaudeTrustSeedOptions, type TrustSeedOutcome } from "./trust/claude-trust.ts";
 import type { ActionExecutorOptions } from "./actions/executor.ts";
 import { seedCodexTrust } from "./trust/codex-trust.ts";
 import { checkMuseTrust } from "./trust/muse-trust.ts";
@@ -76,7 +75,7 @@ import type { MachineCredential } from "@cairn/contract/fleet";
 import { readMachineCredential } from "./uplink/credential.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
-import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
@@ -88,12 +87,9 @@ import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts
 import { createSessionLister } from "./sessions/index.ts";
 import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
-import { LaunchReadback } from "./launch-readback.ts";
-import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
-import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
-import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
+import { createPaneReaders } from "./agent-readings.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
-import { hasClaudeProfileSession, prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
+import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
 import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
@@ -630,6 +626,7 @@ export async function buildConnector(
       readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
     },
     allowBypass: connectorConfig.allowBypass,
+    restartResume: connectorConfig.restartResume,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     reviewRoundWrite: configuredReviewRoundWriter(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     fleetSettings: {
@@ -718,7 +715,9 @@ export async function buildConnector(
       observeSignIn: () => kind === "muse" ? undefined : laneCredentials.observeLaunch(kind),
       ownSignIn: () => fleetGateway.usesOwnSignIn(), route: routed => routeFor(routed)?.route,
       // The service may lack the shell's ANTHROPIC_API_KEY, so Claude is read only when the panes are known to lack it.
-      paneKeyAbsent: keyed => paneKey(keyed) === "absent" }),
+      paneKeyAbsent: keyed => keyed === "claude" ? claudePaneKeyAbsent(process.platform, process.env, paneKey(keyed)) : true }),
+    probeClaudeNeverOpened: () => claudeStopsAtFirstStart(fleetGateway.usesOwnSignIn(),
+      () => claudeNeverOpened(process.env.CLAUDE_CONFIG_DIR, homedir(), onDiagnostic)),
     launchRoutes: () => launchRoutesWith(launchRouteTable, modelGateway),
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,
@@ -761,12 +760,6 @@ export async function buildConnector(
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
     },
-    livePermissionMode: new LivePermissionModeReader({
-      readClaude: (sessionId) => claudeReader.readPermissionMode(sessionId),
-      codex: new CodexPermissionModeReader(sharedCodexAppServer, resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path),
-      readGeminiProcessInfo: readPaneProcessInfo,
-      onDiagnostic,
-    }),
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
@@ -780,29 +773,13 @@ export async function buildConnector(
     maxOutstandingActions: connectorConfig.uplink.maxOutstandingActions,
     maxObservationActions: connectorConfig.uplink.maxObservationActions,
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
-    launchReadback: new LaunchReadback({
+    ...createPaneReaders({
+      transcript: connectorConfig.transcript,
+      stateRoot: connectorConfig.paths.stateRoot,
+      nodeId: credential.nodeId,
+      claudeReader,
+      codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
-      readProfilePin: (sessionId) => hasClaudeProfileSession(connectorConfig.paths.stateRoot, credential.nodeId, sessionId),
-      readSessionLaunch: (target) => readClaudeSessionLaunch(target, {
-        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      }),
-      readSessionVersion: (target) => readClaudeSessionVersion(target, {
-        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-      }),
-      readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, {
-        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
-        onDiagnostic,
-      }),
-      readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, {
-        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
-      }),
-      readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, {
-        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
-      }),
-      readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, {
-        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
-        onDiagnostic,
-      }),
       onDiagnostic,
     }),
     ...claudeSessionStatusOption(claudeSessionStatusReaderFor({

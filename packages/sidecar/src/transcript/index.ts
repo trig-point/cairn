@@ -34,6 +34,8 @@ export type SessionTranscriptReaderOptions = Readonly<{
     sessionId: string,
     items: readonly TranscriptPageMessage["items"][number][],
     direction: TranscriptReadMessage["direction"],
+    /** Whether the reader is a live operator, the only one whose page names sent images. */
+    operator: boolean,
   ) => TranscriptPageMessage["items"];
 }>;
 
@@ -161,6 +163,7 @@ function jsonBytes(value: unknown): number {
 function responseForSettlement(
   request: TranscriptReadMessage,
   settlement: DispatchedSettlement<"transcript.read">,
+  connection: object,
   annotateItems?: SessionTranscriptReaderOptions["annotateItems"],
 ): TranscriptPageMessage | ErrorMessage {
   if (settlement.outcome === "unknown") {
@@ -178,7 +181,7 @@ function responseForSettlement(
     items = [...settlement.result.items];
   } else {
     try {
-      items = annotateItems(request.nodeId, request.sessionId, settlement.result.items, request.direction);
+      items = annotateItems(request.nodeId, request.sessionId, settlement.result.items, request.direction, isLiveOperator(connection));
     } catch {
       items = [...settlement.result.items];
     }
@@ -293,7 +296,7 @@ export class SessionTranscriptReader {
     }
     dispatches.set(key, now);
     this.#forgetExpiredDispatches(dispatches, now);
-    return responseForSettlement(request, (await outcome.settled).settlement, this.#options.annotateItems);
+    return responseForSettlement(request, (await outcome.settled).settlement, connection, this.#options.annotateItems);
   }
 
   /**

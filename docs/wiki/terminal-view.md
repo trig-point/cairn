@@ -29,7 +29,7 @@ normally just the pane's size.
 Attaching gives you the current screen and the output that follows it, but no lines above it.
 
 Scroll up and the browser asks the machine for the pane's recent rows, up to 1,000 lines, and puts
-them above the screen. A label in the **Agent notices** strip above the terminal tells you when the
+them above the screen. A label in the **Agent notices** strip tells you when the
 history isn't complete:
 
 - `Older rows not shown`: there's more history than you can see, either because one fetch couldn't
@@ -46,5 +46,5 @@ While you're scrolled up, a `Back to live` button takes you back to the live scr
 A resize, a reattach or a recovery on the sidecar starts the stream over from a fresh copy of the
 screen. Most of the time that costs you nothing: a resize or a reattach sends the whole screen again,
 and the scrollback is rebuilt from rows already fetched. When the sidecar had to skip output to
-catch up, the strip above the terminal shows `Screen reset`, with `overflow` when you hover it. See
+catch up, that strip shows `Screen reset`, with `overflow` when you hover it. See
 [Pane stream](pane-stream.md) for the frames and states behind this.

@@ -27,6 +27,8 @@ export interface AgentTopBarProps {
   readonly leaseState: LeaseState["kind"];
   readonly commands: ReactNode;
   readonly kill: ReactNode;
+  /** The page's notices, to the right of Kill, or of the arrow while the bar is collapsed. */
+  readonly notices?: ReactNode;
   /** The inner screen and desktop draw the bar inside the page's padding, with a larger name and no rule under it. */
   readonly wide?: boolean | undefined;
 }
@@ -67,6 +69,9 @@ function BackControl({ onBack, backCount }: { onBack: (() => void) | undefined; 
   );
 }
 
+/** While the bar is collapsed only a notice's button can show here, and it has to fit the bar's height. */
+const COLLAPSED_COMMANDS = "min-w-0 flex-1 [&_button]:h-5! [&_button]:min-w-0!";
+
 /** The agent page's top bar: back, who the agent is and what it is doing, and its controls. */
 export function AgentTopBar({
   onBack,
@@ -80,6 +85,7 @@ export function AgentTopBar({
   leaseState,
   commands,
   kill,
+  notices,
   wide = false,
 }: AgentTopBarProps): React.JSX.Element {
   const compact = useLayoutRange() !== "desktop";
@@ -97,7 +103,7 @@ export function AgentTopBar({
     <div className="min-w-0 @container/agent-header" data-agent-header-compact={compact ? "" : undefined}>
       {/* Button sizes snap instead of animating, since the terminal below refits to the header's final height. */}
       <header
-        className={`flex min-w-0 flex-col border-b border-border [&_button]:transition-colors! ${collapsed ? "h-7 justify-center" : "gap-0.5 py-0.5"} ${wide ? "" : "px-2"}`}
+        className={`flex min-w-0 border-b border-border [&_button]:transition-colors! ${collapsed ? "h-7 items-center" : "flex-col gap-0.5 py-0.5"} ${wide ? "" : "px-2"}`}
         data-agent-top-bar=""
         data-agent-header-collapsed={collapsed ? "" : undefined}
         data-walk="agent-identity"
@@ -142,12 +148,15 @@ export function AgentTopBar({
           </div>
         </div>
         <div
-          className={`flex-wrap items-center gap-1 whitespace-nowrap [&_button]:min-h-0! [&_button]:py-0! [&_button]:text-step--1 ${commandSize} ${collapsed ? "hidden" : "flex"}`}
+          className={`flex items-center gap-1 whitespace-nowrap [&_button]:min-h-0! [&_button]:py-0! [&_button]:text-step--1 ${collapsed ? COLLAPSED_COMMANDS : commandSize}`}
           data-agent-controls=""
         >
-          {commands}
-          <div className="contents" ref={setRenameTarget} />
-          {kill}
+          <div className={collapsed ? "hidden" : "flex min-w-0 flex-wrap items-center gap-1"}>
+            {commands}
+            <div className="contents" ref={setRenameTarget} />
+            {kill}
+          </div>
+          {notices}
         </div>
       </header>
     </div>

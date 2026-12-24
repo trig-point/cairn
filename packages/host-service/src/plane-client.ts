@@ -8,6 +8,7 @@ import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryC
 import { LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential } from "@cairn/contract/fleet";
 
 export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
+export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "./pane-check.ts";
 
 export type PlaneEndpoint = Readonly<{
   url: string; origin: string; protocols: readonly string[];

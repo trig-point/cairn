@@ -7,11 +7,16 @@ import type { AcceptResult, ProjectHint, WebhookStore } from "./webhook-store.ts
 
 type Fields = Record<string, unknown>;
 /** Names this sender in the route table's path and in its stored receipts. */
-export const LINEAR_WEBHOOK_SENDER = "linear";
+const LINEAR_WEBHOOK_SENDER = "linear";
+export const LINEAR_WEBHOOK_PATH = `/${LINEAR_WEBHOOK_SENDER}`;
 type Members = SourceSnapshot<"membership">["members"];
 /** A tracked item with the members of its newest confirmed membership read. */
 export type TrackedProject = Readonly<{ item: TrackedItem; members: Members }>;
 
+/** One stored webhook secret and whose deliveries it signs. A vault row names its webhook; a `secretPath` file does not. */
+export type WebhookSigner = Readonly<{ connectionId: string; organizationId: string; secret: string; webhookId?: string }>;
+
+const SIGNATURE = /^[0-9a-f]{64}$/iu;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const REPLIES: Readonly<Record<AcceptResult, WebhookReply>> = {
   accepted: { status: 200, reason: "accepted" },
@@ -31,13 +36,13 @@ function single(headers: IncomingHttpHeaders, name: string): string | undefined 
 }
 
 /**
- * The POST /linear route for one Linear connection. Only a body signed with the subscription's secret and sent from the
- * configured workspace is read; its accepted receipt and the project reads it requests commit together before the reply.
+ * The POST /linear route for every stored Linear webhook. A body is read only when exactly one stored secret signed it, and
+ * it must come from that secret's workspace; its receipt and the project reads it requests commit together before the reply.
  */
 export function linearWebhookRoute(options: Readonly<{
-  connectionId: string;
-  organizationId: string;
-  secret: string;
+  signers: () => readonly WebhookSigner[];
+  /** True while more secrets may still arrive from the vault, so a delivery none of them signed is asked for again. */
+  loading?: () => boolean;
   store: WebhookStore;
   tracked: () => readonly TrackedProject[] | undefined;
   /** False once the connection is removed in Settings, which stops its deliveries without a restart; undefined while not known yet. */
@@ -49,33 +54,37 @@ export function linearWebhookRoute(options: Readonly<{
   const now = options.now ?? Date.now;
   return (headers, body) => {
     const signature = single(headers, "linear-signature");
-    const expected = createHmac("sha256", options.secret).update(body).digest();
-    const given = Buffer.from(signature ?? "", "hex");
-    if (given.length !== expected.length || given.toString("hex") !== signature?.toLowerCase() || !timingSafeEqual(given, expected)) {
-      return { status: 401, reason: "bad-signature" };
-    }
+    if (signature === undefined || !SIGNATURE.test(signature)) return { status: 401, reason: "bad-signature" };
+    const given = Buffer.from(signature, "hex");
+    const [signer, another] = options.signers().filter(({ secret }) => timingSafeEqual(given, createHmac("sha256", secret).update(body).digest()));
+    if (signer === undefined && options.loading?.() === true) return { status: 503, reason: "webhooks-loading" };
+    if (signer === undefined || another !== undefined) return { status: 401, reason: "bad-signature" };
     let event: unknown;
     try { event = JSON.parse(body.toString("utf8")); }
     catch { return { status: 400, reason: "malformed" }; }
     if (!isFields(event) || !isFields(event.data)) return { status: 400, reason: "malformed" };
-    if (event.organizationId !== options.organizationId) return { status: 403, reason: "wrong-workspace" };
+    if (signer.webhookId !== undefined && (event.organizationId !== signer.organizationId || event.webhookId !== signer.webhookId)) return { status: 401, reason: "wrong-webhook" };
+    if (event.organizationId !== signer.organizationId) return { status: 403, reason: "wrong-workspace" };
     const deliveryId = single(headers, "linear-delivery");
     const identity = [event.webhookId, event.type, event.action, event.data.id, event.createdAt].map(word);
     if (deliveryId === undefined || !UUID.test(deliveryId) || identity.includes(undefined) || typeof event.webhookTimestamp !== "number") {
       return { status: 400, reason: "malformed" };
     }
-    const known = options.connected === undefined || options.connected(options.connectionId);
+    const known = options.connected === undefined || options.connected(signer.connectionId);
     // Linear retries a 503, so a delivery that arrives before the Settings vault is read is not lost.
     if (known === undefined) return { status: 503, reason: "connections-loading" };
     if (!known) return { status: 404, reason: "connection-unknown" };
     const tracked = options.tracked();
     if (tracked === undefined) return { status: 503, reason: "tracked-work-closed" };
+    const hints = linearEventHints(signer.connectionId, event, tracked);
+    // A redelivery would have no further effect, so it takes no place among the stored receipts.
+    if (hints.length === 0) return { status: 200, reason: "no-tracked-project" };
     const result = options.store.accept({
       sender: LINEAR_WEBHOOK_SENDER,
       eventKey: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
       deliveryId: deliveryId.toLowerCase(),
       sentAt: event.webhookTimestamp,
-      hints: linearEventHints(options.connectionId, event, tracked),
+      hints,
     }, now());
     if (result === "accepted" && options.onAccepted !== undefined) setImmediate(options.onAccepted);
     return REPLIES[result];

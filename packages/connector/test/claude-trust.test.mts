@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { resolveTrustKey, seedClaudeTrust, type ClaudeTrustSeedOptions } from "../src/index.ts";
+import { claudeNeverOpened } from "../src/trust/claude-trust.ts";
 import { trustReceiptRun } from "../src/trust/shared.ts";
 
 const fixturePath = join(
@@ -533,6 +534,27 @@ void test("CAI-3250 case 14: the recorded key is the one written, nothing outsid
     const before = await readFile(join(sandbox.home, ".claude.json"), "utf8");
     assert.equal(await seed(join(sandbox.spawnRoot, "fresh"), () => Promise.reject(new Error("receipt is read-only"))), "failed");
     assert.equal(await readFile(join(sandbox.home, ".claude.json"), "utf8"), before);
+  } finally {
+    await sandbox.cleanup();
+  }
+});
+
+void test("only a Claude state file without the first-start mark reads as never opened", async () => {
+  const sandbox = await makeSandbox();
+  try {
+    const path = join(sandbox.home, ".claude.json");
+    assert.equal(await claudeNeverOpened(undefined, sandbox.home), true);
+    for (const [contents, neverOpened] of [['{"projects":{}}', true], ['{"hasCompletedOnboarding":true}', false], ["not json", false]] as const) {
+      await writeFile(path, contents);
+      assert.equal(await claudeNeverOpened(undefined, sandbox.home), neverOpened, contents);
+    }
+    assert.equal(await claudeNeverOpened(sandbox.spawnRoot, sandbox.home), true, "CLAUDE_CONFIG_DIR picks the file");
+    await mkdir(join(sandbox.home, ".claude"), { recursive: true });
+    for (const [older, current, neverOpened] of [['{"hasCompletedOnboarding":true}', "{}", false], ["{}", '{"hasCompletedOnboarding":true}', true]] as const) {
+      await writeFile(join(sandbox.home, ".claude", ".config.json"), older);
+      await writeFile(path, current);
+      assert.equal(await claudeNeverOpened(undefined, sandbox.home), neverOpened, "an older .config.json replaces .claude.json");
+    }
   } finally {
     await sandbox.cleanup();
   }

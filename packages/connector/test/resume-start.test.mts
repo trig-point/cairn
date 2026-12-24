@@ -11,6 +11,7 @@ import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOpt
 
 import {
   deleteAgentIdentity,
+  rewriteIdentityHints,
   readAgentIdentities,
   recordAgentIdentity,
   relaunchAgentIdentity,
@@ -30,7 +31,8 @@ import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
-import { requestLocalResume } from "../src/local-resume.ts";
+import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
+import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { launchArgsWith } from "../src/model-gateway/index.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
@@ -40,7 +42,7 @@ import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cai
 import { createTrustSeeder } from "../src/bin.ts";
 import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
-import { createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
+import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
@@ -175,7 +177,7 @@ class ResumeDaemon {
   }
 }
 
-type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError;
+type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError | CodexSessionElsewhere;
 
 function startRecords(directory: string, daemon: ResumeDaemon, options: Readonly<{ startAttempts?: true; socketIdentity?: string | undefined }>,
   clock: () => number, diagnostics: string[]) {
@@ -190,6 +192,12 @@ function startRecords(directory: string, daemon: ResumeDaemon, options: Readonly
     processStartResolutionMs: 1, clock: clock, timer: () => undefined, diagnose: message => diagnostics.push(message),
   });
   return { attempts, unrouted };
+}
+
+function admission(options: Readonly<{ admitted?: true; startAttempts?: true }>, unanswered: () => boolean) {
+  if (options.admitted !== true) return {};
+  const fence = { admit: () => ({ kind: "ok" as const }), outstandingChanged: () => undefined };
+  return { isAdmittedLink: unanswered, ...(options.startAttempts === true ? { fence } : {}) };
 }
 
 async function world(t: test.TestContext, options: Readonly<{
@@ -208,6 +216,7 @@ async function world(t: test.TestContext, options: Readonly<{
   forget?: typeof deleteAgentIdentity;
   allowBypass?: boolean;
   platform?: NodeJS.Platform;
+  staleLeg?: true;
   newCodexThread?: string;
   trustWorkspace?: true | TrustSeedOutcome;
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
@@ -344,9 +353,9 @@ async function world(t: test.TestContext, options: Readonly<{
     client: daemon,
     maxBudgetMilliseconds: 600_000,
     maxOutstandingActions: 8,
-    isCurrentLink: (candidate) => candidate === link,
+    isCurrentLink: (candidate) => options.staleLeg !== true && candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
-    ...(options.admitted === true ? { isAdmittedLink: () => frames.length === 0 } : {}),
+    ...admission(options, () => frames.length === 0),
     timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
@@ -944,12 +953,26 @@ void test("a deploy restore distinguishes a gateway outage from missing configur
     harness.daemon.cwd = harness.directory;
     await assert.rejects(harness.resume(restoreTarget(harness.directory), 0), (error: Error) => {
       refusals.push(error.message);
+      // What the restart sweep reads to tell waiting from final.
+      assert.ok(error instanceof LocalResumeRefusal);
+      assert.deepEqual([error.code, error.unwritten, error.routeMissing], ["gateway-unreachable", true, gatewayMember === "missing"]);
       return true;
     });
     assert.doesNotMatch(harness.diagnostics.join("\n"), /fixture-user|fixture-key|fixture-token/u);
     assert.deepEqual(harness.daemon.starts, []);
   }
   assert.deepEqual(refusals, ["Codex gateway unavailable", "Codex gateway route missing or invalid"]);
+});
+
+void test("a resume refused before it is admitted says nothing reached the pane", async (context) => {
+  const harness = await world(context, { staleLeg: true });
+  harness.daemon.cwd = harness.directory;
+  await assert.rejects(harness.resume(restoreTarget(harness.directory), 0), (error: Error) => {
+    assert.ok(error instanceof LocalResumeRefusal);
+    assert.deepEqual([error.code, error.unwritten], ["stale-leg", true]);
+    return true;
+  });
+  assert.deepEqual(harness.daemon.starts, []);
 });
 
 // Test contract corrected because: a resume of a conversation the gateway never held runs on the machine's own login.
@@ -1468,6 +1491,23 @@ void test("a conversation the machine cannot find is refused session-not-found, 
 
     assert.equal(harness.reply().reason?.code, code);
     assert.deepEqual(harness.log, ["find"], "nothing reaches herdr or the store");
+  }
+});
+
+void test("a Codex conversation recorded elsewhere is refused with its folder, which the connector neither stores nor logs", async (t) => {
+  for (const [folder, lastFolder] of [["/srv/work/elsewhere", "/srv/work/elsewhere"], ["/srv/work/two\nlines", undefined]] as const) {
+    const harness = await world(t, { startAttempts: true, admitted: true, find: new CodexSessionElsewhere(folder) });
+    const pane = { workspaceId: "work", paneId: "w1:p1", terminalId: "term-w1:p1" };
+    harness.attempts!.consumeCreate("elsewhere", 0);
+    harness.attempts!.bind("elsewhere", 0, pane);
+    harness.receive(resumePayload("codex", { attempt: { id: "elsewhere", terminalId: pane.terminalId } }));
+    await harness.replied();
+
+    assert.deepEqual(harness.reply().reason,
+      { code: "session-not-found", cause: "session-not-found", ...(lastFolder === undefined ? {} : { lastFolder }) });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.deepEqual(harness.attempts!.read("elsewhere", false, 0), { kind: "bound", pane, start: "revoked", refusal: "session-not-found" });
+    assert.equal(harness.diagnostics.some(line => line.includes("/srv/work/")), false, harness.diagnostics.join("\n"));
   }
 });
 
@@ -2052,4 +2092,63 @@ void test("the connector removes the assigned parent and asks for a new list aft
     assert.equal(event.agents[0]?.parent_link, undefined);
     assert.equal(refreshes, 1);
   } finally { await connector.stop(); }
+});
+
+void test("a local resume Herdr refused without effect counts as unwritten and puts the recorded launch back", async (context) => {
+  for (const [daemonCode, code] of [
+    ["agent_pane_busy", "busy"], ["agent_name_taken", "name-taken"], ["invalid_agent_name", "invalid-name"],
+    ["unsupported_agent_kind", "daemon-refused"], ["invalid_agent_argument", "daemon-refused"], ["invalid_agent_timeout", "daemon-refused"],
+  ] as const) {
+    const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+    const before = await harness.records();
+    harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError(daemonCode, "refused"));
+    await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0),
+      (error: unknown) => {
+        assert.ok(error instanceof LocalResumeRefusal, daemonCode);
+        assert.deepEqual([error.code, error.unwritten], [code, true], daemonCode);
+        return true;
+      });
+    assert.deepEqual(await harness.records(), before, daemonCode);
+  }
+});
+
+void test("a restart start refused as busy once is made again and succeeds", async (context) => {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, {
+    ...keptIdentity("claude", previousPane), lastBoundTerminalId: "term-gone", lastBoundPaneId: "w1:p1",
+    lastName: "resume-claude", launchSettings: { permissionMode: "default" }, attached: { cwd: harness.directory },
+  }, []);
+  let writes = Promise.resolve();
+  let now = 0;
+  let asked = 0;
+  harness.daemon.runStart = () => ++asked === 1
+    ? Promise.reject(new HerdrDaemonResponseError("agent_pane_busy", "busy")) : Promise.resolve();
+  const sweep = new RestartSweep({
+    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    herdrSession: "default",
+    read: async () => await readAgentIdentities(harness.path),
+    write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
+    idle: async () => await writes,
+    ready: () => true,
+    resume: async (target) => await harness.resume(target, 0),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh" }] }),
+    processTable: () => assert.fail("not Windows"),
+    checkProfile: () => Promise.resolve(),
+    folderExists: () => Promise.resolve(true),
+    allowBypass: false,
+    platform: "darwin",
+    now: () => now,
+    log: () => undefined,
+  });
+  const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
+  for (const at of [0, 2_000]) {
+    now = at;
+    sweep.listed(lists);
+    await sweep.settled();
+  }
+  assert.equal(asked, 2);
+  assert.equal(harness.daemon.starts.length, 1);
 });

@@ -13,7 +13,7 @@ import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
@@ -24,6 +24,7 @@ import { confirmFailure, confirmedPrStatus, openLinksFor, startedMembers } from 
 import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
+import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
 import type { PendingProject, WebhookStore } from "./webhook-store.ts";
 import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 
@@ -49,6 +50,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   notices?: KeelNotices | undefined;
   /** Filled at each connection's pass. */
   teamKeys?: LinearTeamKeys | undefined;
+  /** Asked at each connection's pass whether Linear still sends its webhook. */
+  webhooks?: LinearWebhookRegistry | undefined;
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
   ticketReads?: KeptReads<TicketRead> | undefined;
@@ -143,6 +146,7 @@ export class TrackedWorkRefresher {
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #teamKeys: LinearTeamKeys | undefined;
+  readonly #webhooks: LinearWebhookRegistry | undefined;
   readonly #onKeelSource: (repository: string) => void;
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
@@ -165,6 +169,7 @@ export class TrackedWorkRefresher {
     this.#discover = options.discover ?? (() => {});
     this.#notices = options.notices;
     this.#teamKeys = options.teamKeys;
+    this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
     this.#ticketReads = options.ticketReads;
   }
@@ -203,6 +208,7 @@ export class TrackedWorkRefresher {
       if (next.has(connectionId)) continue;
       this.#disarm(connectionId);
       void this.#teamKeys?.forget(connectionId);
+      void this.#webhooks?.forget(connectionId);
       void this.#ticketReads?.forget(connectionId);
     }
     const added = [...next].filter(([connectionId]) => !known.has(connectionId));
@@ -227,12 +233,13 @@ export class TrackedWorkRefresher {
     this.#armStatus();
     const teamKeys = this.#teamKeys?.forget(connectionId);
     const tickets = this.#ticketReads?.forget(connectionId);
+    const webhook = this.#webhooks?.forget(connectionId);
     const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
       this.#cancels.get(item.itemId)?.abort();
       const running = this.#inFlight.get(item.itemId);
       return running === undefined ? [] : [running.done];
     });
-    await Promise.allSettled([...reads, teamKeys, tickets, this.#queued.get(connectionId)]);
+    await Promise.allSettled([...reads, teamKeys, tickets, webhook, this.#queued.get(connectionId)]);
   }
 
   /** Takes the open signal store after each accepted delivery and at startup, or undefined before it closes. */
@@ -257,6 +264,14 @@ export class TrackedWorkRefresher {
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
     this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal));
+  }
+
+  /** Not awaited by the pass either. */
+  readWebhook(connectionId: string): void {
+    const driver = this.#driverOf(connectionId);
+    if (this.#webhooks === undefined || driver === undefined || !readsWebhooks(driver)) return;
+    if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
+    this.#spawn(this.#webhooks.read(connectionId, driver, this.#shutdown.signal));
   }
 
   /** One pass over the connection's items, after its earlier queued pass; a removed connection's pass sends nothing and records its items as unknown. */
@@ -354,6 +369,7 @@ export class TrackedWorkRefresher {
     for (const connectionId of connectionIds) {
       this.#passing.add(connectionId);
       this.readTeamKeys(connectionId);
+      this.readWebhook(connectionId);
     }
     try {
       // Without a tracked initiative the pass starts its first read in the same tick.
@@ -1151,6 +1167,8 @@ export async function startTrackedWork(options: Readonly<{
   quota: LinearQuota;
   /** The Settings vault of Linear connections, where the platform has one. */
   linearVault?: CredentialVault | undefined;
+  /** The vault of Linear webhooks, on the same platforms; read only when the host config has a webhook block. */
+  linearWebhookVault?: CredentialVault | undefined;
   schedule?: LeaseScheduler;
   fetchRequest?: typeof fetch;
   /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
@@ -1198,6 +1216,7 @@ export async function startTrackedWork(options: Readonly<{
     snapshot = next.snapshot;
     if (next.diagnostics.join("\n") !== logged) for (const message of next.diagnostics) diagnostics(message);
     logged = next.diagnostics.join("\n");
+    webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
     return Promise.all(refresher === undefined ? [] : gone.map((name) => refresher.passConnection(name)));
   };
@@ -1229,12 +1248,19 @@ export async function startTrackedWork(options: Readonly<{
   const teamKeys = new LinearTeamKeys(diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const lookups = new AbortController();
+  const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
+    vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
+    onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
+  }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, ticketReads, onKeelSource: options.onKeelSource });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource });
   void refresher?.start();
   discover();
+  webhooks?.load();
   const linear: LinearConnectionsControl = {
     configured: connections,
+    webhooks,
+    configKey: (tokenPath) => keyFileSource(tokenPath)(),
     storedWorkspaces: (name) => new Set((open ? store?.listItems() ?? [] : []).filter((item) => item.projectRef.connectionId === name).flatMap((item) => {
       const project = store!.readObservation(item.projectRef, { role: "project" });
       const url = "confirmed" in project && project.confirmed?.outcome === "read" ? project.confirmed.snapshot.url : "";
@@ -1259,15 +1285,17 @@ export async function startTrackedWork(options: Readonly<{
       } finally {
         for (const name of retiring) {
           refresher?.release(name);
-          // A rejected write leaves the connection in place with its keys dropped and no pass coming.
-          if (!settled) refresher?.readTeamKeys(name);
+          // A rejected write leaves the connection in place with its keys and webhook state dropped and no pass coming.
+          if (settled) continue;
+          refresher?.readTeamKeys(name);
+          refresher?.readWebhook(name);
         }
       }
       await swap(planned, replaced);
     },
   };
   // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
-  const stopWebhooks = startWebhooks({ ...options, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
   }) : undefined) });
@@ -1289,6 +1317,7 @@ export async function startTrackedWork(options: Readonly<{
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
+      linearUpdatesPaused: () => webhooks?.paused() ?? [],
     },
     stop: async () => {
       open = false;
@@ -1296,7 +1325,7 @@ export async function startTrackedWork(options: Readonly<{
       // A vault read past the wait finishes alone, and `open` drops what it returns.
       const vaultSettled = new Promise<void>((settle) => {
         const cancel = schedule(VAULT_STOP_WAIT_MS, settle);
-        void (discovering ?? Promise.resolve()).then(() => { cancel(); settle(); });
+        void Promise.all([discovering, webhooks?.stop()]).then(() => { cancel(); settle(); });
       });
       try { await stopWebhooks().catch(diagnostics); await vaultSettled; notices?.stop(); await refresher?.stop(); }
       finally { store?.close(); hold?.release(); }

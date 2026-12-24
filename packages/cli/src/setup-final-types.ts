@@ -1,3 +1,4 @@
+import { setupCheckAgentNamePrefix } from "@cairn/contract";
 import type { SetupAgent } from "./setup-agent-types.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
@@ -11,6 +12,8 @@ export interface SetupPlaneReport {
   results: { machine: string; kind: SetupAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string }[];
   failure?: { machine: string; kind: SetupAgent | "unknown"; stage: string; reason: string };
 }
+/** The two names the plane check needs: this machine and the host. */
+export type SetupCheckMachines = Readonly<{ nodeId: string; destination: Readonly<{ hostNodeId: string }> }>;
 export interface SetupFinalRuntime {
   plane(signal: AbortSignal, only?: string): Promise<SetupPlaneReport>;
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
@@ -21,7 +24,7 @@ function readProgress(raw: unknown): SetupPlaneProgress | undefined {
   const record = raw as { version?: unknown; progress?: SetupPlaneProgress };
   const progress = record.progress;
   return record.version === 1 && progress !== undefined && progress !== null && typeof progress.machine === "string" && progress.machine.trim()
-    && ["claude", "codex"].includes(progress.kind) && typeof progress.name === "string" && progress.name.startsWith("setup-check-") ? progress : undefined;
+    && ["claude", "codex"].includes(progress.kind) && typeof progress.name === "string" && progress.name.startsWith(setupCheckAgentNamePrefix) ? progress : undefined;
 }
 
 export function readInterruptedSetupPlaneOutput(output: ToolProcessResult, expected: readonly string[]): SetupPlaneReport {

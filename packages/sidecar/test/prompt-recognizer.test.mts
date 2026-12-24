@@ -27,6 +27,8 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "muse-1.4.25-done-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.4.25-approval-plain.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "claude-2.1.330-mac-exit-draft-plain.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.355-mac-exit-menu-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.357-windows-exit-menu-plain.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-mac-idle.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-mac-idle-pr-footer.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-windows-idle.txt", agentKind: "claude", emptyPrompt: true },
@@ -279,6 +281,31 @@ void test("Claude's captured exit draft matches across the nonbreaking separator
   const screen = readPromptFixture("claude-2.1.330-mac-exit-draft-plain.txt");
   assert.equal(recognizeClaudeDraft(screen, "/exit"), true);
   assert.equal(recognizeClaudeDraft(screen, "/exit now"), false);
+});
+
+const CLAUDE_EXIT_MENU = readPromptFixture("claude-2.1.355-mac-exit-menu-ansi.txt");
+const CLAUDE_WINDOWS_EXIT_MENU = readPromptFixture("claude-2.1.357-windows-exit-menu-plain.txt");
+
+void test("Claude's exit draft is recognised while its command menu stands in place of the footer", () => {
+  const aliased = CLAUDE_WINDOWS_EXIT_MENU.replace("/exit                    Exit", "/exit (quit)             Exit");
+  assert.notEqual(aliased, CLAUDE_WINDOWS_EXIT_MENU);
+  for (const screen of [CLAUDE_EXIT_MENU, CLAUDE_WINDOWS_EXIT_MENU, aliased]) {
+    assert.equal(recognizeClaudeDraft(screen, "/exit"), true, screen);
+    assert.equal(recognizeEmptyPrompt(screen, "claude"), false, screen);
+  }
+});
+
+void test("a command menu that would run another command or does not end the screen is no draft", () => {
+  const otherMarked = CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f /exit ", "  /exit ").replace("  /context", "\u276f /context");
+  const [upperRule = "", draftRow = ""] = CLAUDE_WINDOWS_EXIT_MENU.split("\n");
+  const unmarked = CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f /exit ", "  /exit ");
+  for (const screen of [otherMarked, unmarked,
+    CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f\u00a0/exit", "\u276f\u00a0/exit now"),
+    `${CLAUDE_WINDOWS_EXIT_MENU}${upperRule}\n`,
+    `${CLAUDE_WINDOWS_EXIT_MENU}${upperRule}\n${draftRow}\n${upperRule}\n`,
+    `${CLAUDE_WINDOWS_EXIT_MENU}Do you want to proceed?\n`]) {
+    assert.equal(recognizeClaudeDraft(screen, "/exit"), false, screen);
+  }
 });
 
 void test("only a listed right-aligned notice may stand under the Claude mode footer", () => {

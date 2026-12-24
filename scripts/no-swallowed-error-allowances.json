@@ -505,7 +505,7 @@
   },
   "packages/cli/src/model-gateway-install.ts": {
     "count": 29,
-    "reason": "dockerGroupHint: catch without a binding; dockerAvailable: catch without a binding; installModelGateway: catch without a binding; recordImageId: silent rejection handler; keepTeamClaudeCa: caught error not rethrown, returned or recorded; prepareForAccountLogin: catch without a binding; output: catch without a binding; stopTeamClaudeLogin: catch without a binding; restartTeamClaudeLogin: catch without a binding; inspectGatewayBalancer: catch without a binding; cliproxyDebugSafe: catch without a binding; volumeLabelState: catch without a binding; inspectTeamClaudeAccountState: catch without a binding; inspectTeamClaudeServing: catch without a binding; writeTeamClaudeCaAtomically: catch without a binding (x2); waitForTeamClaudeHealth: catch without a binding; checkCaPath: caught error not rethrown, returned or recorded; parseContainerMounts: catch without a binding; parseEffectivePorts: catch without a binding; parseNullableStringArray: catch without a binding; inspectPinnedImageDefaults: catch without a binding; verifyPinnedImageDigest: catch without a binding (x2); runCaptured: catch without a binding; runDiscardingOutput: catch without a binding; codexLoginReady: catch without a binding; normalizePublicCertificateBundle: catch without a binding; runDockerProgramWithInput: caught error not rethrown, returned or recorded."
+    "reason": "dockerGroupHint: catch without a binding; dockerAvailable: catch without a binding; installModelGateway: catch without a binding; recordImageId: silent rejection handler; keepTeamClaudeCa: caught error not rethrown, returned or recorded; prepareForAccountLogin: catch without a binding; output: catch without a binding; stopTeamClaudeLogin: catch without a binding; restartTeamClaudeLogin: catch without a binding; inspectGatewayBalancer: catch without a binding; cliproxyDebugSafe: catch without a binding; volumeLabelState: catch without a binding; inspectTeamClaudeAccountState: catch without a binding; inspectTeamClaudeServing: catch without a binding; writeTeamClaudeCaAtomically: catch without a binding (x2); waitForTeamClaudeHealth: catch without a binding; checkCaPath: caught error not rethrown, returned or recorded; parseContainerMounts: catch without a binding; parseEffectivePorts: catch without a binding; parseNullableStringArray: catch without a binding; inspectImageSettings: catch without a binding; verifyPinnedImageDigest: catch without a binding (x2); runCaptured: catch without a binding; runDiscardingOutput: catch without a binding; codexLoginReady: catch without a binding; normalizePublicCertificateBundle: catch without a binding; runDockerProgramWithInput: caught error not rethrown, returned or recorded."
   },
   "packages/cli/src/plane-config-digest.ts": {
     "count": 1,
@@ -1040,8 +1040,8 @@
     "reason": "module scope: catch without a binding."
   },
   "packages/connector/src/model-gateway/launch-route.ts": {
-    "count": 12,
-    "reason": "recover: caught error not rethrown, returned or recorded; launchArgs: catch without a binding (x2); verify: catch without a binding; openReviewCodexRoute: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
+    "count": 11,
+    "reason": "recover: caught error not rethrown, returned or recorded; launchArgs: catch without a binding (x2); verify: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
   },
   "packages/connector/src/model-gateway/probe.ts": {
     "count": 1,

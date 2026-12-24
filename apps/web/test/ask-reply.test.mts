@@ -12,8 +12,10 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
+let pollMilliseconds: number;
 before(async () => {
-  const [page] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx"]);
+  const [page, asks] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx", "/src/app/operator-asks.tsx"]);
+  pollMilliseconds = (asks as { ASK_POLL_MILLISECONDS: number }).ASK_POLL_MILLISECONDS;
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });
 
@@ -280,6 +282,34 @@ void test("an open hover stays through the delivery poll and sends no second loo
     assert.equal(await ticketBox(page).filter({ hasText: TITLE }).count(), 1);
     assert.deepEqual(await lookups(page), [[], ["CAI-6476"]]);
   }));
+
+void test("a start-up ask offers the agent's terminal in place of the reply form", () => {
+  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
+  return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup }] }, async (page) => {
+    const link = page.getByRole("link", { name: "Open terminal" });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), "/agents/on/mac/term_1?occurrence=occurrence-1&view=ask-terminal");
+    assert.equal(await page.getByRole("textbox", { name: "Reply" }).count(), 0);
+  });
+});
+
+void test("an open start-up ask is read again, an ordinary open ask is not", async () => {
+  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
+  const cases: ReadonlyArray<readonly [OperatorAsk, boolean]> = [[{ ...storedAsk, options: [], startup }, true], [storedAsk, false]];
+  for (const [ask, readAgain] of cases) {
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      route: "/operator-asks/ask_HOVER", asks: 0, askDetails: [ask], prepare: context => context.clock.install(),
+    });
+    try {
+      await page.getByRole("heading", { name: ask.title }).waitFor();
+      await page.evaluate(() => window.storyAsks!.reads("hold"));
+      await page.clock.runFor(pollMilliseconds);
+      assert.equal(await page.evaluate(() => window.storyAsks!.unanswered() > 0), readAgain, String(readAgain));
+    } finally {
+      await closeDashboardPage(page);
+    }
+  }
+});
 
 const REFERENCES = "See #157, octo/other#9 and commit a1b2c3d4.";
 const NAMED = `${GITHUB_WEB_ORIGIN}/octo/other/pull/9`;
@@ -565,6 +595,7 @@ declare global {
   interface Window {
     pane: ReturnType<typeof import("./support/fake-pane-socket.mts").installFakePaneSocket>;
     scrolled: number;
+    resized: boolean;
     goneShown: boolean;
     focusAtKeys: string[];
   }
@@ -756,8 +787,13 @@ void test("a terminal that mounts under an open reply keyboard sends its size an
     await spyOnScroll(page);
     await stored(page, ran("running"));
     await running(page);
+    await page.evaluate(() => {
+      window.resized = false;
+      window.visualViewport!.addEventListener("resize", () => { window.resized = true; }, { once: true });
+    });
     await page.setViewportSize({ width: 412, height: 480 });
-    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    // The browser reports the new size a frame later. After the focus, each report would scroll once more.
+    await page.waitForFunction(() => window.resized);
     assert.equal(await page.evaluate(() => window.scrolled), 0);
     await shell(page).focus();
     assert.equal(await page.evaluate(() => window.scrolled), 1);

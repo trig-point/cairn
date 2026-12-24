@@ -1,4 +1,5 @@
 import { z as zod } from "zod";
+import { LINEAR_VAULT_MAX_ROWS, linearConnectionNameSchema } from "./linear-connections.ts";
 import {
   CLASS_CHANGE_ACTOR_MAX,
   CLASS_CHANGE_REASON_MAX,
@@ -367,6 +368,8 @@ const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   notSetUp: zod.array(zod.enum(TRACKED_WORK_SECTIONS)).optional(),
   /** Machines that gave no lanes, sorted by name. Absent when every machine reports or the server did not say. */
   notReporting: zod.array(notReportingMachineSchema).optional(),
+  /** The connections whose webhook Linear has turned off, sorted by name; at most one per webhook vault row. Absent when there are none. */
+  linearUpdatesPaused: zod.array(linearConnectionNameSchema).max(LINEAR_VAULT_MAX_ROWS).optional(),
   /** Lane admission headroom for planning across connected machines; each start still goes through placement. Absent reads as unknown. */
   freeLanes: freeLanesSchema.optional(),
 });

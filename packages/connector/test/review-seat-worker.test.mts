@@ -36,15 +36,15 @@ function scratch(context: TestContext) {
 void test("worker refuses a busy slot before preparing a route", posix, async context => {
   const state = scratch(context);
   const entered = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<{ refusal: "gateway-unqualified" }>();
+  const released = Promise.withResolvers<{ refusal: "gateway-unqualified"; reason: string }>();
   const signal = new AbortController().signal;
   const active = runReviewSeatWorker(state, request(), () => { entered.resolve(); return released.promise; }, signal);
   try {
     await awaitWithDeadline(entered.promise, "worker route admission");
     assert.deepEqual(await runReviewSeatWorker(state, request(), () => assert.fail("Busy worker prepared a route"), signal),
       { refusal: "worker-busy" });
-  } finally { released.resolve({ refusal: "gateway-unqualified" }); }
-  assert.deepEqual(await active, { refusal: "gateway-unqualified" });
+  } finally { released.resolve({ refusal: "gateway-unqualified", reason: "fixture" }); }
+  assert.deepEqual(await active, { refusal: "gateway-unqualified", reason: "fixture" });
   assert.equal(existsSync(join(state, REVIEW_SEAT_SLOT, "ticket.codex")), false);
 });
 
@@ -83,8 +83,8 @@ void test("an intent write failure leaves the worker ready for another seat", po
     assert.deepEqual(await runReviewSeatWorker(state, request(), () => assert.fail("Failed intent reached the route"), stop.signal),
       { refusal: "worker-failed" });
   } finally { failure.mock.restore(); syncBuiltinESMExports(); }
-  assert.deepEqual(await runReviewSeatWorker(state, request(), () => Promise.resolve({ refusal: "gateway-unqualified" } as const), stop.signal),
-    { refusal: "gateway-unqualified" });
+  assert.deepEqual(await runReviewSeatWorker(state, request(), () => Promise.resolve({ refusal: "gateway-unqualified", reason: "fixture" } as const), stop.signal),
+    { refusal: "gateway-unqualified", reason: "fixture" });
 });
 
 function waitFor(directory: string, matches: () => boolean, description: string) {

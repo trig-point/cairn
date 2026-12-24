@@ -336,9 +336,11 @@ export class AgentRestartHandler {
     const kind = restartableKind(snapshot);
     const workingDirectory = snapshot.cwd ?? undefined;
     const name = snapshot.name ?? undefined;
-    if (kind === undefined || workingDirectory === undefined || name === undefined || name.trim().length === 0
-      || !this.#options.resumeFor(message.nodeId)) {
+    if (kind === undefined || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)) {
       return reply(this.#result(message, "unsupported"));
+    }
+    if (name === undefined || name.trim().length === 0) {
+      return reply(this.#result(message, "no-name"));
     }
     if (!RESUME_SESSION_ID_PATTERN.test(sessionId)) {
       return reply(this.#result(message, "no-conversation"));
@@ -346,8 +348,11 @@ export class AgentRestartHandler {
     if (kind === "claude" && currentMode(snapshot) === message.permissionMode) {
       return reply(this.#result(message, "same-mode"));
     }
-    if (kind === "claude" && (snapshot.observed_launch === undefined || snapshot.observed_launch.profilePinned === true)) {
-      return reply(this.#result(message, "unsupported"));
+    if (kind === "claude" && snapshot.observed_launch === undefined) {
+      return reply(this.#result(message, "not-read-yet"));
+    }
+    if (kind === "claude" && snapshot.observed_launch?.profilePinned === true) {
+      return reply(this.#result(message, "profile-pinned"));
     }
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
@@ -590,9 +595,7 @@ export class AgentRestartHandler {
         const delivered = await this.#exitTextDelivered(target, watch, admission, prior);
         const beforeEnter = this.#geminiRouteRefusal(message.nodeId, target.kind);
         if (!delivered || beforeEnter !== undefined) {
-          const reply = target.caller.operatorCurrent?.() === false
-            ? this.#operatorRequired(message) : this.#unavailable(message, beforeEnter);
-          return { kind: "reply", reply: { ...reply, message: `${reply.message}. /exit may still be in the input box.` } };
+          return { kind: "reply", reply: this.#exitNotEntered(target, beforeEnter) };
         }
       }
       const entered = await this.#effect(admission, "enter",
@@ -613,6 +616,15 @@ export class AgentRestartHandler {
         return { kind: "reply", reply: this.#result(message, "stop-timeout", { sessionId: target.sessionId }) };
       }
     }
+  }
+
+  // A sign-in that ended or a route that refuses says more than the text left in the box.
+  #exitNotEntered(target: Switch, routeRefusal: string | undefined): ServerMessage {
+    const { message } = target;
+    const signedOut = target.caller.operatorCurrent?.() === false;
+    if (!signedOut && routeRefusal === undefined) return this.#result(message, "exit-not-entered");
+    const reply = signedOut ? this.#operatorRequired(message) : this.#unavailable(message, routeRefusal);
+    return { ...reply, message: `${reply.message}. /exit may still be in the input box.` };
   }
 
   async #exitTextDelivered(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<boolean> {

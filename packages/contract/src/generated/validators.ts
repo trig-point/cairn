@@ -51,6 +51,13 @@ export const fleetHealthSnapshotSchema = zod.object({
     "ageMs": zod.number().int().min(0).max(2147483647),
     "expiresInMs": zod.number().int().min(0).max(2147483647),
   }).strip()).optional(),
+  "gatewayKeyFailures": zod.array(zod.object({
+    "nodeId": zod.string().min(1),
+    "balancer": zod.enum(["claude", "codex", "gemini"]),
+    "reason": zod.enum(["no-answer", "refused", "unavailable", "install-unreadable", "container-unreachable", "container-mismatch", "store-unreadable", "delete-unconfirmed", "key-left", "key-not-given"]),
+    "removedNodeIds": zod.array(zod.string().min(1)),
+    "withoutKeyNodeIds": zod.array(zod.string().min(1)),
+  }).strip()).optional(),
   "agentReportDiagnostics": zod.array(zod.object({
     "nodeId": zod.string().min(1),
     "agentKind": zod.enum(["claude", "codex", "muse", "gemini"]),
@@ -615,6 +622,11 @@ export const operatorAskResultSchema = zod.object({
         "terminalId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       }).strip().optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
+      "startup": zod.object({
+        "nodeId": zod.string().min(1),
+        "agentId": zod.string().min(1),
+        "occurrenceId": zod.string().min(1),
+      }).strip().optional(),
       "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
       "deliveryPane": zod.string().min(1).optional(),
       "deliveryAgent": zod.string().min(1).optional(),
@@ -2385,6 +2397,12 @@ export const transcriptPageSchema = zod.object({
       "machine": zod.string().min(1).optional(),
       "via": zod.enum(["web", "ask"]).optional(),
     }).strip().optional(),
+    "images": zod.array(zod.object({
+      "id": zod.string().min(1),
+      "type": zod.enum(["png", "jpeg"]),
+      "sizeBytes": zod.number().int().min(1),
+      "state": zod.enum(["kept", "gone", "not-kept"]),
+    }).strip()).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("agent"),
     "itemId": zod.string().min(1),
@@ -3083,7 +3101,7 @@ export const agentRestartResultSchema = zod.object({
   "agentId": zod.string().min(1),
   "occurrenceId": zod.string().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
-  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "bypass-not-allowed", "unsupported", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
+  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
   "sessionId": zod.string().min(1).optional(),
   "startCode": zod.string().min(1).optional(),
   "droppedFlags": zod.array(zod.string().regex(new RegExp("^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$", "u"))).optional(),

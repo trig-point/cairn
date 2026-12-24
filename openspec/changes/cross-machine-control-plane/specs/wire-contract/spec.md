@@ -67,7 +67,10 @@ The control leg SHALL use the `@cairn/contract/fleet` frame types below for remo
 authority transitions. Every action request carries the target node, a non-negative `budgetMs`, the
 authorizing non-negative `fence`, and the non-negative `daemonGeneration` whose feed evidence was
 used. The parser SHALL reject missing or invalid required fields and SHALL ignore unknown fields in
-known frames, except that refusal reasons are closed redacted objects containing only `code`.
+known frames, except that refusal reasons are closed redacted objects containing only `code`, with one
+named exception to paths never crossing in a refusal: a refused `agent.start` with `session-not-found`
+MAY carry `lastFolder`, the folder the conversation is recorded in, of 1 to 1,024 characters and no
+control characters.
 
 #### Scenario: Malformed action frame is refused with a field-only diagnostic
 - **WHEN** a control-leg frame of a known type is missing a required field, carries a wrong-typed field, or names an action outside the closed set
@@ -78,7 +81,7 @@ known frames, except that refusal reasons are closed redacted objects containing
 | Connector to sidecar | `connector.hello` | `protocolVersion`, `forkCommit`, `daemonProtocolVersion` | Optional `capabilities`, a list from the closed action set |
 | Sidecar to connector | `connector.hello.ack` | `protocolVersion`, `nodeId`, `fence` | The non-executing stub value is `0`; a new leg is initialised with the machine's current fence, which may be nonzero after an authority transition |
 | Sidecar to connector | `connector.action.request` | `requestId`, `nodeId`, `budgetMs`, `fence`, `daemonGeneration`, `action`, `payload` | `workspace.create` uses `workingDirectory` and `label`; `agent.start` uses `paneId`, `name`, `kind`, and `args`; `pane.occupancy`, `pane.readiness`, and `pane.close` use `paneId`; `pane.input` uses `paneId` and `text`; `pane.keys` uses `paneId` and `keys`; `directory.list` uses `relativePath`; `cancel` uses `targetRequestId`; `pane.read` uses `paneId`, an explicit `source` of `visible` or `recent`, and a positive `lines` count capped at 200 and returns `text`. The remote answer port uses it to read pane text. |
-| Connector to sidecar | `connector.action.reply` | `requestId`, `action`, `outcome` | `ok` carries the action result; `refused` and `unsupported` carry a redacted `reason.code`; `unknown` carries neither |
+| Connector to sidecar | `connector.action.reply` | `requestId`, `action`, `outcome` | `ok` carries the action result; `refused` and `unsupported` carry a redacted `reason.code`, and the one path a refusal may carry is `reason.lastFolder` on a refused `agent.start` with `session-not-found`; `unknown` carries neither |
 | Sidecar to connector | `connector.fence` | `nodeId`, `fence` | Raises the machine authority fence |
 | Connector to sidecar | `connector.fence.ack` | `fence`, `legId`, `daemonGeneration` | Acknowledges the highest drained fence on the named leg |
 
@@ -89,7 +92,8 @@ typed codes `invalid-payload`, `budget-expired`, `budget-too-large`, `stale-fenc
 `stale-daemon-generation`, `stale-leg`, `not-authorized`, `not-connected`, `not-found`, `busy`,
 `cancelled`, `daemon-refused`, `transport-failed`, `path-outside-root`, `no-root-configured`,
 `unsupported-action`, and `internal`; paths, messages, stacks, and other sensitive details never
-cross in a refusal.
+cross in a refusal. The one exception is `reason.lastFolder` on a refused `agent.start` with
+`session-not-found`, as the table above says.
 
 Each `agent.feed.status` server message may carry an optional `actionCapabilities` array from this
 same closed action set. The sidecar emits it for the machine identified by `nodeId` after accepting

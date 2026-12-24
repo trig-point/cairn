@@ -8,6 +8,7 @@ export type ListedLane = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | 
 /** One agent row of an authoritative list, after the list was applied to the roster. */
 export type ListedTurn = Readonly<{
   lane: ListedLane;
+  terminalId: string;
   status: DaemonAgentStatus;
   /** Claude's own session status as the incoming list stamped it; absent for other agents or with no reader. */
   sessionStatus: ClaudeSessionStatusReading | undefined;
@@ -29,12 +30,15 @@ export function agentKey({ sessionId, occurrenceId }: Readonly<{ sessionId: stri
   return JSON.stringify(sessionId == null ? ["occurrence", occurrenceId] : ["session", sessionId]);
 }
 
+/** One session in one terminal: two terminals on a session keep separate turn records. */
+export const turnKey = (agent: Parameters<typeof agentKey>[0], terminalId: string): string => JSON.stringify([agentKey(agent), terminalId]);
+
 /**
  * `hasSession` is false until the agent reports a session; Codex works briefly at startup without one, which is not a turn.
  * `delivered` is false when the row has no roster message, so no notice can carry its turn.
  */
 export type TurnRow = Readonly<{
-  key: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
+  key: string; sessionKey: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
 }>;
 /** `highestSeq` is the largest counter on any raw row of the list, including rows without a roster record. */
 export type ListContext = Readonly<{ highestSeq?: number | undefined; subscribed?: boolean }>;
@@ -81,16 +85,16 @@ const samePersisted = (left: Persisted, right: Persisted): boolean =>
 const expired = (lastSeenMs: number, now: number): boolean => lastSeenMs > now || now - lastSeenMs > TURN_CHECKPOINT_MAX_AGE_MS;
 
 /**
- * Finds finished turns in Herdr's raw list rows, keyed by the caller per agent session. A machine
+ * Finds finished turns in Herdr's raw list rows, keyed by the caller per agent session and terminal. A machine
  * whose list carries `completion_seq` on any row reads that field until its feed generation changes;
  * otherwise a working or blocked agent that turns done, or a working one that turns idle, with a higher
  * `state_change_seq` finished.
  *
- * With a checkpoint store, session-keyed rows on a machine in sequence mode are saved on each list and
- * restored at construction. A restored row is compared only while a list listener is subscribed and only
- * by a list that delivers its turn: a `completion_seq` above both its stored value and the machine's stored
- * high-water is one finish. A restored row going down, or changing without passing that high-water, means
- * Herdr restarted, and every restored row on the machine is re-baselined without a finish.
+ * With a checkpoint store, rows with a session on a machine in sequence mode are saved on each list, keyed by
+ * session and terminal, and restored at construction. A restored row is compared only while a list listener
+ * is subscribed and only by a list that delivers its turn: a `completion_seq` above both its stored value and
+ * the machine's stored high-water is one finish. A restored row going down, or changing without passing that
+ * high-water, means Herdr restarted, and every restored row on the machine is re-baselined without a finish.
  *
  * A machine's last-seen time advances only on its agent lists, so a feed that sends no list for a day expires its
  * checkpoint at the next restart.
@@ -126,13 +130,12 @@ export class TurnCompletions {
     if (!samePersisted(before, persisted(agent))) machine.dirty.add(key);
   }
 
-  /**
-   * Applies one authoritative list and returns the keys whose turn finished; only a complete list forgets unlisted agents,
-   * and listed rows are refreshed, never reset. Changes are committed to the checkpoint before this returns.
-   */
+  /** Returns the keys whose turn finished. Only a complete list forgets unlisted agents; changes are committed before this returns. */
   public list(nodeId: string, generation: number | undefined, rows: readonly TurnRow[], complete: boolean, context: ListContext = {}): ListedCompletions {
     const live = (context.subscribed ?? true) && !this.frozen;
     const machine = this.machineAt(nodeId, generation);
+    const listed = new Set(rows.map(row => row.key));
+    takeOver(machine, rows, listed, complete);
     const sequenceEvidence = rows.some(row => row.completionSeq !== undefined);
     // Age is checked on every list that compares restored rows, so neither an earlier list with no completion_seq nor
     // a sibling compared earlier can vouch for a row that waited past the limit.
@@ -151,7 +154,7 @@ export class TurnCompletions {
       if (finish === "recovered") recovered.add(row.key);
     }
     // Herdr may list nothing just after it starts, so an empty list leaves restored rows for a later list or their age limit.
-    if (complete) prune(machine, new Set(rows.map(row => row.key)), live && rows.length > 0);
+    if (complete) prune(machine, listed, live && rows.length > 0);
     machine.highWater = maxSeq(machine.highWater, listMax);
     if (machine.loaded !== undefined && ![...machine.agents.values()].some(agent => agent.restored)) machine.loaded = undefined;
     if (this.store !== undefined) {
@@ -300,6 +303,20 @@ export class TurnCompletions {
     machine.machineDirty = false;
     machine.rewrite = false;
     machine.lastSeenWrittenMs = lastSeenMs;
+  }
+}
+
+/** A new row takes one restored row of its session. A partial list proves no terminal gone, so it moves only a session-keyed one. */
+function takeOver(machine: MachineTurns, rows: readonly TurnRow[], listed: ReadonlySet<string>, complete: boolean): void {
+  for (const { key, sessionKey } of rows) {
+    if (machine.agents.has(key)) continue;
+    const otherTerminal = `${JSON.stringify([sessionKey]).slice(0, -1)},`;
+    const [savedKey, agent] = [...machine.agents].find(([candidate, { restored }]) => restored
+      && (candidate === sessionKey || (complete && !listed.has(candidate) && candidate.startsWith(otherTerminal)))) ?? [];
+    if (savedKey === undefined || agent === undefined) continue;
+    machine.agents.set(key, agent).delete(savedKey);
+    machine.deleted.add(savedKey);
+    machine.dirty.add(key);
   }
 }
 

@@ -600,7 +600,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
     name: string, forbidden: ReadonlySet<string>): SpawnAdapterFailure {
-    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true);
+    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true, entry.nodeId);
     const observed = this.currentRecord(entry.nodeId, entry.terminalId);
     const occurrenceId = observed !== undefined && observed.generation === entry.feedGeneration
       && observed.record.pane_id === entry.paneId && observed.record.name === name
@@ -1362,12 +1362,11 @@ const PRE_START_REFUSAL_CODES: ReadonlySet<string> = new Set([
   "gateway-unreachable",
   ...AGENT_CLI_START_REFUSAL_CODES,
   "session-live",
-  "session-not-found",
   "resume-model-unknown",
   "reader-unavailable",
 ]);
 // Each needs its own short line, so the code travels with the failure.
-const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "session-not-found", "resume-model-unknown"]);
+const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "resume-model-unknown"]);
 
 async function recheckSpawnWorkspace(recheck: SpawnRequester["recheckWorkspace"]): Promise<void> {
   try {
@@ -1403,17 +1402,24 @@ const START_FAILURE_CODES: ReadonlyMap<string, string> = new Map([
   ["busy", "agent_pane_busy"], ["name-taken", "agent_name_taken"], ["invalid-name", "invalid_agent_name"], ["stale-fence", "stale-fence"],
 ]);
 
+function sessionNotFoundFailure(reason: unknown, machine: string, dispatch: string): SpawnAdapterFailure {
+  const folder = typeof reason === "object" && reason !== null && "lastFolder" in reason ? reason.lastFolder : undefined;
+  return new SpawnAdapterFailure(typeof folder === "string" ? `Conversation is recorded in ${folder} on ${machine}.`
+    : `Conversation not found on ${machine}.`, { code: "session-not-found", agentPresent: false, dispatch });
+}
+
 function startFailure(settlement: Readonly<{
   outcome: string;
   cause: string;
   reason?: unknown;
   dispatch: string;
-}>, pinnedClaude: boolean): SpawnAdapterFailure {
+}>, pinnedClaude: boolean, machine: string): SpawnAdapterFailure {
   const reason = settlement.reason;
   const refusalCode = actionRefusalCode(reason);
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
   const codexVersion = codexVersionStartFailure(reason, settlement.dispatch);
   if (codexVersion !== undefined) return codexVersion;
+  if (refusalCode === "session-not-found") return sessionNotFoundFailure(reason, machine, settlement.dispatch);
   if (refusalCode !== undefined && (PRE_START_REFUSAL_CODES.has(refusalCode)
     || (pinnedClaude && refusalCode === "profile-unverified"))) {
     return new SpawnAdapterFailure(

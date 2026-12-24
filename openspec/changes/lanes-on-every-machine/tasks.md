@@ -233,7 +233,7 @@ Start-up screens:
   - Done (cairn #3150 merged, 5dd8417f7).
 - [x] 4.12 CAI-5196 A managed Claude lane in bypass mode opens without the bypass warning (depends on: 3.1)
   - Done (cairn #3160 merged, 3d27ec255).
-- [ ] 4.13 CAI-5199 An agent stuck at a start-up screen becomes an operator ask that opens its live terminal (depends on: 12.2, 12.24)
+- [x] 4.13 CAI-5199 An agent stuck at a start-up screen becomes an operator ask that opens its live terminal (depends on: 12.2, 12.24)
   - Its approach gate is done: the ask follows the feed's "stuck in starting" rule and has no buttons that press keys.
 - [x] 4.14 CAI-5127 agent-config: name the Codex SessionStart and Stop hooks that print "Failed" in a codex exec run on the M5, and fix the cause
 
@@ -388,6 +388,9 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (cairn #3172 merged, edd59aabb).
 - [x] 9.5 CAI-6243 An agy lane with a background task strip reads as working during a turn, instead of Input state unknown
   - Done (cairn #3176 merged, 64aacee1d).
+- [ ] 9.6 CAI-6757 On Windows, "Switch to bypass permissions" works for an orchestrator that Cairn did not start itself, instead of "Can't restart this agent"
+- [ ] 9.7 CAI-6761 After a permission switch, the agent's row and menu show the new mode at once, not only after its next turn
+  - Starts after 9.6, which changes the same restart.
 
 ## 10. Orchestrator skill checks
 
@@ -417,7 +420,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - A resume without `--model` also erases the saved model. `cairn lane reopen` is not affected while the lane's saved row exists.
 - [ ] 12.4 CAI-5336 A pane restarted or resumed by session comes back at the effort and model the operator set in that session (depends on: 12.3, 12.5)
   - The launch settings are saved now. What is missing is a change made inside the session.
-- [ ] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it started in (depends on: 12.3, 12.7)
+- [x] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
 - [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.39)
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.6, 12.32, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
@@ -445,7 +448,6 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.18 CAI-5675 A GitHub lane start logs how long its shell setup took
   - Waits for its trigger: the next start that runs into the 10-second limit.
 - [ ] 12.19 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
-  - Waits for its trigger: an orchestrator that cannot take an "-orch" name.
 - [ ] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
 - [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.9)
@@ -471,10 +473,12 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Waits for its trigger: an orchestrator misses such a finish, or the next change to the finished notice.
 - [x] 12.36 CAI-6707 A resume that ends unconfirmed or whose first write failed says the truth about the agent's saved record
 - [x] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
-- [ ] 12.38 CAI-6737 After a Herdr restart the connector can tell what each pane holds, and the attached mark follows its agent and says whether it was working (depends on: 12.37)
+- [x] 12.38 CAI-6737 After a Herdr restart the connector can tell what each pane holds, and the attached mark follows its agent and says whether it was working (depends on: 12.37)
   - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
 - [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31)
   - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
+- [x] 12.40 CAI-6745 A session open in two terminals has one turn record per terminal, so neither can lose or restart the other's
+  - Reaches the machines together with 12.31 or before it, never after it.
 
 ## Keel
 
@@ -634,6 +638,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "9.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-6238", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-6243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-6757", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.7", "ticket": "CAI-6761", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-6166", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -657,7 +663,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.16", "ticket": "CAI-4972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.17", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -677,7 +683,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" },
     { "task": "12.38", "ticket": "CAI-6737", "noPr": null, "dependsOn": ["12.37"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" }
+    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" },
+    { "task": "12.40", "ticket": "CAI-6745", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

@@ -9,6 +9,7 @@ import { listenForPageWake } from "../../features/transport/index.ts";
 import type { FleetHealthReading } from "../../features/transport/fleet-health.ts";
 import { connectorRestartInstruction } from "../../shared/chromeFormat.ts";
 import { Button } from "../../shared/ui/button.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/popover.tsx";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
@@ -19,6 +20,14 @@ const unavailable: FleetHealthReading = { kind: "unavailable" };
 const readUnavailable = () => unavailable;
 const subscribeUnavailable = () => () => undefined;
 const healthRoute = "/_authenticated/fleet/health";
+type KeyFailure = NonNullable<FleetHealthSnapshotMessage["gatewayKeyFailures"]>[number];
+const keyFailureReasons: Record<KeyFailure["reason"], string> = {
+  "no-answer": "Gateway machine did not answer", refused: "Gateway machine refused the check", unavailable: "Balancer unavailable",
+  "install-unreadable": "Install record unreadable",
+  "container-unreachable": "Container unreachable", "container-mismatch": "Unexpected container",
+  "store-unreadable": "Key store unreadable", "delete-unconfirmed": "Key deletion unconfirmed",
+  "key-left": "Removed key not deleted", "key-not-given": "Key not accepted",
+};
 const linkClass = "text-accent underline underline-offset-4";
 const serviceLabels = new Map([
   ["host", "Host"], ["member-feed", "Member feed"], ["corpus", "Corpus"], ["inference-gateway", "Inference gateway"],
@@ -86,7 +95,24 @@ function ServiceHelp({ reading }: { reading: ServiceReading }): React.JSX.Elemen
   );
 }
 
-function ServiceRow({ reading, clock }: { reading: ServiceReading; clock: HealthClock }): React.JSX.Element {
+// A popover, not a hover tooltip, so that a tap and the keyboard reach the reason.
+function KeyFailureLine({ failure }: { failure: KeyFailure }): React.JSX.Element {
+  const reason = keyFailureReasons[failure.reason];
+  const names = ([["Key left", failure.removedNodeIds], ["No key", failure.withoutKeyNodeIds]] as const)
+    .flatMap(([label, nodeIds]) => nodeIds.length === 0 ? [] : [`${label}: ${nodeIds.join(", ")}`]);
+  return (
+    <Popover>
+      <PopoverTrigger data-ui-button="" className="cursor-pointer break-words pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] text-left text-step--1 text-caution underline decoration-dotted underline-offset-4" title={reason}>
+        {names.length === 0 ? "Cannot manage keys" : names.join(" · ")}
+      </PopoverTrigger>
+      <PopoverContent align="start" aria-label="Reason" className="w-auto p-2 text-step--1">{reason}</PopoverContent>
+    </Popover>
+  );
+}
+
+function ServiceRow({ reading, clock, keyFailure, keysUnchecked }: {
+  reading: ServiceReading; clock: HealthClock; keyFailure?: KeyFailure | undefined; keysUnchecked?: boolean;
+}): React.JSX.Element {
   const state = evidenceCurrent(reading, clock) ? reading.state : "stale";
   const label = serviceLabels.get(reading.kind);
   const status = state === "live" && reading.kind === "inference-gateway" ? "Reachable" : serviceStates[state];
@@ -98,6 +124,8 @@ function ServiceRow({ reading, clock }: { reading: ServiceReading; clock: Health
         <p className="m-0 break-words text-step--1 text-ink-2">
           {reading.nodeId}{reading.route === undefined ? "" : ` · ${reading.route}`}
         </p>
+        {keyFailure !== undefined && <KeyFailureLine failure={keyFailure} />}
+        {keysUnchecked === true && <p className="m-0 text-step--1 text-caution">Keys not checked</p>}
         <p className="m-0 text-step--1 text-ink-2">{serviceSources.get(reading.source) ?? reading.source}</p>
       </div>
       <div>
@@ -211,6 +239,11 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
   const filter = target === undefined ? member : undefined;
   const services = snapshot.readings.filter(row => row.kind !== "member-feed"
     && (filter === undefined || row.kind !== "inference-gateway" || row.route === undefined || row.nodeId === filter));
+  const keyFailures = (snapshot.gatewayKeyFailures ?? []).filter(failure => filter === undefined || failure.nodeId === filter);
+  const keyFailureFor = (row: ServiceReading) => row.kind === "inference-gateway"
+    ? keyFailures.find(failure => failure.nodeId === row.nodeId && failure.balancer === row.route) : undefined;
+  // A balancer without a probe reading on its machine, as Gemini can be, still needs its line.
+  const unplaced = keyFailures.filter(failure => !services.some(row => keyFailureFor(row) === failure));
   const selected = [...members].filter(nodeId => filter === undefined || nodeId === filter);
   const servicesHeadingId = useId();
   const membersHeadingId = useId();
@@ -250,7 +283,15 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
       <section aria-labelledby={servicesHeadingId} ref={servicesSection}>
         <h2 className="m-0 text-step-1 font-semibold" id={servicesHeadingId}>Services</h2>
         <ul className="m-0 list-none divide-y divide-border p-0">
-          {services.map(row => <ServiceRow key={`${row.kind}:${row.nodeId}:${row.route ?? ""}`} reading={row} clock={clock} />)}
+          {services.map(row => <ServiceRow key={`${row.kind}:${row.nodeId}:${row.route ?? ""}`} reading={row} clock={clock} keyFailure={keyFailureFor(row)}
+            keysUnchecked={snapshot.gatewayKeyFailures === undefined && row.kind === "inference-gateway" && row.state !== "disabled"} />)}
+          {unplaced.map(failure => (
+            <li className="min-w-0 py-3" key={`keys:${failure.balancer}`}>
+              <span className="font-medium">Inference gateway</span>
+              <p className="m-0 break-words text-step--1 text-ink-2">{failure.nodeId} · {failure.balancer}</p>
+              <KeyFailureLine failure={failure} />
+            </li>
+          ))}
         </ul>
       </section>
       <section aria-labelledby={membersHeadingId}>

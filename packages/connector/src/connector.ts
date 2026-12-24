@@ -1,4 +1,5 @@
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
+import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
@@ -11,6 +12,7 @@ import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
+import { judgeCostFields, paidFailureCost } from "@cairn/contract/judge-history";
 import { LocalJudgeRefusal, LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
 import { runPaidJudgeRound, subscriptionJudgeTier } from "./paid-judge.ts";
 import { supportsReviewSeatProtocol, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError, reviewSeatRefusal,
@@ -30,13 +32,16 @@ import { ReviewCapacityHeartbeat, type ReviewCapacityPublisher } from "./uplink/
 import { ProviderUsageHeartbeat, type ProviderUsageOptions } from "./uplink/provider-usage.ts";
 import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-benchmark/calibration.ts";
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
-import { UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
+import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
+import type { ProcessTableRead } from "./process-table.ts";
+import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
 import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
 import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes } from "@cairn/contract";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
@@ -48,7 +53,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -87,7 +92,10 @@ import type { AgentParentLinks } from "./agent-parent-links.ts";
 import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
-import { stampFeedEvent, type GoneCounts, type ListedPane } from "./agent-identity-binder.ts";
+import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
+import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
+import { RestartSweep } from "./restart-sweep.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
   TranscriptReaderRegistry,
@@ -147,6 +155,7 @@ import {
  * never answers costs a bounded wait rather than a socket nobody will ever release.
  */
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
+const PANE_SHELL_TABLE_TIMEOUT_MS = 10_000;
 
 // Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
 // holding the connector process open, and a process that exits during an outage never reconnects.
@@ -340,6 +349,8 @@ export type FleetConnectorOptions = Readonly<{
   sessionLister?: ActionExecutorOptions["sessionLister"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
+  /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
+  restartResume?: HerdrConfigBinding | undefined;
   processTable?: ActionExecutorOptions["processTable"];
   maxObservationActions?: number;
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
@@ -351,6 +362,7 @@ export type FleetConnectorOptions = Readonly<{
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
   probeAgentSignedOut?: ActionExecutorOptions["probeAgentSignedOut"];
+  probeClaudeNeverOpened?: ActionExecutorOptions["probeClaudeNeverOpened"];
   /** Each CLI's launch route, read at every hello and heartbeat; if absent, it sends none. */
   launchRoutes?: () => LaunchRoutes;
   managedRoutes?: () => ManagedRoutes;
@@ -448,11 +460,12 @@ function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecuto
   return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId) };
 }
 
-function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut"> {
+function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut" | "probeClaudeNeverOpened"> {
   return {
     ...(options.agentCliPresence === undefined ? {} : { agentCliPresence: options.agentCliPresence }),
     ...(options.probeAgentCliPresence === undefined ? {} : { probeAgentCliPresence: options.probeAgentCliPresence }),
     ...(options.probeAgentSignedOut === undefined ? {} : { probeAgentSignedOut: options.probeAgentSignedOut }),
+    ...(options.probeClaudeNeverOpened === undefined ? {} : { probeClaudeNeverOpened: options.probeClaudeNeverOpened }),
   };
 }
 
@@ -572,6 +585,7 @@ export class FleetConnector {
   private judgeHistoryAckLink: OwnedSocket | undefined;
   private feedUnsubscribe: FeedUnsubscribe | undefined;
   private daemonGeneration: number | undefined;
+  private readonly restartSweep: RestartSweep | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
@@ -774,6 +788,7 @@ export class FleetConnector {
           onDiagnostic: (message, error) => this.onDiagnostic(message, error),
         });
     this.actionExecutor = actionExecutor;
+    this.restartSweep = this.createRestartSweep();
     this.reviewSeats = new ReviewSeatClient(options.reviewSeatWorker);
     this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
       link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
@@ -921,6 +936,7 @@ export class FleetConnector {
     this.receiptAdmittedLink = undefined;
     this.options.laneCredentials?.bind(undefined, undefined);
     budget.attempt(() => this.fence.controlLinkChanged());
+    budget.attempt(() => this.restartSweep?.stop());
     budget.attempt(() => this.actionExecutor?.stop());
     budget.attempt(() => { if (control !== undefined) this.corpusRelay?.linkGone(control); });
     budget.attempt(() => { if (control !== undefined) this.profileLinkGone(control); });
@@ -1015,6 +1031,45 @@ export class FleetConnector {
 
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
 
+  private createRestartSweep(): RestartSweep | undefined {
+    const { restartResume: binding, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
+    if (binding === undefined || identities === undefined || daemonClient === undefined) return undefined;
+    const nodeId = this.options.credential.nodeId;
+    return new RestartSweep({
+      gate: new HerdrRestoreGate(() => binding),
+      herdrSession: identities.port.herdrSession,
+      read: async () => await identities.port.read(),
+      write: (decision) => identities.hintWriter.write([decision]),
+      idle: async () => await identities.hintWriter.idle(),
+      ready: () => this.resumeReady(),
+      resume: async (target) => await this.resumeInPane(target),
+      processInfo: async (paneId) =>
+        (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
+      processTable: async () => await this.readPaneShellTable(),
+      checkProfile: async (sessionId) => {
+        if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
+      },
+      folderExists: async (path) => await stat(path).then((found) => found.isDirectory(),
+        (error: NodeJS.ErrnoException) => {
+          // Only a missing folder is gone; one that cannot be read is left for the pane to answer.
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+          this.onDiagnostic("restart sweep: folder unread", error);
+          return true;
+        }),
+      allowBypass: this.options.allowBypass === true,
+      platform: process.platform,
+      now: this.options.actionClock ?? monotonicNowMs,
+      log: (message, error) => this.onDiagnostic(message, error),
+    });
+  }
+
+  private async readPaneShellTable(): Promise<ProcessTableRead> {
+    const port = this.options.processTable;
+    if (port === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
+    if (port.read !== undefined) return await port.read(PANE_SHELL_TABLE_TIMEOUT_MS);
+    return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
+  }
+
   public resumeReady(): boolean {
     return !this.stopped && this.actionExecutor !== undefined && this.receiptAdmittedLink !== undefined
       && this.receiptAdmittedLink === this.controlLink && this.fence.readyFence !== undefined;
@@ -1049,10 +1104,10 @@ export class FleetConnector {
     const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
     if (fence === undefined) {
       if (target.duringUpgrade === true) throw new UnwrittenResumeFenceError();
-      throw new Error("Connector resume is unavailable.");
+      throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
     }
     const launch = this.actionExecutor?.resumeInPane(target, fence);
-    if (launch === undefined) throw new Error("Connector resume is unavailable.");
+    if (launch === undefined) throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
     return await launch;
   }
 
@@ -1246,6 +1301,13 @@ export class FleetConnector {
         throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
       }
       if (!skip && !paid && scorer === undefined) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+      if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
+        return {
+          ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
+          message: "Paid rounds are off while a judge account is set",
+          ...judgeCostFields(paidFailureCost("transport_failed", undefined)),
+        };
+      }
       const route = paid && request.credentialRef !== undefined ? this.verifyPaidJudge(request.credentialRef) : undefined;
       let cancellationFailed = false;
       const callHistory = async (operation: ReviewHistoryOperation, phaseSignal?: AbortSignal) => {
@@ -1726,6 +1788,7 @@ export class FleetConnector {
     if (changed) {
       this.latestAgentList = undefined;
       this.goneCounts = { since: new Map() };
+      this.restartSweep?.reset();
       this.unroutedGemini?.generationChanged();
     }
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
@@ -1992,6 +2055,7 @@ export class FleetConnector {
     this.latestAgentList = undefined;
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
+    this.restartSweep?.reset();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2066,20 +2130,24 @@ export class FleetConnector {
     this.options.feedSource.refresh();
   }
 
-  /** Stamps before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
   private decorateFeedEvent(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
-    const checked = event.event === "agent.list" && this.daemonGeneration !== undefined && this.unroutedGemini !== undefined
-      ? { ...event, agents: this.unroutedGemini.observe(event.agents, this.daemonGeneration) } : event;
-    const stamped = this.stampIdentities(checked, panes);
+    const detector = this.unroutedGemini;
+    const generation = this.daemonGeneration;
     const tickets = this.laneTickets;
-    const ticketed = tickets === undefined ? stamped : stampLaneTickets(stamped, ids => tickets.read(ids), this.onDiagnostic);
-    const withRoster = this.dispatchRoster?.apply(ticketed) ?? ticketed;
-    const withParents = this.options.parentLinks?.apply(withRoster) ?? withRoster;
-    const withLaunch = this.options.launchReadback?.apply(withParents) ?? withParents;
-    const withStatus = this.options.claudeSessionStatus?.apply(withLaunch) ?? withLaunch;
-    const withMode = this.options.livePermissionMode?.apply(withStatus) ?? withStatus;
-    const withCommands = this.options.slashCommands?.apply(withMode) ?? withMode;
-    return this.options.activeRuns?.apply(withCommands) ?? withCommands;
+    return stampAgentReadings(event, {
+      unroutedGemini: detector === undefined || generation === undefined ? undefined
+        : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
+      identities: { apply: (list) => this.stampIdentities(list, panes) },
+      laneTickets: tickets === undefined ? undefined
+        : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
+      dispatchRoster: this.dispatchRoster,
+      parentLinks: this.options.parentLinks,
+      launchReadback: this.options.launchReadback,
+      claudeSessionStatus: this.options.claudeSessionStatus,
+      livePermissionMode: this.options.livePermissionMode,
+      slashCommands: this.options.slashCommands,
+      activeRuns: this.options.activeRuns,
+    });
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
@@ -2136,6 +2204,10 @@ export class FleetConnector {
             this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.map((agent) => agent.pane_id === event.data.pane_id ? { ...agent, agent_status: event.data.agent_status, ...(event.data.agent === undefined ? {} : { agent: event.data.agent }) } : agent) };
           }
           const decorated = this.decorateFeedEvent(event, this.listedPanes);
+          // After the decoration, which queues this list's own record writes ahead of the sweep's read.
+          if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
+            this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
+          }
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,

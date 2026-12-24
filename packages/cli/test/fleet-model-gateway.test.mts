@@ -2,7 +2,7 @@ import { privateTempDirectory } from "../../../test-support/private-directory.mt
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -52,7 +52,7 @@ function dockerSpy(answer: DockerAnswer = () => ({ exitCode: 1, stdout: "" })): 
 
 type HostSandbox = Readonly<{ context: InstallContext; configPath: string; recordPath: string; cairnState: string; docker: DockerSpy; launchctlCalls: string[][]; taskOperations?: string[] }>;
 async function withHost(body: (host: HostSandbox) => Promise<void>): Promise<void> {
-  const root = await privateTempDirectory(join(tmpdir(), "cairn-fleet-gateway-"));
+  const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-fleet-gateway-"));
   try {
     const repositoryRoot = join(root, "repository");
     await mkdir(repositoryRoot);
@@ -224,7 +224,7 @@ void test("setup takes gemini from the installed config, and from an answers fil
 /** A Docker that has exactly these kinds' containers. */
 const dockerHolding = (kinds: readonly ModelBalancerId[]) => dockerSpy((args) => args[1] === "ls"
   ? { exitCode: 0, stdout: kinds.map((kind) => MODEL_GATEWAY_CONTAINER_NAMES[kind]).find((name) => args.includes(`name=^/${name}$`)) ?? "" }
-  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}` });
+  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}` });
 const realHostCheck = (host: HostSandbox, answers: object, docker = dockerHolding(ALL_KINDS), overrides: Partial<HostInstallContext> = {}) =>
   checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, docker: docker.adapter, ...overrides, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
 const container = (kind: ModelBalancerId, ports: readonly number[]) => ({ kind: "container", name: `${MODEL_GATEWAY_CONTAINER_NAMES[kind]}${ports.length === 0 ? "-login" : ""}`,
@@ -443,7 +443,7 @@ void test(`an own-logins host adding its own gateway refuses on ${conflict} befo
   const docker = dockerSpy((args) => args[0] === "info" ? { exitCode: 0, stdout: "29.0.0" } : args[0] === "image"
     ? (!container && String(args.at(-1)).includes("codex-lb") ? { exitCode: 0, stdout: "[]" } : { exitCode: 1, stdout: "", stderr: "Error: No such image" })
     : args[1] === "ls" ? { exitCode: 0, stdout: container && args.includes("name=^/codex-lb$") ? "codex-lb" : "" }
-    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}` });
+    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}` });
   const outcome = await runInstall(hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME }), { ...host.context, docker: docker.adapter });
   assert.match(outcome.status === "refused" ? outcome.reason : "", refusal);
   assert.ok(!docker.calls.some((call) => call[0] === "pull"), "the check pulled an image");
@@ -508,10 +508,10 @@ void test("adding a kind refuses a stopped container whose port another program 
   const config = await readFile(host.configPath, "utf8");
   const bindings = JSON.stringify({ "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] });
   const stopped = [id, TEAMCLAUDE_IMAGE, "always", "bridge", "{}", JSON.stringify([{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }]),
-    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings].join("|");
+    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings, `sha256:${"a".repeat(64)}`].join("|");
   const docker = dockerSpy((args) => {
     if (args[0] === "image" && args.includes("{{json .RepoDigests}}")) return { exitCode: 1, stdout: "", stderr: "Error: No such image" };
-    if (args[0] === "image") return { exitCode: 0, stdout: '["docker-entrypoint.sh","teamclaude"]|["server","--headless"]' };
+    if (args[0] === "image") return { exitCode: 0, stdout: `["docker-entrypoint.sh","teamclaude"]|["server","--headless"]|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` };
     if (args[0] === "container" && args[1] === "ls") return { exitCode: 0, stdout: args.includes("name=^/teamclaude$") ? "teamclaude" : "" };
     if (args[0] === "container" && args[1] === "inspect") return { exitCode: 0, stdout: stopped };
     return absentResources(args);
@@ -520,6 +520,19 @@ void test("adding a kind refuses a stopped container whose port another program 
     modelGatewayRuntime: { portProblem: (_kind, port) => Promise.resolve(port === 3456 ? "held" : undefined) } });
   assert.match(outcome.status === "refused" ? outcome.reason : "", /^Port 3456, which container teamclaude needs, is not free .* Nothing was written\.$/u);
   assert.equal(await readFile(host.configPath, "utf8"), config);
+}));
+
+void test("a host install and its check for an added kind read the codex-lb image from the config", async () => withHost(async (host) => {
+  const add = await codexGatewayHost(host);
+  const config = await json<CairnConfigInput>(host.configPath);
+  await writeFile(host.configPath, JSON.stringify({ ...config, connector: { ...config.connector, codexGatewayImage: `sha256:${"d".repeat(64)}` } }));
+  const refusal = "connector.codexGatewayImage is set, but there is no container codex-lb. Start yours, then rerun.";
+  const context = { ...host.context, docker: dockerSpy(absentResources).adapter, modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } };
+  const same = hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME, modelGatewayKinds: ["codex"] });
+  for (const [request, expected] of [[add, `${refusal} Nothing was written.`], [same, refusal]] as const) {
+    const outcome = await runInstall(request, context);
+    assert.equal(outcome.status === "refused" && outcome.reason, expected);
+  }
 }));
 
 void test("adding Gemini refuses a sidecar port that is Gemini's, given or saved", async () => withHost(async (host) => {

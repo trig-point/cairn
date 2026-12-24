@@ -476,15 +476,20 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
 });
 
-void test("managed relay returns an unreadable MCP list or another Codex version as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+void test("managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const { nodeId, ...request } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
   for (const [reason, expected] of [
-    [{ code: "mcp-list-unavailable", cause: "Codex MCP server list timed out" }, undefined],
+    [{ code: "mcp-list-unavailable", cause: "Codex MCP server list timed out" }, /Codex MCP server list timed out/u],
+    [{ code: "claude-never-opened" }, /was never opened on/u],
+    [{ code: "claude-signed-out" }, /is not signed in on/u],
     // packages/cli/test/lane-placement.test.mts injects this same reply to check its printed line and journal.
     [{ code: "codex-version-mismatch", requiredVersion: "0.175.0", found: "0.174.0" },
       { relay: 1, outcome: "refused", code: "codex-version-mismatch", message: "Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)" }],
+    [{ code: "session-not-found", lastFolder: "/srv/work/elsewhere" },
+      { relay: 1, outcome: "refused", code: "session-not-found",
+        message: "Conversation is recorded in /srv/work/elsewhere on target. (request=spawn-request-3)" }],
   ] as const) {
     const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
     for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
@@ -507,7 +512,7 @@ void test("managed relay returns an unreadable MCP list or another Codex version
     const reply = await relay.relay("source", { ...request, workingDirectory: ".", profile: { identity },
       placement: { version: "1", mode: "explicit", nodeId, startId, confirmation } }, new AbortController().signal);
     assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)), { outcome: "refused", code: reason.code }, JSON.stringify(reply));
-    if (expected === undefined) assert.match("message" in reply ? reply.message ?? "" : "", /Codex MCP server list timed out/u);
+    if (expected instanceof RegExp) assert.match("message" in reply ? reply.message ?? "" : "", expected);
     else assert.deepEqual(reply, expected);
     assert.ok(world.dispatcher.actions.includes("agent.start"));
   }
@@ -1302,4 +1307,19 @@ void test("a parent link that was not stored reaches the relay reply with its re
   options.feed.getRoster = () => [{ nodeId: "source", message: { ...state("parent", "waiting"), agentName: "crew-orch", agentId: "parent" } }];
   const reply = await new SpawnRelay(options).relay("source", { ...frame, parentName: "crew-orch" }, new AbortController().signal);
   assert.partialDeepStrictEqual(reply, { outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" });
+});
+
+void test("the relay reports how each start's brief ended", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options } = harness();
+  const told: unknown[] = [];
+  const run = async (input: Options["input"]) => await new SpawnRelay({ ...options, input,
+    onBriefLost: (...fact) => { told.push(fact); } }).relay("source", frame, new AbortController().signal);
+  assert.equal((await run(options.input)).outcome, "started");
+  assert.equal((await run({ ...options.input, handleClientMessage: () =>
+    Promise.resolve({ type: "error", requestId: "request", code: "unauthorized", message: "refused" }) })).outcome, "started-not-delivered");
+  assert.equal((await run({ ...options.input, handleClientMessage: (...args) => {
+    args[7]?.();
+    return Promise.resolve({ type: "error", requestId: "request", code: "unauthorized", message: "no receipt" });
+  } })).outcome, "delivery-unconfirmed");
+  assert.deepEqual(told, [["target", "new", undefined], ["target", "new", "started-not-delivered"], ["target", "new", "delivery-unconfirmed"]]);
 });

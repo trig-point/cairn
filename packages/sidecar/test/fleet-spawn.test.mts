@@ -586,6 +586,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     ["agent-cli-resolved-to-script", "Agent CLI resolved to a script", undefined],
     ["agent-presence-unavailable", "Agent CLI presence is unavailable", undefined],
     ["codex-signed-out", `Codex is not signed in on ${SPAWN_NODE_ID}; run codex login`, undefined],
+    ["claude-never-opened", `Claude Code was never opened on ${SPAWN_NODE_ID}; run claude once`, undefined],
     ["claude-signed-out", `Claude Code is not signed in on ${SPAWN_NODE_ID}; run claude auth login`, undefined],
     ["gemini-signed-out", `Gemini is not signed in on ${SPAWN_NODE_ID}; run agy and sign in`, undefined],
     ["claude-home-folder", "Claude lanes can't start in the home folder. Use a project folder.", undefined],
@@ -622,7 +623,23 @@ void test("pre-start refusals close the empty pane and return their own error", 
     else assert.match(actualMessage, message, code);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", code);
     assert.equal(harness.dispatcher.actions.includes("pane.occupancy"), false, code);
+    const named = !["invalid-payload", "bypass-not-allowed", "bypass-unrecorded", "gateway-unreachable"].includes(code);
+    assert.equal(response.type === "error" ? response.daemonCode : undefined, named ? code : undefined, code);
   }
+});
+
+void test("a refused start whose pane did not close carries no refusal code", async () => {
+  const harness = spawnHarness();
+  harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "claude-signed-out" } });
+  harness.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-refused" } });
+  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent",
+      name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const response = await handler.handleClientMessage(spawnMessage(), SPAWN_REQUESTER);
+  assert.equal(response.type, "error");
+  assert.match(response.message, /not signed in.*left open|not signed in.*pane/u);
+  assert.equal(response.daemonCode, undefined);
 });
 
 void test("a launch precondition refusal closes the reserved pane", async () => {
@@ -1516,12 +1533,13 @@ void test("browser router accepts direct agent.spawn for gemini without reading 
 });
 
 void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {
-  for (const [held, feedUp, closes] of [["another-session", true, true], ["own-session", true, false], ["another-session", false, false]] as const) {
+  for (const [held, feedUp, closes, recorded] of [["another-session", true, true, true], ["own-session", true, false, true],
+    ["another-session", false, false, true], ["another-session", true, true, false]] as const) {
     const harness = spawnHarness();
     const leases = new LeaseRegistry({ ttlMs: 60_000, schedule: () => () => undefined });
     harness.authority.observeLeases(leases);
     const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
-    harness.records.emit(harness.observation({ agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "own-session" } }));
+    if (recorded) harness.records.emit(harness.observation({ agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "own-session" } }));
     leases.claim({ nodeId: SPAWN_NODE_ID, sessionId: held }, "operator", "claim");
     harness.authority.fenceAcknowledged(SPAWN_NODE_ID, harness.currentLeg(), { type: "connector.fence.ack",
       fence: harness.authority.inspect(SPAWN_NODE_ID).fence, legId: "spawn-leg", daemonGeneration: 1 });

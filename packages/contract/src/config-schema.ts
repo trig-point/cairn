@@ -472,6 +472,8 @@ export const configSchemaForHome = (home?: string) => zod
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
+        // Node IDs of the machines whose sent images the host never keeps.
+        sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
         webBuildDirectory: zod.string().min(1).optional(),
         // Absent on a sidecar that is not behind Cloudflare Access, which verifies no assertion and
@@ -714,6 +716,15 @@ export const configSchemaForHome = (home?: string) => zod
         ),
         // Missing fields default to false for legacy configs; new installs write true unless --no-allow-bypass is given.
         allowBypass: zod.boolean().default(false),
+        // Written by an install to turn on starting agents again after a Herdr restart; absent is off.
+        restartResume: zod
+          .object({
+            executable: zod.string().min(1),
+            configPath: zod.string().min(1),
+            installConfigDirectory: zod.string().min(1),
+          })
+          .strict()
+          .optional(),
         uplink: zod
           .object({
             url: zod.string().url(),
@@ -797,7 +808,7 @@ export const configSchemaForHome = (home?: string) => zod
         modelGateway: modelGatewaySchema,
         // Beside modelGateway, not inside it: a reinstall can replace that whole block.
         reviewSeatsUsePool: zod.boolean().optional().describe(
-          "Claude review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed); Codex seats keep their own login."),
+          "Claude and Codex review seats use the gateway account pool for every repository on this machine (keep off where work is reviewed)."),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
@@ -907,6 +918,7 @@ export const configSchemaForHome = (home?: string) => zod
         fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
+        account: zod.string().trim().toLowerCase().pipe(zod.email()).optional(),
       }).optional(),
     }).optional(),
     paths: zod

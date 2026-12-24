@@ -1,5 +1,5 @@
 import type { Popover as PopoverPrimitive } from "radix-ui";
-import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 
 import type { GlossaryClock } from "./glossarySource.ts";
 
@@ -13,7 +13,7 @@ export const PopoverContainerContext = createContext<HTMLElement | undefined>(un
 export const POPOVER_MOTION_CLASSES = "z-50 origin-(--radix-popover-content-transform-origin) outline-hidden data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95";
 
 /** Every way the popover closes; `focusAfterClose` decides where focus goes after each. */
-type CloseAction = "escape" | "tab" | "shift-tab" | "focus-outside" | "press-outside" | "pointer-leave";
+type CloseAction = "escape" | "tab" | "shift-tab" | "focus-outside" | "press-outside" | "pointer-leave" | "address-change";
 
 const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -32,12 +32,13 @@ function nextFocusableAfter(term: HTMLElement, popover: HTMLElement | null): HTM
 
 /**
  * Where focus goes once the popover is gone, or null to leave it where it is. Escape with focus on the term or in the
- * popover returns to the term; Tab moves on from the term and Shift+Tab returns to it; focus or a press elsewhere leaves
- * focus there; a pointer leaving after a hover open changes nothing unless focus was inside the popover.
+ * popover returns to the term; a new address or a pointer leaving does so only with focus in the popover; Tab moves on
+ * from the term and Shift+Tab returns to it; focus or a press elsewhere leaves focus there.
  */
 function focusAfterClose(action: CloseAction, term: HTMLElement, popover: HTMLElement | null): HTMLElement | null {
   const focusInPopover = popover?.contains(document.activeElement) === true;
   switch (action) {
+    case "address-change": return focusInPopover ? term : null;
     case "escape": return focusInPopover || document.activeElement === term ? term : null;
     case "tab": return nextFocusableAfter(term, popover);
     case "shift-tab": return term;
@@ -72,9 +73,11 @@ export interface HoverPopover<Trigger extends HTMLElement> {
 }
 
 /** The timing, Escape, focus and outside-press behaviour that every hover box shares. */
-export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, focusInside }: {
+export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, focusInside, address }: {
   clock: GlossaryClock;
   onOpen: () => void;
+  /** Where the trigger leads; an open popover closes when this changes. */
+  address?: string | undefined;
   focusInside?: (() => void) | undefined;
 }): HoverPopover<Trigger> {
   const [open, setOpen] = useState(false);
@@ -126,6 +129,17 @@ export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, fo
     refocus.current = focusAfterClose(action, trigger.current, content.current);
     setOpen(false);
   }
+
+  // A layout effect, so the open popover never paints with the new address.
+  const shownAddress = useRef(address);
+  useLayoutEffect(() => {
+    if (shownAddress.current === address) return;
+    shownAddress.current = address;
+    if (!open) return;
+    close("address-change");
+    // A mouse still on the name opens the new address's popover on its next movement.
+    pointerOn.current = false;
+  });
 
   // Radix's own outside press stopped closing a popover reopened after Escape, so the trigger listens for one too.
   // It resubscribes after every render so the listener always calls the current close.

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { corpusDocumentHref, type LinearTeamKeysResponse } from "@cairn/contract";
+import { corpusDocumentHref, SENT_IMAGE_PATH_PREFIX, type LinearTeamKeysResponse, type SentImage } from "@cairn/contract";
 import test, { after, before, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type Route } from "playwright";
 import rehypeSanitize from "rehype-sanitize";
 
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "@cairn/chat-view/localLinks";
@@ -14,7 +14,7 @@ import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
 /**
  * How the chat shows agent text: which links, paths and terms its rules find, the glossary popover through the real
- * renderer and client, and the reader's place in the whole chat with its real controller. What the client or the
+ * renderer and client, and the reader's place and the sent images in the whole chat with its real controller. What the client or the
  * controller sends is recorded, the test hands in the replies and steps the clocks, so no test waits on time.
  */
 interface HarnessModules {
@@ -42,13 +42,22 @@ interface GlossaryHarness {
 
 interface ChatProps {
   readonly active: boolean;
+  /** Each pane is a separate agent, mounted fresh. */
+  readonly paneId: string;
   readonly sessionId: string;
   readonly toolCalls: boolean;
 }
 
+/** Prompts with images, keyed by the number of the message they replace. */
+type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonly images: readonly SentImage[] }>>;
+
 interface ChatHarness {
   /** The direction and cursor of every read sent, oldest first. */
   readonly sent: string[];
+  /** The object URLs the page made and has not released. */
+  readonly liveUrls: Set<string>;
+  /** Whether something is scheduled for exactly this long from now. */
+  timerDue(milliseconds: number): boolean;
   advance(milliseconds: number): Promise<void>;
   /** Answers the read in flight, after the agent wrote this many more messages. */
   answer(newMessages?: number): Promise<void>;
@@ -112,8 +121,9 @@ after(async () => {
   await browser.close();
 });
 
-// The URL the dev server gives the renderer's own import of the popover, so the test shares its context.
-const POPOVER_MODULE = `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve("@cairn/chat-view/GlossaryPopover"))).pathname}`;
+// The URLs the dev server gives the chat's own imports of these modules, so the test shares their contexts.
+const chatViewModule = (name: string): string => `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve(`@cairn/chat-view/${name}`))).pathname}`;
+const POPOVER_MODULE = chatViewModule("GlossaryPopover");
 
 async function mountMessages(extra = "", host: "body" | "page-element" = "body"): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, hasTouch: true });
@@ -784,7 +794,7 @@ void test("inline code inside a fenced block or a link, or in a message with no 
 }, `\n\n${ADDRESSES}`));
 
 /** Mounts the real chat and its controller over a session of 400 messages, read through a transport the test answers. */
-async function mountChat(): Promise<Page> {
+async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 800, height: 800 } });
   context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const page = await context.newPage();
@@ -792,8 +802,11 @@ async function mountChat(): Promise<Page> {
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   // Chromium's own scroll anchoring would hide a missing correction, and Safari has none.
   await page.addStyleTag({ content: "[data-chat-log] { overflow-anchor: none; }" });
-  await page.evaluate(async (origin) => {
+  await page.evaluate(async ({ origin, prompts, sentImagesModule }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
+    const sentImages = await import(`${origin}${sentImagesModule}`) as typeof import("@cairn/chat-view/sentImages");
+    const imageSource = await import(`${origin}/src/features/transport/sent-images.ts`) as typeof import("../src/features/transport/sent-images.ts");
+    const { SentImageDialog } = await import(`${origin}/src/features/chat/SentImageDialog.tsx`) as typeof import("../src/features/chat/SentImageDialog.tsx");
     const chat = await import(`${origin}/src/features/chat/AgentChat.tsx`) as typeof import("../src/features/chat/AgentChat.tsx");
     const transport = await import(`${origin}/src/features/chat/transport.ts`) as typeof import("../src/features/chat/transport.ts");
     await import(`${origin}/src/styles.css`);
@@ -809,7 +822,10 @@ async function mountChat(): Promise<Page> {
       },
     };
     // Two of every five messages are tool calls; every session holds the same IDs.
-    const message = (index: number) => ({
+    const message = (index: number) => prompts[index] !== undefined ? {
+      ...prompts[index], images: [...prompts[index].images], kind: "you" as const, sender: { kind: "operator" as const },
+      itemId: `message-${String(index)}`, revision: 1, recordedAt: null, clip: { clipped: false as const }, abandoned: false,
+    } : ({
       ...(index % 5 < 2 ? { kind: "tool" as const, toolName: "Bash", inputSummary: "ls" } : { kind: "agent" as const }),
       itemId: `message-${String(index)}`, revision: 1, recordedAt: null,
       text: `Message ${String(index)} ${"word ".repeat((index * 37) % 200)}`, clip: { clipped: false as const }, abandoned: false,
@@ -827,8 +843,22 @@ async function mountChat(): Promise<Page> {
     });
     const painted = () => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); });
     const log = () => document.querySelector("[data-chat-log]") as HTMLElement;
+    const liveUrls = new Set<string>();
+    const createUrl = URL.createObjectURL.bind(URL);
+    const revokeUrl = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = createUrl(blob);
+      liveUrls.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      liveUrls.delete(url);
+      revokeUrl(url);
+    };
     const harness: ChatHarness = {
       sent: [],
+      liveUrls,
+      timerDue: (milliseconds) => timers.some((timer) => timer.at === now + milliseconds),
       advance: (milliseconds) => settled(() => {
         const end = now + milliseconds;
         for (;;) {
@@ -874,23 +904,27 @@ async function mountChat(): Promise<Page> {
         return `read-${String(harness.sent.length)}`;
       },
     } satisfies import("../src/features/chat/transport.ts").ChatTranscriptTransport;
-    let props: ChatProps = { active: true, sessionId: "session-a", toolCalls: true };
+    const images = imageSource.createSentImageSource("example-token", { now: clock.now, schedule: (delay, run) => clock.schedule(run, delay) });
+    let props: ChatProps = { active: true, paneId: "pane", sessionId: "session-a", toolCalls: true };
     const render = (next: Partial<ChatProps>) => {
       props = { ...props, ...next };
       host.style.display = props.active ? "flex" : "none";
-      root.render(createElement(transport.ChatTranscriptProvider, { value }, createElement(chat.AgentChat, {
-        ...props, agentName: "agent", bare: true, clock, nodeId: "orbit", paneId: "pane", vendor: "claude",
-        onShowToolCalls: () => render({ toolCalls: true }),
-      })));
+      root.render(createElement(transport.ChatTranscriptProvider, { value }, createElement(sentImages.SentImagesProvider, { source: images, viewer: SentImageDialog },
+        createElement(chat.AgentChat, {
+          ...props, key: props.paneId, agentName: "agent", bare: true, clock, nodeId: "orbit", vendor: "claude",
+          onShowToolCalls: () => render({ toolCalls: true }),
+        }))));
     };
     await settled(() => render({}));
     window.chatHarness = harness;
-  }, sharedWebTestServerUrl());
+  }, { origin: sharedWebTestServerUrl(), prompts, sentImagesModule: chatViewModule("sentImages") });
   return page;
 }
 
 const chat = {
   advance: (page: Page, milliseconds: number) => page.evaluate((step) => window.chatHarness.advance(step), milliseconds),
+  /** Waits until something is scheduled for exactly this long from now. */
+  timerDue: (page: Page, milliseconds: number) => page.waitForFunction((wait) => window.chatHarness.timerDue(wait), milliseconds),
   answer: (page: Page, newMessages = 0) => page.evaluate((count) => window.chatHarness.answer(count), newMessages),
   change: (page: Page, next: Partial<ChatProps>) => page.evaluate((props) => window.chatHarness.change(props), next),
   olderReads: (page: Page) => page.evaluate(() => window.chatHarness.sent.filter((read) => /^before \d/u.test(read))),
@@ -1048,3 +1082,146 @@ void test("the message being read stays in place when older pages load", async (
     await page.context().close();
   }
 });
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
+const sentImage = (id: string, state: SentImage["state"] = "kept"): SentImage => ({ id, type: "png", sizeBytes: PNG.byteLength, state });
+
+/** Runs the chat over these prompts, with each image request held until the test answers it. */
+async function withSentImages(prompts: SentImagePrompts, body: (page: Page, host: {
+  /** The next image request, oldest first. */
+  readonly request: () => Promise<Route>;
+  /** Every image asked for so far. */
+  readonly asked: readonly string[];
+}) => Promise<void>): Promise<void> {
+  const page = await mountChat(prompts);
+  const asked: string[] = [];
+  const held: Route[] = [];
+  const waiting: ((route: Route) => void)[] = [];
+  try {
+    await page.route(`**${SENT_IMAGE_PATH_PREFIX}*`, (route) => {
+      asked.push(new URL(route.request().url()).pathname.slice(SENT_IMAGE_PATH_PREFIX.length));
+      const next = waiting.shift();
+      if (next === undefined) held.push(route);
+      else next(route);
+    });
+    await page.evaluate(() => { (document.body.firstElementChild as HTMLElement).style.height = "600px"; });
+    await chat.answer(page);
+    await body(page, { asked, request: () => {
+      const route = held.shift();
+      return route === undefined ? new Promise((resolve) => { waiting.push(resolve); }) : Promise.resolve(route);
+    } });
+  } finally {
+    await page.context().close();
+  }
+}
+
+const box = (page: Page, id: string) => page.locator(`[data-chat-sent-image="${id}"]`);
+const picture = (page: Page, id: string) => box(page, id).getByRole("button");
+const liveUrls = (page: Page) => page.evaluate(() => [...window.chatHarness.liveUrls]);
+
+void test("a sent image's words stay until its picture is drawn, and an image that cannot show says why", () => withSentImages({
+  399: {
+    text: `Look.\n\n${["one", "gone", "lost", "refused", "text", "torn", "late"].map((name) => `Attached image: /tmp/${name}.png`).join("\n")}`,
+    images: [sentImage("one"), sentImage("gone", "gone"), sentImage("lost", "not-kept"), sentImage("refused"), sentImage("text"), sentImage("torn"), sentImage("late")],
+  },
+}, async (page, { request }) => {
+  assert.equal(await box(page, "one").innerText(), "Attached image: /tmp/one.png");
+  const first = await request();
+  assert.equal(first.request().headers()["authorization"], "Bearer example-token");
+  await first.fulfill({ body: PNG });
+  await picture(page, "one").waitFor();
+  assert.equal(await box(page, "one").innerText(), "");
+  await (await request()).fulfill({ status: 403 });
+  await (await request()).fulfill({ body: "<svg/>", contentType: "image/png" });
+  await (await request()).fulfill({ body: PNG.subarray(0, 20) });
+  await (await request()).fulfill({ status: 503 });
+  const says = (id: string, words: string) => box(page, id).getByRole("status").getByText(words, { exact: true }).waitFor();
+  await says("late", "Trying again");
+  await says("gone", "Image not available");
+  await says("lost", "Image not kept");
+  await says("refused", "Image not available");
+  await says("text", "Image not available");
+  await says("torn", "Image not available");
+  assert.equal(await box(page, "torn").innerText(), "Image not available\nAttached image: /tmp/torn.png");
+  assert.equal(await page.locator("[data-chat-item=message-399] p").innerText(), "Look.");
+
+  await chat.advance(page, 5_000);
+  await (await request()).abort("connectionfailed");
+  await chat.timerDue(page, 10_000);
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+  await chat.advance(page, 10_000);
+  assert.equal(await page.evaluate(() => window.chatHarness.timerDue(10_000)), true, "a hidden tab waits again and asks for nothing");
+  await page.evaluate(() => Reflect.deleteProperty(document, "hidden"));
+  await chat.advance(page, 10_000);
+  await request();
+  await chat.advance(page, 120_000);
+  await chat.timerDue(page, 20_000);
+  await chat.advance(page, 20_000);
+  await (await request()).fulfill({ body: PNG });
+  await picture(page, "late").waitFor();
+  assert.deepEqual(await page.locator("[data-chat-sent-image]").evaluateAll((boxes) => boxes.map((node) => node.getAttribute("data-chat-sent-image"))),
+    ["one", "gone", "lost", "refused", "text", "torn", "late"]);
+}));
+
+void test("images load one at a time and only while they are on the screen", () => withSentImages({
+  380: { text: "Older.", images: [sentImage("older")] },
+  399: { text: "Newest.", images: [sentImage("one"), sentImage("two")] },
+}, async (page, { asked, request }) => {
+  const first = await request();
+  await chat.reading(page);
+  assert.deepEqual(asked, ["one"], "the second waits for the first");
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+  await first.fulfill({ body: PNG });
+  await picture(page, "one").waitFor();
+  assert.equal(await page.evaluate(() => window.chatHarness.timerDue(5_000)), true, "a tab hidden meanwhile asks for no image that was waiting");
+  await page.evaluate(() => Reflect.deleteProperty(document, "hidden"));
+  await chat.advance(page, 5_000);
+  const second = await request();
+  assert.deepEqual(asked, ["one", "two"]);
+  // Leaving the screen ends the read in flight, so it cannot hold back what the reader is looking at.
+  const ended = page.waitForEvent("requestfailed");
+  await chat.scrollToMessage(page, "message-380");
+  assert.equal((await ended).url(), second.request().url());
+  await (await request()).fulfill({ body: PNG });
+  await picture(page, "older").waitFor();
+  assert.deepEqual(asked, ["one", "two", "older"]);
+  await page.locator("[data-chat-jump]").or(page.locator("[data-chat-item=message-399]")).last().scrollIntoViewIfNeeded();
+  await (await request()).fulfill({ body: PNG });
+  await picture(page, "two").waitFor();
+  assert.deepEqual(asked, ["one", "two", "older", "two"], "a picture already shown is not loaded again");
+}));
+
+void test("the text under a sent image stays in place while its picture loads", () => withSentImages({
+  380: { text: "Older.\n\nAttached image: /tmp/one.png\nAttached image: /tmp/two.png", images: [sentImage("one"), sentImage("two")] },
+}, async (page, { request }) => {
+  await chat.scrollInto(page, "message-380", 0.3);
+  const below = await chat.reading(page, "message-381");
+  for (const id of ["one", "two"]) {
+    await (await request()).fulfill({ body: PNG });
+    await picture(page, id).waitFor();
+    await assertStillReading(page, below, `after picture ${id}`);
+  }
+}));
+
+void test("a picture opens full size and its address is released only when its agent leaves the page", () => withSentImages({
+  399: { text: "Look.", images: [sentImage("one")] },
+}, async (page, { request }) => {
+  await (await request()).fulfill({ body: await page.screenshot() });
+  await picture(page, "one").focus();
+  await page.keyboard.press("Enter");
+  const full = page.getByRole("dialog", { name: "Sent image" }).getByRole("img");
+  await full.waitFor();
+  assert.ok(await full.evaluate((image: HTMLImageElement) => image.width) > 600, "an image as wide as the page fills most of it");
+  assert.deepEqual(await liveUrls(page), [await full.getAttribute("src")], "the dialog shows the bytes already loaded");
+  await page.keyboard.press("Escape");
+  await full.waitFor({ state: "detached" });
+  // The dialog hands the focus back one timer after it is gone.
+  const small = await picture(page, "one").elementHandle();
+  await page.waitForFunction((button) => button === document.activeElement, small);
+  await chat.change(page, { active: false });
+  await chat.change(page, { active: true });
+  assert.equal((await liveUrls(page)).length, 1, "hiding the chat keeps it");
+  await chat.change(page, { paneId: "other" });
+  assert.deepEqual(await liveUrls(page), []);
+}));

@@ -22,7 +22,7 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
-import { LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
+import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
@@ -90,6 +90,7 @@ import {
   MANAGED_CODEX_VERSION,
   codexVersionRefusalLine,
   isHarnessVersion,
+  isRefusalLastFolder,
   isSupportedManagedCodexVersion,
   sameAgentProfileIdentity,
   spawnProfileRefusal,
@@ -131,7 +132,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
-import { directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
+import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
 import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
@@ -200,7 +201,7 @@ import {
   captureProcessTree,
   membersStillRunning,
   paneProcessInfoFrom,
-  REUSED_PARENT_MARGIN_MS,
+  windowsShellState,
   type IdentityPlatform,
   type ProcessCapture,
 } from "../process-capture.ts";
@@ -292,6 +293,8 @@ export type ActionExecutorOptions = Readonly<{
   probeAgentCliPresence?: (kind: SupportedAgentKind) => Promise<"present" | "missing" | undefined>;
   /** Resolves true only on a clear signed-out answer; anything unreadable lets the start go on. */
   probeAgentSignedOut?: (kind: "claude" | "codex" | "muse", waitMs: number) => Promise<boolean>;
+  /** Resolves true only when Claude would stop at its first-start screens. */
+  probeClaudeNeverOpened?: () => Promise<boolean>;
   client: ActionDaemonRequestClient;
   directoryListing?: ConfiguredDirectoryListingPort;
   directoryResolver?: ConfiguredDirectoryResolverPort;
@@ -637,6 +640,24 @@ class CodexVersionRefusalError extends ActionRefusalError {
   }
 }
 
+class RecordedFolderRefusalError extends ActionRefusalError {
+  public readonly lastFolder: string;
+
+  public constructor(lastFolder: string) {
+    super("session-not-found", "The Codex conversation is recorded in another folder");
+    this.lastFolder = lastFolder;
+  }
+}
+
+/** A folder the wire cannot carry falls back to the plain refusal. */
+function sessionFindFailure(error: unknown): unknown {
+  if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  if (error instanceof SessionListRefusal) return new ActionRefusalError(error.code, error.message);
+  if (!(error instanceof CodexSessionElsewhere)) return error;
+  return isRefusalLastFolder(error.recordedFolder) ? new RecordedFolderRefusalError(error.recordedFolder)
+    : new ActionRefusalError("session-not-found", error.message);
+}
+
 /** The longest a lane pane's `codex --version` may run before it is interrupted and treated as unreadable. */
 const CODEX_VERSION_PROBE_MS = 5_000;
 
@@ -750,6 +771,8 @@ type LocalResumeAttempt = {
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
+  /** Herdr refused the typed start without effect, so nothing of it is in the pane. */
+  startRefused?: true;
   /** The write of this launch into the saved record failed. */
   identityWriteFailed?: true;
   /** Undoing that write failed, so the saved record may still name this launch. */
@@ -807,6 +830,7 @@ export class ActionExecutor {
   private readonly agentCliPresence: ActionExecutorOptions["agentCliPresence"];
   private readonly probeAgentCliPresence: ActionExecutorOptions["probeAgentCliPresence"];
   private readonly probeAgentSignedOut: ActionExecutorOptions["probeAgentSignedOut"];
+  private readonly probeClaudeNeverOpened: ActionExecutorOptions["probeClaudeNeverOpened"];
   private readonly workspaceEnvironment: typeof prepareWindowsLaneEnvironment;
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
@@ -907,6 +931,7 @@ export class ActionExecutor {
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
+    this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
@@ -1055,9 +1080,11 @@ export class ActionExecutor {
 
   public async resumeInPane(target: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
     const connection = this.currentLaunchConnection?.();
-    if (!this.accepting || connection === undefined) throw new Error("Connector resume is unavailable.");
+    if (!this.accepting || connection === undefined) {
+      throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
+    }
     if ([...this.localResumes.values()].some(local => local.target.paneId === target.paneId)) {
-      throw new Error("Session resume refused (busy).");
+      throw new LocalResumeRefusal("Session resume refused (busy).", "busy", true);
     }
     const { link, generation } = connection;
     if (this.fence?.admit({ fence, daemonGeneration: generation }, link).kind === "stale-fence") {
@@ -1068,7 +1095,7 @@ export class ActionExecutor {
     const local: LocalResumeAttempt = { target, reply: response.resolve };
     this.localResumes.set(requestId, local);
     let reply: ConnectorActionReplyFrame;
-    let unwritten: boolean | undefined;
+    let unwritten: boolean;
     try {
       if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
       // Read before the request is built: the permission check and the launch flags come from it.
@@ -1081,16 +1108,18 @@ export class ActionExecutor {
           ...replayedSettings(local.settings) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
-      [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten]);
+      // Unset means receive() refused before admitting the action, so nothing was sent.
+      [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten ?? true]);
     } finally {
       this.localResumes.delete(requestId);
     }
     if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
     const { reason } = reply;
-    if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
+    if (reason.code === "stale-fence" && unwritten) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
-    throw new Error(withRecordWarning(refusal, local));
+    const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -1183,7 +1212,7 @@ export class ActionExecutor {
     this.armDeadline(entry);
     const running = this.run(entry);
     const local = this.localResumes.get(request.requestId);
-    if (local !== undefined) local.settledUnwritten = running.then(() => !entry.sent
+    if (local !== undefined) local.settledUnwritten = running.then(() => (!entry.sent || local.startRefused === true)
       && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
   }
 
@@ -3561,11 +3590,14 @@ export class ActionExecutor {
   }
 
   private async checkAgentSignedOut(entry: PendingAction, kind: "claude" | "codex" | "muse" | "gemini"): Promise<void> {
-    if (kind === "gemini") return;
-    if (this.isAdmittedLink?.(entry.link) === true
-      && await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
+    if (kind === "gemini" || this.isAdmittedLink?.(entry.link) !== true) return;
+    if (await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
       this.onDiagnostic(`agent.start refused: ${kind} is not signed in`);
       throw new ActionRefusalError(`${kind}-signed-out`, `${kind} is not signed in`);
+    }
+    if (kind === "claude" && await this.probeClaudeNeverOpened?.() === true) {
+      this.onDiagnostic("agent.start refused: claude was never opened");
+      throw new ActionRefusalError("claude-never-opened", "claude was never opened");
     }
   }
 
@@ -4504,14 +4536,12 @@ export class ActionExecutor {
   private async requireIdleWindowsGitHubPane(entry: PendingAction, shell: WindowsPaneShell, deadline: Deadline) {
     const processTable = this.requireProcessTable();
     const result = await this.readTable(entry, processTable, Math.floor(deadline.remainingMs()));
-    if (result.kind !== "ok" || result.rows.some(row => row.pid === undefined || row.parentPid === undefined)) {
+    const state = windowsShellState(result, shell.pid);
+    if (state.kind === "unread") {
       const cause = "Lane shell processes unavailable.";
       throw new ActionRefusalError("daemon-refused", cause, cause);
     }
-    const read = result.rows.filter(row => row.pid === shell.pid);
-    const [parent] = read;
-    if (read.length !== 1 || parent?.kind !== "valid" || programName(parent.basename) !== shell.name
-      || result.rows.some(row => row.parentPid === shell.pid && (row.kind !== "valid" || row.startedAtMs >= parent.startedAtMs - REUSED_PARENT_MARGIN_MS))) {
+    if (state.kind !== "idle" || programName(state.basename) !== shell.name) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");
     }
   }
@@ -5201,11 +5231,7 @@ export class ActionExecutor {
         ...(kind === "claude" && this.localResumes.has(request.requestId) ? { movedClaude: true as const } : {}),
       });
     } catch (error: unknown) {
-      if (error instanceof GeminiGatewayAcpRefusal) throw geminiLaunchRefused(error.refusal);
-      if (error instanceof SessionListRefusal) {
-        throw new ActionRefusalError(error.code, error.message);
-      }
-      throw error;
+      throw sessionFindFailure(error);
     }
     if (!found) {
       throw new ActionRefusalError("session-not-found", `${kind} conversation ${sessionId} is not held for ${workingDirectory}`);
@@ -5298,7 +5324,11 @@ export class ActionExecutor {
   private async restoreRefusedLaunch(entry: PendingAction, launch: LaunchProgress, identity: LaunchIdentity,
     undoable: boolean, mayHaveStarted: boolean): Promise<void> {
     // A pinned or resumed start that had no effect puts back what it wrote.
-    if (undoable && !mayHaveStarted) launch.written = false;
+    if (undoable && !mayHaveStarted) {
+      const local = this.localResumes.get(entry.request.requestId);
+      if (local !== undefined && launch.written) local.startRefused = true;
+      launch.written = false;
+    }
     if (!launch.written) await this.restoreUnwrittenStart(entry, identity);
   }
 
@@ -5943,6 +5973,7 @@ export class ActionExecutor {
     code: UplinkRefusalCode,
     allowStaleLink = false,
     cause?: string,
+    lastFolder?: string,
   ): void {
     const originalCode = code;
     const busy = entry.fallbackBusy;
@@ -5966,7 +5997,8 @@ export class ActionExecutor {
       requestId: entry.request.requestId,
       action: entry.request.action,
       outcome: "refused",
-      reason: this.actionRefusalReason(entry.request, entry.link, code, code === originalCode ? cause : undefined),
+      reason: this.actionRefusalReason(entry.request, entry.link, code, code === originalCode ? cause : undefined,
+        code === originalCode ? lastFolder : undefined),
       ...this.replyTiming(entry),
     }, allowStaleLink);
   }
@@ -6048,7 +6080,8 @@ export class ActionExecutor {
     if (disposition.kind === "expiry") {
       this.settleForExpiry(entry);
     } else if (disposition.kind === "refused") {
-      this.settleRefused(entry, disposition.code, disposition.allowStaleLink, startRefusalCause(error));
+      this.settleRefused(entry, disposition.code, disposition.allowStaleLink, startRefusalCause(error),
+        error instanceof RecordedFolderRefusalError ? error.lastFolder : undefined);
     } else if (entry.sent) {
       this.settleUnknown(entry);
     } else {
@@ -6367,7 +6400,8 @@ export class ActionExecutor {
     this.sendReply(link, reply, allowStaleLink);
   }
 
-  private actionRefusalReason(request: ConnectorActionRequestFrame, link: ActionControlLink, code: UplinkRefusalCode, detail?: string) {
+  private actionRefusalReason(request: ConnectorActionRequestFrame, link: ActionControlLink, code: UplinkRefusalCode, detail?: string,
+    lastFolder?: string) {
     if (code === "mcp-list-unavailable" && !this.localResumes.has(request.requestId)
       && !this.isAdmittedLink?.(link)) {
       code = "invalid-payload";
@@ -6380,7 +6414,9 @@ export class ActionExecutor {
       : code === "gateway-unreachable" ? GATEWAY_UNAVAILABLE_CAUSE : reason.code);
     const startReason = { ...reason, cause };
     this.onDiagnostic(`agent.start refused: ${JSON.stringify(startReason)}`);
-    return this.localResumes.has(request.requestId) || this.supportsStartRefusalCause?.(link) === true ? startReason : reason;
+    const sent = this.localResumes.has(request.requestId) || this.supportsStartRefusalCause?.(link) === true ? startReason : reason;
+    // Added after the log line, which never holds a path.
+    return lastFolder === undefined ? sent : { ...sent, code: "session-not-found" as const, lastFolder };
   }
 
   private sendUnsupported(request: ConnectorActionRequestFrame, link: ActionControlLink): void {

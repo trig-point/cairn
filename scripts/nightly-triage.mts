@@ -96,7 +96,7 @@ export async function rerunFiles(job: string, log: string, launch: Launch = exec
   const failures: Failure[] = [];
   for (const [index, file] of failedFiles(log).entries()) {
     if (index >= 3) { failures.push({ file, reason: "rerun limit reached" }); continue; }
-    if (!file.endsWith(".mts") || (file.startsWith("packages/journeys/") && !["harness.test.mts", "processes.test.mts", "gateway.test.mts", "gateway-supervisor.test.mts", "install-inventory.test.mts", "install-macos.test.mts", "install-macos-host-guest.test.mts", "install-member.test.mts", "install-macos-member.test.mts", "install-windows-member.test.mts"].includes(file.split("/").at(-1)!))) {
+    if (!file.endsWith(".mts") || (file.startsWith("packages/journeys/") && !["harness.test.mts", "processes.test.mts", "gateway.test.mts", "gateway-supervisor.test.mts", "install-inventory.test.mts", "install-macos.test.mts", "install-macos-host-guest.test.mts", "install-member.test.mts", "install-macos-member.test.mts", "install-guests.test.mts", "install-windows-member.test.mts"].includes(file.split("/").at(-1)!))) {
       failures.push({ file, reason: "runner evidence is not classifiable" }); continue;
     }
     if (!assertionEvidence(log, file).assertion) { failures.push({ file, reason: "error or timeout evidence is not classifiable" }); continue; }

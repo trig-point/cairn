@@ -3,7 +3,7 @@ import { createContext, useContext, useRef, useState, type ComponentProps, type 
 
 import { AGENT_KIND, agentContent, LinkableAgentsContext, type LinkableAgent } from "./agentHover.tsx";
 import { commitSubject } from "./commitHover.tsx";
-import { CompactHoverBox, DetailedHoverBox, type HoverView } from "./HoverBox.tsx";
+import { CompactHoverBox, DetailedHoverBox, HOVER_FRAME_CLASSES, type HoverView } from "./HoverBox.tsx";
 import { POPOVER_MOTION_CLASSES, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
 import { ageText } from "./ageText.ts";
 import type { HoverAnswer, HoverSubject } from "./hoverSubject.ts";
@@ -72,7 +72,7 @@ type Attributes = ComponentProps<"a">;
 export function AgentLink({ source, name, attributes, children }: { source: TicketFactsSource; name: string; attributes: Attributes; children: ReactNode }): ReactNode {
   const agent = useContext(LinkableAgentsContext).get(name);
   if (agent === undefined) return children;
-  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} key={agent.href} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
+  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} key={name} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
 }
 
 /**
@@ -102,7 +102,7 @@ function HoverLink({ source, subject, href, attributes, children, opens }: Omit<
     });
   };
   const { open, trigger, content, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, move, out, contentProps } =
-    useHoverPopover<HTMLAnchorElement>({ clock: source.clock, onOpen: lookUp });
+    useHoverPopover<HTMLAnchorElement>({ clock: source.clock, onOpen: lookUp, address: href });
 
   // A plain click stays in the app; one with a modifier or another button is the browser's.
   const openInApp = opens === undefined ? undefined : (event: MouseEvent): void => {
@@ -157,8 +157,9 @@ function HoverLink({ source, subject, href, attributes, children, opens }: Omit<
           {...contentProps}
           align="center"
           aria-label={`${kind.noun} ${subject.reference}`}
-          className={POPOVER_MOTION_CLASSES}
+          className={`${POPOVER_MOTION_CLASSES} ${HOVER_FRAME_CLASSES}`}
           collisionPadding={8}
+          data-hover-frame
           {...{ [`data-${kind.slug}-popover`]: true }}
           ref={content}
           role="dialog"

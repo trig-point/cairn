@@ -70,6 +70,20 @@ void test("every item kind the uplink parser accepts reaches the browser page un
   assert.deepEqual(serverMessageSchema.parse(page), page);
 });
 
+void test("a history page names a prompt's sent images, and only with a known state and type", () => {
+  const image = { id: "0123456789abcdef-1", type: "png", sizeBytes: 9, state: "gone" };
+  const parse = (images: unknown) => serverMessageSchema.safeParse({
+    type: "transcript.page",
+    requestId: "read-1",
+    nodeId: "node-agents",
+    sessionId: read.sessionId,
+    items: [{ ...uplinkItems[0], images }], cursor: "next", reachedEnd: false,
+  });
+  const page = parse([image, { ...image, type: "jpeg", state: "not-kept" }]).data;
+  assert.deepEqual(page?.type === "transcript.page" && page.items[0]?.kind === "you" && page.items[0].images?.map(({ state }) => state), ["gone", "not-kept"]);
+  for (const wrong of [{ ...image, state: "lost" }, { ...image, type: "gif" }, { ...image, sizeBytes: 0 }]) assert.equal(parse([wrong]).success, false, JSON.stringify(wrong));
+});
+
 void test("transcriptRefusal names the reader's refusal on transcript-refused and on no other code", () => {
   assert.deepEqual(enumValues(wireMessageTable.error.fields.transcriptRefusal), [
     "vendor-unsupported",
