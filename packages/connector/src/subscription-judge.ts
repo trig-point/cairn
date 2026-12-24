@@ -1,8 +1,10 @@
 import { ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import {
-  JudgePhaseTimer, nativeJudgeIdentity, withQualifiedSubscriptionJudge,
-  type JudgeRoundBudget, type NativeJudgeLauncher, type PlannedSeatWindow, type SubscriptionRound,
+  codexJudgeIdentity, JudgePhaseTimer, JudgeSeatFailure, nativeJudgeIdentity, withQualifiedCodexJudge, withQualifiedSubscriptionJudge,
+  type CodexGatewayRoute, type JudgeRoundBudget, type NativeCodexLauncher, type NativeJudgeLauncher, type PlannedSeatWindow,
+  type SubscriptionRound,
 } from "@cairn/critic-harness/judge-execution";
+import { CODEX_ROUTE_STOPPED, type ReviewCodexRoute, type ReviewClaudeRouteOptions } from "./model-gateway/launch-route.ts";
 import type { SubscriptionJudgeAdmission } from "@cairn/review-store/judge-round";
 
 type SubscriptionSeatRequest = Readonly<{
@@ -20,16 +22,68 @@ function paidSeat(launcher: NativeJudgeLauncher, service: ReviewAdmissionService
         launcher, count, execute => run(execute, admitted)));
 }
 
+export const codexRouteLimitMs = 10_000;
+export type OpenCodexJudgeRoute = (options: Pick<ReviewClaudeRouteOptions, "signal" | "timeoutMs">) => Promise<ReviewCodexRoute>;
+
+/**
+ * Holds the Codex gateway route for one round. It closes after the work, and so after the seat's children have ended,
+ * and also when the route finishes binding after the round was stopped.
+ * A child whose end could not be confirmed does not close it: the round has failed, and nobody can end that process.
+ */
+export async function withCodexRoute<Result>(open: OpenCodexJudgeRoute, window: Pick<PlannedSeatWindow, "now" | "schedule">,
+  signal: AbortSignal, work: (route: CodexGatewayRoute) => Promise<Result>): Promise<Result> {
+  const late = new AbortController();
+  const cancel = window.schedule(window.now() + codexRouteLimitMs, () => late.abort());
+  let opened: ReviewCodexRoute;
+  // The opener's own probe limit is set past this one, so a silent gateway is reported as too slow.
+  try { opened = await open({ signal: AbortSignal.any([signal, late.signal]), timeoutMs: codexRouteLimitMs * 2 }); }
+  finally { cancel(); }
+  const stopped = () => new JudgeSeatFailure("transport_failed", signal.aborted ? CODEX_ROUTE_STOPPED
+    : "The Codex gateway did not answer in time");
+  if ("refusal" in opened) {
+    if (signal.aborted || late.signal.aborted) throw stopped();
+    throw new JudgeSeatFailure("transport_failed", opened.refusal);
+  }
+  try {
+    if (signal.aborted || late.signal.aborted) throw stopped();
+    return await work(opened.route);
+  } finally { opened.release(); }
+}
+
+function codexSeat(launcher: NativeCodexLauncher, service: ReviewAdmissionService, open: OpenCodexJudgeRoute,
+  diagnostic: (line: string) => void): SubscriptionSeat {
+  return ({ judgeRunId, count, window, signal, onPhase }, run) =>
+    ReviewAdmission.runPaid(service, judgeRunId, "judge-codex:codex-cap", window, signal, (permit, admitted) => {
+      onPhase("gateway route");
+      return withCodexRoute(open, window, admitted, route => {
+        onPhase("seat checks");
+        return withQualifiedCodexJudge(permit,
+          { ...window, signal: admitted, onPhase }, launcher, route, count, diagnostic, execute => run(execute, admitted));
+      });
+    });
+}
+
 const writeDiagnostic = (line: string) => { process.stderr.write(`${line}\n`); };
 const reportsFailure = (result: unknown) => typeof result === "object" && result !== null && "ok" in result && result.ok === false;
 
 export function createSubscriptionJudge(launcher: NativeJudgeLauncher, service: ReviewAdmissionService,
   options: SubscriptionJudgeOptions = {}) {
   const { seat = paidSeat(launcher, service), diagnostic = writeDiagnostic } = options;
-  const { account } = launcher;
+  return judgeOn(nativeJudgeIdentity, launcher.account, seat, service, diagnostic);
+}
+
+export function createCodexJudge(launcher: NativeCodexLauncher, service: ReviewAdmissionService, open: OpenCodexJudgeRoute,
+  options: SubscriptionJudgeOptions = {}) {
+  const { diagnostic = writeDiagnostic, seat = codexSeat(launcher, service, open, diagnostic) } = options;
+  // The gateway picks the account, so this judge names none.
+  return judgeOn(codexJudgeIdentity, undefined, seat, service, diagnostic);
+}
+
+function judgeOn(identity: SubscriptionJudgeAdmission["identity"], account: string | undefined, seat: SubscriptionSeat,
+  service: ReviewAdmissionService, diagnostic: (line: string) => void) {
   const admit = (signal: AbortSignal, budget: JudgeRoundBudget): SubscriptionJudgeAdmission => ({
     ...(account !== undefined && { account }),
-    identity: nativeJudgeIdentity,
+    identity,
     settled: id => ReviewAdmission.paidReservationSettled(service, id),
     withSeat: (id, count, run) => {
       const window = budget.plan(count);

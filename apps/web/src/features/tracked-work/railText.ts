@@ -154,7 +154,7 @@ export function noteText(note: ProjectNote, name: (ref: ExternalRef) => string):
     case "task-without-ticket": return `Task ${note.task} has no ticket`;
     case "keel-ticket-not-member": return `Task ${note.task} names ${note.ticket}, not a project issue`;
     case "task-state-disagrees": return `Task ${note.task} is ${note.checked ? `ticked but ${name(note.subject)} is not done` : `not ticked but ${name(note.subject)} is closed`}`;
-    case "dependency-disagrees": return `Task ${note.task}: ${note.blocker} blocks ${name(note.subject)} only in ${note.edgeIn === "keel" ? "the keel" : "Linear"}`;
+    case "dependency-disagrees": return `${note.blocker} blocks ${note.ticket} ${note.planHasReverse ? "in Linear, the plan has the reverse" : "only in Linear"}`;
   }
 }
 

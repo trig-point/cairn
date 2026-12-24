@@ -396,6 +396,21 @@ void test("subscription scoring takes an optional launcher fingerprint and requi
   assert.match(onDataHost.error?.issues.map(({ message }) => message).join() ?? "", /separate executor/u);
 });
 
+void test("the Codex judge setting stands alone on a member and never on the data host", () => {
+  const input = validConfigInput();
+  const root = tmpdir();
+  const codexJudge = { command: join(root, "codex"), registryPath: join(root, "models.env") };
+  const subscriptionJudge = { command: join(root, "claude"), profile: join(root, "judge"), registryPath: join(root, "models.env") };
+  const parse = (reviewHistory: object) => configSchema.safeParse({ ...input, reviewHistory });
+  const messages = (reviewHistory: object) => parse(reviewHistory).error?.issues.map(({ message }) => message) ?? [];
+  assert.equal(parse({ dataHostNodeId: "review-data-host", codexJudge }).success, true);
+  assert.equal(parse({ dataHostNodeId: "review-data-host", codexJudge: { ...codexJudge, command: "codex" } }).success, false);
+  assert.deepEqual(messages({ dataHostNodeId: "review-data-host", codexJudge, subscriptionJudge }),
+    ["Set only one of reviewHistory.subscriptionJudge and reviewHistory.codexJudge"]);
+  assert.deepEqual(messages({ dataHostNodeId: input.daemon.nodeId, databasePath: join(root, "history"), codexJudge }),
+    ["Subscription judging requires a separate executor"]);
+});
+
 void test("review database preflight verifies one readable canonical filename", async () => {
   const input = validConfigInput();
   await withConfigFile(input, async (configPath) => {

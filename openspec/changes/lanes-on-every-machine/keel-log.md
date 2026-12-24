@@ -18,3 +18,4 @@
 - 2026-12-24 | 12.52 | added | split | 12.6 came to about 1,300 lines in its design, so the connector's part became its own pull request.
 - 2026-12-24 | 12.32 | dependency | other | It comes before 12.6, so the upgrade needs no separate list of Codex and Gemini agents.
 - 2026-12-24 | 12.6 | dependency | split | It waits for 12.52 and 12.32 and switches everything on in one pull request.
+- 2026-12-24 | 12.53 | added | bug | A setup check failed at a Codex start on a Mac although the agent had started.

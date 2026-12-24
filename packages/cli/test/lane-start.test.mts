@@ -7,6 +7,7 @@ import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSp
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
 import { withSharedPowerShell } from "@cairn/host-service";
+import { CALLER_PANE_REFUSALS } from "@cairn/host-service/plane-client";
 import { parseLaneStartArguments, runLaneStartCommand, undoGitBashPathConversion } from "../src/lane-start.ts";
 import { runLaneCanaryCommand } from "../src/lane-canary.ts";
 // scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
@@ -137,17 +138,19 @@ void test("the command dispatches one authenticated request and reports confirme
     });
     const usualReply = hooks.reply;
     hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE };
-    assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], options), 0);
+    const noSender = `cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS["no-pane-id"]}`;
+    const inPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" } };
+    assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], inPane), 0);
     hooks.reply = usualReply;
     assert.deepEqual(requests[0], { relay: 1, nodeId: "member", name: "worker", kind: "codex", workingDirectory: "C:\\work",
-      firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false });
+      firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false, senderPane: "w1:p7" });
     await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "model gpt-saved, effort machine default", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     await context.test("a parent link that was not stored prints the not-grouped line with the reason and exits 1", async () => {
       const groupedReply = hooks.reply;
       output.length = 0;
       hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
-      assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], options), 1);
+      assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], inPane), 1);
       assert.deepEqual([output[0], warnings], ["started, not grouped: worker on member in w1:p1", ["cairn: roster write failed", "cairn: do not retry"]]);
       hooks.reply = groupedReply;
       output.length = warnings.length = 0;
@@ -157,21 +160,26 @@ void test("the command dispatches one authenticated request and reports confirme
       const groupedReply = hooks.reply;
       hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
       assert.equal(await runLaneStartCommand(args, options), 0);
-      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", []]);
+      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", [noSender]]);
       hooks.reply = groupedReply;
     });
-    for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
-      [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
-      [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],
-      [{ outcome: "delivery-unconfirmed", reasonCode: "start-not-observed" }, "brief sent, start not seen"]] as const) {
+    const pane = { HERDR_PANE_ID: "w1:p7" };
+    for (const [unconfirmed, brief, caller, refused, why] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered", {}, undefined, CALLER_PANE_REFUSALS["no-pane-id"]],
+      [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered", { ...pane, CLAUDE_JOB_DIR: "/jobs/one" }, undefined, CALLER_PANE_REFUSALS["background-session"]],
+      [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed", pane, { refusal: "not-in-pane" }, CALLER_PANE_REFUSALS["not-in-pane"]],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1", pane, { refusal: "pane-unchecked", cause: "transport" }, `${CALLER_PANE_REFUSALS["pane-unchecked"]} (transport)`],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "start-not-observed" }, "brief sent, start not seen", {}, undefined, CALLER_PANE_REFUSALS["no-pane-id"]]] as const) {
       const { outcome } = unconfirmed;
       const reasonCode = "reasonCode" in unconfirmed ? unconfirmed.reasonCode : undefined;
       output.length = warnings.length = 0;
       hooks.reply = { ...facts, ...unconfirmed };
-      assert.equal(await runLaneStartCommand(args, options), 1);
+      // Without --standalone, a start in a pane first reads its caller's parent.
+      const unproven = { ...options, environment: { ...environment, ...caller }, checkPane: () => Promise.resolve(refused) };
+      assert.equal(await runLaneStartCommand("HERDR_PANE_ID" in caller ? [...args, "--standalone"] : args, unproven), 1);
+      assert.equal(requests.at(-1)?.senderPane, undefined);
       await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
-      assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
+      assert.deepEqual(warnings, [`cairn: the brief will show no sender: ${why}`, ...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
     }
     for (const facts of [{}, { nodeId: "member" }, { nodeId: "member", paneId: "w1:p2", code: "spawn-failed", message: "The shell on member took too long to start." }]) {
       hooks.reply = { relay: 1, outcome: "delivery-unconfirmed", ...facts };
@@ -248,7 +256,7 @@ void test("the command dispatches one authenticated request and reports confirme
         hooks.onFenceRead = () => undefined;
         if (laterReply === "unreachable") await rename(`${socketPath}.moved`, socketPath);
         assert.equal(requests.length - before, sends, String(line));
-        assert.match(exit === 0 ? output[0] ?? "" : warnings.join("\n"), line);
+        assert.match(exit === 0 ? output[0] ?? "" : warnings.filter(warning => warning !== noSender).join("\n"), line);
         if (exit !== 0 && line !== fenceLine) assert.doesNotMatch(warnings.join("\n"), /stale-fence/u);
         assert.equal(clock.pendingTimers(), 0);
       }
@@ -423,7 +431,7 @@ void test("managed resume confirms an operator assignment to the recorded leader
 void test("managed resume rejects an on-chain parent that differs from the recorded leader", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "assigned-elsewhere")));
 void test("managed resume refuses an on-chain alternate parent when both receipt reads fail", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "unreadable")));
 void test("managed resume reports a capacity refusal on its explicit node", () => withSharedPowerShell(async () => {
-  const { requests, hooks, lastPlacement, placementOffer, callCli } = managedStarts();
+  const { environment, requests, hooks, lastPlacement, placementOffer, callCli } = managedStarts();
   const before = requests.length;
   const resumeSessionId = "11111111-1111-4111-8111-111111111111";
   const resumeFlags = [...managed, "--resume", resumeSessionId];
@@ -441,8 +449,9 @@ void test("managed resume reports a capacity refusal on its explicit node", () =
       ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId), resumeOfferProof }
       : { relay: 1, outcome: "delivery-unconfirmed" };
   };
-  assert.match((await callCli(resumeFlags)).stderr, /repeat the same command and brief/u);
-  assert.partialDeepStrictEqual(lastPlacement(), { resumeSessionId, resumeOfferProof });
+  environment.HERDR_PANE_ID = "w1:p7";
+  try { assert.match((await callCli(resumeFlags)).stderr, /repeat the same command and brief/u); } finally { delete environment.HERDR_PANE_ID; }
+  assert.partialDeepStrictEqual(lastPlacement(), { resumeSessionId, resumeOfferProof, senderPane: "w1:p7" });
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay" }; };
   assert.match((await callCli(resumeFlags)).stderr, /Start unconfirmed/u);
   assert.deepEqual(lastPlacement(), requests[before + 2]);
@@ -501,27 +510,34 @@ void test("an unticketed standalone start skips the caller-parent read", () => w
 
 void test("a managed standalone start makes no grouping read and has no parent", () => withSharedPowerShell(async () => {
   const { requests, hooks, facts, plane, lastPlacement, placementOffer, args, environment, options, output, warnings, progress } = managedStarts();
-  const relayHook = hooks.onRelay;
+  const { onRelay, fenceSettled } = hooks;
+  let refusals = 1;
+  hooks.fenceSettled = true;
   const before = [requests.length, plane.handshakeHeaders.length];
   hooks.onRelay = () => {
     const { placement } = lastPlacement();
     hooks.reply = placement.confirmation === undefined
       ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
-      : { ...facts, outcome: "started" };
+      : refusals-- > 0 ? { relay: 1, outcome: "refused", code: "stale-fence" } : { ...facts, outcome: "started" };
   };
   try {
     // A terminal shows warnings and progress together, so the checker's note must start a line of its own.
     output.length = warnings.length = 0;
     const terminal = progress.length;
-    const noteOptions = { ...options, environment: { ...environment, CAIRN_TEST_APPROVAL_STDERR: "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n" },
+    const noteOptions = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7", CAIRN_TEST_APPROVAL_STDERR: "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n" },
       warn: (line: string) => progress.push(`${line}\n`) };
     assert.equal(await runLaneStartCommand([...args, "--managed", "--ticket", "CAI-4200", "--standalone"], noteOptions), 0);
     assert.match(progress.slice(terminal).join(""), /^cairn: lane check: not checked: ZZZ-1$/mu);
     assert.match(output.join("\n"), /standalone/u);
     assert.equal(output.at(-1), "No parent orchestrator");
     assert.equal(plane.handshakeHeaders.length, before[1]);
-    assert.ok(requests.slice(before[0]).every(request => request.parentName === undefined));
-  } finally { hooks.onRelay = relayHook; }
+    const sent = requests.slice(before[0]);
+    assert.ok(sent.every(request => request.parentName === undefined));
+    // Only the send that can launch names the caller's pane, and so does the second one, under a new start ID.
+    const confirmed = sent.filter(request => "placement" in request && request.placement.confirmation !== undefined);
+    assert.deepEqual(confirmed.map(request => request.senderPane), ["w1:p7", "w1:p7"]);
+    assert.equal(sent.filter(request => request.senderPane !== undefined).length, 2);
+  } finally { Object.assign(hooks, { onRelay, fenceSettled }); }
 }));
 
 void test("a repeated standalone start prints the same grouping text as the first for delivery unconfirmed", () => withSharedPowerShell(async () => {

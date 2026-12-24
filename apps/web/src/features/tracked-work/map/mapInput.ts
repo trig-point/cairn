@@ -33,6 +33,8 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
         state: task.state,
         ...(task.warning === undefined ? {} : { warning: task.warning }),
         ...(task.waitsFor === undefined ? {} : { waitsFor: task.waitsFor }),
+        ...(task.notRead === undefined ? {} : { notRead: task.notRead }),
+        ...(task.afterUnread === undefined ? {} : { afterUnread: task.afterUnread }),
         section: { id: String(task.section), label: title === undefined ? MAP_STYLE.untitledSection(task.section) : `${task.section}. ${title}` },
       };
     }),

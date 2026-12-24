@@ -2,6 +2,7 @@ import type { ExternalRef } from "@cairn/contract/tracked-work";
 import { readyTicketText, type PageMember, type ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import { formatEastern } from "../../shared/easternTime.ts";
+import { MAP_STYLE } from "../../shared/keel-map/mapStyle.ts";
 
 import { issuesByLane, ROW_STATE_WORDS, UNKEELED_LABEL, type IssueRow, type TaskOpenRequest } from "./issues/issuesModel.ts";
 import { ownerName, readyTicketOf, ticketElsewhere, type TicketElsewhere } from "./issuesBottomModel.ts";
@@ -25,6 +26,8 @@ export type TaskDetail = Readonly<{
   state: string;
   /** The outside event a keel task waits for. */
   waitsFor: string | null;
+  /** The unread or missing tickets a keel task comes after. */
+  afterUnread: string | null;
   complexity: string | null;
   lane: string;
   /** The Issues rows that open this panel, so it shows their state as they do. */
@@ -107,8 +110,9 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     flag: task.flag,
     section: section ? `${section.section}. ${section.title}` : String(task.section),
     wave: String(task.wave),
-    state: spoken(task.state),
+    state: task.notRead === undefined ? spoken(task.state) : `${spoken(task.state)}: ${MAP_STYLE.notReadReason(task.notRead)}`,
     waitsFor: task.waitsFor ?? null,
+    afterUnread: task.afterUnread === undefined ? null : MAP_STYLE.afterUnread(task.afterUnread),
     complexity: task.complexity,
     lane: readyText(detail, task.task, issueRef) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp)),
     rows: rowsOpening(detail, { kind: "task", task: task.task }),
@@ -136,6 +140,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     wave: null,
     state: ticket.workflowStateName,
     waitsFor: null,
+    afterUnread: null,
     complexity: null,
     lane: readyText(detail, null, ticket.issueRef) ?? laneText(detail, ticket.issueRef, null, lanesSetUp),
     rows: rowsOpening(detail, request),

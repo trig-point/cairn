@@ -37,6 +37,12 @@ export function sectionGroups(keel: Keel, state: KeelTask["state"]): TaskGroup[]
 export const inFlightElsewhere = (keel: Keel): TaskGroup[] =>
   sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task) !== null) }, "in-flight");
 
+/** The keel tasks listed under Other open issues whatever project holds their ticket. */
+export const listedGroups = (keel: Keel | null) => {
+  const groups = (state: KeelTask["state"]) => (keel === null ? [] : sectionGroups(keel, state));
+  return { ready: groups("ready"), waiting: groups("waiting"), "not-read": groups("not-read"), "not-found": groups("not-found") };
+};
+
 /** Open and not started: the Issues view lists started tickets with no lane under its lanes. */
 const notStarted = (member: PageMember) => member.category !== "completed" && member.category !== "canceled" && member.category !== "started";
 
@@ -59,16 +65,16 @@ export const readyTicketOf = ({ readyTickets }: ProjectDetail, task: string | nu
 /** The ready tickets that no row of Other open issues shows, so every ticket the project counts is on the page. */
 export function readyWithoutRow(detail: ProjectDetail): ReadyTicket[] {
   const { keel } = detail;
-  const groups = keel === null ? [] : [...inFlightElsewhere(keel), ...sectionGroups(keel, "ready"), ...sectionGroups(keel, "waiting")];
+  const groups = [...Object.values(listedGroups(keel)).flat(), ...(keel === null ? [] : inFlightElsewhere(keel))];
   const shown = new Set([...groups.flatMap(({ tasks }) => tasks.map(({ task }) => readyTicketOf(detail, task, null))),
     ...outsideKeel(detail).openUnassigned.map(({ issueRef }) => readyTicketOf(detail, null, issueRef))]);
   return (detail.readyTickets ?? []).filter((ticket) => !shown.has(ticket));
 }
 
-/** Whether Other open issues lists anything: a ready or waiting keel task, one in flight in another project, an open ticket outside the keel with no lane, or a ready ticket without a row. */
+/** Whether Other open issues lists anything: a keel task that is ready, waiting, not read or not found, one in flight in another project, an open ticket outside the keel with no lane, or a ready ticket without a row. */
 export function hasOtherOpen(detail: ProjectDetail): boolean {
   const keel = detail.keel;
-  return (keel !== null && (sectionGroups(keel, "ready").length > 0 || sectionGroups(keel, "waiting").length > 0 || inFlightElsewhere(keel).length > 0))
+  return Object.values(listedGroups(keel)).some((groups) => groups.length > 0) || (keel !== null && inFlightElsewhere(keel).length > 0)
     || outsideKeel(detail).openUnassigned.length > 0 || readyWithoutRow(detail).length > 0;
 }
 
