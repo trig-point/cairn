@@ -215,10 +215,10 @@ export class ReadyWaits {
     }
   }
 
-  /** An abandoned project has no waits. */
-  answer(item: TrackedItem, staleAfterMs: number | null): ReadyWaitsAnswer {
+  /** An abandoned project has no waits. `loaded` hands over the reads this same synchronous pass took from the store; they also feed the kept index, so never pass older ones. */
+  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence): ReadyWaitsAnswer {
     if (item.abandonment !== null) return { waits: [], cannotTell: [], switchedOff: [] };
-    return readyWaits(this.#load(item, staleAfterMs, this.readFleet()));
+    return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded));
   }
 
   /** The current lanes when they differ from the last call's, so a repeated list skips a pass. */
@@ -244,10 +244,10 @@ export class ReadyWaits {
     this.#options.diagnostics?.(`Tracked work: the waits of ${itemId} ${what}.`);
   }
 
-  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined): ReadyWaitsInput {
+  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded = (wanted: TrackedItem): Evidence => evidenceOf(this.#options.store, wanted)): ReadyWaitsInput {
     const { store } = this.#options;
     const now = this.#now();
-    const board = this.#boardNow();
+    const board = this.#boardNow(loaded);
     const rows = store.readyWaits(item.itemId);
     const holders = new Map<string, boolean>();
     // A membership read can be half a megabyte, so each holder is read once for all the tickets it holds.
@@ -259,17 +259,17 @@ export class ReadyWaits {
       holders.set(holder.itemId, current);
       return current;
     };
-    const readiness = readinessOf(item, evidenceOf(store, item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
+    const readiness = readinessOf(item, loaded(item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
     return { rows, readiness, fleet, issueOf: board.issueOf, keyOf: (issueRef) => board.keys.get(refKey(issueRef)), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
       now, startedAt: this.#startedAt };
   }
 
   /** Who holds each ticket across the projects, rebuilt only after a project or membership read landed. */
-  #boardNow(): Board {
+  #boardNow(loaded: (item: TrackedItem) => Evidence): Board {
     const { store } = this.#options;
     const stamp = store.membershipStamp();
     if (this.#board?.stamp === stamp) return this.#board;
-    const items = store.listItems().map((item) => ({ item, evidence: { ...evidenceOf(store, item), links: [], merges: [] } }));
+    const items = store.listItems().map((item) => ({ item, evidence: { ...loaded(item), links: [], merges: [] } }));
     const keys = new Map(items.flatMap(({ evidence }) => (newestConfirmed(evidence.membership)?.snapshot?.members ?? [])
       .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member.identifier.toUpperCase()] as const] : [])));
     return this.#board = { stamp, ticketsOf: buildKeelTicketResolver(items, 0, () => null), issueOf: ticketIndex(items), keys };

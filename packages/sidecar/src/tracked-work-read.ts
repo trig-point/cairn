@@ -45,7 +45,7 @@ export type TrackedWorkAccess = Readonly<{
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
   /** Absent on a host that never watches lanes. */
-  readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null) => ReadyWaitsAnswer }> | undefined;
+  readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
 }>;
 
 /**
@@ -355,6 +355,8 @@ export function createTrackedWorkDispositions(
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
     return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
       const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+      const loaded = new Map(items.map(({ item, evidence }) => [item.itemId, evidence]));
+      const evidenceOf = (item: TrackedItem): ItemEvidence => loaded.get(item.itemId) ?? loadItemEvidence(store, item);
       const reading = readFleet();
       const fleet = reading ?? NO_FLEET;
       const issueOf = ticketIndex(items);
@@ -366,7 +368,7 @@ export function createTrackedWorkDispositions(
         lostAttempts: store.lostAttempts(),
         outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
         readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
-          : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs)])),
+          : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },
       };

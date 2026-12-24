@@ -10,7 +10,7 @@ import { decodeTrackedWorkPage, decodeTrackedWorkSummary, type NotReportingReaso
 import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
 import { TrackerDriverRegistry, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
+import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
@@ -415,4 +415,26 @@ void test("a project without lanes shows no wait fields, and one with nothing to
   run.membership("board", { "CAI-1": "started" });
   run.pass();
   assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 0, switchedOff: [] }, tickets: [] });
+});
+
+void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
+  const run = host(context);
+  // Each keeps its own index, so neither can lend the other a fresh one.
+  const fromStore = new ReadyWaits({ store: run.store, now: () => run.state.now, fleet: () => run.state.fleet as FleetReading });
+  const itemId = run.register("board");
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]);
+  run.links("CAI-1");
+  run.state.fleet = fleetOf([agent({ id: "lane-a", ticket: "WEB-4" })], { "node-off": "offline" });
+  run.later(10);
+  run.pass();
+  const both = () => {
+    const loaded = new Map(run.store.listItems().map((item) => [item.itemId, loadItemEvidence(run.store, item)]));
+    const answer = run.waits.answer(run.store.item(itemId)!, STALE_MS, (item) => loaded.get(item.itemId)!);
+    assert.deepEqual(answer, fromStore.answer(run.store.item(itemId)!, STALE_MS));
+    return { waits: answer.waits.map(({ issueRef }) => issueRef.externalId), cannotTell: answer.cannotTell.map(({ issueRef }) => issueRef.externalId), switchedOff: answer.switchedOff };
+  };
+  assert.deepEqual(both(), { waits: ["id-CAI-1"], cannotTell: ["id-CAI-2"], switchedOff: ["node-off machine"] });
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }, { "CAI-1": "WEB-4" });
+  assert.deepEqual(both(), { waits: [], cannotTell: ["id-CAI-2"], switchedOff: ["node-off machine"] }, "the new key in Linear joins the lane to its ticket");
 });
