@@ -12,6 +12,10 @@
       "types": "./dist/yo-adapter/setup.d.ts",
       "import": "./dist/yo-adapter/setup.js"
     },
+    "./dispatch-roster": {
+      "types": "./dist/dispatch-roster.d.ts",
+      "import": "./dist/dispatch-roster.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"

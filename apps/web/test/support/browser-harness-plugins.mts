@@ -286,6 +286,22 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       '}',
     ].join("\n"),
   },
+  {
+    pluginName: "codex-accounts-browser-harness",
+    publicId: "/codex-accounts-browser-harness.js",
+    virtualId: "\0codex-accounts-browser-harness",
+    source: [
+      'import "/src/styles.css";',
+      'import { createElement } from "react";',
+      'import { createRoot } from "react-dom/client";',
+      'import { QueryClient, QueryClientProvider } from "@tanstack/react-query";',
+      'import { CodexAccounts } from "/src/features/settings/providers/CodexAccounts.tsx";',
+      'export function mountCodexAccounts(container) {',
+      '  const list = createElement(CodexAccounts, { operator: true, snapshot: undefined, listLabel: "Codex accounts" });',
+      '  createRoot(container).render(createElement(QueryClientProvider, { client: new QueryClient() }, list));',
+      '}',
+    ].join("\n"),
+  },
 ];
 
 export function createBrowserHarnessPlugins(): Plugin[] {
