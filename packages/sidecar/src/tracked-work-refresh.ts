@@ -21,6 +21,7 @@ import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX
 import { LINK_SWEEP_MS, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
+import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
@@ -50,6 +51,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   discover?: () => void;
   /** Called with each evaluated item after its follow-ups are planned. */
   notices?: KeelNotices | undefined;
+  /** Called with each evaluated item too, and with every item after a pull request read or a lane change. */
+  waits?: ReadyWaits | undefined;
   /** Filled at each connection's pass. */
   teamKeys?: LinearTeamKeys | undefined;
   /** Asked at each connection's pass whether Linear still sends its webhook. */
@@ -154,6 +157,10 @@ export class TrackedWorkRefresher {
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
+  readonly #waits: ReadyWaits | undefined;
+  /** The last pass started by a list of lanes; the next one runs after it. */
+  #lanePass: Promise<void> = Promise.resolve();
+  #lanePassQueued = false;
   readonly #teamKeys: LinearTeamKeys | undefined;
   readonly #webhooks: LinearWebhookRegistry | undefined;
   readonly #onKeelSource: (repository: string) => void;
@@ -177,6 +184,7 @@ export class TrackedWorkRefresher {
     this.#awaiting = options.awaitingConnections === true;
     this.#discover = options.discover ?? (() => {});
     this.#notices = options.notices;
+    this.#waits = options.waits;
     this.#teamKeys = options.teamKeys;
     this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
@@ -267,6 +275,30 @@ export class TrackedWorkRefresher {
   readSignals(store: Pick<WebhookStore, "pending" | "settle"> | undefined): void {
     this.#signals = store;
     this.#rearm();
+  }
+
+  /** Called for every list of lanes a machine sends. Calls in one tick are one pass, and a list that changes nothing reads no project. */
+  lanesListed(): void {
+    const waits = this.#waits;
+    if (waits === undefined || this.#lanePassQueued || this.#shutdown.signal.aborted) return;
+    this.#lanePassQueued = true;
+    this.#lanePass = this.#lanePass.then(() => yieldToEventLoop()).then(async () => {
+      this.#lanePassQueued = false;
+      const fleet = this.#shutdown.signal.aborted ? undefined : waits.changedLanes();
+      if (fleet !== undefined) await this.#judgeWaits(fleet);
+    }).catch(this.#diagnostics);
+    this.#spawn(this.#lanePass);
+  }
+
+  /** Every project, since a ticket's lane or pull request can end a wait in another project's plan. */
+  async #judgeWaits(fleet = this.#waits?.readFleet()): Promise<void> {
+    if (this.#waits === undefined) return;
+    for (const item of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return;
+      const policy = this.#policies.get(item.projectRef.connectionId);
+      if (policy !== undefined) this.#waits.evaluate(item, policy.staleAfterMs, fleet);
+    }
   }
 
   /** Aborts when `stop` is called. */
@@ -530,6 +562,7 @@ export class TrackedWorkRefresher {
     } catch (error) {
       this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+    this.#waits?.evaluate(item, policy.staleAfterMs);
   }
 
   /** Links wait while membership fails for a reason a repeat cannot clear: no connection, credential or quota to read them with. */
@@ -1077,6 +1110,7 @@ export class TrackedWorkRefresher {
       this.#linkSweeps.set(itemId, sweep);
       return sweep;
     }));
+    await this.#judgeWaits();
     if (this.#gridTick === tickAt && this.#nextStatusRead === undefined) this.#queueStatusRead({ tickAt, found: new Set(found.flat()) });
   }
 
@@ -1130,6 +1164,7 @@ export class TrackedWorkRefresher {
         if (read !== undefined && link !== undefined) this.#storeStatus(ref, read, { startedAt, itemId: link.itemId, tickAt, confirmAt: tickAt });
       }
     }).map((read) => read.catch(this.#diagnostics)));
+    if (due.length > 0) await this.#judgeWaits();
   }
 
   #statusDue(key: string, at: number): boolean {
@@ -1276,7 +1311,7 @@ export async function startTrackedWork(options: Readonly<{
   schedule?: LeaseScheduler;
   fetchRequest?: typeof fetch;
   /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
-  keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined;
+  keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
   const { quota, linearVault: vault, diagnostics } = options;
@@ -1349,6 +1384,7 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel = undefined;
   };
   const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
+  const waits = store === undefined || options.keelNotices === undefined ? undefined : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics });
   const teamKeys = new LinearTeamKeys(diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
@@ -1358,7 +1394,8 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource });
+  const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();
   webhooks?.load();
@@ -1428,6 +1465,7 @@ export async function startTrackedWork(options: Readonly<{
     },
     stop: async () => {
       open = false;
+      stopLaneLists?.();
       retryCancel?.();
       // A vault read past the wait finishes alone, and `open` drops what it returns.
       const vaultSettled = new Promise<void>((settle) => {

@@ -24,6 +24,8 @@ import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracke
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
+import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
@@ -509,7 +511,7 @@ const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connec
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[] } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[] } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -580,7 +582,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, onKeelSource: options.onKeelSource, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -985,6 +987,20 @@ void test("a ready ticket that starts keeps its link and status reads on the sam
     await run.poll(5);
   }
   assert.deepEqual(reads, [[1, 1], [1, 2], [2, 3], [2, 4], [2, 5], [3, 6]]);
+  await run.refresher.stop();
+});
+
+void test("a pull request that a link sweep finds on a ready ticket ends its wait before the project is polled again", async () => {
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: statusGithub().status, linkedKeel: KEEL_SOURCE, fleet: () => ({ roster: [], stamping: new Set(["host"]), notReporting: new Map() }) });
+  run.link("1", [], X, "unstarted");
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  await run.poll(0);
+  const issueRef = { connectionId: "linear-work", externalId: "1" };
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: NOW.toISOString(), cover: null, planKey: "CAI-1" }]);
+  run.members[0]!.prs.push(cairnPr(1));
+  run.fireDue(30);
+  await run.refresher.idle();
+  assert.deepEqual(run.store.readyWaits(run.itemId), [{ issueRef, since: null, cover: { kind: "pull-request", id: cairnPr(1) }, planKey: "CAI-1" }]);
   await run.refresher.stop();
 });
 
@@ -2553,7 +2569,7 @@ void test("a Settings connection's key reaches no diagnostic or store row when L
  * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
  * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
  */
-async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ keelNotices?: Parameters<typeof startTrackedWork>[0]["keelNotices"]; ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
   const statePath = join(directory, `${name}.json`);
   const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
   if (seeded.kind !== "opened") return assert.fail(seeded.kind);
@@ -2577,6 +2593,19 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   } });
   return { started, access: started.access!, printed, messages, logged };
 }
+
+void test("a list of lanes reaches the waits until the stop, and a fleet read that throws never reaches the feed", async () => {
+  const listeners = new Set<() => void>();
+  const { started, logged } = await startWith("lane-lists", vaultOf(() => Promise.resolve(undefined)), { keelNotices: {
+    reports: { submitNotice: () => {} }, director: () => undefined, fleet: () => { throw new Error("no feed"); },
+    onLaneList: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  } });
+  assert.equal(listeners.size, 1);
+  for (const listener of listeners) listener();
+  await logged("Tracked work: the lanes of ready tickets were not read: no feed");
+  await started.stop();
+  assert.equal(listeners.size, 0);
+});
 
 const CONFIG_ONLY = [{ connectionId: "config-work", workspace: "config-ws" }];
 const readOf = (connectionId: string) => `Tracked work: read ${connectionId}/`;
