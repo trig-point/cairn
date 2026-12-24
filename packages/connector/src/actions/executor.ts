@@ -566,9 +566,9 @@ const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
 const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
-// The one ceiling for each GitHub lane shell step: finding the shell, sending its setup, and waiting for the
-// ready marker. Windows PowerShell setup measured 0.7 to 1.4 s, and once took more than 2 s (CAI-5669).
-export const GITHUB_LANE_SHELL_CEILING_MS = { win32: 10_000, posix: 2_000 } as const;
+// Bounds finding the lane shell, sending its setup and waiting for the ready marker (Windows: the wait has its own).
+// Setup measured 0.7 to 1.4 s and once over 2 s on Windows (CAI-5669), 1.7 to 2.4 s in Mac login shells.
+export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -4449,10 +4449,23 @@ export class ActionExecutor {
 
   private async prepareGitHubLaneShell(entry: PendingAction, paneId: string, repo: string | undefined,
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
+    if (this.githubLaneCommands === undefined) return;
+    const startedAtMs = this.clock();
+    const elapsed = () => Math.round(this.clock() - startedAtMs);
+    try {
+      await this.runGitHubLaneShellSetup(entry, paneId, repo, terminalId, claude, announce, environment);
+      this.onDiagnostic(`GitHub lane shell setup confirmed after ${elapsed()} ms`);
+    } catch (error) {
+      this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}`);
+      throw error;
+    }
+  }
+
+  private async runGitHubLaneShellSetup(entry: PendingAction, paneId: string, repo: string | undefined,
+    terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
-    const ceilingMs = this.platform === "win32" ? GITHUB_LANE_SHELL_CEILING_MS.win32 : GITHUB_LANE_SHELL_CEILING_MS.posix;
-    const deadline = Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
+    const deadline = Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
@@ -4471,7 +4484,7 @@ export class ActionExecutor {
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
       cause = "GitHub lane shell did not confirm setup.";
       awaitingMarker = true;
-      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
+      const readyDeadline = shell === undefined ? deadline : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
       while (!readyDeadline.expired()) {
         if (await stat(ready).then(() => true, () => false)) { awaitingMarker = false; return; }
         await this.waitForLaunchPoll(readyDeadline);

@@ -190,6 +190,9 @@ class ClaudeSessionIndex {
   public readonly drops = new Map<string, number>();
   public readonly sentIdCounts = new SentIdCounts();
   public permissionMode: LivePermissionMode | undefined;
+  /** A `permission-mode` line has no timestamp, so it is dated by the newest one at or before it. */
+  public permissionModeAt: number | undefined;
+  public newestRecordAt: number | undefined;
   private readonly records = new RecordChain();
   private readonly itemsById = new Map<string, IndexedItem>();
   private readonly agentByMessage = new Map<string, IndexedItem>();
@@ -215,7 +218,12 @@ class ClaudeSessionIndex {
   }
 
   public apply(record: ParsedRecord, nextOffset: number): void {
-    if (record.permissionMode !== undefined) this.permissionMode = record.permissionMode ?? undefined;
+    const at = Date.parse(record.recordedAt ?? "");
+    if (!Number.isNaN(at)) this.newestRecordAt = Math.max(at, this.newestRecordAt ?? at);
+    if (record.permissionMode !== undefined) {
+      this.permissionMode = record.permissionMode ?? undefined;
+      this.permissionModeAt = this.newestRecordAt;
+    }
     if (this.permissionOnly) {
       this.records.endOffset = nextOffset;
       return;
@@ -437,13 +445,15 @@ function permissionState(state: SessionState): SessionState {
   if (state.permissionOnly) return state;
   const index = new ClaudeSessionIndex(0, true);
   index.permissionMode = state.index.permissionMode;
+  index.permissionModeAt = state.index.permissionModeAt;
+  index.newestRecordAt = state.index.newestRecordAt;
   index.endOffset = state.index.endOffset;
   return { ...state, permissionOnly: true, index };
 }
 
 function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, permissionOnly: boolean): ParsedRecord[] {
   const parsed = records.map((record) => parseClaudeRecord(record, clipBytes));
-  return permissionOnly ? parsed.filter((record) => record.permissionMode !== undefined) : parsed;
+  return permissionOnly ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
 type ClaudeTranscriptReaderOptions = Readonly<{
@@ -472,7 +482,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     this.options = options;
   }
 
-  public async readPermissionMode(sessionId: string): Promise<LivePermissionMode | undefined> {
+  /** `processStartedAt` drops a mode an earlier process of this session recorded: a resume keeps the file. */
+  public async readPermissionMode(sessionId: string, processStartedAt?: number): Promise<LivePermissionMode | undefined> {
     return await this.withSessionLock(sessionId, async () => {
       const chat = this.sessions.get(sessionId);
       const held = chat ?? this.permissionSessions.get(sessionId);
@@ -484,7 +495,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       this.permissionSessions.set(sessionId, permissionState(state));
       if (chat !== undefined) this.sessions.set(sessionId, state);
-      return state.index.permissionMode;
+      const { permissionMode, permissionModeAt = -Infinity } = state.index;
+      return processStartedAt === undefined || permissionModeAt >= processStartedAt ? permissionMode : undefined;
     });
   }
 
@@ -647,7 +659,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       followCursor ??= page.followCursor;
       parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, permissionOnly));
-      if (page.reachedStart || (permissionOnly && parsed.length > 0)) {
+      if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
         break;
       }
       beforeCursor = page.beforeCursor;
