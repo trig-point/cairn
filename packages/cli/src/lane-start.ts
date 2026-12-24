@@ -25,7 +25,7 @@ import { runLaneRecentCommand } from "./lane-recent.ts";
 import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
-import { LANE_PARENT_USAGE, runLaneParentCommand } from "./lane-parent.ts";
+import { LANE_PARENT_USAGE } from "./lane-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
@@ -739,10 +739,9 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   }
 }
 
-/** parent, set-parent, set-ticket and stop, which act through this machine's lane connection to the plane. */
+/** set-parent, set-ticket and stop, which act through this machine's lane connection to the plane. */
 function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions): Promise<number> | undefined {
   const connect = (signal: AbortSignal, report: (line: string) => void) => connectLanePlane(options.environment, signal, report);
-  if (args[0] === "parent") return runLaneParentCommand(args.slice(1), { ...options, connect });
   if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect });
   if (args[0] === "set-ticket") return runLaneSetTicketCommand(args.slice(1), { ...options, connect });
   if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
