@@ -1184,22 +1184,15 @@ async function prepareForAccountLogin(inputs: ModelGatewayResourceInputs, plan: 
   // On an earlier pin the person is asked first, so the server is not down while the question waits.
   const askFirst = earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined;
   const stop = () => stopForSignIn(inputs, plan, existing, loginContainerId);
-  const before = askFirst ? undefined : await stop();
+  const before = await stopWhen(!askFirst, stop);
   if (before !== undefined) return before;
-  const incomplete = (signInRequired = false): string => {
-    inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
-    if (signInRequired) inputs.onLoginIncomplete?.();
-    return "TeamClaude login incomplete.";
-  };
+  const incomplete = (signInRequired = false): string => teamClaudeLoginIncomplete(inputs, signInRequired);
   let interrupted = false;
   const interruption = new AbortController();
   const onInterrupt = (): void => { interrupted = true; interruption.abort(); };
   try {
-    const consent = confirmed || await (inputs.confirmTeamClaudeLogin
-      ?? (() => confirmLogin("Start TeamClaude login? [Y/n] ", inputs.loginPrompt)))();
-    if (!consent) return incomplete(true);
-    const after = askFirst ? await stop() : undefined;
-    if (after !== undefined) return typeof after === "string" ? companyAccountRetry(inputs, after) : after;
+    const ended = await consentThenStop(inputs, confirmed, askFirst, stop);
+    if (ended !== undefined) return ended;
     // Keep the parent alive long enough to print the retry after a stop, and end the login and its paste file.
     for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
     for (let attempt = 1; attempt <= GATEWAY_LOGIN_ATTEMPTS; attempt += 1) {
@@ -1220,12 +1213,38 @@ async function prepareForAccountLogin(inputs: ModelGatewayResourceInputs, plan: 
       }
     }
   } catch (error) {
-    if (error instanceof ConfigPublicationError) throw error;
-    return incomplete();
+    return afterLoginError(error, incomplete);
   } finally {
     for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt);
   }
   return undefined;
+}
+
+function teamClaudeLoginIncomplete(inputs: ModelGatewayResourceInputs, signInRequired: boolean): string {
+  inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
+  if (signInRequired) inputs.onLoginIncomplete?.();
+  return "TeamClaude login incomplete.";
+}
+
+type SignInStop = () => ReturnType<typeof stopForSignIn>;
+
+async function stopWhen(now: boolean, stop: SignInStop): ReturnType<SignInStop> {
+  return now ? stop() : undefined;
+}
+
+/** Returns what ends the sign-in before it starts, or nothing. */
+async function consentThenStop(inputs: ModelGatewayResourceInputs, confirmed: boolean, stopAfter: boolean, stop: SignInStop): ReturnType<SignInStop> {
+  const consent = confirmed || await (inputs.confirmTeamClaudeLogin
+    ?? (() => confirmLogin("Start TeamClaude login? [Y/n] ", inputs.loginPrompt)))();
+  if (!consent) return teamClaudeLoginIncomplete(inputs, true);
+  const stopped = await stopWhen(stopAfter, stop);
+  return typeof stopped === "string" ? companyAccountRetry(inputs, stopped) : stopped;
+}
+
+// A record that could not be saved is not a sign-in that did not finish.
+function afterLoginError(error: unknown, incomplete: () => string): string {
+  if (error instanceof ConfigPublicationError) throw error;
+  return incomplete();
 }
 
 type TeamClaudeLoginResult = DockerCommandResult & Readonly<{ helperStopped?: boolean; cleanupFailed?: boolean }>;

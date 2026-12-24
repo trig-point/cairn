@@ -3736,7 +3736,7 @@ type EarlierClaude = ReturnType<typeof earlierTeamClaude>;
 function signingInSaves(adapter: FakeDockerAdapter): void {
   const run = adapter.run.bind(adapter);
   adapter.run = (argumentsList, outputMode) => {
-    if (argumentsList.includes("login") && adapter.loginResult instanceof Error === false && (adapter.loginResult as DockerCommandResult).exitCode === 0) {
+    if (argumentsList.includes("login") && !(adapter.loginResult instanceof Error) && adapter.loginResult.exitCode === 0) {
       adapter.accountFileExists = true;
       adapter.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS;
     }
