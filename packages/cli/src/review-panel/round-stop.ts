@@ -5,6 +5,7 @@ import type { SeatOutcome } from "@cairn/contract/review-panel";
 const repeatable = new Set([
   "Review ownership unknown", "Review launch lock unavailable", "Review launch identity unverified",
   "Review process identity unavailable", "Review process census unavailable", "Review process census incomplete",
+  "Review start refused: no slot is free",
   "Review process could not start", "Review calibration stopped", "Review calibration owner changed",
   "Seat route could not be reached", "Seat route stopped sending data", "Seat route returned an invalid HTTP response",
   "Seat route listener could not be confirmed",

@@ -34,7 +34,7 @@ function scratch(context: TestContext, parent = tmpdir()) {
 const admissionUrl = new URL("../src/review-admission/admission.ts", import.meta.url).href;
 const hostUrl = new URL("../src/review-admission/admission-host.ts", import.meta.url).href;
 
-function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id: string, mode = "reserve") {
+function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id: string, mode = "reserve", slots = 1) {
   const messages = new Map<string, ReturnType<typeof Promise.withResolvers<number>>>();
   for (const event of ["queued", "waiting", "granted"]) messages.set(event, Promise.withResolvers<number>());
   let pending = "";
@@ -46,7 +46,7 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
       import { DatabaseSync } from "node:sqlite";
       import { ReviewAdmission } from ${JSON.stringify(admissionUrl)};
       import { reviewProcessIdentity } from ${JSON.stringify(hostUrl)};
-      const [directory, id, mode, boot] = process.argv.slice(1);
+      const [directory, id, mode, boot, slots] = process.argv.slice(1);
       const send = (event, pid = process.pid) => console.log(event, pid);
       const finish = once(process.stdin, "data");
       if (mode === "lock") {
@@ -60,8 +60,10 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
       } else {
         const signal = new AbortController().signal;
         let now = 0;
-        const admission = await ReviewAdmission.open(directory, { boot, now: () => { if (mode !== "launch") now += 2000; return now; },
+        const step = mode === "run" ? 40_000 : mode === "launch" ? 0 : 2_000;
+        const admission = await ReviewAdmission.open(directory, { boot, now: () => now += step,
           wall: () => 0, inspect: reviewProcessIdentity });
+        admission.panelSlots = Number(slots);
         const stderr = process.stderr.write.bind(process.stderr);
         process.stderr.write = line => {
           if (line.startsWith("Waiting for review capacity")) {
@@ -70,17 +72,18 @@ function contender(context: TestContext, fixture: ReturnType<typeof scratch>, id
           }
           return stderr(line);
         };
-        admission.enqueue(id, "fixture");
+        admission.enqueue(id, "seats-" + id);
         send("queued");
         await admission.grant(id, signal);
-        if (mode === "launch") await admission.launch(id, signal, record => record(process.pid));
+        if (mode === "launch" || mode === "run") await admission.launch(id, signal, record => record(process.pid));
+        if (mode === "run") admission.endBurst(id);
         send("granted");
         await finish;
         await admission.finish(id, true);
         admission.close();
         process.stdin.pause();
       }
-    `, fixture.directory, id, mode, boot],
+    `, fixture.directory, id, mode, boot, String(slots)],
     receive(chunk) {
       pending += chunk.toString();
       const lines = pending.split("\n");
@@ -178,6 +181,37 @@ void test("Windows grants the last review slot to one process at a time and name
   second.tool.send("finish");
   await second.tool.exited;
   assert.equal(readPhase(fixture.directory, "second"), undefined);
+});
+
+void test("Windows runs panels with different seats together up to the setting and holds the next", windows, async context => {
+  const fixture = scratch(context);
+  await provisionReviewAdmission(nodeId, fixture.directory);
+  const first = contender(context, fixture, "first", "run", 2);
+  const holder = await first.next("granted");
+  const second = contender(context, fixture, "second", "run", 2);
+  await second.next("granted");
+  const third = contender(context, fixture, "third", "run", 2);
+  assert.equal(await Promise.race([third.next("waiting"), third.next("granted")]), holder);
+  assert.equal(readPhase(fixture.directory, "third"), "queued");
+  first.tool.send("finish");
+  await first.tool.exited;
+  await third.next("granted");
+  for (const running of [second, third]) {
+    running.tool.send("finish");
+    await running.tool.exited;
+  }
+});
+
+void test("Windows names no holder while only the start spacing holds a panel back", windows, async context => {
+  const fixture = scratch(context);
+  await provisionReviewAdmission(nodeId, fixture.directory);
+  const first = contender(context, fixture, "first", "run", 2);
+  await first.next("granted");
+  const second = contender(context, fixture, "second", "launch", 2);
+  await second.next("queued");
+  assert.ok(Number.isNaN(await Promise.race([second.next("waiting"), second.next("granted")])));
+  first.tool.send("finish");
+  await first.tool.exited;
 });
 
 void test("Windows launch lock excludes another process and preserves the lock file", windows, async context => {
