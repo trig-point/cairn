@@ -2224,60 +2224,32 @@ void test("a Windows new start with a silent shell is still refused after 10 s",
   await assertSilentStartRefused(context, "windowsLane");
 });
 
-void test("a second resume types nothing into a shell that still holds the first setup line", async context => {
-  const { harness, marker, resume, stepTo } = await slowShell(context, "githubLane");
-  const first = resume();
-  await stepTo(60_000, () => first.state.done);
-  await first.finished;
+void test("a Windows resume whose preparation is slow still leaves 20 s of its budget", async context => {
+  const { harness, resume, stepTo } = await slowShell(context, "windowsLane");
+  // The setup line leaves late: 35 of the 60 s are gone when the wait for its marker starts.
+  harness.daemon.beforeShellSetup = () => { harness.clock.advance(35_000); };
+  const asked = resume();
 
-  const second = resume();
-  await stepTo(harness.clock.now() + 2_000, () => second.state.done);
-  assert.equal(second.state.done, false, String(second.state.error));
-  assert.equal(harness.daemon.shellInputs.length, 1);
-  await writeFile(marker(), "");
-  await stepTo(harness.clock.now() + 2_000, () => second.state.done);
-  await second.finished;
+  await stepTo(60_000, () => asked.state.done);
+  await asked.finished;
 
-  assert.equal(second.state.error, undefined);
-  assert.equal(harness.daemon.shellInputs.length, 1);
-  assert.equal(harness.daemon.starts.length, 1);
+  assert.ok(harness.clock.now() >= 40_000 && harness.clock.now() < 41_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
 });
 
-void test("a start that needs another setup types its own line into a shell still holding one", async context => {
+void test("an aborted resume stops waiting for its shell", async context => {
   const { harness, resume, stepTo } = await slowShell(context, "githubLane");
-  const first = resume();
-  await stepTo(60_000, () => first.state.done);
-  await first.finished;
+  const asked = resume();
+  await stepTo(2_000, () => asked.state.done);
+  const refused = () => harness.diagnostics.some(line => line.startsWith("GitHub lane shell setup refused"));
 
-  // An orchestrator's shell is told another agent kind, so its setup line differs.
-  harness.receive(startPayload("claude", { workingDirectory: harness.directory, name: "other-orch" }), "start-other-setup");
-  await until(() => harness.daemon.shellInputs.length === 2 || harness.frames.length > 0, "the second setup line");
+  harness.executor.stop();
+  await stepTo(60_000, refused);
+  // The resume answers only once its undoing has finished, and the folder cannot be removed before that.
+  await asked.finished;
 
-  assert.equal(harness.daemon.shellInputs.length, 2);
-});
-
-void test("once a later setup is confirmed, the earlier one is typed again when wanted", async context => {
-  const { harness, marker, resume, stepTo } = await slowShell(context, "githubLane");
-  const first = resume();
-  await stepTo(60_000, () => first.state.done);
-  await first.finished;
-  // The shell catches up: it reads the first line, then the second.
-  harness.daemon.runShellSetup = async () => {
-    await writeFile(marker(0), "");
-    await writeFile(marker(1), "");
-  };
-  harness.receive(startPayload("claude", { workingDirectory: harness.directory, name: "other-orch" }), "start-other-setup");
-  await until(() => harness.frames.length > 0, "the second setup's answer");
-  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
-  harness.daemon.listed = [];
-  harness.daemon.runShellSetup = async () => { await writeFile(marker(2), ""); };
-
-  const again = resume();
-  await stepTo(harness.clock.now() + 2_000, () => again.state.done);
-  await again.finished;
-
-  assert.equal(again.state.error, undefined);
-  assert.equal(harness.daemon.shellInputs.length, 3, harness.diagnostics.join("\n"));
+  assert.ok(harness.clock.now() < 3_000, String(harness.clock.now()));
+  assert.equal(harness.daemon.starts.length, 0);
 });
 
 void test("the restart sweep's resume waits for a slow shell as the command line's does", async context => {

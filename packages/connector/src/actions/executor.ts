@@ -591,6 +591,10 @@ const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
 const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
+const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
+const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
+const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -807,8 +811,9 @@ type LocalResumeAttempt = {
   identityRestoreFailed?: true;
 };
 
-/** A setup line that was sent and not confirmed; the shell may not have read it yet. */
-type WaitingLaneShellSetup = Readonly<{ paneId: string; setup: string; directory: string }>;
+const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
+  LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED, GITHUB_LANE_UNAVAILABLE,
+]);
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
@@ -821,7 +826,9 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
     const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
   }
-  return (reason.code === "daemon-refused" ? reason.cause : undefined) ?? `Session resume refused (${reason.code}).`;
+  // Other causes can be bare Herdr codes, so only the shell setup's own sentences are shown.
+  if (reason.code === "daemon-refused" && reason.cause !== undefined && LANE_SHELL_REFUSALS.has(reason.cause)) return reason.cause;
+  return `Session resume refused (${reason.code}).`;
 }
 
 // No answer may hide that the saved record might not be as it was.
@@ -833,8 +840,6 @@ function withRecordWarning(answer: string, local: LocalResumeAttempt): string {
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
-  // By terminal ID. Kept only in memory, so a connector restart forgets it and types the line again.
-  private readonly waitingLaneShells = new Map<string, WaitingLaneShellSetup>();
   private readonly claimedStartAttempts = new Set<string>();
   private readonly managedLaunchLegs = new WeakMap<ActionControlLink, string>();
   private readonly currentLaunchConnection: ActionExecutorOptions["currentLaunchConnection"];
@@ -4568,19 +4573,15 @@ export class ActionExecutor {
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
     const commands = this.githubLaneCommands;
     if (commands === undefined) return;
-    const deadline = this.laneShellDeadline(entry);
-    // Only what changes the line: a second line behind an unread one is what must not be typed.
-    const setup = JSON.stringify([repo, repo !== undefined && claude, environment]);
-    const terminal = this.localResumes.get(entry.request.requestId)?.target.terminalId ?? terminalId;
+    const resuming = this.localResumes.has(entry.request.requestId);
+    const deadline = this.laneShellDeadline(entry, resuming);
     let directory: string | undefined;
     // A shell that has the setup but has not confirmed may still write the marker, so its folder must outlive a refusal.
     let awaitingMarker = false;
-    let cause = "Could not identify a supported lane shell.";
+    let cause = LANE_SHELL_UNIDENTIFIED;
     try {
-      const waiting = await this.waitingLaneShellSetup(entry, paneId, terminal, setup);
-      if (waiting !== undefined) return await this.awaitEarlierLaneShellSetup(waiting, deadline);
       const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
-      cause = "Could not prepare GitHub lane shell setup.";
+      cause = LANE_SHELL_UNPREPARED;
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
@@ -4588,12 +4589,16 @@ export class ActionExecutor {
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
-      cause = "Could not send GitHub lane shell setup.";
+      cause = LANE_SHELL_UNSENT;
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
-      cause = "GitHub lane shell did not confirm setup.";
+      cause = LANE_SHELL_UNCONFIRMED;
       awaitingMarker = true;
-      awaitingMarker = !await this.laneShellConfirmed(ready, shell === undefined ? deadline : this.laneShellDeadline(entry));
-      if (!awaitingMarker) return;
+      const readyDeadline = shell === undefined || resuming ? deadline
+        : Deadline.after(Math.min(GITHUB_LANE_SHELL_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+      while (!readyDeadline.expired() && !entry.abort.signal.aborted) {
+        if (await stat(ready).then(() => true, () => false)) { awaitingMarker = false; return; }
+        await this.waitForLaunchPoll(readyDeadline);
+      }
       throw new ActionRefusalError("daemon-refused", cause, cause);
     } catch (error) {
       if (error instanceof ActionRefusalError) throw error;
@@ -4602,72 +4607,17 @@ export class ActionExecutor {
       }
       throw new ActionRefusalError("daemon-refused", cause, cause);
     } finally {
-      if (directory !== undefined && awaitingMarker) {
-        this.onDiagnostic("GitHub lane shell setup unconfirmed; its temp folder was kept");
-        await this.rememberWaitingLaneShell(entry, terminal, { paneId, setup, directory });
-      } else if (directory !== undefined) {
-        await this.forgetWaitingLaneShells(paneId);
-        await this.removeLaneShellFolder(directory);
-      }
+      if (directory !== undefined && awaitingMarker) this.onDiagnostic("GitHub lane shell setup unconfirmed; its temp folder was kept");
+      else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+        .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
     }
   }
 
-  /** A resume may wait out its budget but for the reserve; a new start, and any short budget, keeps the ceiling. */
-  private laneShellDeadline(entry: PendingAction): Deadline {
+  /** A resume has this one end for the whole setup: its budget but for the reserve, and never under the ceiling. */
+  private laneShellDeadline(entry: PendingAction, resuming: boolean): Deadline {
     const remaining = entry.deadline.remainingMs();
-    const spare = this.localResumes.has(entry.request.requestId) ? remaining - RESUME_AFTER_SHELL_RESERVE_MS : 0;
+    const spare = resuming ? remaining - RESUME_AFTER_SHELL_RESERVE_MS : 0;
     return Deadline.after(Math.min(remaining, Math.max(GITHUB_LANE_SHELL_CEILING_MS, spare)), this.clock);
-  }
-
-  private async awaitEarlierLaneShellSetup(waiting: WaitingLaneShellSetup, deadline: Deadline): Promise<void> {
-    if (!await this.laneShellConfirmed(join(waiting.directory, "ready"), deadline)) {
-      const cause = "GitHub lane shell did not confirm setup.";
-      throw new ActionRefusalError("daemon-refused", cause, cause);
-    }
-    await this.forgetWaitingLaneShells(waiting.paneId);
-  }
-
-  private async laneShellConfirmed(ready: string, deadline: Deadline): Promise<boolean> {
-    while (!deadline.expired()) {
-      if (await stat(ready).then(() => true, () => false)) return true;
-      await this.waitForLaunchPoll(deadline);
-    }
-    return false;
-  }
-
-  /** The setup still waiting in this terminal, if it is the one wanted now; a pane's replaced terminal is forgotten. */
-  private async waitingLaneShellSetup(entry: PendingAction, paneId: string, terminalId: string | undefined, setup: string) {
-    if (this.waitingLaneShells.size === 0) return undefined;
-    const terminal = terminalId ?? await this.readPaneTerminalId(entry, paneId);
-    for (const [other, waiting] of this.waitingLaneShells) {
-      if (waiting.paneId !== paneId || other === terminal) continue;
-      this.waitingLaneShells.delete(other);
-      await this.removeLaneShellFolder(waiting.directory);
-    }
-    const waiting = this.waitingLaneShells.get(terminal);
-    return waiting?.setup === setup ? waiting : undefined;
-  }
-
-  private async rememberWaitingLaneShell(entry: PendingAction, terminalId: string | undefined, waiting: WaitingLaneShellSetup): Promise<void> {
-    try {
-      this.waitingLaneShells.set(terminalId ?? await this.readPaneTerminalId(entry, waiting.paneId), waiting);
-    } catch (error) {
-      this.onDiagnostic("GitHub lane shell setup could not be remembered", error);
-    }
-  }
-
-  /** A shell reads in order, so a confirmed line means it has read past whatever waited in that pane's terminal. */
-  private async forgetWaitingLaneShells(paneId: string): Promise<void> {
-    for (const [terminal, waiting] of this.waitingLaneShells) {
-      if (waiting.paneId !== paneId) continue;
-      this.waitingLaneShells.delete(terminal);
-      await this.removeLaneShellFolder(waiting.directory);
-    }
-  }
-
-  private async removeLaneShellFolder(directory: string): Promise<void> {
-    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-      .catch((error: unknown) => this.onDiagnostic("GitHub lane shell setup cleanup failed", error));
   }
 
   private requireGitHubLaneReady(): void {
