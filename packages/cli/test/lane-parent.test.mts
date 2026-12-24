@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { AgentParentLinks, DispatchRosterReader, stampAgentReadings } from "@cairn/connector";
 import type { AgentFeedStatusMessage, AgentStateMessage } from "@cairn/contract";
-import { fleetParentRefFromWire, fleetParentRefToWire, type FleetParentRef, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { fleetParentRefFromWire, fleetParentRefToWire, type AgentParentLink, type FleetParentRef, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runLaneParentCommand, type LaneParentRuntime } from "../src/lane-parent.ts";
@@ -20,7 +20,7 @@ function snapshot(name: string, cairnAgentId: string, sessionId = `${name}-sessi
 const lane = snapshot("build-1", ids.lane);
 const firstParent = snapshot("first-orch", ids.first);
 const secondParent = snapshot("second-orch", ids.second);
-const link = (value: string, label: string) => ({ ref: { kind: "cairn" as const, node: NODE, value }, label });
+const link = (value: string, label: string): AgentParentLink => ({ ref: { kind: "cairn", node: NODE, value }, label });
 
 /** The sidecar's row, built by hand because the source-import fence keeps its mapping out of this package. */
 function wireRow(agent: RawAgentSnapshot, listed: readonly RawAgentSnapshot[]): AgentStateMessage {
@@ -35,7 +35,7 @@ function wireRow(agent: RawAgentSnapshot, listed: readonly RawAgentSnapshot[]): 
     ? agent.parent_link === null ? undefined : fleetParentRefFromWire(agent.parent_link.ref)
     : agent.parent_node && agent.parent_name ? named(agent.parent_node, agent.parent_name)
     : parentAgentId === null ? undefined : local(parentAgentId);
-  return { type: "agent.state", nodeId: NODE, state: "starting", sessionId: null, questionId: null,
+  return { type: "agent.state", nodeId: NODE, state: "starting", sessionId: agent.agent_session?.value ?? null, agentKind: "claude", questionId: null,
     agentId: agent.terminal_id, occurrenceId: `${agent.terminal_id}-occurrence`, paneId: agent.pane_id, parentAgentId,
     name: agent.name || `unnamed agent (${agent.pane_id})`,
     ...(agent.name ? { agentName: agent.name } : agent.restored_name ? { restoredName: agent.restored_name } : {}),
@@ -57,7 +57,7 @@ async function machine(context: TestContext, roster: Record<string, unknown> = {
     assert.equal(stamped.event, "agent.list");
     return stamped.agents.map(agent => wireRow(agent, stamped.agents));
   };
-  const assign = (parent: ReturnType<typeof link> | null) => parentLinks.set(lane, parent, () => undefined);
+  const assign = (parent: AgentParentLink | null, child: RawAgentSnapshot = lane) => parentLinks.set(child, parent, () => undefined);
   return { rosterPath, rows, assign };
 }
 
@@ -224,4 +224,20 @@ void test("lane parent answers unlisted for a pane that holds two agents", async
   const { rows, rosterPath } = await machine(context);
   const earlier = { ...snapshot("earlier-lane", ids.second), pane_id: lane.pane_id };
   assert.deepEqual(await ask(rows([earlier, lane]), rosterPath), unreadable("pane-not-listed"));
+});
+
+void test("lane parent answers none or a roster parent only when a saved link could be looked up", async context => {
+  const unbound = { ...lane, cairn_agent_id: null, cairn_agent_id_status: "none" as const };
+  const sessionless = { ...unbound, agent_session: null };
+  const listed = await machine(context, rostered);
+  const absent = await machine(context);
+  const linked = await machine(context);
+  const orch = { ...firstParent, cairn_agent_id: null, cairn_agent_id_status: "none" as const };
+  const sessioned = { ...unbound, cairn_agent_id_status: "unproven" as const };
+  await linked.assign({ ref: { kind: "session", node: NODE, value: JSON.stringify(["claude", "first-orch-session"]) }, label: "first-orch" }, sessioned);
+  assert.deepEqual([
+    await ask(listed.rows([sessionless, firstParent]), listed.rosterPath),
+    await ask(absent.rows([sessionless]), absent.rosterPath),
+    await ask(linked.rows([sessioned, orch]), linked.rosterPath),
+  ], [unreadable("parent-links-unavailable"), unreadable("parent-links-unavailable"), under("first-orch")]);
 });

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { parseDispatchRoster } from "@cairn/connector";
 import { loadConfig, resolveDispatchRosterPath } from "@cairn/contract/config";
-import { fleetParentRefFromWire, resolveFleetParentRef } from "@cairn/contract/fleet";
+import { fleetParentRefFromWire, resolveFleetParentRef, stableAgentRef } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { parentOf } from "./lane-target.ts";
@@ -71,9 +71,9 @@ async function readParent(runtime: LaneParentRuntime, pane: string, signal: Abor
     const [lane, earlier] = roster.agents.filter(agent => agent.nodeId === opened.nodeId && agent.paneId === pane);
     if (lane === undefined || earlier !== undefined) return unreadable("pane-not-listed");
     if (lane.parentLinksUnavailable === true) return unreadable("parent-links-unavailable");
-    // As parentPlacement in the sidecar's start-placement.ts: an unproven identity can miss a link, so only a found one counts.
-    const unproven = lane.cairnAgentIdStatus === "unproven" || lane.cairnAgentIdStatus === "store-unreadable";
-    if (unproven && lane.parentRef?.kind !== "cairn" && lane.parentRef?.kind !== "session") return unreadable("parent-links-unavailable");
+    // As parentPlacement in the sidecar's start-placement.ts: without a proven key a link can be missed, so only a found one counts.
+    const missable = lane.cairnAgentIdStatus === "unproven" || lane.cairnAgentIdStatus === "store-unreadable" || stableAgentRef(lane) === undefined;
+    if (missable && lane.parentRef?.kind !== "cairn" && lane.parentRef?.kind !== "session") return unreadable("parent-links-unavailable");
     if (lane.parentRef === undefined && lane.parentAgentId === null) {
       // The connector stamps no roster parent on a row that lost its name, so nothing was read for it.
       return lane.agentName === undefined ? unreadable("agent-name-lost") : await noParent(runtime, lane);
