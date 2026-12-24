@@ -67,13 +67,14 @@ export function validCliproxyManagementSecret(value: string): boolean {
 export function createCliproxyManagement(
   adapter: CliproxyDocker, containerId: string, managementSecret: string,
   expectedName: string = MODEL_GATEWAY_CONTAINER_NAMES.gemini, environment?: Readonly<NodeJS.ProcessEnv>,
+  pinnedImage: string = MODEL_GATEWAY_IMAGES.gemini.repoDigest,
 ): CliproxyManagement {
   return async (request, signal) => {
     assertCliproxyDebugSafe(environment);
     if (!validCliproxyManagementSecret(managementSecret)) throw new CliproxyReadError("Invalid CLIProxyAPI management credential.", "management-secret-unavailable");
     const runWithInput = adapter.runWithInput;
     if (runWithInput === undefined) throw new CliproxyReadError("CLIProxyAPI management requires Docker stdin.", "management-unavailable");
-    if (!await verifiedTarget(adapter, containerId, expectedName, signal)) throw new Error("CLIProxyAPI container identity could not be verified.");
+    if (!await verifiedTarget(adapter, containerId, expectedName, pinnedImage, signal)) throw new Error("CLIProxyAPI container identity could not be verified.");
     const input = curlConfig(request, managementSecret);
     const args = ["run", "--rm", "-i", "--network", `container:${containerId}`,
       "--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", CLIPROXY_CURL_IMAGE,
@@ -101,10 +102,10 @@ export class CliproxyInvalidWriteReceipt extends CliproxyReadError {
 
 export type CliproxyManagement = (request: ManagementRequest, signal?: AbortSignal) => Promise<ManagementResponse>;
 
-async function verifiedTarget(adapter: CliproxyDocker, id: string, expectedName: string, signal: AbortSignal | undefined): Promise<boolean> {
+async function verifiedTarget(adapter: CliproxyDocker, id: string, expectedName: string, pinnedImage: string, signal: AbortSignal | undefined): Promise<boolean> {
   if (!CONTAINER_ID.test(id)) return false;
   try {
-    const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", MODEL_GATEWAY_IMAGES.gemini.repoDigest], "capture", signal);
+    const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", pinnedImage], "capture", signal);
     const imageId = image.stdout.trim();
     if (image.exitCode !== 0 || !IMAGE_ID.test(imageId)) return false;
     const live = await adapter.run(["container", "inspect", "--format", "{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}", id], "capture", signal);

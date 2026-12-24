@@ -32,9 +32,8 @@ export interface StuckAgentActions {
 }
 
 /**
- * Kill and Forget for a starting agent with no session, shared by the agent page and the rail so
- * both send the same messages and read the same records. Kill runs under the row's own
- * occurrence lease, claiming it first when this browser does not hold it.
+ * Kill and Forget for a stuck agent, shared so every surface sends the same messages. The host
+ * takes a kill only under the agent's session when it has one, else under its occurrence.
  */
 export function useStuckAgentActions(
   agent: AgentRow | undefined,
@@ -42,9 +41,10 @@ export function useStuckAgentActions(
   machineFeed: MachineFeed | undefined,
 ): StuckAgentActions {
   const occurrenceId = agent?.occurrenceId;
+  const sessionId = agent?.sessionId ?? null;
   const leaseKey = useMemo(
-    () => occurrenceLeaseKey(nodeId, occurrenceId ?? "", agent?.id),
-    [agent?.id, nodeId, occurrenceId],
+    () => (sessionId === null ? occurrenceLeaseKey(nodeId, occurrenceId ?? "", agent?.id) : { nodeId, sessionId }),
+    [agent?.id, nodeId, occurrenceId, sessionId],
   );
   const leaseQueries = useLeaseStates(occurrenceId === undefined ? [] : [leaseKey]);
   const resumeSettling = useResumeSettling();

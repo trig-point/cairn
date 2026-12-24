@@ -1,4 +1,4 @@
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin } from "@cairn/contract/fleet";
 import type { ModelGatewayContainerRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerWindowsPipeMissing } from "./uninstall-docker-windows.ts";
@@ -41,7 +41,7 @@ export async function findRecordedContainer(adapter: ModelGatewayDockerAdapter, 
     return { found: listing.exitCode === 0 && listing.stdout.trim() === "" ? "absent" : "unchecked" };
   }
   const [id = "", image] = inspected.stdout.trim().split(" ");
-  const gemini = resource.image === MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  const gemini = findGatewayPin("gemini", resource.image) !== undefined;
   return (resource.containerId === undefined ? gemini || image !== resource.image : id !== resource.containerId) ? { found: "foreign" } : { found: "ours", id };
 }
 
