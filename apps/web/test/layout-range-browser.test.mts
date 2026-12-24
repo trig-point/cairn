@@ -96,10 +96,13 @@ void test("the shell menu omits Architecture below 640 pixels", ceiling, async (
   });
 });
 
-type NoticeState = "none" | "seen" | "failed" | "crowded" | "refused";
+type NoticeState = "none" | "seen" | "failed" | "crowded" | "refused" | "asked";
 interface HeaderReading { readonly boxes: string; readonly notice: string }
 
-/** The agent page alone at the inner screen's size, in a column as wide as asked, on a clock that the test steps. */
+/**
+ * The agent page alone at the inner screen's size, in a column as wide as asked, on a clock that the test steps.
+ * "asked" keeps the page that is shown and opens a question with a text field on it; the others mount a new one.
+ */
 async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
   page: Page;
   read: () => Promise<HeaderReading>;
@@ -124,16 +127,21 @@ async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
       const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"ChatEchoPendingSeenInPane" | "StaleDroppedFeed", { args: AgentSurfaceProps }>;
       await import(`${origin}/src/styles.css`);
       const { args } = stories.ChatEchoPendingSeenInPane;
-      const sends = nextState === "none" || nextState === "refused" ? [] : [{ ...args.sends![0]!, status: nextState === "seen" ? "seen" as const : "failed" as const, ...(nextState === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
+      const sends = ["none", "refused", "asked"].includes(nextState) ? [] : [{ ...args.sends![0]!, status: nextState === "seen" ? "seen" as const : "failed" as const, ...(nextState === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
       const crowd = nextState !== "crowded" && nextState !== "refused" ? {} : {
         onSendPrompt: () => false,
         machineFeed: stories.StaleDroppedFeed.args.machineFeed,
         terminal: { ...args.terminal, notConnected: true, onRetry: () => undefined, resetReason: "overflow", scrollbackLabel: "Older lines are not loaded" },
       };
-      const host = document.createElement("div");
-      host.style.cssText = `height: 100vh; width: ${width}px`;
-      document.body.replaceChildren(host);
-      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends })));
+      const shown = window as unknown as { noticeRoot?: ReturnType<typeof createRoot> };
+      if (nextState !== "asked") {
+        const host = document.createElement("div");
+        host.style.cssText = `height: 100vh; width: ${width}px`;
+        document.body.replaceChildren(host);
+        shown.noticeRoot = createRoot(host);
+      }
+      const question = nextState === "asked" ? { id: "question-1", acceptsText: true } : null;
+      await act(() => shown.noticeRoot!.render(createElement(AgentSurface, { ...args, onSendPrompt: () => true, promptSuccessNotice: "Sent", ...crowd, sends, question })));
     }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth });
     return read();
   };
@@ -195,5 +203,22 @@ void test("on the inner screen notices show beside Kill without resizing the pag
       assert.deepEqual(await read(), { ...quiet, notice: "Send failed" });
       await page.close();
     }
+  });
+});
+
+void test("the composer's Sent stays gone when a question with a text field opens after it", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, read, show } = await openAgentPage(browser, false);
+    await show("none");
+    const box = page.getByRole("combobox", { name: "Message to the agent" });
+    await box.fill("review the diff");
+    await box.press("Enter");
+    await page.locator("[data-agent-notices] [data-composer-status]").waitFor({ state: "attached" });
+    assert.equal((await read()).notice, "Sent");
+    await page.clock.runFor(NOTICE_VISIBLE_MS);
+    assert.equal((await read()).notice, "");
+    assert.equal((await show("asked")).notice, "");
+    assert.equal(await box.getAttribute("placeholder"), "answer the question", "the question is open");
+    await page.close();
   });
 });

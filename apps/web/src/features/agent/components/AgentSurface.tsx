@@ -867,15 +867,15 @@ function useNoticeClock(at: string | undefined): number {
 }
 
 /** Where the composer's own notice shows: a success beside the phone's Send button for a while, the rest with the other notices. */
-function useSubmissionSlots({ notice, successNotice, submittedAt, phone, outcomeShown }: {
+function useSubmissionSlots({ notice, success, phone, outcomeShown }: {
   notice: string | null;
-  successNotice: string | undefined;
-  submittedAt: string | undefined;
+  /** The notice of the last successful send, as it was then: an open question changes the wording of the next. */
+  success: Readonly<{ notice: string | undefined; at: string }> | undefined;
   phone: boolean;
   outcomeShown: boolean;
 }): { sentInBox: boolean; rowNotice: string | null } {
-  const expired = noticeExpired(submittedAt, useNoticeClock(submittedAt));
-  if (notice === null || notice !== successNotice) {
+  const expired = noticeExpired(success?.at, useNoticeClock(success?.at));
+  if (notice === null || notice !== success?.notice) {
     return { sentInBox: false, rowNotice: notice };
   }
   return { sentInBox: phone && !expired, rowNotice: phone || expired || outcomeShown ? null : notice };
@@ -933,7 +933,7 @@ function PromptInput({
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
-  const [submittedAt, setSubmittedAt] = useState<string>();
+  const [success, setSuccess] = useState<Readonly<{ notice: string | undefined; at: string }>>();
   const [prompt, setPrompt] = useState(draft.text);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
@@ -1004,7 +1004,7 @@ function PromptInput({
       return;
     }
     setSubmissionNotice(successNotice ?? null);
-    setSubmittedAt(new Date().toISOString());
+    setSuccess({ notice: successNotice, at: new Date().toISOString() });
     onDraftEdit();
     draft.route = null;
     replacePrompt("");
@@ -1034,7 +1034,7 @@ function PromptInput({
     submitPrompt();
   };
 
-  const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
+  const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, success, phone, outcomeShown });
   const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
   const statusNotice = composerStatusNotice(unavailableReason, rowNotice);
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
