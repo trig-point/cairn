@@ -447,21 +447,31 @@ async function memberConnector(context: TestContext) {
         arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
     } finally { await connector.stop(); }
   };
-  return { ask, expireLease: () => advanceClock(3_600_001) };
+  const runs = () => reader.queryJudgeRuns(roundKey, seed.context.timestamp).map(run => run.status);
+  return { ask, runs, expireLease: () => advanceClock(3_600_001) };
 }
 
 void test("a member with no judge reads its receipts first and names the judge that claimed", options, async context => {
-  const { ask, expireLease } = await memberConnector(context);
+  const { ask, runs, expireLease } = await memberConnector(context);
   const dying = Object.assign(() => ({ identity: subscriptionJudgeIdentities.JUDGE_CODEX, settled: () => Promise.resolve(false),
     withSeat: <Result,>(_runId: string, _count: number, run: (execute: SubscriptionRound, signal: AbortSignal) => Promise<Result>) =>
       run(() => Promise.reject(new Error("Process ended")), context.signal) }), { account: undefined });
   assert.deepEqual(await ask("first", { subscriptionJudge: dying }), judgeUnavailable("in-doubt", "first"));
   expireLease();
+  await ask("first", { judgeReservationSettled: () => Promise.resolve(false) });
+  assert.deepEqual(runs(), ["claimed"]);
   const settled = await ask("first", { judgeReservationSettled: () => Promise.resolve(true) });
   assert.ok(settled?.kind === "judge" && settled.result.status === "failed", JSON.stringify(settled));
   assert.deepEqual(settled.tier, { model: "gpt-6.2-sol", effort: "high", pool: "codex-cap", route: "subscription" });
   assert.deepEqual(parseLocalReviewJudgeReply(JSON.stringify(settled)), settled);
   assert.deepEqual(await ask("unclaimed", {}), judgeUnavailable("not-enrolled", "unclaimed"));
+});
+
+void test("the data host refuses its own subscription judge request as not enrolled", options, async context => {
+  const connector = shutdownFixture({ reviewHistory: { dataHostNodeId: "gateway" } });
+  context.after(() => connector.stop());
+  const reply = await connector.callLocalReviewJudge({ ...judgeRequest, subscription: 1 }, context.signal);
+  assert.deepEqual(reply, judgeUnavailable("not-enrolled"));
 });
 
 type RoundVariant = Readonly<{

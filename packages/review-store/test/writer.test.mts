@@ -311,12 +311,13 @@ void test("an unverified subscription drain keeps an expired claim uncertain unt
   assert.equal((await recoverSubscriptionJudgeRound(request, call, { ...options, admission: refused }))?.result.status, "failed");
   assert.equal(claims, 0);
   assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission }), undefined);
-  assert.equal(await recoverSubscriptionJudgeRound(request, call, options), undefined);
+  const scorerOff = { ...options, settled: () => Promise.resolve(true) };
+  assert.equal(await recoverSubscriptionJudgeRound(request, call, scorerOff), undefined);
   assert.equal(failures, 1);
   world.advance(3_600_001);
   assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission }), undefined);
   assert.equal(failures, 1);
-  assert.equal((await recoverSubscriptionJudgeRound(request, call, options))?.receipt?.status, "failed");
+  assert.equal((await recoverSubscriptionJudgeRound(request, call, scorerOff))?.receipt?.status, "failed");
   assert.equal(claims, 1);
   assert.equal(failures, 2);
 });
@@ -1782,4 +1783,22 @@ void test("an old Sonnet receipt still decodes for the claim it answered", conte
     .run(JSON.stringify(old), "v1:1d45c92147c782bb6f8e3712c4d6c65c2c4a4e9974576004e4e426c8070a863e", "claim-id");
   assert.equal(changed.changes, 1);
   assert.deepEqual(world.writer.writeJudge("member", claim(judgeOwner)), old);
+});
+
+void test("a fresh round does not accept a grant that names the other judge", async context => {
+  const world = judgeFixture(context);
+  const reader = world.read();
+  const call: JudgeHistoryCall = operation => Promise.resolve({ outcome: "judge-result",
+    result: operation.name === "judge.preflight"
+      ? readJudgePreflight({ ...world.options, ...world.enabled }, "member", operation.arguments)
+      : operation.name === "judge.runs" ? { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, timestamp) }
+        // A data host that drops the judge from the claim answers with a Sonnet grant.
+        : world.writer.writeJudge("member", operation.name === "judge.claim" ? claim({ ...judgeOwner,
+          judgeRunId: operation.arguments.judgeRunId, claimOperationId: operation.operationId }) : operation) });
+  const admission: SubscriptionJudgeAdmission = { identity: codex, settled: () => Promise.resolve(true),
+    withSeat: (_runId, _count, run) => run(() => assert.fail("Scored under another judge's grant"), context.signal) };
+  const outcome = await recoverSubscriptionJudgeRound({ roundKey: expected.roundKey, repoRoot: "/fixture" }, call,
+    { callerNodeId: "member", invocationId: "other-grant", admission, waitForHistoryRetry: () => Promise.resolve() });
+  assert.equal(outcome, undefined);
+  assert.deepEqual(reader.queryJudgeRuns(expected.roundKey, timestamp).map(run => run.status), ["claimed"]);
 });

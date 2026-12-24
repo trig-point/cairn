@@ -516,7 +516,7 @@ type SubscriptionOptions = HistoryRetryOptions & {
   callerNodeId: string; invocationId: string; admission?: SubscriptionJudgeAdmission;
   /** For a machine with no judge: throws once the receipts show that nothing was claimed. */
   refuseUnclaimed?: () => never;
-  /** For a machine with no judge: whether the original run's reservation has ended. */
+  /** For a machine with no judge: whether the original run's reservation has ended. Without it no run is settled. */
   settled?: SubscriptionJudgeAdmission["settled"];
   /** The judge of the run this invocation claimed; never called when the answer is another caller's run. */
   onJudge?: (identity: PinnedJudgeIdentity) => void;
@@ -676,7 +676,7 @@ export async function recoverSubscriptionJudgeRound(
   }
   if (original?.claim?.status !== "claimed") return;
   if (original.terminal === null) {
-    const settled = (id: string) => options.admission?.settled(id) ?? options.settled?.(id) ?? Promise.resolve(true);
+    const settled = (id: string) => options.admission?.settled(id) ?? options.settled?.(id) ?? Promise.resolve(false);
     if (!await settled(judgeRunId).catch(() => false)) return;
     // The writer stamps settlement time, so the request can keep a stable retry payload.
     await callHistory({ name: "judge.fail", operationId: failOperationId, arguments: { judgeRunId, details: {

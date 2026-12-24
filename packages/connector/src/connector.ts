@@ -1288,6 +1288,8 @@ export class FleetConnector {
       if (!skip && !paid && !window.tagged) {
         throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
       }
+      // The data host holds no subscription claim, and its own history client denies the receipt read.
+      if (!skip && !paid && link === null) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
       if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
         return {
           ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
