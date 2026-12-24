@@ -293,7 +293,7 @@ interface LinkedHarness {
   readonly useLinkedDocument: typeof LinkedDocumentModule.useLinkedDocument;
 }
 
-void test("an open link asks for each answer it lacks, once, and keeps its text while asking", async () => {
+void test("an open link asks for each answer it lacks, once, and keeps its text while asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -370,4 +370,4 @@ void test("an open link asks for each answer it lacks, once, and keeps its text 
   } finally {
     await browser.close();
   }
-}, { timeout: WEB_TEST_HANG_CEILING_MS });
+});
