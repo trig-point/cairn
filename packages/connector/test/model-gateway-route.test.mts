@@ -1311,6 +1311,7 @@ void test("a port file that cannot be written closes the listener and lanes stil
   const paths = scratch(context);
   const diagnostics: string[] = [];
   mkdirSync(claudePortFile(paths), { recursive: true });
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- applied below with the server as its own this.
   const listen = Server.prototype.listen;
   const servers: Server[] = [];
   context.mock.method(Server.prototype, "listen", function (this: Server, ...args: Parameters<Server["listen"]>) {
