@@ -172,11 +172,18 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 - Each task shows **Done**, **In flight**, **Ready**, **Waiting**, **Not read** or **Not found**
   ([what they mean](tracked-work-states.md#tasks-whose-ticket-is-not-read-or-not-found)). In a
   section or wave view, click a task with a linked ticket to open its panel.
-- **Show** picks **All sections and waves** (boxes per section and wave, each reading `N of M
-  done`, with a count of tasks not read or not found), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
-  are limited.
+- **Show** picks **All sections and waves**, a single section, or a single wave. A wave can split into
+  parts like `Wave 2a` when lanes are limited.
+- **All sections and waves** draws a box per section and wave, headed by both. A box reads `N of M
+  done`, counts tasks not read or not found, and names its open tasks by ticket key (or task number)
+  and title, with what each waits for. It names four at most, then says `+N more`.
+- Boxes whose tasks are all done fold into one box, `26 done`. Click it to show them, and **Fold 26
+  done** to close them again. When every task is done the map says `All N tasks done`.
+- An arrow joins two boxes only when an open task in the second depends on a task in the first. The
+  critical path marked is the longest chain of open work. On a phone the waves run from top to bottom.
 - The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
-- Tasks with no dependency links sit in a **Not linked to other tasks** list.
+- In a section or wave view, tasks with no dependency links sit in a **Not linked to other tasks**
+  list. **All sections and waves** has no such list: those tasks are in their boxes.
 - A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
   row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
   `Waits for: three green nights` until you remove the field.

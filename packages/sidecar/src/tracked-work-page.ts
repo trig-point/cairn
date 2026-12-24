@@ -596,6 +596,7 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
       sections: snapshot.sections,
       tasks: tasks.map((entry) => (parts.has(entry.task) ? { ...entry, part: parts.get(entry.task)! } : entry)),
       criticalPath: plan.criticalPath.map(({ task }) => task),
+      openCriticalPath: plan.openCriticalPath.map(({ task }) => task),
     },
     taskMapping,
     notInKeel: membersOutsideKeel(snapshot.tasks, present ?? [], () => namedElsewhere).map((member) => member.issueRef),

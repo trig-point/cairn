@@ -447,7 +447,7 @@ void test("CAI-5426: a keel source shows its tasks, mapping and the members outs
     mapping: ["1.1:CAI-1", "1.2:CAI-2", "1.3:CAI-3"],
     outside: ["CAI-7"],
   });
-  assert.deepEqual([before.keel?.criticalPath, before.keel?.sections, before.keel?.tasks[1]], [["1.1", "1.2", "1.3"], [{ section: 1, title: "Build" }],
+  assert.deepEqual([before.keel?.criticalPath, before.keel?.openCriticalPath, before.keel?.sections, before.keel?.tasks[1]], [["1.1", "1.2", "1.3"], ["1.2", "1.3"], [{ section: 1, title: "Build" }],
     { task: "1.2", section: 1, wave: 2, line: "Task 1.2", title: "Task 1.2", flag: null, complexity: "standard", dependsOn: ["1.1"], state: "in-flight", ticket: { identifier: "CAI-2", where: "here" } }]);
   const after = keelOf([member("CAI-1", "done"), member("CAI-2", "done"), member("CAI-3", "todo"), member("CAI-7", "todo")]);
   assert.deepEqual(mapped(after).tasks, ["1.1 w1 done", "1.2 w2 done", "1.3 w3 ready", "1.4 w1 not-read"]);
