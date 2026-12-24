@@ -264,7 +264,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   const codexProblems = await setWindowsCodexPath(config, context.platform, context.resolveCli, problems);
   codexProblems.forEach(context.warn ?? context.print ?? console.warn);
   const fleetModelGateway = planAndApplyHostFleetGateway(request, existing, config, paths, problems);
-  const codexUsageAdded = await addCodexUsageSettings(config, existing, request, context, paths, problems);
+  const codexUsageAdded = await addCodexUsageSettings(config, existing, request, context, paths.cairnState, problems);
   applyWebhookHostname(config, request);
   checkListeningPorts(config, request, problems);
   const webhookRoute = planInstalledWebhookRoute(config, request, problems);
