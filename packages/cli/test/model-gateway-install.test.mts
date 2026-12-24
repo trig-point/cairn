@@ -4198,7 +4198,7 @@ function signingInSaves(adapter: FakeDockerAdapter): void {
 }
 
 type FakeRow = Readonly<{ name?: string; type: string; apiKey?: string; disabled?: boolean }>;
-const PLACEHOLDER_ROW = { name: TEAMCLAUDE_PLACEHOLDER_ACCOUNT, type: "apikey", apiKey: "placeholder", disabled: true };
+const PLACEHOLDER_ROW = { name: TEAMCLAUDE_PLACEHOLDER_ACCOUNT, type: "apikey", apiKey: "switched-off", disabled: true };
 const accountRows = (adapter: FakeDockerAdapter) => (JSON.parse(adapter.accountConfig) as { accounts: FakeRow[] }).accounts;
 const serverChanges = (adapter: FakeDockerAdapter) => adapter.calls.flatMap(({ argumentsList: [command, verb, id] }) =>
   command === "container" && ["start", "stop", "rm"].includes(verb!) && id === fakeContainerId("teamclaude") ? [verb] : []);
@@ -4222,6 +4222,7 @@ void test("CAI-6884 a declined sign-in leaves a new TeamClaude running without a
     assert.equal(signInRequired, attempt);
     assert.deepEqual(atQuestion.at(-1), [true, false, false, true]);
     assert.deepEqual(accountRows(docker), [PLACEHOLDER_ROW]);
+    assert.ok(accountRows(docker).every(({ name, apiKey }) => !name!.includes(apiKey!)), "Settings blanks a name that contains a stored key");
     assert.equal(record.modelGateway?.unfinished, undefined);
   }
   assert.deepEqual([docker.containers.get("cliproxyapi")?.running, record.modelGateway?.codexOnboarding?.confirmed], [true, true]);

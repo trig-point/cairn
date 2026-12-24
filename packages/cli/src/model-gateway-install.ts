@@ -189,6 +189,8 @@ process.stdout.write(state + "\n");
 `;
 // TeamClaude's own documented example (docs/quota.md). Its default is off.
 const TEAMCLAUDE_QUOTA_PROBE_SECONDS = 300;
+/** Not part of any account name: Settings blanks a name that contains a stored key, and would then not know the placeholder. */
+const TEAMCLAUDE_PLACEHOLDER_KEY = "switched-off";
 /**
  * Prepares a volume before its server starts, because TeamClaude ends at once without an account row, and prints the account
  * state. An absent interval means nobody chose; any value, 0 included, is a person's choice. Killing the Docker client
@@ -202,7 +204,7 @@ const limit = setTimeout(() => process.exit(1), Number(budget));
   await require("/app/src/config.js").atomicConfigUpdate((config) => {
     if (probe === "probe" && !("quotaProbeSeconds" in config)) config.quotaProbeSeconds = ${TEAMCLAUDE_QUOTA_PROBE_SECONDS};
     if (placeholder === "placeholder" && config.accounts.length === 0) {
-      config.accounts.push({ name: "${TEAMCLAUDE_PLACEHOLDER_ACCOUNT}", type: "apikey", apiKey: "placeholder", disabled: true });
+      config.accounts.push({ name: "${TEAMCLAUDE_PLACEHOLDER_ACCOUNT}", type: "apikey", apiKey: "${TEAMCLAUDE_PLACEHOLDER_KEY}", disabled: true });
     }
     state = accountState(config.accounts);
   });
