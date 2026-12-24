@@ -104,6 +104,15 @@ void test("a switch that fails on an expired lease says Restart failed, not that
   assert.equal(restartNotice(store.get(target)), "Restart failed");
 });
 
+void test("a failed switch shows the server's message in the tooltip, not in the label", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  store.receive({ type: "error", requestId: "restart-1", code: "spawn-failed", message: "Gemini launch route unusable" });
+  assert.equal(restartNotice(store.get(target)), "Restart failed");
+  assert.equal(restartDetail(store.get(target)), "Gemini launch route unusable");
+});
+
 void test("the lease is claimed back once, and only after the page lists the relaunch as a new launch", () => {
   const store = new RestartStateStore();
   store.begin(target, "bypass", "claude", "scratch-lane");

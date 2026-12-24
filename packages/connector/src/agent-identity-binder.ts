@@ -273,7 +273,7 @@ function hintUpdates(
   return updates;
 }
 
-export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
+type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
 
 /** When each marked record's agent was first seen gone, by record ID. Never stored. */
 export type GoneSince = ReadonlyMap<string, number>;
@@ -335,9 +335,12 @@ function attachmentUpdates(
 function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
   const cwd = agent.cwd || attached?.cwd;
-  const working = agent.agent_status === "working" || agent.agent_status === "blocked";
+  // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
+  const working = agent.agent_status === "unknown" ? attached?.working
+    : agent.agent_status === "working" || agent.agent_status === "blocked";
   if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
-  return [{ cairnAgentId, attached: { cwd, working } }];
+  const tried = attached?.tried;
+  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */
@@ -352,7 +355,8 @@ function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<Age
   const { cairnAgentId } = record;
   const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
-  const mark = { cwd: attached.cwd, ...(attached.working === undefined ? {} : { working: attached.working }) };
+  const mark = { ...attached };
+  delete (mark as { otherSession?: true }).otherSession;
   return [{ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark }];
 }
 

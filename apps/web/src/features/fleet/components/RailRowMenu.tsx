@@ -19,6 +19,8 @@ export interface RailRowMenuItem {
   readonly label: string;
   readonly onSelect: () => void;
   readonly disabled?: boolean;
+  /** The item moves the row, and the focus stays with it: on the row or its menu button. */
+  readonly returnsFocus?: boolean;
   /** Why the item is disabled, shown on hover. */
   readonly title?: string;
   /** Marks the current choice among a submenu's items. */
@@ -64,8 +66,11 @@ function openRowMenuFrom(menuButton: HTMLButtonElement): void {
 export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps): React.JSX.Element {
   const itemChosen = useRef(false);
   const openedFromButton = useRef<HTMLButtonElement | null>(null);
+  const rowMoved = useRef(false);
+  const rowElement = useRef<HTMLButtonElement>(null);
+  const menuButtonElement = useRef<HTMLButtonElement>(null);
   const coarsePointer = useCoarsePointer();
-  const trigger = <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>;
+  const trigger = <ContextMenuTrigger asChild ref={rowElement}>{children}</ContextMenuTrigger>;
   const renderItem = (item: RailRowMenuItem): React.JSX.Element => (
     <ContextMenuItem
       key={item.id ?? item.label}
@@ -74,7 +79,8 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
       title={item.title}
       aria-current={item.checked === true ? "true" : undefined}
       onSelect={() => {
-        itemChosen.current = true;
+        itemChosen.current = item.returnsFocus !== true;
+        rowMoved.current = item.returnsFocus === true;
         item.onSelect();
       }}
     >
@@ -83,11 +89,12 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
     </ContextMenuItem>
   );
   return (
-    <ContextMenu onOpenChange={(open) => { if (open) itemChosen.current = false; }}>
+    <ContextMenu onOpenChange={(open) => { if (open) itemChosen.current = rowMoved.current = false; }}>
       {coarsePointer ? (
         <div className="rail-row-menu__anchor">
           {trigger}
           <button
+            ref={menuButtonElement}
             aria-haspopup="menu"
             aria-label="Row menu"
             className="rail-row-menu__button"
@@ -106,15 +113,17 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
         className="rail-row-menu"
         data-rail-row-menu=""
         // A chosen item may put a field where the row was; returning focus to the row would take it.
-        // If dismissed without a choice, focus returns to whichever control opened the menu.
+        // Otherwise focus returns to whichever control opened the menu.
         onCloseAutoFocus={(event) => {
-          const menuButton = openedFromButton.current;
+          // A disabled row (no session) cannot take the focus, so its menu button does.
+          const movedTo = rowElement.current?.matches(":disabled") === true ? menuButtonElement.current : rowElement.current;
+          const target = openedFromButton.current ?? (rowMoved.current ? movedTo : null);
           openedFromButton.current = null;
           if (itemChosen.current) {
             event.preventDefault();
-          } else if (menuButton !== null) {
+          } else if (target !== null) {
             event.preventDefault();
-            menuButton.focus();
+            target.focus();
           }
         }}
       >

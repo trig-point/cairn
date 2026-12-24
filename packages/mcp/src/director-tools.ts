@@ -14,7 +14,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -36,6 +36,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
+	"asks-unavailable": "The host could not read its asks.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
 	"health-unreadable": "The host could not read Fleet Health.",
@@ -99,8 +100,9 @@ async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBy
 	catch (error) { return connectFailure(error); }
 }
 
-/** Every tool that acts as its session goes through here, and says whether its change can be undone. */
-export async function askHost(operation: Operation, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions) {
+/** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
+async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
+	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
 	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
@@ -115,12 +117,33 @@ export async function askHost(operation: Operation, {undoable}: {readonly undoab
 			if ("cause" in refused) console.error("[cairn-mcp] pane not checked:", refused.cause);
 			return failure(refused.refusal);
 		}
-		return answer(await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation}, link.signal));
+		return answerWith(await sendAndWait(link.connection, request(caller.paneId), link.signal));
 	} catch (error) {
-		console.error("[cairn-mcp] no answer to a tracked work request:", error instanceof Error ? error.name : typeof error);
-		return failure("unconfirmed");
+		console.error("[cairn-mcp] no answer to a director request:", error instanceof Error ? error.name : typeof error);
+		return failure(noAnswer);
 	} finally { link.connection.close("terminate"); }
 }
+
+export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) =>
+	askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answer, "unconfirmed", change, options);
+
+const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
+
+function startupAsksAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "no-answer" : "refused");
+	}
+	if (reply.type !== "director.startup-asks.result") return failure("invalid-reply");
+	const {result} = reply;
+	// "unavailable" is worded for Tracked work, which this read does not touch.
+	if (result.kind === "error") return result.code === "unavailable" ? failure("asks-unavailable") : failure(result.code);
+	return line(result.asks.length === 0 ? "No start-up ask is open." : JSON.stringify(result.asks));
+}
+
+// A read, so there is nothing to undo and a shared server on a Mac host may send it.
+const readStartupAsks = (options: SessionToolOptions) => askAsSession(
+	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
 
 function usageAnswer(reply: ServerMessage) {
 	if (reply.type === "error") {
@@ -194,4 +217,11 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"An empty list means that no failure has lasted two minutes.",
 		annotations: {readOnlyHint: true},
 	}, () => readGatewayKeys(options));
+	registrar.registerTool("startup_asks_read", {
+		roles: ROLES,
+		title: "Read the open start-up asks",
+		description: `Returns as JSON the open asks for agents stuck at a start-up screen, oldest first, each with its id, title, machine, body and createdAt. ${FOR_WHOM} ` +
+			OPERATORS,
+		annotations: {readOnlyHint: true},
+	}, () => readStartupAsks(options));
 }

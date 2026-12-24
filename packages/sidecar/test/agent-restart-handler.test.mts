@@ -860,7 +860,7 @@ void test("Gemini never sends exit or Enter when a turn appears during a process
     target.feed.roster();
     await new Promise(resolve => setImmediate(resolve));
     target.timers.fireAll();
-    assert.equal(errorOf(await pending).code, "spawn-failed");
+    assert.equal(resultOf(await pending).outcome, "exit-not-entered");
     assert.deepEqual(target.port.writes(), [{ write: "type", text: "/exit" }]);
   }
   const target = geminiWorld();
@@ -1043,7 +1043,7 @@ void test("refusals that stop nothing", async (context) => {
     { name: "connector cannot resume", build: () => world({ resume: false }), outcome: "unsupported" },
     { name: "Claude profile pin", build: () => world({ held: "not-held", snapshot: agent({
       observed_launch: { source: "observed", profilePinned: true },
-    }) }), outcome: "unsupported" },
+    }) }), outcome: "profile-pinned" },
     { name: "Codex stops before wrap-up", build: () => world({ held: "not-held", snapshot: agent({ agent: "codex",
       agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: SESSION_ID },
     }) }), outcome: "unsupported" },
@@ -1051,7 +1051,8 @@ void test("refusals that stop nothing", async (context) => {
       const snapshot = { ...agent() };
       delete snapshot.observed_launch;
       return world({ held: "not-held", snapshot });
-    }, outcome: "unsupported" },
+    }, outcome: "not-read-yet" },
+    { name: "an agent with no name", build: () => world({ snapshot: agent({ name: "  " }) }), outcome: "no-name" },
     { name: "no working directory", build: () => world({ snapshot: agent({ cwd: null }) }), outcome: "unsupported" },
     { name: "a session that is not a UUID", build: () => world({
       snapshot: agent({ agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "Not-A-Uuid" } }),
@@ -1222,13 +1223,33 @@ void test("a stop timer after acknowledged exit text admits a later restart", as
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
   await until(() => hasWrite(target.port, "type"), "exit text was sent");
   target.timers.fireAll();
-  const aborted = errorOf(await pending);
+  const aborted = resultOf(await pending);
   assert.deepEqual(target.port.writes(), [{ write: "type", text: "/exit" }]);
 
   target.port.screen = EMPTY_BOX.replace("❯", "❯ /exit");
   const retry = await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
   assert.equal(resultOf(retry).outcome, "unsent-text");
-  assert.match(aborted.message, /\/exit may still be in the input box/);
+  assert.equal(aborted.outcome, "exit-not-entered");
+});
+
+void test("a switch whose typed command shows the command menu presses Enter once and ends restarted", async (context) => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const moves = new BulkMoveStore(database);
+  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  target.port.startStep = { kind: "done", replacement: { agentId: TERMINAL, paneId: PANE, sessionId: SESSION_ID, cairnAgentId: CAIRN_AGENT_ID } };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "type"), "exit text was sent");
+  target.port.screen = readPromptFixture("claude-2.1.355-mac-exit-menu-ansi.txt");
+  target.feed.roster();
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  target.port.process = { ...target.port.process, pid: 175, startedAtMs: 2_000 };
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14, interactive_ready: true }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  assert.deepEqual(target.port.writes().filter(call => call.write === "keys"), [{ write: "keys", keys: ["Enter"] }]);
 });
 
 const restartRefusalPhases = ["before-send", "receipt-failure", "text", "enter", "relaunch", "relaunch-unsent"] as const;

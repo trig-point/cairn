@@ -27,7 +27,7 @@ import {
 } from "../rowReadings.ts";
 import { renderGroupingCaution } from "./groupingCaution.js";
 import { rowsByMemberId, type RailGroupsAction } from "../railGroups.ts";
-import { groupRows, placeRailGroups, unitHead, type RailUnit } from "../railGroupsPlacement.ts";
+import { groupRows, placeRailGroups, unitHead, type PlacedRailGroup, type RailUnit } from "../railGroupsPlacement.ts";
 import {
   RAIL_GROUPS_STATUS_TEXT,
   railGroupsDocument,
@@ -39,6 +39,7 @@ import type { RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
 import { RailNamedGroup } from "./RailNamedGroup.tsx";
+import { railOrderItems, RailUnitList, shownMemberIds } from "./railUnitOrder.tsx";
 import { railRowGroupItems } from "./railGroupMenu.ts";
 import { preSessionTarget } from "../preSessionTarget.js";
 import { railRowHoverTitle } from "./railRowTitle.js";
@@ -629,12 +630,12 @@ function useNamedGroups(
   const localExpansion = unsavedExpansion?.snapshot === snapshot ? unsavedExpansion?.groups : undefined;
   const placement = useMemo(() => placeRailGroups(groups, document), [groups, document]);
   const answers = useMemo(() => rowsByMemberId(groups.flatMap(groupRows)), [groups]);
-  const placedGroupIds = new Map<AgentRow, string>();
+  const placedHeads = new Map<AgentRow, PlacedRailGroup>();
   for (const placed of placement.named) {
     for (const unit of placed.units) {
       const head = unitHead(unit);
       if (head !== null) {
-        placedGroupIds.set(head, placed.group.id);
+        placedHeads.set(head, placed);
       }
     }
   }
@@ -656,16 +657,17 @@ function useNamedGroups(
         groups: new Map(current?.snapshot === snapshot ? current?.groups : undefined).set(groupId, expanded),
       }));
     },
-    groupItemsFor: (row) => railGroups === undefined
-      ? []
-      : railRowGroupItems({
-          row,
-          currentGroupId: placedGroupIds.get(row) ?? null,
-          document,
-          answers,
-          writable,
-          apply,
-        }),
+    groupItemsFor: (row) => {
+      if (railGroups === undefined) {
+        return [];
+      }
+      const placed = placedHeads.get(row);
+      const currentGroupId = placed?.group.id ?? null;
+      return [
+        ...(placed === undefined ? [] : railOrderItems({ row, placed, writable, apply })),
+        ...railRowGroupItems({ row, currentGroupId, document, answers, writable, apply }),
+      ];
+    },
   };
 }
 
@@ -851,7 +853,15 @@ export function FleetRail({
           onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
           onRename={(name) => named.apply({ kind: "rename", groupId: placed.group.id, name })}
           onDelete={() => named.apply({ kind: "delete", groupId: placed.group.id })}
-          renderUnits={() => placed.units.map((unit) => renderUnit(unit, resolvedExpandedGroupIds, handleGroupToggle, context))}
+          renderUnits={() => (
+            <RailUnitList
+              memberIds={shownMemberIds(placed)}
+              enabled={named.writable}
+              onReorder={(memberId, beforeMemberId) => named.apply({ kind: "reorder", groupId: placed.group.id, memberId, beforeMemberId })}
+            >
+              {placed.units.map((unit) => renderUnit(unit, resolvedExpandedGroupIds, handleGroupToggle, context))}
+            </RailUnitList>
+          )}
         />
       ))}
       {named.placement.ungrouped.map((group) =>

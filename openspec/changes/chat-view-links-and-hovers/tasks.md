@@ -95,13 +95,13 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Not now: an ask with a command covers most of it. Still open: output going back to the agent with one click, and the button in the chat itself.
 - [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
-- [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
+- [x] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253) (merged: #499)
   The page part: a small picture in its message that opens in full size, and "Image not available" when it is gone. It follows 5.16, which keeps the images, and 5.2, which changes the same file. Tests: the picture is there after a reload and after switching agents; loading one does not shift the scroll position.
 - [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
   Replay the recorded seeds first; if the store is wrong, the case joins the property.
 - [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
   Part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
-- [ ] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674)
+- [x] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674) (merged: #510)
   Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
 - [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
   The log stays at the top then, so nothing asks for the next page. Tests: a second request at the top loads the next page.
@@ -115,7 +115,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Nobody uses `sentImages.notKeptOn`: the operator keeps the images of every machine. Deferred, about 40 lines, most of them removed. Tests: the cases for the setting go; "not kept" stays for a full or failing store.
 - [ ] 5.19 A message that was just sent shows its images until the record replaces it (CAI-6749)
   5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
-- [ ] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758)
+- [x] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
 
 ## Keel
@@ -147,7 +147,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6698: a Codex session on a Mac has its own process, so its pane can be proven.", "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The operator asks for the button, or still copies commands from the chat.", "complexity": "judgment", "gate": "none" },
@@ -161,7 +161,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "waitsFor": "A message to an agent goes out together with a half-typed line in its input.", "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
-    { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" },
+    { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "waitsFor": "A quiet moment: nobody uses the setting. Before the update that removes it, check that no installed config holds the key.", "complexity": "standard", "gate": "none" },
     { "task": "5.19", "ticket": "CAI-6749", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
     { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
   ]
