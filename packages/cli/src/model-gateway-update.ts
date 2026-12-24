@@ -49,7 +49,7 @@ const operation = process.argv[1];
 })().catch(() => process.exit(2));
 `;
 
-/** `accounts` is every row; `own` leaves out the placeholder, which counts as no account. */
+/** `accounts` is every row, and what a move compares; `own` leaves out the placeholder, for the printed number. */
 type TeamClaudeStatus = Readonly<{ draining?: boolean; inFlight?: number; accounts: readonly GatewayMoveAccount[]; own: readonly GatewayMoveAccount[] }>;
 type GatewayKeyProbe = (port: number, key: string, timeoutMilliseconds: number) => Promise<KeyVerdict>;
 
@@ -188,7 +188,7 @@ async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: s
   if (status === undefined) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
   const wrong = await installWait(run, "checking TeamClaude's port", run.clock, () => keyVerdict(run, wrongKey()));
   const move: GatewayMove = { step: "draining", oldId, oldImage: pin.reference, oldDigest: pin.repoDigest,
-    newImage: current.reference, newDigest: current.repoDigest, accounts: status.own, keyRequired: wrong === "rejected" };
+    newImage: current.reference, newDigest: current.repoDigest, accounts: status.accounts, keyRequired: wrong === "rejected" };
   // A server that fails a check now could not pass it on the way back either, and the update would stay open.
   await verify(run, move, move.oldId);
   return whileInterruptible(run, () => forward(run, move));
@@ -309,8 +309,6 @@ async function verify(run: MoveRun, move: GatewayMove, id: string): Promise<void
   });
 }
 
-const usable = (account: GatewayMoveAccount) => account.state !== "error" && !account.disabled;
-
 function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly GatewayMoveAccount[]): void {
   const unmatched = [...now];
   for (const account of before) {
@@ -319,7 +317,6 @@ function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly Gate
     const [found] = unmatched.splice(index, 1);
     if (found!.state === "error" && account.state !== "error") throw new AccountProblem("A TeamClaude account newly fails.");
   }
-  if (before.some(usable) && !now.some(usable)) throw new AccountProblem("No TeamClaude account is usable.");
 }
 
 const wrongKey = () => `cairn-wrong-${randomUUID()}`;
@@ -368,9 +365,10 @@ async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
     return 1;
   }
   await save(run, undefined);
-  // The saved list may hold an earlier release's placeholder, so the number is read from the server.
-  const count = (await readStatus(adapter, move.newId!))?.own.length;
-  const holds = count === undefined ? "." : count === 0 ? ". It has no account yet." : ` with ${count} accounts.`;
+  // The saved list holds the placeholder, so the number is read from the server. The update is done whether or not it can be.
+  const count = await installWait(run, "counting TeamClaude accounts", run.clock, async () => (await readStatus(adapter, move.newId!))?.own.length)
+    .catch((error: unknown) => error);
+  const holds = typeof count !== "number" ? "." : count === 0 ? ". It has no account yet." : ` with ${count} account${count === 1 ? "" : "s"}.`;
   run.context.print(`TeamClaude now runs ${version(move.newImage)}${holds}`);
   return 0;
 }

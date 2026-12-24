@@ -4105,7 +4105,7 @@ const newServing = [["teamclaude", newServerId, "always", true]];
 
 const PLACEHOLDER = { name: "cairn-placeholder", status: "active", type: "apikey", disabled: true };
 const NO_ACCOUNT_LINE = () => `TeamClaude now runs ${current().split(":").at(-1)}. It has no account yet.`;
-const counted = (count: number) => `TeamClaude now runs ${current().split(":").at(-1)} with ${count} accounts.`;
+const counted = (count: number) => `TeamClaude now runs ${current().split(":").at(-1)} with ${count} account${count === 1 ? "" : "s"}.`;
 
 for (const [label, accounts, last] of [
   ["only the placeholder", [PLACEHOLDER], NO_ACCOUNT_LINE],
@@ -4146,18 +4146,34 @@ for (const type of ["oauth", "apikey"] as const) {
   });
 }
 
-void test("an update saved with the placeholder among its accounts is still finished", async (t) => {
+void test("an update saved with the placeholder among its accounts is finished and counts only the others", async (t) => {
   const gateway = await movable(t);
   gateway.adapter.accountsOf = () => [PLACEHOLDER, ...MOVE_ACCOUNTS];
   const points = await killPoints(gateway, () => undefined);
-  const point = points.findLast((entry) => entry.step === "starting")!;
-  await restore(gateway, point);
-  const record = JSON.parse(point.record) as { modelGateway: { move: { accounts: object[] } } };
-  record.modelGateway.move.accounts.push({ name: createHash("sha256").update(PLACEHOLDER.name).digest("hex"), state: "active", disabled: true });
-  await writeFile(gateway.paths.recordPath, JSON.stringify(record));
+  await restore(gateway, points.findLast((entry) => entry.step === "starting")!);
   assert.equal((await gateway.saved()).move?.accounts.length, 3);
   assert.equal(await gateway.update({}, ["update"]), 0, gateway.output.join("\n"));
   assert.equal(gateway.output.at(-1), counted(2));
+});
+
+void test("a person's switched-off sign-in under the placeholder's name is missed although the placeholder stays", async (t) => {
+  const gateway = await movable(t);
+  const own = { ...PLACEHOLDER, type: "oauth" };
+  gateway.adapter.accountsOf = (id) => id === newServerId ? [PLACEHOLDER] : [PLACEHOLDER, own];
+  assert.equal(await gateway.update(), 1, gateway.output.join("\n"));
+  assert.match(gateway.output.join("\n"), /missing or changed/u);
+  assert.deepEqual(serving(gateway), oldBack(gateway));
+});
+
+void test("a count that throws at the very end leaves the update finished, and its wait is shown", async (t) => {
+  const gateway = await movable(t);
+  const removed = () => gateway.adapter.calls.some((call) => call.argumentsList[1] === "rm" && call.argumentsList.at(-1) === gateway.server.containerId);
+  // A row without a name makes the read throw rather than answer "no list".
+  gateway.adapter.accountsOf = () => removed() ? [{ status: "active" } as { name: string; status: string }] : MOVE_ACCOUNTS;
+  const shown: string[] = [];
+  assert.equal(await gateway.update({ progress: { write: (line: string) => { shown.push(line); }, isTerminal: false } }), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude now runs ${current().split(":").at(-1)}.`);
+  assert.match(shown.join(""), /counting TeamClaude accounts/u);
 });
 
 void test("an update whose account list cannot be read at the very end says no number", async (t) => {
