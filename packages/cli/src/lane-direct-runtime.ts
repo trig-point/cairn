@@ -9,7 +9,7 @@ import {
 import {
   ClaudeSettingsFiles, claudeSettingsDirectory, LaunchRouteTable, createAgentIdentities, createCodexAppServer, createGeminiAcpClient, createMuseServeClient,
   geminiSettingsFlags, launchArgsWith, nativeLaunchTarget, powershellPrivacy, prepareWindowsLaneEnvironment,
-  registerAgentIdentity, resolveAgentIdentitiesPath, resolveClaudeHome, resolveCodexHome, seedClaudeTrust, seedCodexTrust,
+  registerAgentIdentity, resolveAgentIdentitiesPath, resolveClaudeHome, readPosixProcessStartedAtMs, readWindowsProcessStartedAtMs, resolveCodexHome, seedClaudeTrust, seedCodexTrust,
   type AgentIdentityPort, type AgentIdentityRecord, type LaunchIdentityRequest, type LaunchRouteOutcome, type ProviderTuple,
 } from "@cairn/connector";
 import { HerdrDaemonClient, decodeUnixSocketPath, isInsideRoot, monotonicNowMs, type DaemonRequestOptions } from "@cairn/herdr-client";
@@ -29,6 +29,7 @@ export type DirectOptions = Readonly<{
 export type DirectRuntime = Readonly<{
   allowBypass: boolean; socket: string; now(): number; wait(milliseconds: number): Promise<void>;
   request(method: string, params: WireRow, type: string, options?: DaemonRequestOptions): Promise<WireRow>;
+  startedAtMs(pid: number): Promise<number | undefined>;
   identities: Pick<AgentIdentityPort, "herdrSession" | "read" | "record" | "newClaudeSessionId" | "forget" | "archiveCodexThread">;
   register(record: AgentIdentityRecord, otherTuples: readonly ProviderTuple[], observedLaunchId: string | undefined,
     observedPid: number | undefined): Promise<AgentIdentityRecord>;
@@ -115,6 +116,10 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
     now: monotonicNowMs, wait: async milliseconds => await wait(milliseconds, undefined,
       options.signal === undefined ? {} : { signal: options.signal }),
     request: async (method, params, type, bounds) => await client.request(config.daemon.nodeId, method, params, type, bounds),
+    startedAtMs: async pid => process.platform === "win32"
+      ? await readWindowsProcessStartedAtMs(pid, config.spawn.daemonCallTimeoutMilliseconds)
+      : await readPosixProcessStartedAtMs({ pid, timeoutMs: config.spawn.daemonCallTimeoutMilliseconds,
+        maxBufferBytes: connector.uplink.processTableMaxBufferBytes }),
     register: async (record, listed, observedLaunchId, observedPid) => await registerAgentIdentity(path, record, listed, observedLaunchId, observedPid),
     prepareStart: async (command: DirectStart) => {
       const kind = command.kind;
