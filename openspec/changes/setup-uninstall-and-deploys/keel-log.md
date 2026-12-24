@@ -31,3 +31,4 @@
 - 2026-12-24 | 10.9 | added | operator | Setup without the Claude and Codex sign-in, which moves to Settings
 - 2026-12-24 | 8.1 | stalled | operator | Canceled in Linear and replaced by 10.7.
 - 2026-12-24 | 6.12 | stalled | operator | It now waits for task 10.7, which removes this case.
+- 2026-12-24 | 2.15, 7.7, 10.2 | stalled | other | Proven, so the tasks are ticked and wait for nothing.

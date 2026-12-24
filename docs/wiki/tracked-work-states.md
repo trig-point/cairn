@@ -95,6 +95,7 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 - **A broken plan.** While one plan or one project's Keel link cannot be read, a ticket that no other plan names reads `not-read` instead of `not-in-plan`. The reason names that project, and the file when there is one; repair it there.
 - **Exit code.** 75 for `not-read`, which includes an older host, a host that cannot be reached and an answer this version does not know. 0 for every other kind.
 - **Time.** The host gives up after 10 seconds, and the command after 15.
+- **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task`, `waits-for-event` and `not-in-plan`, and admits every other answer. An Urgent ticket passes `not-in-plan` only. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
 
 ## Where Needs you comes from
 
