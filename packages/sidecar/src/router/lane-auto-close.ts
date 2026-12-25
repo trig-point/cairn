@@ -11,7 +11,7 @@ import type { RouterDiagnostics } from "./router.ts";
 const CLOSE_DELAY_MS = 30_000;
 /** Skips the parent is not told about: the lane is working or gone, or there is no parent to tell. */
 const QUIET_SKIPS = new Set(["not-one-shot", "not-parent", "awaiting-follow-up", "lane-changed", "parent-departed", "parent-blocked", "shutdown"]);
-const WHY_OPEN: Readonly<Record<string, string>> = {
+const WHY_OPEN: ReadonlyMap<string, string> = new Map(Object.entries({
   "unsupported-kind": "this kind cannot be closed",
   "not-reopenable": "it could not be reopened",
   "missing-saved-row": "no saved record",
@@ -20,7 +20,7 @@ const WHY_OPEN: Readonly<Record<string, string>> = {
   "live-child": "it has lanes of its own",
   "lane-in-use": "someone is using it",
   "departure-unconfirmed": "the close was not confirmed",
-};
+}));
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "laneCountInventory" | "locateOccurrence" | "lookupKillTarget" | "onAuthoritativeList" | "registerPendingKill" | "subscribe">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
@@ -336,7 +336,7 @@ export class LaneAutoClose {
   private tellStaysOpen({ name, parent }: Candidate, reason: string): void {
     const text = reason === "reopen-record-unavailable"
       ? `one-shot lane ${name} closed, but cannot be reopened`
-      : `one-shot lane ${name} stays open: ${WHY_OPEN[reason] ?? "the close failed"}`;
+      : `one-shot lane ${name} stays open: ${WHY_OPEN.get(reason) ?? "the close failed"}`;
     this.options.reports.submitNotice(parent, `Automated notice: ${text}.`);
   }
 
