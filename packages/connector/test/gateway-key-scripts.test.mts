@@ -921,7 +921,8 @@ void test("a paid key is refused for a name TeamClaude would take for another ro
 
 void test("a paid key whose reload is not acknowledged reads not confirmed", options, async (context) => {
   const rig = await signInRig(context, [person("a", "First")]);
-  rig.changes.stale = true;
+  // The reload is refused while the server already shows the row, so only the acknowledgement can tell.
+  rig.changes.refused = true;
   assert.deepEqual(await addPaid(rig, "work"), { status: "unconfirmed" });
 });
 
