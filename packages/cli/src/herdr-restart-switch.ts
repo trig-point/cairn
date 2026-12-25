@@ -35,7 +35,7 @@ export async function restartSwitchWritten(configPath: string): Promise<boolean 
 }
 
 /** A failed put-back prints its cause and the manual fix, and the uninstall or rollback goes on. */
-async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
+export async function putKeptBack(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
   try {
     // Only a kept value is this switch's to put back; an open upgrade's backup stays for its own recovery.
     if (await herdrRestoreKept(paths)) await putHerdrRestoreBack(paths, context.platform, context.writeOperations);

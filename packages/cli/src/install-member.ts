@@ -566,7 +566,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.record.receiptPath = receiptLocation(site);
   plan.record.memberApplication = { configDigest: digest(effectiveText), pending: true, pendingCleanup: [...oldNames] };
   markApplicationPending(plan.record, services);
-  if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
+  await saveRecordIf(writesRecord, plan, context);
   const configRefusal = await installWait(context, "saving configuration", context.clock ?? admissionClock, () => writeMemberConfig(plan, text, gateway === undefined ? undefined : fleetModeFor(gateway, plan.nodeId), config.connector?.paths.stateRoot, context), result => result === undefined)
     .finally(() => putRestartPairBack(plan.paths, context));
   if (configRefusal !== undefined) return configRefusal;
@@ -607,13 +607,17 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   plan.record.memberApplication.pending = false;
   plan.record.memberApplication.pendingCleanup = [...kept];
   recordAntigravityRegistration(plan.record, services);
-  if (writesRecord) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
+  await saveRecordIf(writesRecord, plan, context);
   reportExternalHerdrRegistration(context, plan, services);
   await reconcileYoAdapter(plan, context, replace);
   winners.forEach((line) => context.print?.(line));
   noteKeptAddition(context, services);
   if (retainedAdmission) return applyMemberModelRegistry(plan, context);
   return { plan, secret: published.credential.secret, ownership: await memberOwnership(plan) };
+}
+
+async function saveRecordIf(wanted: boolean, plan: MemberConfigPlan, context: ResolvedMemberContext): Promise<void> {
+  if (wanted) await writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations);
 }
 
 /** The last step before services are applied: Herdr reads its setting only when it starts. */

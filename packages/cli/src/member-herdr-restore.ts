@@ -197,6 +197,16 @@ function isListed(expected: Expected, agents: readonly RawAgentSnapshot[]): bool
     && (agent.agent_session?.value === undefined ? agent.name === expected.name : agent.agent_session.value === expected.sessionId));
 }
 
+function readAnswer(answer: Awaited<ReturnType<typeof askAgentRestarts>>) {
+  const result = answer.state === "answered" ? answer.result : undefined;
+  const entries: readonly AgentNotBack[] = result?.state === "listed" ? result.entries : [];
+  const cause = answer.state === "waiting" ? "the connector is still waiting for Herdr" : answer.state === "no-answer" ? `the connector did not answer: ${answer.reason}` : undefined;
+  let fixed: string | undefined;
+  if (result?.state === "off") fixed = "this connector restarts nothing";
+  else if (result?.refused?.startsWith("herdr-native-restore-unverified") === true) fixed = `the connector refuses to restart agents: ${result.refused}`;
+  return { result, entries, cause, fixed };
+}
+
 export function memberHerdrRestore(plan: { priorText?: string | undefined; paths: RestorePaths }, config: CairnConfig, context: RestoreContext) {
   const connector = config.connector;
   if (connector === undefined) return;
@@ -275,8 +285,9 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     let cause: string | undefined;
     const giveUp = async (agent: Expected, reason: string, command?: string) => {
       issues.push(issue(agent, reason));
-      if (command === undefined) await printResume(agent);
-      else context.print?.(command);
+      // The connector withholds its command for a cause.
+      if (command !== undefined) context.print?.(command);
+      else if (entryFor(agent) === undefined) await printResume(agent);
     };
     const entryFor = (agent: Expected) => entries.find(entry => entry.cairnAgentId === agent.cairnAgentId);
     let fixed = typeof key === "string" ? `the connector's key could not be read (${key})` : undefined;
@@ -284,11 +295,9 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       while (fixed === undefined && typeof key !== "string" && pending.length > 0 && !signal.aborted && clock.now() < cutoff) {
         const agents = await listAgents().catch(() => []);
         const answer = await askAgentRestarts(socketPath, key, AbortSignal.any([signal, AbortSignal.timeout(HERDR_READ_MILLISECONDS)]));
-        const result = answer.state === "answered" ? answer.result : undefined;
-        entries = result?.state === "listed" ? result.entries : [];
-        cause = answer.state === "waiting" ? "the connector is still waiting for Herdr" : answer.state === "no-answer" ? `the connector did not answer: ${answer.reason}` : undefined;
-        if (result?.state === "off") fixed = "this connector restarts nothing";
-        else if (result?.refused?.startsWith("herdr-native-restore-unverified") === true) fixed = `the connector refuses to restart agents: ${result.refused}`;
+        const read = readAnswer(answer);
+        ({ entries, cause, fixed } = read);
+        const { result } = read;
         const still: Expected[] = [];
         for (const agent of pending) {
           const entry = entryFor(agent);

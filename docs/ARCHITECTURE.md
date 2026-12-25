@@ -71,7 +71,7 @@ the ledger below.
 | Scheduled Install runs on Tart and Hyper-V guests | LIVE | Workflows in the private repository `trig-point/cairn-install-ops`; drivers in `packages/journeys/support/` and `ci/` |
 | Member upgrade that accepts a reformatted connector plist | LIVE | Install records own and repair member services |
 | `--restart-herdr` gracefully stops a Herdr running under the packaged task host, with consent | LIVE | `packages/cli/src/install-herdr-lanes.ts`; without the flag it refuses |
-| After a reboot or a Herdr restart the connector, not Herdr, starts Claude and Codex agents again | LIVE | `packages/connector/src/restart-sweep.ts`; installs switch it on in `packages/cli/src/herdr-restart-switch.ts`, and `packages/cli/src/member-herdr-restore.ts` waits for the agents. Gemini agents are listed, not started |
+| Claude, Codex and Gemini lanes keep `--bypass` across a requested Herdr restart | LIVE | `packages/connector/src/local-resume.ts`, `packages/cli/src/member-herdr-restore.ts`; a member that denies bypass resumes the lane with default permissions |
 | A finished host deploy tags its commit and publishes a release | LIVE | `scripts/host-deploy-go.mts`, `scripts/deploy-release.mts` |
 | AWS Windows install stack (`ci/aws-windows-*.mts`) | Being retired | The scheduled install runs replace it |
 | Sidecar credential store (`agentRuntimeCredentials`) | REMOVED | Gone from the schema; strip-on-load code remains (ledger) |
