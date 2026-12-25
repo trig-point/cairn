@@ -144,6 +144,7 @@ export interface RestartSubject {
   readonly sessionId: string | null;
   readonly agentKind?: SupportedAgentKind | undefined;
   readonly name: string;
+  readonly paidKey?: string | undefined;
 }
 
 export interface AgentRestartControl {
@@ -170,6 +171,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const sessionId = subject?.sessionId ?? null;
   const agentKind = subject?.agentKind;
   const agentName = subject?.name ?? "";
+  const paid = subject?.paidKey !== undefined;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -204,8 +206,8 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
       store.fail(target, "not-connected");
       return;
     }
-    store.begin(target, permissionMode, agentKind, agentName, leaseKey);
-  }, [agentKind, agentName, leaseKey, restartTransport, store, target]);
+    store.begin(target, permissionMode, agentKind, agentName, leaseKey, paid);
+  }, [agentKind, agentName, leaseKey, paid, restartTransport, store, target]);
 
   const reset = useCallback((): void => {
     if (target !== undefined && !restartInFlight(record)) {

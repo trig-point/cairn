@@ -99,6 +99,7 @@ function answer(reply: ServerMessage) {
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
+		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "error": return failure(result.code);
 	}
 }
@@ -503,6 +504,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"Only the operator changes the list, on the Operator asks page.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
+	registrar.registerTool("paid_agents_read", {
+		roles: ROLES,
+		title: "Read the agents on a paid key",
+		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name. ${FOR_WHOM} ` +
+			"An agent on a machine that is not connected is left out.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",

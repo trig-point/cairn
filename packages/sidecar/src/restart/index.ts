@@ -121,6 +121,8 @@ export type RestartHandlerOptions = Readonly<{
   resumeFor: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Why a relaunch on that paid key is refused; without it, every paid switch is. */
+  paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
   launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
@@ -327,6 +329,13 @@ export class AgentRestartHandler {
     this.#inFlight.add(flightKey);
     const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
+      // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
+      const paid = target.snapshot.paid_key;
+      if (paid !== undefined) {
+        const refusal = this.#options.paidKeyRefusalFor === undefined ? "Paid keys could not be read. Try again."
+          : await this.#options.paidKeyRefusalFor(message.nodeId, paid);
+        if (refusal !== undefined) return this.#unavailable(message, refusal);
+      }
       return this.#noteStartFailure(target, await this.#run(target, admission, progress));
     } catch (error) {
       this.#options.onDiagnostic?.(error);
@@ -337,11 +346,12 @@ export class AgentRestartHandler {
     }
   }
 
-  #noteStartFailure({ message, record, sessionId, workingDirectory, name, kind }: Switch, reply: ServerMessage): ServerMessage {
+  #noteStartFailure({ message, record, snapshot, sessionId, workingDirectory, name, kind }: Switch, reply: ServerMessage): ServerMessage {
     if (reply.type === "agent.restart.result" && reply.outcome === "start-failed") {
       this.#options.onStartFailed?.({ nodeId: message.nodeId, paneId: record.paneId, terminalId: message.agentId,
         occurrenceId: message.occurrenceId, cwd: workingDirectory, name, kind, sessionId,
-        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown" });
+        permissionMode: message.permissionMode, reason: reply.startCode ?? "unknown",
+        ...(snapshot.paid_key === undefined ? {} : { paid: true as const }) });
     }
     return reply;
   }
@@ -403,7 +413,7 @@ export class AgentRestartHandler {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
     const routeRefusal = (snapshot.gemini_route === "gateway" ? GEMINI_GATEWAY_REFUSAL : undefined)
-      ?? this.#options.accountRefusalFor(message.nodeId, kind);
+      ?? (snapshot.paid_key === undefined ? this.#options.accountRefusalFor(message.nodeId, kind) : undefined);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",

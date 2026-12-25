@@ -137,6 +137,10 @@ function geminiRouteField(geminiRoute: AgentStateMessage["geminiRoute"]): Pick<A
   return geminiRoute === undefined ? {} : { geminiRoute };
 }
 
+function paidKeyField(paidKey: AgentStateMessage["paidKey"]): Pick<AgentRow, "paidKey"> {
+  return paidKey === undefined ? {} : { paidKey };
+}
+
 function questionFields(
   message: Pick<AgentStateMessage, "questionAcceptsText" | "questionNeedsOpen">,
 ): Pick<AgentRow, "questionAcceptsText" | "questionNeedsOpen"> {
@@ -211,6 +215,7 @@ export function mapAgentStateMessage(
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
     ...geminiRouteField(message.geminiRoute),
+    ...paidKeyField(message.paidKey),
     ...backgroundField(message.background),
     ...activeRunField(message, receivedAtMs),
   };

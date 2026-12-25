@@ -107,7 +107,8 @@ function RailRowShell({
     sessionId: row.sessionId,
     agentKind: row.agentKind,
     name: row.name,
-  }), [row.agentKind, row.id, row.machine, row.name, row.occurrenceId, row.sessionId]);
+    paidKey: row.paidKey,
+  }), [row.agentKind, row.id, row.machine, row.name, row.paidKey, row.occurrenceId, row.sessionId]);
   const restart = useAgentRestart(restartSubject);
   const role = useRoleMenu(row);
   // A lease claim raises the machine's fence, which withdraws its write capabilities until the

@@ -1631,6 +1631,7 @@ export const wireMessageTable = {
           add: { url: { kind: "string" } },
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
           "directed-crews": {},
+          "paid-agents": {},
         },
       },
     },
@@ -1650,6 +1651,9 @@ export const wireMessageTable = {
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
+          "paid-agents": { agents: { kind: "array", items: { kind: "object", fields: {
+            machine: nonEmptyStringField, agent: nonEmptyStringField, paidKey: nonEmptyStringField,
+          } } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
@@ -2052,6 +2056,8 @@ export const wireMessageTable = {
       nodeId: nodeIdField,
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
+      // The paid key's name in Settings. Only the operator's page sends it; the relay and managed starts have no field.
+      paidKey: { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true },
     },
   },
   "agent.spawn.managed": {
@@ -2726,6 +2732,8 @@ export const wireMessageTable = {
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
       // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
+      // The name of the paid key that the agent's open port bills.
+      paidKey: { ...nonEmptyStringField, optional: true },
       // A lane's ticket from its machine's newest launched attempt. The host sends unknown when
       // that cannot be shown, including from a connector that predates the field.
       ticket: {
@@ -3034,6 +3042,8 @@ export const wireMessageTable = {
             lastActiveAt: nonEmptyStringField,
             profileStatus: { kind: "enum", values: CLAUDE_RESUME_PROFILE_STATUSES, optional: true },
             paidKey: { ...nonEmptyStringField, optional: true },
+            // The paid record is there and cannot be read, so a resume is refused.
+            paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
           },
         },
       },

@@ -104,6 +104,7 @@ export type StartedAgent = Readonly<{
 
 export type StartAgentOptions = Readonly<{
   relayed?: true;
+  paidKey?: string;
   name: string;
   kind: string;
   args: readonly string[];
@@ -468,6 +469,8 @@ export type SpawnHandlerOptions = Readonly<{
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Why a start on that paid key is refused; without it, every paid start is. */
+  paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -679,6 +682,7 @@ export class SpawnHandler {
   readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
+  readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -726,6 +730,7 @@ export class SpawnHandler {
     this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
     this.#launchRouteFor = options.launchRouteFor;
     this.#accountRefusalFor = options.accountRefusalFor;
+    this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
@@ -1064,6 +1069,9 @@ export class SpawnHandler {
       const approved = await requester.readApprovedProfile();
       if (approved === "unavailable") return this.profileFailure(message, new SpawnProfileFailure("profile-unverified"));
       spawnRequester = { ...requester, profile: approved === null ? null : { harness: message.kind, identity: approved } };
+    }
+    if (message.paidKey !== undefined && spawnRequester.profile != null) {
+      return this.preSendError(message, "validation-failed", "A pinned profile cannot use a paid key.");
     }
     const preflight = prepared ?? await this.preflightSpawn(message, spawnRequester);
     if (preflight.kind === "error") {
@@ -1543,7 +1551,8 @@ export class SpawnHandler {
     if (message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute)) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
     }
-    const routeRefusal = this.routeRefusal(message, route);
+    const routeRefusal = message.paidKey === undefined
+      ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester);
     if (routeRefusal !== undefined) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", routeRefusal) };
     }
@@ -1584,6 +1593,14 @@ export class SpawnHandler {
     return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
       ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}`
       : this.#accountRefusalFor(message.nodeId, message.kind);
+  }
+
+  private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
+    // Lane automation may start agents, but money is the operator's.
+    if (requester.fromLane === true) return "Only the operator can start on a paid key.";
+    if (message.kind !== "claude") return "A paid key starts Claude only.";
+    if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
+    return await this.#paidKeyRefusalFor(message.nodeId, name);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */
@@ -1647,6 +1664,7 @@ export class SpawnHandler {
       ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
       ...(requester.fromLane === true ? { relayed: true as const } : {}),
+      ...(message.paidKey === undefined ? {} : { paidKey: message.paidKey }),
       ...(delivery === undefined ? {} : { onDelivered: delivery.markDelivered }),
       onSent: (requestId) => { dispatch = `request=${requestId}`; },
     }, requester);

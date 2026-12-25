@@ -23,6 +23,8 @@ export interface RestartRecord extends RestartTarget {
   readonly agentKind: SupportedAgentKind | undefined;
   /** Kept for the rail's notice once the agent's own row has gone. */
   readonly agentName: string;
+  /** The agent ran on a paid key, so no line that resumes it by hand: that would bill the subscriptions. */
+  readonly paid?: true;
   readonly status: RestartStatus;
   readonly requestId?: string;
   readonly outcome?: AgentRestartOutcome;
@@ -124,6 +126,9 @@ export function restartDetail(record: RestartRecord | undefined): string | undef
   if (record.sessionId === undefined) {
     return undefined;
   }
+  if (record.paid === true && (record.outcome === "start-failed" || record.outcome === "start-unconfirmed" || record.outcome === "stop-timeout")) {
+    return "Paid conversation: resume it in Cairn Web";
+  }
   const command = record.agentKind === "gemini" ? "agy --conversation" : "claude --resume";
   if (record.outcome === "start-failed") {
     const code = record.startCode === undefined ? "" : ` (${record.startCode})`;
@@ -175,11 +180,13 @@ export class RestartStateStore {
     agentKind: SupportedAgentKind | undefined,
     agentName: string,
     lease?: LeaseKey,
+    paid?: boolean,
   ): boolean {
     if (restartInFlight(this.get(target))) {
       return false;
     }
-    this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming", ...(lease === undefined ? {} : { lease }) });
+    this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",
+      ...(lease === undefined ? {} : { lease }), ...(paid === true ? { paid } : {}) });
     return true;
   }
 

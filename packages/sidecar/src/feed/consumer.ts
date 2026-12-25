@@ -2537,6 +2537,7 @@ export function sameAgentState(
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
     && previousMessage.geminiRoute === currentMessage.geminiRoute
+    && previousMessage.paidKey === currentMessage.paidKey
     && ticketReading(previousMessage) === ticketReading(currentMessage)
     && JSON.stringify(previousMessage.slashCommands) === JSON.stringify(currentMessage.slashCommands)
     && previousMessage.replaces?.occurrenceId === currentMessage.replaces?.occurrenceId
