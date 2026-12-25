@@ -14,7 +14,7 @@ export type RequirementsVerdict = Readonly<
 
 type StoredAnswer = Readonly<{ readAt: string; checkRun: string; verdict: RequirementsVerdict }>;
 /** A failure is kept beside the last answer and never replaces it. */
-export type RequirementsEntry = Readonly<{ answer: StoredAnswer | null; failure: Readonly<{ at: string; reason: string }> | null }>;
+type RequirementsEntry = Readonly<{ answer: StoredAnswer | null; failure: Readonly<{ at: string; reason: string }> | null }>;
 /** One connection's entries by Linear's issue id. */
 export type RequirementsEntries = ReadonlyMap<string, RequirementsEntry>;
 

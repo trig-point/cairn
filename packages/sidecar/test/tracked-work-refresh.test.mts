@@ -628,9 +628,9 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
       return { kind: "read", workspace: "cairn", teamKeys: options.teams! } as const;
     } },
     refreshIntervalMs: intervalMs,
-    ...{ readDescriptions: (async (ids) => {
+    ...{ readDescriptions: ((ids) => {
       descriptions.asked.push([...ids]);
-      return { reads: new Map(ids.map((id) => { const found = descriptions.texts.get(id) ?? null; return [id, typeof found === "object" && found !== null ? { kind: "failed", ...found } as const : { kind: "answered", found: true, description: found } as const] as const; })), cost: { requests: 1, points: 11 } };
+      return Promise.resolve({ reads: new Map(ids.map((id) => { const found = descriptions.texts.get(id) ?? null; return [id, typeof found === "object" && found !== null ? { kind: "failed", ...found } as const : { kind: "answered", found: true, description: found } as const] as const; })), cost: { requests: 1, points: 11 } });
     }) satisfies DescriptionReader["readDescriptions"] },
     readMembership: async (projectId) => {
       await membership.wait;
