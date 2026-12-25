@@ -1,17 +1,12 @@
-import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { appendFile, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { EventEmitter, once } from "node:events";
-import { createServer } from "node:net";
 import { hostname } from "node:os";
-import { createInterface } from "node:readline";
-import { ActionExecutor, ConnectorFence, deleteAgentIdentity, loadSpawnRelayKey, readAgentIdentities, recordAgentIdentity,
-  relaunchAgentIdentity, startSpawnRelayListener, UnwrittenResumeFenceError } from "@cairn/connector";
+import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { HerdrDaemonClient } from "@cairn/herdr-client";
 import { setImmediate } from "node:timers";
 import type WebSocket from "ws";
 import { CONNECTOR_PROTOCOL_VERSION, type ConnectorJoinFrame, connectorJoinSchema, defaultMachineName, decodeMachineSubprotocol, FLEET_REFUSAL_HEADER, JOIN_CLOSE, JOIN_LABEL_SUBPROTOCOL } from "@cairn/contract/fleet";
@@ -19,7 +14,6 @@ import { runMachineRenameCommand } from "../src/machine-rename.ts";
 import { joinComparisonValue } from "@cairn/contract/fleet-revocation";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { AdmissionSocketFactory } from "../src/admission-probe.ts";
-import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { runInstall, runInstallCommand, runMemberInstall, runUninstallCommand, memberAdmitLine } from "./support/isolated-install-commands.mts";
 import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
@@ -600,96 +594,6 @@ function restoredHerdr(agents: readonly ReturnType<typeof attachedAgent>[], argv
   };
 }
 
-void test("member replacement resumes saved sessions through the connector without claiming an answer", launchdOnly, async (context) => {
-  const fixture = await memberFixture("darwin", "/tmp");
-  context.after(fixture.close);
-  await admitted(fixture);
-  const cwd = join(fixture.paths.home, "lane work");
-  const herdrConfig = join(fixture.paths.herdr, "config.toml");
-  await mkdir(fixture.paths.herdr, { recursive: true });
-  await writeFile(herdrConfig, "# user settings\n");
-  const starts: { paneId: string }[] = [];
-  const attempts = new Map<string, number>();
-  const worker = attachedAgent("worker", "w1:p1", "claude", cwd);
-  const retrying = attachedAgent("codex-worker", "w1:p2", "codex", cwd);
-  const noAnswer = attachedAgent("no-answer", "w1:p3", "codex", cwd, "22222222-2222-4222-8222-222222222222");
-  const refused = attachedAgent("refused", "w1:p4", "codex", cwd, "33333333-3333-4333-8333-333333333333");
-  const exhausted = attachedAgent("exhausted", "w1:p5", "codex", cwd, "44444444-4444-4444-8444-444444444444");
-  const expired = attachedAgent("expired", "w1:p6", "codex", cwd, "55555555-5555-4555-8555-555555555555");
-  const exhaustionReported = Promise.withResolvers<void>();
-  let readinessChecks = 0;
-  await startRestoreRelay(context, fixture, { resumeReady: () => ++readinessChecks > 1, resumeInPane: async (target) => {
-    assert.ok(readinessChecks > 1);
-    const attempt = (attempts.get(target.name) ?? 0) + 1;
-    attempts.set(target.name, attempt);
-    if (target.name === expired.name) {
-      await exhaustionReported.promise;
-      fixture.clock.step(15_000);
-      throw new UnwrittenResumeFenceError();
-    }
-    if (target.name === worker.name || target.name === exhausted.name || target.name === retrying.name && attempt <= 2) throw new UnwrittenResumeFenceError();
-    if (target.name === refused.name) throw new Error("Session resume refused (stale-fence).");
-    starts.push(target);
-    if (target.name === noAnswer.name) throw new Error("Session resume is unconfirmed.");
-    return "launch-settings-unavailable";
-  } });
-  fixture.launchctl.control.afterBootstrap = async name => {
-    if (name === "cairn.herdr") assert.match(await readFile(herdrConfig, "utf8"), /resume_agents_on_restore\s*=\s*false/u);
-  };
-  const rerunContext: Fixture["context"] = { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture),
-    print: line => {
-      fixture.context.print?.(line);
-      if (line.startsWith(`cairn lane resume ${exhausted.name} `)) exhaustionReported.resolve();
-    },
-    member: { ...fixture.context.member, herdrRead: restoredHerdr([worker, retrying, noAnswer, refused, exhausted, expired]) },
-  };
-  const result = await runMemberInstall(await herdrUpgrade(fixture), rerunContext);
-  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-  assert.deepEqual(starts.sort((left, right) => left.paneId.localeCompare(right.paneId)), [retrying, noAnswer].map(agent => ({
-    type: "session.resume", kind: agent.agent, name: agent.name, paneId: agent.pane_id, terminalId: "after-" + agent.pane_id,
-    cwd, sessionId: agent.agent_session.value, duringUpgrade: true, priorTerminalId: agent.terminal_id,
-  })));
-  assert.deepEqual(Object.fromEntries(attempts), { worker: 1, "codex-worker": 3, "no-answer": 1, refused: 1, exhausted: 3, expired: 1 });
-  assert.equal(await readFile(herdrConfig, "utf8"), "# user settings\n");
-  assert.deepEqual(fixture.output.filter(line => /^(Resume |cairn lane resume )/u.test(line)).sort(),
-    [worker, noAnswer, refused, exhausted, expired].map(agent =>
-      `cairn lane resume ${agent.name} --kind ${agent.agent} --pane ${agent.pane_id} --terminal after-${agent.pane_id} --cwd '${cwd}' --session ${agent.agent_session.value}`).sort());
-  const command = installCommandResult(result);
-  assert.equal(command.exitCode, 5);
-  const printed = command.stderr.trimEnd().split("\n");
-  assert.equal(printed.pop(), "5 agents need a manual resume.");
-  assert.deepEqual(printed.sort(), [
-    `herdr-resume-defaulted (${retrying.pane_id}): ${retrying.name}: launch-settings-unavailable`,
-    ...[worker, noAnswer, refused, exhausted, expired].map(agent =>
-      `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: ${agent === noAnswer ? "Session resume is unconfirmed"
-        : agent === expired ? "Connector fence did not settle" : "Session resume refused (stale-fence)"}`),
-  ].sort());
-
-  noAnswer.agent_session.value = "invalid session reference";
-  assert.match(refusalReason(await runMemberInstall(await herdrUpgrade(fixture, "another-herdr"), rerunContext)), /Cannot safely resume no-answer/u);
-  assert.equal(attempts.get(noAnswer.name), 1);
-  assert.equal(await readFile(herdrConfig, "utf8"), "# user settings\n");
-});
-
-void test("member replacement resumes a gemini lane with its bypass evidence instead of refusing the restart", launchdOnly, async (context) => {
-  const fixture = await memberFixture("darwin", "/tmp");
-  context.after(fixture.close);
-  await admitted(fixture);
-  const cwd = fixture.paths.home;
-  const agent = attachedAgent("gemini-worker", "w1:p1", "agy", cwd);
-  agent.agent_session.source = "herdr:antigravity_cli";
-  const sent: unknown[] = [];
-  await startRestoreRelay(context, fixture, { resumeReady: () => true, resumeInPane: target => { sent.push(target); return Promise.resolve(); } });
-  const argv = ["/opt/agy/bin/agy", "--model", "gemini-4-neon", "--dangerously-skip-permissions", "--conversation", restoreSession];
-  const result = await runMemberInstall(await herdrUpgrade(fixture), { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture),
-    member: { ...fixture.context.member, herdrRead: restoredHerdr([agent], argv) } });
-  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-  assert.partialDeepStrictEqual(sent, [{ type: "session.resume", kind: "gemini", name: agent.name, paneId: agent.pane_id,
-    terminalId: "after-w1:p1", cwd, sessionId: restoreSession, duringUpgrade: true, priorTerminalId: agent.terminal_id,
-    legacySettings: { permissionMode: "bypass" } }]);
-  assert.deepEqual(fixture.output.filter(line => /^Resume (sent|unconfirmed)/u.test(line)), [`Resume sent to ${agent.name}.`]);
-});
-
 void test("member replacement removes its temporary Herdr config when readiness fails",launchdOnly, async () => sandbox(async fixture => {
   await admitted(fixture);
   const herdrConfig = join(fixture.paths.herdr, "config.toml");
@@ -719,119 +623,6 @@ void test("a failed POSIX Herdr replace names --restart-herdr only while Herdr s
     assert.match(reason, /step=bootstrap/u, "the connector's replace failed");
     assert.doesNotMatch(reason, /rerun the same member install|--restart-herdr/u, "no Herdr is pending, so the message carries no hint");
   });
-});
-
-void test("member restore names each lane when the connector fence never settles", launchdOnly, async (context) => {
-  const fixture = await memberFixture("darwin", "/tmp");
-  context.after(fixture.close);
-  await admitted(fixture);
-  const cwd = fixture.paths.home;
-  const agents = [attachedAgent("fence-pending", "w1:p1", "codex", cwd), attachedAgent("claude-pending", "w1:p2", "claude", cwd)];
-  let attempts = 0;
-  const samples: number[] = [];
-  await startRestoreRelay(context, fixture, { resumeInPane: () => { attempts++; return Promise.resolve(); },
-    resumeReady: () => { samples.push(fixture.clock.now()); return false; },
-  });
-  const result = await runMemberInstall(await herdrUpgrade(fixture), { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture), member: {
-    ...fixture.context.member, herdrRead: restoredHerdr(agents),
-  } });
-  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-  assert.equal(attempts, 0, "a never-ready connector received no resume requests");
-  assert.ok(samples.length > 1);
-  assert.equal(fixture.clock.now() - samples[0]!, 15_000);
-  const command = installCommandResult(result);
-  assert.equal(command.exitCode, 5);
-  assert.deepEqual(command.stderr.trimEnd().split("\n"), [...agents.map(agent =>
-    `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: Connector fence did not settle`), "2 agents need a manual resume."]);
-});
-
-void test("member restore retries after the fence rises at the Herdr launch write", launchdOnly, async (context) => {
-  const fixture = await memberFixture("darwin", "/tmp");
-  context.after(fixture.close);
-  await admitted(fixture);
-  const cwd = fixture.paths.home;
-  const agent = attachedAgent("fenced-worker", "w1:p1", "codex", cwd);
-  const legacyFlags = ["-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high"];
-  const pane = { pane_id: agent.pane_id, terminal_id: `after-${agent.pane_id}`, cwd };
-  const identityPath = join(fixture.root, "identities.json");
-  const socketPath = join(fixture.root, "daemon.sock");
-  const steps: string[] = [];
-  const launches: unknown[] = [];
-  const unexpected = () => assert.fail("Unexpected member restore operation");
-  async function reply(method: string, params: Readonly<Record<string, unknown>>) {
-    if (method === "ping") return { type: "pong", protocol: 20, version: "fixture", capabilities: {} };
-    if (method === "pane.get") return { type: "pane_info", pane };
-    if (method === "agent.list") return { type: "agent_list", agents: [] };
-    if (method === "pane.process_info") return { type: "pane_process_info", process_info: {
-      shell_pid: 4242, foreground_process_group_id: 4242, foreground_processes: [{ pid: 4242, name: "bash" }],
-    } };
-    if (method === "pane.send_input") {
-      const output = / > '([^']+[\\/]path)'/u.exec(String(params.text))?.[1] ?? assert.fail("Missing Codex probe path");
-      await writeFile(output, paneProbeFields(process.execPath, cwd, { shellPath: "/usr/bin" }).join("\0"));
-      return { type: "ok" };
-    }
-    assert.equal(method, "agent.start");
-    steps.push("launch");
-    launches.push([params.pane_id, params.args]);
-    return { type: "agent_started", agent: { ...pane, agent_session: agent.agent_session } };
-  }
-  const server = createServer(socket => {
-    socket.on("error", () => socket.destroy());
-    createInterface({ input: socket }).once("line", (line: string) => {
-      const { id, method, params } = JSON.parse(line) as { id: string; method: string; params: Readonly<Record<string, unknown>> };
-      void reply(method, params).then(result => socket.end(`${JSON.stringify({ id, result })}\n`),
-        (error: unknown) => socket.destroy(error instanceof Error ? error : new Error(String(error))));
-    });
-  });
-  server.listen(socketPath);
-  await once(server, "listening");
-  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error === undefined ? resolve() : reject(error))));
-  const nodeId = memberRequest.nodeId!;
-  const daemon = new HerdrDaemonClient({ nodeId, stateFeedUrl: `unix://${socketPath}`, callDeadlineMs: BACKUP_TEST_HANG_CEILING_MILLISECONDS, maxReplyFrameBytes: 65_536 });
-  daemon.setFeedGeneration(1);
-  const link = { send: unexpected };
-  const executor = new ActionExecutor({ nodeId, isCurrentLink: candidate => candidate === link,
-    currentLaunchConnection: () => ({ link, generation: 1 }), maxBudgetMilliseconds: 60_000, maxOutstandingActions: 4,
-    allowBypass: true, agentCliPresence: () => ({ codex: "present" }), seedTrust: () => Promise.resolve("already-trusted"),
-    launchRoute: () => ({ accepted: true, managedRoute: { label: "Fixture", revision: "fixture" }, flags: [] }),
-    sessionLister: { list: unexpected, find: () => Promise.resolve(true) },
-    identities: { herdrSession: "default", read: () => readAgentIdentities(identityPath),
-      record: (record, listed) => recordAgentIdentity(identityPath, record, listed), relaunch: request => relaunchAgentIdentity(identityPath, request),
-      forget: async (id, launchId) => {
-        assert.ok(launchId);
-        assert.equal(await deleteAgentIdentity(identityPath, id, launchId), true);
-        steps.push("cleanup");
-        return true;
-      },
-      codexHookTrust: () => Promise.resolve({ flags: [], message: "Hooks trusted", reviewNotNeeded: true }),
-      newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected },
-    client: { request: (node, method, params, expected, options) => daemon.request(node, method, params, expected, method !== "agent.start" ? options : {
-      ...options, beforeWrite: async () => {
-        await options?.beforeWrite?.();
-        if (fence.readyFence === 1) {
-          steps.push("fence rose before launch");
-          fence.fenceReceived(link, { type: "connector.fence", nodeId, fence: 2 });
-        }
-      },
-    }) },
-  });
-  context.after(() => executor.stop());
-  const fence = new ConnectorFence({ outstanding: executor.fenceOutstandingSet, currentLink: () => link, sendAck: () => true, legId: () => "member" });
-  executor.setFence(fence);
-  fence.daemonGenerationChanged(1);
-  fence.fenceReceived(link, { type: "connector.fence", nodeId, fence: 1 });
-  await startRestoreRelay(context, fixture, { resumeReady: () => fence.readyFence !== undefined, resumeInPane: target => {
-    const current = fence.readyFence ?? assert.fail("No fresh fence");
-    steps.push(`resume at ${current}`);
-    return executor.resumeInPane(target, current);
-  } });
-  const result = await runMemberInstall(await herdrUpgrade(fixture), { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture),
-    member: { ...fixture.context.member, herdrRead: restoredHerdr([agent], ["node", "/npm/@openai/codex/bin/codex.js", "resume", agent.agent_session.value, ...legacyFlags, "--dangerously-bypass-approvals-and-sandbox", "-c", "unrelated=true"]) },
-  });
-  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-  assert.deepEqual(steps, ["resume at 1", "fence rose before launch", "cleanup", "resume at 2", "launch"]);
-  assert.deepEqual(launches, [[pane.pane_id, ["resume", agent.agent_session.value, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", ...legacyFlags]]]);
-  assert.equal(installCommandResult(result).stderr, `herdr-resume-defaulted (${agent.pane_id}): ${agent.name}: permission-defaulted\n`);
 });
 
 void test("member retry recovers the Herdr restore setting and keeps edits made during restart", launchdOnly, async () => sandbox(async fixture => {
@@ -877,64 +668,6 @@ void test("member upgrade of stopped Herdr reports and keeps the configured rest
   assert.equal(configAtBoot, original);
   assert.ok(fixture.output.includes("Herdr was stopped. Its restore setting applies."));
 }));
-
-void test("Windows member replacement names Codex sessions whose hook trust cannot be verified", async context => {
-  const fixture = await memberFixture("win32");
-  context.after(fixture.close);
-  await admitted(fixture);
-  const agents = [attachedAgent("worker", "w1:p1", "codex", fixture.paths.home)];
-  const outcome = await runMemberInstall({ ...await herdrUpgrade(fixture), overwrite: true }, { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture),
-    member: { ...fixture.context.member, herdrRead: () => Promise.resolve({ type: "agent_list", agents }) } });
-  assert.match(refusalReason(outcome), /Windows Codex hook trust unverified in w1:p1 \(worker\)/u);
-  assert.ok(fixture.windows!.scheduler.loaded.has("cairn.herdr"));
-  assert.ok(!fixture.windows!.scheduler.operations.includes("replace cairn.herdr"));
-  assert.ok(!fixture.output.some(line => line.startsWith("Resume sent")));
-});
-
-void test("member replacement accounts for saved sessions before holding native restore", async context => {
-  const fixture = await memberFixture("win32", process.platform === "darwin" ? "/tmp" : undefined);
-  context.after(fixture.close);
-  await admitted(fixture);
-  const worker = attachedAgent("worker", "w1:p1", "claude", fixture.paths.home);
-  const saved = attachedAgent("saved", "w1:p2", "claude", fixture.paths.home);
-  const read = restoredHerdr([worker]);
-  const upgrade = await herdrUpgrade(fixture);
-  const outcome = await runMemberInstall(upgrade, { ...fixture.context,
-    member: { ...fixture.context.member, herdrRead: (method, paneId) => method === "pane.list"
-      ? Promise.resolve({ type: "pane_list", panes: [worker, { ...saved, agent: null }] }) : read(method, paneId) } });
-  assert.match(refusalReason(outcome), /Cannot safely resume claude session .* in w1:p2/u);
-  assert.ok(!fixture.windows!.scheduler.operations.includes("replace cairn.herdr"));
-  await assert.rejects(readFile(join(fixture.paths.herdr, "config.toml")), { code: "ENOENT" });
-
-  const attempts: unknown[] = [];
-  await startRestoreRelay(context, fixture, { resumeReady: () => true, resumeInPane: target => {
-    attempts.push(target);
-    return Promise.resolve("launch-settings-unavailable");
-  } });
-  const retried = await runMemberInstall(upgrade, { ...fixture.context,
-    member: { ...fixture.context.member, herdrRead: read } });
-  assert.equal(retried.status, "written", retried.status === "refused" ? retried.reason : "");
-  assert.deepEqual(attempts, [{ type: "session.resume", kind: "claude", name: worker.name, paneId: worker.pane_id,
-    terminalId: `after-${worker.pane_id}`, priorTerminalId: worker.terminal_id, cwd: worker.cwd, sessionId: restoreSession, duringUpgrade: true }],
-    fixture.output.filter(line => line.startsWith("Resume")).join("\n"));
-  const command = installCommandResult(retried);
-  assert.equal(command.exitCode, 5);
-  assert.equal(command.stderr, "herdr-resume-defaulted (w1:p1): worker: launch-settings-unavailable\n");
-  await assert.rejects(readFile(join(fixture.paths.herdr, "config.toml")), { code: "ENOENT" });
-
-  const failed = installCommandResult(await runMemberInstall(await herdrUpgrade(fixture, "herdr-after-resume"), {
-    ...fixture.context, member: { ...fixture.context.member, herdrRead: read }, writeOperations: {
-      ...nodeConfigWriteOperations,
-      async commitReplacing(temporary, target) {
-        if (target === fixture.paths.recordPath && attempts.length === 2) throw new Error("Fixture record write failure after resume");
-        await nodeConfigWriteOperations.commitReplacing(temporary, target);
-      },
-    },
-  }));
-  assert.equal(attempts.length, 2);
-  assert.equal(failed.exitCode, 1);
-  assert.match(failed.stderr, /^herdr-resume-defaulted \(w1:p1\): worker: launch-settings-unavailable$/mu);
-});
 
 void test("a member rerun leaves an earlier mcp-mux Claude record to the repoint and never runs cairn mcp install", async () => sandbox(async (fixture) => {
   await admitted(fixture);

@@ -65,19 +65,20 @@ With `allow-remote` disabled, the published port returned HTTP 403. Management w
 
 With the control panel enabled, the probe observed a management page download at startup. That code was outside the image pin. Disable the control panel at install and verify it stays off. Client key and upstream key PUTs took effect without a restart, and an open stream stayed up. Apply pool updates without restarting the balancer. Explicit machine revocation still closes that machine's relay streams.
 
-API keys make up the entire production pool. At most one expendable Google AI Ultra OAuth account may be used in a separate test harness. That account cannot serve `gemini-3.1-flash-lite-preview` and returns HTTP 501 for `countTokens`. Keep quota-exceeded model switching disabled. The totality test independently lists all nine model IDs. The first six come from [the connector's effort flags](../../../packages/connector/src/actions/launch-flags.ts#L70) and the Antigravity title call. Cairn's Gemini tooling calls `gemini-4-hydrogen` and `gemini-3.8-flash`. The review judge and the prose checker call `gemini-helium`.
+API keys make up the entire production pool. At most one expendable Google AI Ultra OAuth account may be used in a separate test harness. That account cannot serve `gemini-3.1-flash-lite-preview` and returns HTTP 501 for `countTokens`. Keep quota-exceeded model switching disabled. The totality test independently lists all ten model IDs. `gemini-3.1-flash-lite-preview` was the title model of older agy versions; Google shut it down, and it stays only for key pools that hold it. The first six come from [the connector's effort flags](../../../packages/connector/src/actions/launch-flags.ts#L70) and the Antigravity title call. Cairn's Gemini tooling calls `gemini-4-hydrogen` and `gemini-3.8-flash`. The review judge and the prose checker call `gemini-helium`.
 
 - `gemini-4-neon`
 - `gemini-4-neon-low`
 - `gemini-4-neon-medium`
 - `gemini-4-neon-high`
 - `gemini-4-neon-xhigh`
+- `gemini-3.1-flash-lite`
 - `gemini-3.1-flash-lite-preview`
 - `gemini-4-hydrogen`
 - `gemini-3.8-flash`
 - `gemini-helium`
 
-After Migration M, use the existing Gemini CLI/API mode in Providers as the route selector. CLI selects **Own login**, which remains offered on a qualified member without a Gemini gateway route. API selects **Inference gateway** and refuses if the target lacks a usable Gemini route. Report the selected route and bill before launch. Leave an Own-login conversation on its native login and original member when resuming, even if the member now has a gateway route or Settings selects API for new launches. If the provider is Off or the bound login or workspace cannot be verified, refuse. A gateway conversation keeps its bound route on resume and refuses if the route or mode no longer matches. The saved mode is not read yet: a start gets the gateway only when it asks, and otherwise runs on the own login. CAI-5234 wires the mode into `requireGateway` and qualifies the gateway start. CAI-4678 restores the managed offer.
+After Migration M, use the existing Gemini CLI/API mode in Providers as the route selector for new launches. It is one setting for the fleet. CLI selects **Own login**, which remains offered on a qualified member without a Gemini gateway route. API selects **Inference gateway** and refuses if the target lacks a usable Gemini route. Report the selected route and bill before launch. Leave an Own-login conversation on its native login and original member when resuming, even if the member now has a gateway route or Settings selects API for new launches. If the provider is Off or the bound login or workspace cannot be verified, refuse. A gateway conversation keeps its bound route on resume in either mode and refuses if the gateway no longer serves it. The saved mode is not read yet: a start gets the gateway only when it asks, and otherwise runs on the own login. CAI-6976 wires the mode in, CAI-6985 then saves API, and CAI-5234 qualifies the gateway start. CAI-4678 restores the managed offer.
 
 For gateway starts and continuations, set `GOOGLE_GEMINI_BASE_URL` to the local inference listener and put a placeholder in the child's `GEMINI_API_KEY` slot. The connector's local port adds the machine client key. No TLS interception or added CA is needed. Keep the upstream keys and the management credential off members and out of lane inputs. A gateway failure surfaces as a refusal or model error without a direct request or a switch to Own login.
 
