@@ -12,8 +12,8 @@ import type { ReadyWaitRow, TrackedWorkStore, WaitCover } from "./tracked-work-s
 /** A ready ticket's links are checked every half hour, so adding half as much again leaves room for a late read. */
 const READY_LINKS_MAX_AGE_MS = 1.5 * READY_LINKS_INTERVAL_MS;
 
-type LaneDoubt = "lanes-not-read" | "machine-list-not-current" | "last-lane-machine-not-reporting" | "lane-ticket-not-read" | "host-just-started";
-type PullRequestDoubt = "pull-requests-not-read" | "pull-requests-refused" | "pull-requests-failed" | "pull-requests-too-old";
+export type LaneDoubt = "lanes-not-read" | "machine-list-not-current" | "last-lane-machine-not-reporting" | "lane-ticket-not-read" | "host-just-started";
+export type PullRequestDoubt = "pull-requests-not-read" | "pull-requests-refused" | "pull-requests-failed" | "pull-requests-too-old";
 type WaitDoubt = "readiness-not-confirmed" | LaneDoubt | PullRequestDoubt;
 
 /** `waits` is longest first. `planKey` is the key the plan last named the ticket by. `switchedOff` names the machines whose lanes nobody can see now. */
