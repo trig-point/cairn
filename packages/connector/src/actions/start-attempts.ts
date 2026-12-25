@@ -872,7 +872,7 @@ function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnost
     if (folder === undefined && argumentsFile === undefined) continue;
     // Each launch on its own: none may keep the connector from starting.
     try {
-      const end = folder === undefined ? endGeminiLaunch(argumentsFile!) : launcherEnd(folder);
+      const end = folder === undefined ? endGeminiLaunch(argumentsFile!, error => { onDiagnostic("A Gemini launch process could not be checked.", error); }) : launcherEnd(folder);
       if (end === undefined) continue;
       if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
       if (folder !== undefined) rmSync(folder, { recursive: true, force: true });

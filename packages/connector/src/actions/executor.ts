@@ -683,8 +683,8 @@ class ManagedLaunchObservationError extends Error {
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
 /** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
 const WINDOWS_GEMINI_PROOF_MS = 5_000;
-/** An arguments file nobody claimed in this time is a launch nobody will run. */
-const UNCLAIMED_GEMINI_LAUNCH_MS = 10 * 60_000;
+/** A launch with no running process and unchanged this long is swept, before the next launch here. */
+const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
 const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
 
@@ -4975,7 +4975,8 @@ export class ActionExecutor {
     const root = this.windowsPrivacy === undefined ? undefined
       : await protectGeminiLaunchRoot(dirname(attempts.launcherRoot), this.windowsPrivacy);
     if (root === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
-    await expireGeminiLaunches(root, UNCLAIMED_GEMINI_LAUNCH_MS, this.wallClock().getTime());
+    await expireGeminiLaunches(root, STALE_GEMINI_LAUNCH_MS, this.wallClock().getTime(),
+      error => this.onDiagnostic("An old Gemini launch could not be swept", error));
     const variables = Object.entries(environment);
     const launcher = prepareGeminiWindowsLauncher({ root, shell: shell.kind, executable, args, childEnv: route.childEnv,
       variables: Object.fromEntries(variables.flatMap(([name, value]) => typeof value === "string" ? [[name, value] as const] : [])),
