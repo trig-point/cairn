@@ -8,3 +8,4 @@
 - 2026-12-24 | 5.25 | added | split | The Windows part of 5.4 is a repair of its own, and it is broken today.
 - 2026-12-24 | 5.4 | dependency | split | Its longer brief is only recognized after 5.25.
 - 2026-12-24 | 5.26 | added | bug | The owner opened a link to a document that waits for approval and got the Docs list.
+- 2026-12-24 | 5.27 | added | bug | A host restart took the text of an open waiting document away and lost the reader's place.
