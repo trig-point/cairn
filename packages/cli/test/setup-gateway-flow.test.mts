@@ -126,7 +126,7 @@ await test("CAI-6940 a step that installs this host's gateway has time to downlo
   const download = GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS, key = 180_000, readings = 60_000;
   assert.equal(download, 1_200_000);
   assert.deepEqual(limits(local, false), [600_000 + download, 600_000 + download, 600_000 + download + key + readings]);
-  assert.deepEqual(limits(local, true), [900_000 + download, 900_000 + download, 900_000 + download + key + readings]);
+  assert.deepEqual(limits(local, true), [1_380_000 + download, 1_380_000 + download, 1_380_000 + download + key + readings]);
   assert.deepEqual(limits(remote, false).slice(0, 2), [600_000, 600_000]);
 });
 
