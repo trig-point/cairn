@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
-import { cardDigest, MAX_HORIZON_DAYS, v2EntryProblem, type OverrideEntry } from "@cairn/contract/operator-ruling";
+import { cardDigest, cardMatches, MAX_HORIZON_DAYS, v2EntryProblem, type OverrideEntry } from "@cairn/contract/operator-ruling";
 
 const pageSize = 50;
 const maxEntryBytes = 16 * 1024;
@@ -251,6 +251,24 @@ function editRow(db: DatabaseSync, operation: Edit, now: number): Row | undefine
     ?? db.prepare("SELECT * FROM rulings WHERE id = ? ORDER BY sequence DESC LIMIT 1").get(operation.id);
 }
 
+/** Returns undefined when the entry already has the scope. */
+function rescope(entry: OverrideEntry, { scope, confirmed }: Extract<Edit, { action: "scope" }>): OverrideEntry | Refusal | undefined {
+  const same = isDeepStrictEqual(entry.scope, scope);
+  if (entry.legacy) {
+    if (confirmed) return refusal("invalid", "Legacy rulings take no confirmation");
+    return same ? undefined : { ...entry, scope };
+  }
+  if (!confirmed) return refusal("invalid", "Scope change needs a confirmation");
+  // A changed scope has its card checked with the rest of the updated entry.
+  if (same) return cardMatches(entry, confirmed.card) ? undefined : refusal("digest-mismatch", "Ruling card does not match");
+  const earlier = entry.earlierScopes ?? [];
+  // A replayed old request must not undo a later change.
+  if (earlier.some(item => isDeepStrictEqual(item.confirmed, confirmed))) return refusal("conflict", "Confirmation already used");
+  return { ...entry, scope, confirmed, earlierScopes: [...earlier, {
+    ...(entry.scope === undefined ? {} : { scope: entry.scope }), confirmed: entry.confirmed as NonNullable<OverrideEntry["confirmed"]>,
+  }] };
+}
+
 function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number): EntryWrite | Refusal {
   const row = editRow(db, operation, now);
   if (!row) return refusal("not-found", "No matching ruling");
@@ -268,11 +286,13 @@ function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number): Ent
       if (entry.retired !== undefined) return unchanged();
       updated = { ...entry, retired: operation.retired };
       break;
-    case "scope":
-      if (!entry.legacy) return refusal("invalid", "Only legacy rulings can change scope");
-      if (isDeepStrictEqual(entry.scope, operation.scope)) return unchanged();
-      updated = { ...entry, scope: operation.scope };
+    case "scope": {
+      const rescoped = rescope(entry, operation);
+      if (rescoped === undefined) return unchanged();
+      if (rescoped.kind === "error") return rescoped;
+      updated = rescoped;
       break;
+    }
   }
   if (!isActive(entry, now)) return refusal("not-found", "No active ruling");
   const problem = entryProblem(updated);
