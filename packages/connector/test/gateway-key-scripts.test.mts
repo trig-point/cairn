@@ -891,7 +891,7 @@ void test("a rename to another row's name in other capitals is refused", options
 });
 
 // Put together from parts, so that the secret scan has nothing to match.
-const PAID_VALUE = ["sk-ant", "made-up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
+const PAID_VALUE = ["made", "up", "paid", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
 type Rig = Awaited<ReturnType<typeof signInRig>>;
 const addPaid = async (rig: Rig, name: string, key = PAID_VALUE) =>
   await rig.port.keys.add(key, AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS), name);
