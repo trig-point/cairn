@@ -7,7 +7,8 @@ import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./loc
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
-import { createClaudeJudge, createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
+import { createChoosingJudge, createClaudeJudge, createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
+import { readPlaneUsage } from "@cairn/host-service/plane-client";
 import { openReviewClaudeRoute, openReviewCodexRoute } from "./model-gateway/launch-route.ts";
 import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
@@ -356,12 +357,17 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   };
 }
 
-// The three judge settings exclude each other, so one scorer slot serves all.
+// One scorer slot serves every setting; with both gateway judges set, it chooses between them per round.
 export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[2], openClaudeRoute: Parameters<typeof createClaudeJudge>[2],
   judges: Parameters<typeof buildConnector>[0]["reviewHistory"], admissionService: Parameters<typeof createCodexJudge>[1],
-  diagnostic: (message: string) => void) {
+  diagnostic: (message: string) => void, readUsage: Parameters<typeof createChoosingJudge>[2]) {
   if (judges?.subscriptionJudge) {
     return { subscriptionJudge: createSubscriptionJudge(judges.subscriptionJudge, admissionService, { diagnostic }) };
+  }
+  if (judges?.claudeJudge && judges.codexJudge) {
+    return { subscriptionJudge: createChoosingJudge(
+      createClaudeJudge(judges.claudeJudge, admissionService, openClaudeRoute, { diagnostic }),
+      createCodexJudge(judges.codexJudge, admissionService, openCodexRoute, { diagnostic }), readUsage, { diagnostic }) };
   }
   if (judges?.claudeJudge) {
     return { subscriptionJudge: createClaudeJudge(judges.claudeJudge, admissionService, openClaudeRoute, { diagnostic }) };
@@ -598,7 +604,7 @@ export async function buildConnector(
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
     ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options),
       (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
-      onDiagnostic),
+      onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     shutdown,
     slashCommands,

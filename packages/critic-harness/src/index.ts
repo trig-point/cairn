@@ -25,7 +25,7 @@ export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, rev
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
 export type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 export type { PaidReviewPermit, PaidReviewWindow } from "./review-admission/paid-admission.ts";
-export type { SeatProcessGate, SignedInReviewResult } from "./seat-cli-process.ts";
+export type { SeatLaunchRecord, SeatProcessGate, SignedInReviewResult } from "./seat-cli-process.ts";
 export { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, stopReviewGroup } from "./seat-cli-process.ts";
 export { classifyCompletedReview, limitResetTime } from "./seat-cli-output.ts";
 export { checkoutGit, checkoutGitEnvironment } from "./seat-checkout.ts";
