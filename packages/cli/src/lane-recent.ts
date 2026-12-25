@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
 import { CONFIG_DIRECTORY_NAME, ConfigResolutionError, STATE_HOME_FALLBACK_SEGMENTS, loadConfig, resolveDispatchRosterPath, type CairnConfig } from "@cairn/contract/config";
 import { parseSpawnRelayRequest, type AttemptRow, type OpenAttempt } from "@cairn/contract/fleet";
-import { readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
+import { paidAccount, paidConversationsPath, readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
 import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
@@ -20,7 +20,7 @@ export type LaneRecentOptions = LaneHistoryOptions & Readonly<{
   readLiveAgents?: (config: CairnConfig) => Promise<LiveHerdrAgents>;
 }>;
 
-type ReopenInvocation = Readonly<{ briefPath?: string | undefined; bypass?: boolean; oneShot?: boolean }>;
+type ReopenInvocation = Readonly<{ briefPath?: string | undefined; bypass?: boolean; keepOpen?: boolean }>;
 type SavedParent = Pick<AttemptRow, "parentName" | "parentNode">;
 
 type EndedLane = SavedParent & Readonly<{
@@ -66,7 +66,7 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
       ...(lane.parentName === undefined ? {} : { parentName: lane.parentName }),
       ...(lane.parentNode === undefined ? {} : { parentNode: lane.parentNode }),
       ...(invocation.bypass === true ? { permissionMode: "bypass" } : {}),
-      oneShot: invocation.oneShot === true,
+      keepOpen: invocation.keepOpen === true,
     }));
   } catch { return "-"; }
   const parts = ["cairn", "lane", "start", lane.name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
@@ -74,7 +74,7 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
   if (lane.parentName !== undefined) parts.push("--parent", lane.parentName);
   if (lane.parentNode !== undefined) parts.push("--parent-machine", lane.parentNode);
   if (invocation.bypass === true) parts.push("--bypass");
-  if (invocation.oneShot === true) parts.push("--one-shot");
+  if (invocation.keepOpen === true) parts.push("--keep-open");
   return shellCommandLine(process.platform, parts);
 }
 
@@ -277,7 +277,10 @@ export async function runLaneRecentCommand(args: readonly string[], options: Lan
     options.print(`${index + 1}. ${lane.name}  ${lane.kind}  ${lane.machine}  ${lane.endedAt ?? "-"}`);
     options.print(`   folder:          ${lane.workingDirectory ?? "-"}`);
     options.print(`   session:         ${lane.sessionId}`);
-    options.print(`   reopen template: ${reopenCommand(lane)}`);
+    // A reopen is relayed, which a paid conversation refuses.
+    options.print(lane.machine === config.daemon.nodeId && config.connector !== undefined
+      && paidAccount(paidConversationsPath(config.connector.paths.stateRoot), lane.sessionId) !== null
+      ? "   paid key: Resume it in Cairn Web" : `   reopen template: ${reopenCommand(lane)}`);
   }
   return 0;
 }
