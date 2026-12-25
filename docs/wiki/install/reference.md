@@ -37,7 +37,7 @@ If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry,
 
 ## Bootstrap downloads
 
-The [installer bundle](https://cairn-downloads.pages.dev) already names the public download site. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
+The installer bundle from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest) already knows where to download from. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
 
 To use another public download base, pass `--downloads`. Use the HTTPS base before `build-<commit>/`, not an archive URL:
 
@@ -519,7 +519,7 @@ Downgrade the members before the host. A newer connector may not connect to an o
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
 1. Take the SHA you noted from `cairn --version` before the update. If you did not note it, choose from the `cairn-<SHA>` folders in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. A folder can also belong to an update that never finished, so choose a release you know worked.
-2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
+2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest).
 
    macOS:
 

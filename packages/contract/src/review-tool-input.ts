@@ -184,10 +184,13 @@ export type ApproachRecorded = z.output<typeof approachRecorded>;
 
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
 export const MAX_REVIEWS_TICKETS = 1_000;
-/** The host's own read. Its size is checked where it is answered, so a list that is too long gets a named reason. */
+const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });
+/** The host's own read. The sizes of `pullRequests` and `tickets` are checked where they are answered, so a list that is too long gets a named reason. */
 export const reviewsInput = z.strictObject({
-  pullRequests: z.array(z.strictObject({ repository: trimmedText, number: z.number().int().positive() })),
+  pullRequests: z.array(reviewedPullRequest),
   tickets: z.array(trimmedText),
+  /** Also asks for the seat tokens of these pull requests, and for the rounds since then that name no pull request. The host sends these in batches, so a longer list is refused as invalid input. */
+  tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),
 });
 export type ReviewsInput = z.infer<typeof reviewsInput>;
 
