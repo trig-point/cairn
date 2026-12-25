@@ -119,7 +119,6 @@ export {
   START_REFUSAL_CAUSES,
   GIT_IDENTITY_UNSET_CAUSE,
   GIT_LONG_PATHS_OFF_CAUSE,
-  GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
   type StartRefusalCause,
   projectConnectorAgentReport,
   managedStartForeground,
