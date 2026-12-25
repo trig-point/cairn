@@ -23,10 +23,6 @@ To check one member alone, run `cairn setup check --machine <node ID>` on the ho
 
 The node ID is this machine's permanent name in your fleet. It defaults to the machine's short host name. Use up to 64 letters, digits, dots, dashes and underscores, starting with a letter or digit. You can't change it later, and don't rename the machine afterwards either.
 
-## Machine name
-
-The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
-
 ## Claude Code and Codex
 
 Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one.
@@ -44,6 +40,10 @@ The `install` and `agents` parts skip the token and DNS reads. Only plain `cairn
 ## Allowed sign-in email
 
 The one email address Cloudflare Access lets into the web app.
+
+## Machine name
+
+The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
 
 ## Scheduled review repository
 

@@ -38,6 +38,10 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 
 [downloads]: https://github.com/trig-point/cairn/releases/latest
 
+## Sign in to your agents
+
+On every machine, install each agent you will choose in setup and sign in to it with `claude auth login` or `codex login`. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
+
 ## Host
 
 Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window open in that folder, run:
@@ -46,7 +50,7 @@ Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window 
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new PowerShell window in the bundle folder and rerun the script. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
 
 After downloading and verifying the archive, it prints the Cairn commit it installed and starts setup. Setup opens a file in Notepad for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 

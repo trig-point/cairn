@@ -8,14 +8,16 @@ On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on
 
 ## Get the bootstrap
 
-Open the [latest Cairn release][downloads]. Under **Assets**, take these two files and save them in the same folder:
+In Terminal, go to an empty folder. This command downloads the installer bundle for the [latest Cairn release][downloads] and its checksum. You don't need a GitHub account.
 
-- `cairn-bootstrap-<commit>.tar.gz`
-- `cairn-bootstrap-<commit>.tar.gz.sha256`
+```bash
+curl -fsSL https://api.github.com/repos/trig-point/cairn/releases/latest |
+  grep -oE 'https://[^"]*/cairn-bootstrap-[0-9a-f]+\.tar\.gz(\.sha256)?"' | tr -d '"' | xargs -n 1 curl -fsSLO
+```
 
-`<commit>` is a long string of letters and numbers, the same in both names. You don't need the other files.
+To use a browser instead, open the release page and save `cairn-bootstrap-<commit>.tar.gz` and `cairn-bootstrap-<commit>.tar.gz.sha256` from **Assets** in the same folder. Safari may [unpack the bundle](troubleshooting.md#download-and-unpack-problems), which makes the check below fail.
 
-In Terminal, go to that folder, verify and unpack the bundle with the block below, then run the script in the Host or Member section.
+Verify and unpack the bundle in the same folder, then run the script in the Host or Member section.
 If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
 
 ```bash
@@ -28,13 +30,17 @@ shasum -a 256 -c "${sum:-$bundle.sha256}" &&
 
 [downloads]: https://github.com/trig-point/cairn/releases/latest
 
+## Sign in to your agents
+
+On every machine, install each agent you will choose in setup and sign in to it with `claude auth login` or `codex login`. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
+
 ## Host
 
 ```bash
 sh install.sh
 ```
 
-The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new Terminal window in the bundle folder and rerun the script. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
 
 It downloads and verifies the archive, prints the Cairn commit it installed, and starts setup. Setup opens a file in TextEdit for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 
