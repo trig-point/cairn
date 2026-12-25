@@ -33,6 +33,9 @@ export interface GeminiSessionSyncOptions {
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly report: (paneId: string, conversation: string) => Promise<void>;
+  /** The agent name Herdr lists for the pane; a report of another conversation drops it. */
+  readonly listedName: (paneId: string) => Promise<string | undefined>;
+  readonly rename: (paneId: string, name: string) => Promise<void>;
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
   readonly folderStamp?: () => string;
@@ -310,7 +313,13 @@ export class GeminiSessionSync {
       return false;
     }
     if (epoch !== this.epoch) return false;
-    await this.options.report(pane.paneId, conversation);
+    const name = await this.options.listedName(pane.paneId);
+    try {
+      await this.options.report(pane.paneId, conversation);
+    } finally {
+      // A report can throw after Herdr applied it, and the name is gone then too.
+      if (name !== undefined) await this.keepName(pane, conversation, name);
+    }
     const listed = (await this.options.foreground(pane.paneId))?.session;
     if (listed !== conversation) {
       // Herdr answers ok to a report it ignored.
@@ -318,6 +327,27 @@ export class GeminiSessionSync {
       return false;
     }
     return true;
+  }
+
+  /** Cairn finds an agent by this name. A failure is said once, and the report stands. */
+  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string): Promise<void> {
+    const { paneId } = pane;
+    const lost = `Gemini pane ${paneId}: the agent may not be listed as ${name} any more.`;
+    try {
+      // Another agent can have taken the pane, and must not get this one's name.
+      const now = await this.options.foreground(paneId);
+      if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs || now.session !== conversation) {
+        // Its own sentence, so that a later failed rename is still logged.
+        this.onDiagnosticOnce(`Gemini pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
+        return;
+      }
+      // A name set meanwhile is left.
+      if (await this.options.listedName(paneId) !== undefined) return;
+      await this.options.rename(paneId, name);
+      if (await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+    } catch (error: unknown) {
+      this.onDiagnosticOnce(lost, error);
+    }
   }
 }
 

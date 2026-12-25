@@ -17,6 +17,7 @@ import {
   TRACKED_WORK_SLICE_MAX_BYTES,
   TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   TRACKED_WORK_SUMMARY_MAX_BYTES,
+  type DirectorWait,
   type FreeLanes,
   type TrackedWorkSlice,
   type TrackedWorkSliceRequest,
@@ -49,7 +50,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck; directorWait?: () => DirectorWait } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -73,7 +74,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const evaluatedAt = Date.parse("2026-12-06T10:00:00.000Z");
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
-  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }) });
+  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
   type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
@@ -461,6 +462,12 @@ void test("the summary counts a merged pull request of a started ticket from the
   const before = number()?.incomplete;
   ready.add(JSON.stringify(["linear", "CAI-2"]));
   assert.deepEqual([before, number()?.incomplete], [false, true]);
+});
+
+void test("the summary carries how long questions waited for the director, with nothing read from GitHub", (context) => {
+  const { call } = harness(context, { directorWait: () => ({ state: "not-read" }) });
+  const reply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: null }));
+  assert.deepEqual(summaryOf(reply).numbers, { directorWait: { state: "not-read" } });
 });
 
 void test("started PR rows carry current checks and age out while completed delivery and the reducer stay the same", (context) => {

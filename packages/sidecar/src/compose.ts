@@ -1895,6 +1895,7 @@ async function composeStartedSidecar(
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
         }) ?? { kind: "unknown" },
         onKeelSource: recordKeelSource,
+        directorWait: () => senderIdentity.directorWait(),
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
       }),
     },

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { closeSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { mkdir, symlink, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -226,7 +229,11 @@ function hookTrustPort(codexHookTrust: AgentIdentityPort["codexHookTrust"]) {
   return codexHookTrust === undefined ? {} : { codexHookTrust };
 }
 
-const paidGemini = (options: Readonly<{ paidCodex?: true }>) => options.paidCodex === true ? { gemini: { port: 14446 } } : {};
+const paidGemini = (options: Readonly<{ paidCodex?: true; balancerPort?: number }>) =>
+  options.paidCodex === true ? { gemini: { port: options.balancerPort ?? 14446 } } : {};
+const paidModelPort = (gateway: GatewayLaunchRoute | undefined) => gateway === undefined ? {} : {
+  readPaidModel: (name: string, model: string, _waitMs: number, signal: AbortSignal) => gateway.readPaidModel(name, model, signal),
+};
 const fleetBalancers = (options: Readonly<{ paidCodex?: true; geminiGateway?: boolean }>) => {
   if (options.paidCodex === true) return { balancers: ["claude" as const, "codex" as const, "gemini" as const] };
   return options.geminiGateway === true ? { balancers: ["gemini" as const] } : {};
@@ -249,6 +256,8 @@ async function world(t: test.TestContext, options: Readonly<{
   githubLane?: true;
   causes?: true;
   paidCodex?: true;
+  /** Where the paid port finds the balancer that lists the paid models. */
+  balancerPort?: number;
   codexSessionRoute?: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"];
   identities?: "absent";
   codexHookTrust?: AgentIdentityPort["codexHookTrust"];
@@ -367,7 +376,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ports: { codex: route.codex.port, claude: route.claude.port, ...(route.gemini === undefined ? {} : { gemini: route.gemini.port }) },
     claudeCaCertPath, routeDirectory: directory, paidCodexIngressPortPath: join(directory, "paid-codex-ingress-port"),
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
-    paidConversationsPath: paidConversationsPath(directory),
+    paidConversationsPath: paidConversationsPath(directory), onDiagnostic: message => diagnostics.push(message),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   gateway?.geminiUpstreamBound();
@@ -379,6 +388,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
     paidConversationsPath: paidConversationsPath(directory),
+    ...paidModelPort(gateway),
     ownSignIn: () => follower.usesOwnSignIn(),
     ...sessionRoutePort(options.codexSessionRoute),
     supportsStartRefusalCause: () => options.causes === true,
@@ -459,7 +469,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
   const launchedKeys = async (): Promise<unknown[]> => (await readdir(directory)).filter((name) => /^claude-.*\.json$/u.test(name))
     .map((name) => (JSON.parse(readFileSync(join(directory, name), "utf8")) as { cairnPaidKey?: unknown }).cairnPaidKey);
-  return { clock, directory, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
+  return { clock, directory, gateway, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -2945,11 +2955,28 @@ for (const [name, hookMs] of [
   assert.equal(harness.diagnostics.some(line => line.includes("not seen alone")), hookMs === Number.POSITIVE_INFINITY);
 });
 
+/** The balancer behind the paid port. `answer` is what its model list says next; undefined never answers. */
+async function paidBalancer(context: test.TestContext) {
+  const state = { answer: { status: 200, body: JSON.stringify({ data: [{ id: "paid-work/gpt-5.5" }, { id: "paid-other/gpt-5.5" }] }) } as
+    { status: number; body: string; cut?: true } | undefined };
+  const server = createServer((_incoming, response) => {
+    if (state.answer === undefined) return;
+    const { status, body, cut } = state.answer;
+    if (cut !== true) return void response.writeHead(status).end(body);
+    response.writeHead(status, { "content-length": String(body.length + 1) }).write(body, () => response.destroy());
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  return Object.assign(state, { port: (server.address() as AddressInfo).port });
+}
+
 const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" = "ordinary",
   member: "configured" | "missing" = "configured", restoring = false, paneHome?: string) => {
   const asked: string[] = [];
   const homes: Array<string | undefined> = [];
+  const balancer = await paidBalancer(context);
   const harness = await world(context, { gatewayMember: member, trustWorkspace: true, causes: true, paidCodex: true,
+    balancerPort: balancer.port,
     newCodexThread: THREAD,
     // A restored Codex passes its hook-trust check only off Windows.
     ...(restoring ? { platform: "linux" as const, codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) } : {}),
@@ -2963,7 +2990,19 @@ const paidCodexWorld = async (context: test.TestContext, listed: string | undefi
     await writeFile(join(records, THREAD), listed);
   }
   const launched = () => JSON.stringify(harness.daemon.starts);
-  return { ...harness, asked, homes, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
+  const question = async (name: string, model: string, requestId = "question-1") => {
+    const at = harness.frames.length;
+    harness.receive({ name, model }, requestId, "agent.paid-model.read" as never);
+    await harness.replied(at + 1);
+    return harness.reply(at).result as { answer: string; route?: { label: string; revision: string } };
+  };
+  /** A start on the key as the host sends it, with the route its question was answered with. */
+  const paidStart = async (extra: Readonly<Record<string, unknown>> = {}) => {
+    const { route } = await question("work", "gpt-5.5");
+    assert.ok(route);
+    return { ...startPayload("codex", { paidKey: "work", model: "gpt-5.5", ...extra }), expectedRoute: route };
+  };
+  return { ...harness, balancer, question, paidStart, asked, homes, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
     .map(async name => await readFile(join(records, name), "utf8"))) };
 };
 
@@ -2973,9 +3012,10 @@ void test("a paid Codex agent starts and resumes on its key, listed before its p
   const start = await paidCodexWorld(context, undefined);
   let listedAtPane: readonly string[] = [];
   start.daemon.runStart = async () => { listedAtPane = await start.listedKeys(); };
-  start.receive(startPayload("codex", { paidKey: "work", model: "gpt-5.5" }));
-  await start.replied();
-  assert.equal(start.reply().outcome, "ok", start.diagnostics.join("\n"));
+  const payload = await start.paidStart();
+  start.receive(payload);
+  await start.replied(2);
+  assert.equal(start.reply(1).outcome, "ok", start.diagnostics.join("\n"));
   assert.deepEqual(listedAtPane, ["work"]);
   for (const flag of PAID_FLAGS) assert.match(start.launched(), flag);
 
@@ -3051,11 +3091,12 @@ void test("a paid Codex start whose session cannot be recorded or listed makes n
   ];
   for (const [name, prepare, expected] of rows) {
     const harness = await paidCodexWorld(context, undefined);
+    const payload = await harness.paidStart();
     await prepare(harness);
-    harness.receive(startPayload("codex", { paidKey: "work", model: "gpt-5.5" }));
-    await harness.replied();
-    assert.equal(harness.reply().outcome, "refused", name);
-    assert.match(JSON.stringify(harness.reply().reason), /session could not be recorded/u, name);
+    harness.receive(payload);
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply(1).reason), /session could not be recorded/u, name);
     assert.deepEqual(harness.daemon.starts, [], name);
     assert.deepEqual(harness.log.filter(line => line === "thread-reap" || line.startsWith("archive")), expected, name);
     if (name.startsWith("paid list")) assert.match(harness.diagnostics.join("\n"), /paid record not written for .*: /u);
@@ -3065,12 +3106,74 @@ void test("a paid Codex start whose session cannot be recorded or listed makes n
 void test("a paid Codex start without a model or a thread to record starts nothing", async (context) => {
   for (const extra of [{ paidKey: "work" }, { paidKey: "work", model: "gpt-5.5", cairnAgentId: undefined }]) {
     const harness = await paidCodexWorld(context, undefined);
-    harness.receive(startPayload("codex", extra));
-    await harness.replied();
-    assert.equal(harness.reply().outcome, "refused");
-    assert.match(JSON.stringify(harness.reply().reason), /needs a model and a recorded session/u);
+    const { route } = await harness.question("work", "gpt-5.5");
+    harness.receive({ ...startPayload("codex", extra), expectedRoute: route });
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused");
+    assert.match(JSON.stringify(harness.reply(1).reason), /needs a model and a recorded session/u);
     assert.deepEqual(harness.daemon.starts, []);
   }
+});
+
+void test("a paid model question answers served with the paid route, not-served, or unreadable, and never one for another", async (context) => {
+  const harness = await paidCodexWorld(context, undefined);
+  const served = await harness.question("work", "gpt-5.5");
+  assert.deepEqual([served.answer, served.route?.label], ["served", "paid-work"]);
+  const other = await harness.question("other", "gpt-5.5", "question-2");
+  assert.equal(other.answer, "served");
+  assert.notEqual(other.route?.revision, served.route?.revision);
+  assert.deepEqual(await harness.question("work", "gpt-4", "question-3"), { answer: "not-served" });
+  const rows = [["status", { status: 500, body: "{}" }, "status 500"], ["not JSON", { status: 200, body: "<html>" }, "not JSON"],
+    ["no list", { status: 200, body: "{\"data\":{}}" }, "no model list"], ["broken off", { status: 200, body: "{\"data\":[", cut: true }, "broken off"]] as const;
+  for (const [name, answer, cause] of rows) {
+    harness.balancer.answer = answer;
+    assert.deepEqual(await harness.question("work", "gpt-5.5", name), { answer: "unreadable" }, name);
+    assert.equal(harness.diagnostics.findLast(line => line.includes("paid model list")), `model gateway: the paid model list is unreadable (The balancer's model list is unreadable: ${cause})`, name);
+  }
+  harness.balancer.answer = undefined;
+  const silent = harness.question("work", "gpt-5.5", "silent");
+  await until(() => harness.clock.parked(2_500), "the question's time limit");
+  harness.clock.advance(2_500);
+  assert.deepEqual(await silent, { answer: "unreadable" });
+});
+
+void test("a paid Codex start asks again, so a key removed or unreadable since the question starts nothing", async (context) => {
+  const rows = [["removed", { status: 200, body: "{\"data\":[]}" }, /does not serve that model/u],
+    ["unreadable", { status: 500, body: "{}" }, /model list could not be read/u]] as const;
+  for (const [name, answer, cause] of rows) {
+    const harness = await paidCodexWorld(context, undefined);
+    const payload = await harness.paidStart();
+    harness.balancer.answer = answer;
+    harness.receive(payload);
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply(1).reason), cause, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
+});
+
+void test("a start with the route of another key, or a paid Codex start with no route, is refused, and a paid Claude start needs none", async (context) => {
+  const unrouted = /A paid Codex agent needs its launch route/u;
+  const rows: readonly (readonly [string, Readonly<Record<string, unknown>>, boolean, RegExp])[] = [
+    ["another key's route", startPayload("codex", { paidKey: "other", model: "gpt-5.5" }), true, /invalid-payload/u],
+    ["no paid key, a paid route", startPayload("codex", { model: "gpt-5.5" }), true, /invalid-payload/u],
+    ["a new start with no route", startPayload("codex", { paidKey: "work", model: "gpt-5.5" }), false, unrouted],
+    ["a resume with no route", resumePayload("codex", { paidKey: "work", model: "gpt-5.5" }), false, unrouted],
+  ];
+  for (const [name, payload, sendRoute, cause] of rows) {
+    const harness = await paidCodexWorld(context, name.startsWith("a resume") ? "work" : undefined);
+    const { route } = await harness.question("work", "gpt-5.5");
+    harness.receive(sendRoute ? { ...payload, expectedRoute: route } : payload);
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply(1).reason), cause, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
+  const claude = await paidWorld(context, {});
+  claude.receive(startPayload("claude", { paidKey: "work" }));
+  await claude.replied();
+  assert.equal(claude.reply().outcome, "ok", claude.diagnostics.join("\n"));
+  assert.deepEqual(await claude.launchedKeys(), ["work"]);
 });
 
 void test("the restart sweep and an upgrade restore keep a paid Codex session on its key or keep it closed", async (context) => {

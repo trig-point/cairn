@@ -300,6 +300,7 @@ const ACTION_AUTHORITY = {
   "agent.restarts": { mutation: false, scope: "read", evidence: "none" },
   // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
   "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },
+  "agent.paid-model.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.command.proof": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },

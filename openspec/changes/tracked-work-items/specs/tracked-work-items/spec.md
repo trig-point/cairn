@@ -631,6 +631,50 @@ The host SHALL ask the machines on a timer of its own and never when the page op
 - **WHEN** no row of the session table names the ticket before the merge
 - **THEN** the pull request is left out as one with no session known
 
+### Requirement: The host measures how long a question waited for the director
+
+The host SHALL record with each delivery between the director and another agent that agent's Cairn ID and whether the sender marked the message as needing an answer, as not needing one, or did not say. It MUST NOT read the message text for this and MUST NOT match an asker by name. A question is a message to the director that was marked as needing an answer. The director's first later message to that asker answers each of its open questions, each with its own wait. The tracked-work numbers SHALL give the count, median and longest wait of the questions answered in the last seven days, the open questions apart with the age of the oldest, and how many messages of those days could not be judged. A question and its answer SHALL leave the numbers together: nothing older than the delivery records' retention time of 30 days is read, so an open question leaves the count after 30 days. With no director named, the number SHALL say so and give no count. Only the director the board names takes a question and answers it, whoever else holds the role. The number SHALL say from when messages were marked, or that none was yet. No line for this number is shown on the page yet.
+
+#### Scenario: Two questions before one answer
+
+- **WHEN** an agent asks twice and the director then writes to it once
+- **THEN** two questions count as answered, each with its own wait
+
+#### Scenario: A message that needs no answer
+
+- **WHEN** a message to the director is marked as needing no answer
+- **THEN** it is neither a question nor counted as not judged
+
+#### Scenario: The sender did not say, or has no Cairn ID
+
+- **WHEN** a message carries no mark, or a question comes from an agent with no Cairn ID
+- **THEN** it counts as not judged, and with no marked question there is no median
+
+#### Scenario: New sessions
+
+- **WHEN** the director or the asker starts a new session, or the asker moves to another machine, before the answer
+- **THEN** the answer still closes the question
+
+#### Scenario: An old question
+
+- **WHEN** a question is older than the retention time, answered or not
+- **THEN** neither it nor its answer is counted
+
+#### Scenario: No director is named
+
+- **WHEN** no director is named, also where an agent holds the director role
+- **THEN** the number says so and gives no count
+
+#### Scenario: Another agent holds the director role
+
+- **WHEN** an agent that holds the role and is not the named director writes to an asker
+- **THEN** the asker's question stays open
+
+#### Scenario: The records cannot be read
+
+- **WHEN** the host cannot read its delivery records
+- **THEN** the number says it was not read and gives no count
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
@@ -847,6 +891,38 @@ When a machine that is not connected last had a lane of the ticket that was not 
 
 - **WHEN** a cancelled ticket's pull requests were last read too long ago
 - **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
+
+### Requirement: A stop is cleared only when its own fact was read and says so
+
+For each type of stop the rules SHALL ask one question about the one thing its cause names, from the ticket's facts alone, and a type without its question SHALL not compile. A stop SHALL be cleared only when that fact was read and says that the stop is over. A fact that is missing, old or could not be read SHALL clear nothing, and neither SHALL another answer in the stop's place. A stop for a read that failed SHALL be cleared by a good read of the same thing. Where the facts cannot answer the question, the stop SHALL stay until its ticket ends.
+
+A ticket that was read as finished, with its pull requests read and none open and with no lane left, SHALL clear its stops too, except those about two lanes, a lane that is not visible or has no pull request, a lane start, a question, a merge that is missing, or a read of the plan, the questions or the lanes. A stop about an approach check SHALL be cleared without a read of that check once the ticket's labels and its plan were read, name a class, and none of them is judgment. A type that the rules no longer know SHALL never be cleared.
+
+#### Scenario: Another task holds the ticket now
+
+- **WHEN** a ticket waits for a task of the plan, and later another task or an event holds it, or the earlier task cannot be read
+- **THEN** the stop is not cleared, and it is cleared once the plan was read, nothing in it holds the ticket, and the ticket is not started
+- **AND** for a started ticket it stays until the ticket ends, because nobody reads the earlier tasks for it
+
+#### Scenario: A lane that asked is in an unknown state
+
+- **WHEN** a ticket's lane asked a question and its state is unknown now, or the lane is no longer seen
+- **THEN** the stop is not cleared, and it is cleared once the lane is seen in a known state in which it neither asks nor is blocked
+
+#### Scenario: One of two open pull requests is replaced
+
+- **WHEN** a ticket had the pull requests 7 and 8 open, and later has 8 and 9 open
+- **THEN** the stop for two pull requests is not cleared, and it is cleared once at most one is open
+
+#### Scenario: Main is merged while a finding is open
+
+- **WHEN** a pull request with an open finding and no lane gets a new commit without a new round
+- **THEN** the stop is not cleared, and it is cleared by a newer round or once the pull request is not open
+
+#### Scenario: Nobody reads the blockers of a ticket
+
+- **WHEN** a ticket waited for a blocker and is in no tracked project any more
+- **THEN** the stop is not cleared, because its blockers were not read
 
 ### Requirement: The board's next steps have a record that survives a restart
 
