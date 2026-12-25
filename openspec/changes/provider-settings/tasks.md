@@ -268,7 +268,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   One took a port that another program had taken, one asked for the exact error of a closed server. No new cases.
 
-- [ ] 4.55 A Claude agent on the gateway keeps its connection after its pane is moved to another Herdr workspace (CAI-7020)
+- [x] 4.55 A Claude agent on the gateway keeps its connection after its pane is moved to another Herdr workspace (CAI-7020)
 
   Seen on Dec 25, 2026: minutes after a move the lane's local port is closed while Claude still runs, because the cleanup looks for the pane ID of the launch. File and port still go when that Claude ends.
 
@@ -330,11 +330,19 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 6.9 Gemini agents start and resume through the gateway on Windows (CAI-6975)
 
-  The host and one member run Windows, and the connector refuses every such start there. A small starter program of Cairn runs agy as its child and leaves an owner-only record; the route opens last, after its probes on both machines. The proof itself is 6.10.
+  The host and one member run Windows, and the connector refuses every such start there. Third of three parts: resume, the check for panes without a route, `agy acp`, and the route, opened last after its probes. The proof is 6.10, the starter 6.11, the start and stop 6.12.
 
 - [ ] 6.10 Cairn can tell on Windows whether a pane holds the Gemini agent it started, and Gemini starts there stay refused (CAI-6992)
 
   First half of 6.9, split by its approach gate on Dec 24, 2026. One check per platform compares process ID, start time and arguments with the record; on Windows it never reads the environment of the process. macOS and Linux behave as before. CAI-6983 writes the record that this check compares with; it is merged.
+
+- [ ] 6.11 Cairn has the small Windows program that starts agy for a gateway pane and leaves the record its proof reads, with Gemini starts there still refused (CAI-7024)
+
+  Split from 6.9 on Dec 25, 2026. The starter takes its arguments file by one atomic rename, runs agy as its child and writes the record that 6.10 reads. All its files lie in one folder that only the user can open.
+
+- [ ] 6.12 The connector can start, watch and stop a gateway Gemini agent in a Windows pane, with such starts still refused for people (CAI-7025)
+
+  Split from 6.9 on Dec 25, 2026. Tests reach the path with an injected route. It must never delete agy's own program folder, and it releases a terminal only when starter and agy are gone.
 
 ## 7. Balancer account management
 
@@ -666,8 +674,10 @@ Their numbers are not used again.
     { "task": "6.6", "ticket": "CAI-5233", "noPr": null, "dependsOn": ["4.7", "4.12", "6.3.1"], "complexity": "judgment", "gate": null },
     { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "waitsFor": "CAI-5273 and CAI-6957 are in, and a Claude or Codex agent waits behind a slow Gemini agent.", "complexity": "judgment", "gate": "none" },
-    { "task": "6.9", "ticket": "CAI-6975", "noPr": null, "dependsOn": ["6.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.9", "ticket": "CAI-6975", "noPr": null, "dependsOn": ["6.12"], "complexity": "judgment", "gate": "none" },
     { "task": "6.10", "ticket": "CAI-6992", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.11", "ticket": "CAI-7024", "noPr": null, "dependsOn": ["6.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.12", "ticket": "CAI-7025", "noPr": null, "dependsOn": ["6.11"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.29"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.30"], "complexity": "judgment", "gate": null },
