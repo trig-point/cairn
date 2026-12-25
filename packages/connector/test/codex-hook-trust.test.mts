@@ -149,7 +149,7 @@ void test("an unreviewed plugin hook is switched off for the launch and the rest
   assert.deepEqual([withHome.configArgs, withHome.decision.flags], [bothListings, [...pluginOff, CODEX_HOOK_TRUST_BYPASS_FLAG]]);
   assert.match(withHome.decision.message, /switched off plugin hooks needing review: example@market:hooks\/hooks\.json:session_start:0:0$/u);
   assert.deepEqual([modified.configArgs, modified.decision], [bothListings,
-    { flags: pluginOff, message: `Codex hook trust: no flag, no hooks need review; switched off plugin hooks needing review: ${plugin.key}` }]);
+    { flags: pluginOff, message: `Codex hook trust: no flag, no hooks need review; switched off plugin hooks needing review: ${plugin.key}`, reviewNotNeeded: true }]);
 });
 void test("an already-disabled plugin hook needs no second listing", async () =>
   assert.deepEqual(await switchOff(listing([{ ...plugin, enabled: false }])), { configArgs: [launchArgs],
