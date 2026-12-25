@@ -287,6 +287,7 @@ function paidStore() {
       if (faults.keySent && !faults.readsAfterKey) return reject(new Error(CLIPROXY_HELPER_FAILURE));
       return resolve({ status: 200, etag: etag(), body: JSON.stringify({ codex, "openai-compatibility": openai }) });
     }
+    if (request.method !== "PUT") return reject(new Error("unexpected method"));
     if (request.path === "/config/api-keys/codex") {
       faults.keySent = true;
       if (faults.put !== undefined) return resolve({ status: faults.put, body: `refused ${JSON.stringify(request.body)}` });
