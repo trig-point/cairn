@@ -88,7 +88,7 @@ function codexSeat(launcher: NativeCodexLauncher, service: ReviewAdmissionServic
 export const judgeRoomFloor = 10;
 export const usageReadLimitMs = 5_000;
 
-/** The most an account that can be measured has left, or null when none can. */
+/** The most any measurable account has left, or null when none can be measured. */
 function providerRoom(state: UsageProviderState): number | null {
   if (state.status !== "fresh") return null;
   const rooms = state.accounts.flatMap(({ accountState, fiveHour, weekly }) =>
