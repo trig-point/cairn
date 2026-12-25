@@ -357,6 +357,7 @@ export type FleetConnectorOptions = Readonly<{
   promptAttachments?: ActionExecutorOptions["promptAttachments"];
   /** Lists a directory's past conversations; absent, the hello does not offer agent.sessions.list. */
   sessionLister?: ActionExecutorOptions["sessionLister"];
+  sessionTokens?: ActionExecutorOptions["sessionTokens"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
@@ -815,6 +816,7 @@ export class FleetConnector {
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
+          sessionTokens: options.sessionTokens,
           commandProof: options.commandProof,
           ...processTableOptions(options),
           ...launchOptions(options),
@@ -2013,7 +2015,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.sessionTokensHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -2030,6 +2032,7 @@ export class FleetConnector {
       ...agentParentSet,
       ...this.ticketHello(),
       ...this.restartsHello(),
+      ...this.sessionTokensHello(),
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
@@ -2143,6 +2146,10 @@ export class FleetConnector {
   private restartsHello(): Readonly<{ agentRestarts?: true; agentSettingsRead?: true }> {
     return this.options.daemonClient === undefined ? {}
       : { agentRestarts: true, ...(this.options.sessionSettings === undefined ? {} : { agentSettingsRead: true }) };
+  }
+
+  private sessionTokensHello(): Readonly<{ agentSessionsTokens?: true }> {
+    return this.options.daemonClient === undefined || this.options.sessionTokens === undefined ? {} : { agentSessionsTokens: true };
   }
 
   private commandProofHello(): Readonly<{ agentCommandProof?: true }> {

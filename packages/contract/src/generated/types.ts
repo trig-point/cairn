@@ -1731,7 +1731,7 @@ export type AgentFeedStatusMessage = {
       build: string;
     };
   } | undefined;
-  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.restarts" | "agent.settings.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys"> | undefined;
+  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.settings.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys"> | undefined;
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;

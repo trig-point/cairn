@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -65,7 +65,8 @@ void test("each file prints its start and finish, and a failing file keeps the r
 void test("a run killed while a file hangs leaves that file named in the report", {
   timeout: SCRIPT_TEST_HANG_CEILING_MILLISECONDS,
 }, async (context) => {
-  const directory = mkdtempSync(join(tmpdir(), "test-file-progress-hung-"));
+  // The plan's paths are compared with the runner's working directory, which macOS reports with symlinks resolved.
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "test-file-progress-hung-")));
   writeFileSync(join(directory, "finishes.test.mts"), "import test from 'node:test';\ntest('finishes', () => {});\n");
   writeFileSync(join(directory, "hangs.test.mts"), "import test from 'node:test';\nsetInterval(() => {}, 60_000);\ntest('hangs', () => new Promise(() => {}));\n");
   writeFileSync(join(directory, "never.test.mts"), "import test from 'node:test';\ntest('never', () => {});\n");
@@ -102,12 +103,19 @@ void test("a run killed while a file hangs leaves that file named in the report"
   assert.match(stdout, /^TEST_FILE_FINISHED finishes\.test\.mts passed/mu);
   // Node's SIGTERM handler usually ends the event stream, but under load it can exit first; either way the file is named.
   const progress = readOnlyProgress(directory);
-  assert.deepEqual(progress, { package: "@cairn/fixture", complete: progress.complete, started: 2, unfinishedOrFailed: ["hangs.test.mts"], notStarted: ["never.test.mts"] });
+  // The hung file's process can die before the runner handles the signal; the runner then fails it and starts the next.
+  const nextStarted = progress.started === 3;
+  assert.deepEqual(progress, nextStarted
+    ? { package: "@cairn/fixture", complete: false, started: 3, unfinishedOrFailed: ["hangs.test.mts", "never.test.mts"] }
+    : { package: "@cairn/fixture", complete: progress.complete, started: 2, unfinishedOrFailed: ["hangs.test.mts"], notStarted: ["never.test.mts"] });
   const unfinished = "Package test files that did not finish or failed:\n@cairn/fixture: hangs.test.mts\n";
+  const notStarted = "Cut off before these package test files started:\n@cairn/fixture: never.test.mts\n";
   const [entry] = readdirSync(join(directory, TEST_FILE_PROGRESS_DIRECTORY));
-  assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), progress.complete
-    ? { exitCode: 1, text: `${unfinished}Cut off before these package test files started:\n@cairn/fixture: never.test.mts\nTest file progress is incomplete:\n@cairn/fixture ended with planned test files unstarted (${String(entry)})\n` }
-    : { exitCode: 1, text: `${unfinished}Cut off before these package test files started:\n@cairn/fixture: never.test.mts\nTest file progress is incomplete:\n@cairn/fixture progress record stopped before its run ended (${String(entry)})\n` });
+  const reason = progress.complete ? "ended with planned test files unstarted" : "progress record stopped before its run ended";
+  assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), {
+    exitCode: 1,
+    text: `${unfinished}${nextStarted ? "@cairn/fixture: never.test.mts\n" : notStarted}Test file progress is incomplete:\n@cairn/fixture ${reason} (${String(entry)})\n`,
+  });
 });
 
 

@@ -75,3 +75,25 @@ void test("Claude profile status crosses both wires and omission stays unknown",
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: invalid })));
   assert.throws(() => agentSessionsListedSchema.parse({ ...browser, ...invalid }));
 });
+
+void test("a token question and its answer cross the uplink, and a malformed one is refused", () => {
+  const span = { from: "2026-12-01T02:00:00.000Z", to: "2026-12-01T03:00:00.000Z" };
+  const next = { from: span.to, to: "2026-12-01T04:00:00.000Z" };
+  const session = { kind: "claude", sessionId: "2186538d-088b-422f-986e-e12c20b01aaf", spans: [span, next] };
+  const request = (sessions: readonly unknown[]) => ({ ...listRequest, action: "agent.sessions.tokens", payload: { sessions } });
+  const asked = request([session, { ...session, kind: "gemini" }]);
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(asked)), asked);
+  for (const sessions of [[], Array.from({ length: 33 }, () => session), [{ ...session, kind: "shell" }], [{ ...session, spans: [] }],
+    [{ ...session, spans: Array.from({ length: 65 }, () => span) }], [{ ...session, spans: [next, span] }],
+    [{ ...session, spans: [span, span] }], [{ ...session, spans: [{ from: span.to, to: span.from }] }],
+    [{ ...session, spans: [{ ...span, to: "tomorrow" }] }]]) {
+    assert.throws(() => parseSidecarFrame(JSON.stringify(request(sessions))), /agent\.sessions\.tokens/u, JSON.stringify(sessions).slice(0, 200));
+  }
+  const counted = { state: "counted", newInput: 1, cachedInput: 2, output: 3, lastWrittenAt: span.to };
+  const reply = (sessions: readonly unknown[]) => ({ ...listReply, action: "agent.sessions.tokens", result: { sessions } });
+  const answered = reply([counted, { ...counted, partial: true }, { state: "not-counted", reason: "not-reached" }]);
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(answered)), answered);
+  for (const entry of [{ ...counted, output: undefined }, { ...counted, newInput: -1 }, { state: "not-counted" }]) {
+    assert.throws(() => parseConnectorFrame(JSON.stringify(reply([entry]))));
+  }
+});
