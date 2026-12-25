@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmod, mkdir, mkdtemp, open as openFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
+import { resolveFleetStateLockPaths } from "@cairn/contract/config";
 import { machineSecretHash, type RegistrySnapshot } from "../src/connector-uplink/registry.ts";
 import {
   DurableRevocationStore,
@@ -10,6 +14,7 @@ import {
   RevocationStateError,
   RevocationStateIndeterminateError,
   RevocationStateLockedError,
+  UNNAMED_STATE_HOLDER,
   createNodeRevocationStateFilesystem,
   nodeRevocationStateFilesystem,
   parseRevocationDocument,
@@ -38,14 +43,14 @@ async function stateWorld(register: (release: () => Promise<void>) => void): Pro
   });
   const directoryPath = join(root, "state");
   const statePath = join(directoryPath, "fleet-revocation.json");
-  const lockPath = `${statePath}.lock`;
+  const lockPath = resolveFleetStateLockPaths(statePath).runLockPath;
   return {
     statePath,
     lockPath,
     directoryPath,
     temporaryPath: `${statePath}.next`,
     storeWith: (filesystem) =>
-      new DurableRevocationStore({ statePath, lockPath, filesystem }),
+      new DurableRevocationStore({ statePath, filesystem }),
   };
 }
 
@@ -261,7 +266,7 @@ for (const [label, registryV2Ready] of [
   void test(`a commit writes v1 without role or crew when ${label}`, async () => {
     await withWorld(async (world) => {
       const store = new DurableRevocationStore({
-        statePath: world.statePath, lockPath: world.lockPath, ...(registryV2Ready === undefined ? {} : { registryV2Ready }),
+        statePath: world.statePath, ...(registryV2Ready === undefined ? {} : { registryV2Ready }),
       });
       await store.commit(DIRECTOR_SNAPSHOT);
       assert.deepEqual(JSON.parse(await readFile(world.statePath, "utf8")), {
@@ -276,14 +281,14 @@ void test("a commit writes v2 once the relay reads it, and a v2 store never asks
   await withWorld(async (world) => {
     let asked = 0;
     const store = new DurableRevocationStore({
-      statePath: world.statePath, lockPath: world.lockPath, registryV2Ready: () => { asked += 1; return Promise.resolve(true); },
+      statePath: world.statePath, registryV2Ready: () => { asked += 1; return Promise.resolve(true); },
     });
     await store.commit(DIRECTOR_SNAPSHOT);
     await store.commit({ ...DIRECTOR_SNAPSHOT, generation: 2 });
     assert.equal(asked, 1);
     let reopenedAsked = 0;
     const reopened = new DurableRevocationStore({
-      statePath: world.statePath, lockPath: world.lockPath, registryV2Ready: () => { reopenedAsked += 1; return Promise.resolve(false); },
+      statePath: world.statePath, registryV2Ready: () => { reopenedAsked += 1; return Promise.resolve(false); },
     });
     assert.deepEqual(await reopened.read(), { ...DIRECTOR_SNAPSHOT, generation: 2 });
     await reopened.commit({ ...DIRECTOR_SNAPSHOT, generation: 3 });
@@ -379,72 +384,16 @@ void test("no refusal message carries a secret, a hash or a line of the document
 });
 
 
-void test("red control: a lock naming a dead pid is stale", async () => {
+void test("a second store on one state directory is refused and names the holder's command and process ID", async () => {
   await withWorld(async (world) => {
-    const deadPid = 2_000_000_000;
-    try {
-      process.kill(deadPid, 0);
-    } catch (error: unknown) {
-      assert.equal((error as NodeJS.ErrnoException).code, "ESRCH");
-    }
-    await nodeRevocationStateFilesystem.ensureDirectory(world.directoryPath);
-    await writeFile(world.lockPath, `pid ${deadPid}\n`, "utf8");
-
-    const diagnostics: string[] = [];
-    const store = new DurableRevocationStore({
-      statePath: world.statePath,
-      lockPath: world.lockPath,
-      onDiagnostic: (message) => diagnostics.push(message),
-    });
-    await store.open();
-    assert.deepEqual(diagnostics, [
-      `the fleet state lock at ${world.lockPath} is stale because pid ${deadPid} is dead; replacing it`,
-    ]);
-    assert.match(await readFile(world.lockPath, "utf8"), /^pid [0-9]+ boot \S+\n$/u);
-    await store.close();
-    await assert.rejects(readFile(world.lockPath, "utf8"), /ENOENT/u);
-  });
-});
-
-void test("a live pid from a different boot refuses and names both boot values", async () => {
-  await withWorld(async (world) => {
-    const differentLivePid = process.ppid;
-    assert.notEqual(differentLivePid, process.pid);
-    await nodeRevocationStateFilesystem.ensureDirectory(world.directoryPath);
-    await writeFile(world.lockPath, `pid ${differentLivePid} boot previous-boot\n`, "utf8");
-
-    const diagnostics: string[] = [];
-    const store = new DurableRevocationStore({
-      statePath: world.statePath,
-      lockPath: world.lockPath,
-      bootId: "current-boot",
-      onDiagnostic: (message) => diagnostics.push(message),
-    });
-    await assert.rejects(store.open(), (error: unknown) => {
-      assert.ok(error instanceof RevocationStateLockedError);
-      assert.ok(error.message.includes(`pid ${differentLivePid}`));
-      assert.ok(error.message.includes("recorded boot previous-boot"));
-      assert.ok(error.message.includes("current boot current-boot"));
-      return true;
-    });
-    assert.deepEqual(diagnostics, []);
-  });
-});
-
-void test("a second sidecar on one state directory refuses to start and names the holder", async () => {
-  await withWorld(async (world) => {
-    const first = world.storeWith();
+    const first = new DurableRevocationStore({ statePath: world.statePath, command: "cairn sidecar" });
     await first.open();
     try {
-      const lockText = await readFile(world.lockPath, "utf8");
-      assert.match(lockText, new RegExp(`^pid ${process.pid} boot \\S+\\n$`, "u"));
-      const second = world.storeWith();
+      const second = new DurableRevocationStore({ statePath: world.statePath, command: "cairn tracked-work" });
       await assert.rejects(second.open(), (error: unknown) => {
         assert.ok(error instanceof RevocationStateLockedError);
-        assert.equal(error.holder, lockText.trim());
-        assert.ok(error.message.includes(world.lockPath));
-        // The operator needs the way out in the same line as the refusal.
-        assert.ok(error.message.includes("remove that file"));
+        assert.equal(error.holder, `cairn sidecar (pid ${process.pid})`);
+        assert.equal(error.message, `the fleet state lock at ${world.lockPath} is held by ${error.holder}`);
         return true;
       });
     } finally {
@@ -453,44 +402,87 @@ void test("a second sidecar on one state directory refuses to start and names th
   });
 });
 
-void test("a changed holder after classification is not renamed", async () => {
+void test("a refusal whose holder left no name says who it may be", async () => {
   await withWorld(async (world) => {
-    const deadPid = 2_000_000_000;
-    const livePid = process.ppid;
-    let renamed = false;
-    let acquireCallCount = 0;
-    const filesystem: RevocationStateFilesystem = {
-      ...nodeRevocationStateFilesystem,
-      acquireLock: () => {
-        acquireCallCount += 1;
-        if (acquireCallCount === 1) {
-          return Promise.resolve(`pid ${deadPid}`);
-        }
-        if (acquireCallCount === 2) {
-          return Promise.resolve(undefined);
-        }
-        if (acquireCallCount === 3) {
-          return Promise.resolve(`pid ${livePid}`);
-        }
-        return Promise.resolve(renamed ? undefined : `pid ${livePid}`);
-      },
-      renameLock: () => {
-        renamed = true;
-        return Promise.resolve();
-      },
-      releaseLock: async () => {},
-    };
-    const store = new DurableRevocationStore({
-      statePath: world.statePath,
-      lockPath: world.lockPath,
-      filesystem,
-      processProbe: (processId) => {
-        if (processId === deadPid) {
-          throw Object.assign(new Error("process is gone"), { code: "ESRCH" });
-        }
-      },
+    const first = world.storeWith();
+    await first.open();
+    try {
+      await assert.rejects(new DurableRevocationStore({ statePath: world.statePath, command: "cairn sidecar" }).open(), (error: unknown) => {
+        assert.ok(error instanceof RevocationStateLockedError);
+        assert.equal(error.holder, UNNAMED_STATE_HOLDER);
+        return true;
+      });
+    } finally {
+      await first.close();
+    }
+  });
+});
+
+void test("closing a store twice releases the lock once and leaves the next holder alone", async () => {
+  await withWorld(async (world) => {
+    const first = world.storeWith();
+    await first.open();
+    await first.close();
+    const second = world.storeWith();
+    await second.open();
+    try {
+      await first.close();
+      await assert.rejects(world.storeWith().open(), RevocationStateLockedError);
+    } finally {
+      await second.close();
+    }
+  });
+});
+
+void test("a lock that cannot be opened is its own error and not a busy lock", async () => {
+  await withWorld(async (world) => {
+    await mkdir(world.lockPath, { recursive: true });
+    await assert.rejects(world.storeWith().open(), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(!(error instanceof RevocationStateLockedError));
+      assert.ok(error.message.includes(`run lock ${world.lockPath}`));
+      return true;
     });
-    await assert.rejects(store.open(), RevocationStateLockedError);
+  });
+});
+
+/** Opens a store in a second process, which holds it until it is killed. */
+const HOLDER_PROCESS = `
+  const { DurableRevocationStore } = await import(process.argv[1]);
+  await new DurableRevocationStore({ statePath: process.argv[2], command: "cairn sidecar" }).open();
+  process.stdout.write("held");
+  process.stdin.resume();
+`;
+
+void test("another process's lock is refused while it lives and is free once it is killed", async () => {
+  await withWorld(async (world) => {
+    const storeModule = new URL("../src/connector-uplink/revocation-store.ts", import.meta.url).href;
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", HOLDER_PROCESS, storeModule, world.statePath], {
+      stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
+    });
+    const exited = once(holder, "exit");
+    try {
+      await Promise.race([once(holder.stdout, "data"), exited.then(() => assert.fail("the holder exited before it held the lock"))]);
+      await assert.rejects(world.storeWith().open(), RevocationStateLockedError);
+      const next = new DurableRevocationStore({ statePath: world.statePath, command: "cairn sidecar" });
+      await assert.rejects(next.open(), new RegExp(`held by cairn sidecar \\(pid ${holder.pid}\\)`, "u"));
+      holder.kill("SIGKILL");
+      await exited;
+      // Windows may free a dead process's locks a moment after it reports the exit.
+      for (;;) {
+        try {
+          await next.open();
+          break;
+        } catch (error: unknown) {
+          if (!(error instanceof RevocationStateLockedError)) throw error;
+          await nextTurn();
+        }
+      }
+      await next.close();
+    } finally {
+      holder.kill("SIGKILL");
+      await exited;
+    }
   });
 });
 

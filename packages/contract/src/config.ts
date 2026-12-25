@@ -334,11 +334,12 @@ export function resolveWebBuildDirectory(configuredDirectory: string | undefined
 }
 
 /**
- * The lock beside the state document. Derived rather than configured: two sidecars pointed at one
+ * The locks beside the state document. Derived rather than configured: two sidecars pointed at one
  * state file must contend for one lock, which a second config key would let an operator defeat.
+ * `textLockPath` is the file earlier releases wrote, which nothing reads now.
  */
-export function resolveFleetStateLockPath(statePath: string): string {
-  return `${statePath}.lock`;
+export function resolveFleetStateLockPaths(statePath: string): Readonly<{ runLockPath: string; textLockPath: string }> {
+  return { runLockPath: `${statePath}.run-lock.db`, textLockPath: `${statePath}.lock` };
 }
 
 /** The host's record of the repositories the fleet works in, beside the state document. */

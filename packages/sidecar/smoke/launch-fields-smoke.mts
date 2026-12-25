@@ -19,7 +19,7 @@ import {
   SPAWN_ACTION_CAPABILITIES,
   type ServerMessage,
 } from "@cairn/contract";
-import { configSchema, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveFleetStateLockPath, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
+import { configSchema, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveFleetStateLockPaths, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import { resolveAgentIdentitiesPath } from "@cairn/connector";
 import { decodeSocketText, type MachineCredential } from "@cairn/contract/fleet";
 import WebSocket, { type RawData } from "ws";
@@ -281,7 +281,7 @@ async function main(): Promise<void> {
   const fleetState = resolveFleetStatePath(sidecarConfig.sidecar.fleet?.statePath);
   const dispatchRoster = resolveDispatchRosterPath(sidecarConfig.fleet.dispatchRosterPath);
   const ownedPaths = { credentialPath, connectorConfigHome, configFile: resolveConfigFilePath({ XDG_CONFIG_HOME: connectorConfigHome }),
-    fleetState, fleetLock: resolveFleetStateLockPath(fleetState), connectorState: dirname(credentialPath),
+    fleetState, fleetLock: resolveFleetStateLockPaths(fleetState).runLockPath, connectorState: dirname(credentialPath),
     identity: resolveAgentIdentitiesPath(dispatchRoster), identityLock: `${resolveAgentIdentitiesPath(dispatchRoster)}.lock`,
     dispatchRoster, log: join(connectorConfigHome, "connector.log"), xdgState: join(connectorConfigHome, "state") };
   assert.ok(Object.values(ownedPaths).every((path) => {
