@@ -105,6 +105,9 @@ export function startWindowsJobTool(options: WindowsJobToolOptions, open: (optio
       // Attached before the permit, so output from a tool that exits at once still has a reader.
       process.stdout.pipe(stdout);
       process.stderr.pipe(stderr);
+      // A raw pipe that closes before its end would leave the forwarded stream open for ever.
+      process.stdout.once("close", () => stdout.end());
+      process.stderr.once("close", () => stderr.end());
     },
   }));
   const stop = (): void => {

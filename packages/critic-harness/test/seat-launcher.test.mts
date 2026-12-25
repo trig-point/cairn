@@ -3436,3 +3436,15 @@ void test("a read thread that dies fails its call and the next call gets a new o
   await assert.rejects(reader.run(root, "read_file", { path: "absent.txt" }, true),
     { message: "no such file", constructor: RepoReadFailure });
 });
+
+void test("a seat whose request lost its job receipt is not tried again, though its stall timer fired", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let runs = 0;
+  const result = await retryIdleSeat(new AbortController().signal, (_signal, activity): Promise<ReviewSeatResult> => {
+    runs += 1;
+    activity("provider");
+    context.mock.timers.tick(24 * 60 * 60 * 1000);
+    return Promise.resolve({ exitCode: null, usage: null, providerFinishReason: null, status: "no_output", reason: "Seat stopped", receiptLost: true });
+  });
+  assert.deepEqual([runs, result.status], [1, "no_output"]);
+});

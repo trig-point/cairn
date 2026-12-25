@@ -69,7 +69,9 @@ export async function seatReceipt<Result extends { outcome: SeatOutcome; unverif
   const failed = (): SeatOutcome => ({ status: "harness_error", reason: `Seat lost its job receipt: ${lost}` });
   try {
     const result = await receiptWatch.run(words => { lost ||= words; }, launch);
-    const kept = !lost || signal.aborted || result.unverifiedDrain === true || result.outcome.status === "reviewed";
+    const kept = !lost || signal.aborted || result.unverifiedDrain === true ||
+      // A short reply was still read to its end.
+      result.outcome.status === "reviewed" || result.outcome.status === "under_delivered";
     return kept ? result : { ...result, outcome: failed() };
   } catch (error) {
     if (!lost || signal.aborted) throw error;

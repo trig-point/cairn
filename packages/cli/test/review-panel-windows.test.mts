@@ -3,15 +3,16 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
-import { pausedSeatIds, resolveWindowsReviewGit, ReviewAdmission, reviewPanelProfile, reviewPanelRoster, runReviewPreparation } from "@cairn/critic-harness";
+import { pausedSeatIds, receiptWatch, resolveWindowsReviewGit, ReviewAdmission, reviewPanelProfile, reviewPanelRoster, runReviewPreparation } from "@cairn/critic-harness";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
-import { roundStopReason, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
+import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
 
 const windows = { skip: process.platform !== "win32" };
@@ -170,6 +171,17 @@ void test("Windows activation creates and reopens temporary review admission", w
 // Ending its own parent ends the job's supervisor, so the guardian has no receipt to give.
 const LOSE_RECEIPT = "process.kill(process.ppid)";
 
+void test("A reply read to its end is kept over a lost receipt, a short one too", async context => {
+  for (const status of ["reviewed", "under_delivered", "harness_error"] as const) {
+    const result = await seatReceipt(context.signal, () => {
+      receiptWatch.getStore()?.("fixture words");
+      return Promise.resolve({ outcome: { status, reason: "fixture", text: "fixture", usage: null } as SeatOutcome });
+    });
+    assert.equal(result.outcome.status, status);
+    assert.equal("reason" in result.outcome && result.outcome.reason.endsWith("fixture words"), status === "harness_error", status);
+  }
+});
+
 void test("Windows shared step that lost its job receipt stops the round and names itself, past an empty catch", windows, async context => {
   context.mock.method(process.stderr, "write", () => true);
   const panel = new AbortController();
@@ -182,7 +194,8 @@ void test("Windows shared step that lost its job receipt stops the round and nam
   assert.match(roundStopReason(panel.signal) ?? "", /^Review base lost its job receipt: outcome /u);
 });
 
-void test("Windows round keeps going when one reviewer's job loses its receipt", windows, async context => {
+/** A two-seat Codex round on real jobs; `lose` gives the fixture's own code that ends a job without its receipt. */
+async function lostReceiptRound(context: TestContext, lose: (root: string) => { version?: string; review?: string }) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-lost-receipt-")));
   const prior = { codex: process.env.CODEX_HOME, profile: process.env.USERPROFILE, path: process.env.PATH };
   context.after(() => {
@@ -201,16 +214,19 @@ void test("Windows round keeps going when one reviewer's job loses its receipt",
   gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base", "--allow-empty"]);
   gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
   const codex = join(root, "codex.js");
+  const { version = "", review = "" } = lose(root);
   writeFileSync(codex, `const fs = require("node:fs");
 const args = process.argv.slice(2);
-if (args[0] === "--version") console.log("codex-cli 0.179.0");
+(function () {
+if (args[0] === "--version") { ${version} console.log("codex-cli 0.179.0"); }
 else if (args.includes("login")) console.log("Logged in using ChatGPT");
 else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }, { slug: "gpt-6.1-terra" }] }));
 else process.stdin.resume().on("end", () => {
-  if (args[args.indexOf("--model") + 1] === "gpt-6.1-terra") return void ${LOSE_RECEIPT};
+  ${review}
   fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change.\\nAPPROVE" }));
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
 });
+})();
 `);
   process.env.PATH = [dirname(resolveWindowsReviewGit(repo)!), process.env.PATH].join(delimiter);
   const prompt = join(root, "prompt.md");
@@ -236,13 +252,35 @@ else process.stdin.resume().on("end", () => {
   { openAdmission, artifactRoot: join(root, "runs") });
   const exitCode = await round("lost-receipt", "codex-gpt-6.2-sol,codex-gpt-6.1-terra");
   const { seats, stopReason } = JSON.parse(output[0] ?? "{}") as { stopReason?: string; seats: { id: string; outcome: { status: string; reason?: string } }[] };
-  assert.deepEqual([exitCode, stopReason, seats.map(seat => [seat.id, seat.outcome.status])],
-    [0, undefined, [["codex-gpt-6.2-sol", "reviewed"], ["codex-gpt-6.1-terra", "harness_error"]]], lines.join("") + output.join(""));
-  assert.match(seats[1]!.outcome.reason ?? "", /^Seat lost its job receipt: outcome /u);
-  assert.match(lines.join(""), /Review job receipt lost: outcome /u);
-  assert.equal(launches, 1, "one launch row for the failed reviewer: it was not tried again");
+  return { exitCode, stopReason, seats, launches, stderr: lines.join(""), stdout: output.join(""), directory };
+}
+
+function assertPlaceFree(directory: string): void {
   const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
   try {
-    assert.deepEqual(database.prepare("SELECT COUNT(*) AS held FROM panels").get()?.held, 0, "the review place is free");
+    assert.equal(database.prepare("SELECT COUNT(*) AS held FROM panels").get()?.held, 0, "the review place is free");
   } finally { database.close(); }
+}
+
+void test("Windows round keeps going when one reviewer's job loses its receipt", windows, async context => {
+  const round = await lostReceiptRound(context, () => ({
+    review: `if (args[args.indexOf("--model") + 1] === "gpt-6.1-terra") return void ${LOSE_RECEIPT};`,
+  }));
+  assert.deepEqual([round.exitCode, round.stopReason, round.seats.map(seat => [seat.id, seat.outcome.status])],
+    [0, undefined, [["codex-gpt-6.2-sol", "reviewed"], ["codex-gpt-6.1-terra", "harness_error"]]], round.stderr + round.stdout);
+  assert.match(round.seats[1]!.outcome.reason ?? "", /^Seat lost its job receipt: outcome /u);
+  assert.match(round.stderr, /Review job receipt lost: outcome /u);
+  assert.equal(round.launches, 1, "one launch row for the failed reviewer: it was not tried again");
+  assertPlaceFree(round.directory);
+});
+
+void test("Windows round keeps going when one reviewer's preparation loses its job receipt", windows, async context => {
+  // Only the first version check to claim the marker loses its receipt, whichever seat runs it.
+  const round = await lostReceiptRound(context, root => ({
+    version: `let first = false; try { fs.writeFileSync(${JSON.stringify(join(root, "lost"))}, "", { flag: "wx" }); first = true; } catch {} if (first) return void ${LOSE_RECEIPT};`,
+  }));
+  assert.deepEqual([round.exitCode, round.stopReason, round.seats.map(seat => seat.outcome.status).sort()],
+    [0, undefined, ["harness_error", "reviewed"]], round.stderr + round.stdout);
+  assert.match(round.seats.find(seat => seat.outcome.status === "harness_error")?.outcome.reason ?? "", /^Seat lost its job receipt: outcome /u);
+  assertPlaceFree(round.directory);
 });

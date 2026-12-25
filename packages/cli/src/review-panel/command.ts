@@ -587,10 +587,10 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
 }
 
 async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,
-  signal: AbortSignal, gate: SeatProcessGate, stop: () => void): Promise<ReadonlySet<string> | undefined> {
+  signal: AbortSignal, gate: SeatProcessGate, stop: (words: string) => void): Promise<ReadonlySet<string> | undefined> {
   if (!reviewable || !route || !seats.some(seat => seat.kind === "gateway")) return undefined;
   let drained = true;
-  const listed = await readGatewayModels(route, signal, gate, () => { drained = false; stop(); });
+  const listed = await readGatewayModels(route, signal, gate, words => { drained = false; stop(words); });
   // No gateway seat starts after a list process whose end is unknown.
   if (!drained) throw new Error("Gateway model list exit unverified");
   if (!(listed instanceof Error)) return listed;
@@ -661,7 +661,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
     const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
-      preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(roundStop("Gateway model list exit unverified")); }));
+      preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(`Gateway model list exit unverified: ${words}`)); }));
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));

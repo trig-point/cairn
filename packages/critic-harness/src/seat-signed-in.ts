@@ -424,7 +424,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     };
     const runWithRetry = async () => {
       const first = await attempt();
-      if (first.codexStreamReset === undefined || first.stalled || first.receiptLost ||
+      if (first.codexStreamReset === undefined || first.stalled ||
           preserveScratch || !canRetryCodex(signal, deadline, outputFile)) return first;
       const second = await attempt();
       return { ...second, outcome: withRetryUsage(second.outcome, first.codexStreamReset.usage) };

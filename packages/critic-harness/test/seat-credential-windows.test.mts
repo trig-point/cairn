@@ -19,7 +19,7 @@ import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { credentialEndpoint, HEADER_NAME, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { windowsReceiptCurrent } from "../src/seat-listener-owner-windows.ts";
-import { openSeatTransport, readGatewayModels, SeatListenerUnconfirmed, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
+import { openSeatTransport, readGatewayModels, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
 
@@ -214,6 +214,30 @@ void test("Windows transport sends nothing more after a request's job lost its r
     await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), /could not be reached/u, String(attempt));
   }
   assert.equal(jobs, 1);
+});
+
+void test("Windows transport reads a lost receipt as of the session's end, not after the look", { ...windows, timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+  const header = writeOwnerCredential(createCredentialDirectory(ownerFiles(context)), "direct", endpoint, token);
+  context.mock.method(process.stderr, "write", () => true);
+  const seat = new AbortController();
+  const send = openSeatTransport({ kind: "direct", baseUrl, credentialHeaderFile: header }, endpoint, seat.signal,
+    gatewayGate, () => assert.fail("undrained job"), false, undefined, {
+      cwd: windowsCurlDirectory(), deadline: Date.now() + 30_000,
+      start(options) {
+        const stdout = new PassThrough(), stderr = new PassThrough();
+        const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+        const resumed = Promise.resolve().then(async () => { await options.beforeResume?.(identity, context.signal); return identity; });
+        const exited = resumed.then(() => {
+          stdout.end(); stderr.end();
+          options.ended?.();
+          // The stall timer fires while the job's processes are being looked for.
+          seat.abort();
+          return { workerExit: undefined, cleanup: false, gone: true, failure: new Error("lost"), receipt: undefined };
+        });
+        return { started: resumed, exited, stdout, stderr, stdin: new PassThrough(), channel: undefined, stop() {} };
+      },
+    });
+  await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), SeatReceiptLost);
 });
 
 void test("Windows transport refuses a swapped header before job creation and before resume", windows, async context => {

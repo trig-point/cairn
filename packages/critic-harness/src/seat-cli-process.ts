@@ -240,8 +240,6 @@ export interface SignedInReviewResult {
   outcome: SeatOutcome;
   timedOut: boolean;
   unverifiedDrain?: true;
-  /** The launch ended without its receipt, so it is not tried again. */
-  receiptLost?: true;
 }
 
 function lineReader(capture: CliSeatCapture) {
@@ -366,7 +364,7 @@ async function runWindowsSeat(options: CliSeatCommand, signal: AbortSignal, capt
     const outcome = windowsSeatOutcome(job, aborted || timedOut, overflow,
       () => capture.finish({ code: job.code, diagnostic, droppedRow: reader.finish() }));
     if (!job.drained) options.unverifiedDrain?.(job.unverified);
-    return { outcome, canRemoveScratch: job.drained, timedOut, ...(job.drained && job.lost !== undefined && { receiptLost: true as const }) };
+    return { outcome, canRemoveScratch: job.drained, timedOut };
   });
 }
 

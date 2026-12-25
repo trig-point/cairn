@@ -164,6 +164,16 @@ void test("only a real exit event stands in for a guardian that still answers by
   }
 });
 
+void test("a raw stream that closes before its end still ends the forwarded one", { timeout: ceiling }, async () => {
+  const run = await runningFake(new Set());
+  run.guardian.destroyStreams();
+  run.guardian.closeWire();
+  run.guardian.exit(1);
+  assert.deepEqual(await proof(run.tool), { cleanup: false, gone: true });
+  await turn();
+  assert.deepEqual([run.tool.stdout.writableEnded, run.tool.stderr.writableEnded], [true, true]);
+});
+
 /** Polls until the process is gone; the test's own ceiling ends a wait that never finishes. */
 async function exited(pid: number): Promise<void> {
   while (processSignal(pid) !== "dead") await turn();

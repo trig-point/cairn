@@ -17,7 +17,7 @@ import { runWindowsReviewJob } from "./review-job-windows.ts";
 export { SeatRouteUnavailable };
 export class SeatRequestNotSent extends SeatRouteUnavailable {}
 /** The request's job lost its receipt, so this transport sends nothing more. */
-class SeatReceiptLost extends SeatRouteUnavailable { constructor() { super("Seat route could not be reached"); } }
+export class SeatReceiptLost extends SeatRouteUnavailable { constructor() { super("Seat route could not be reached"); } }
 /** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
 export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
 export class SeatGatewayRejected extends SeatRouteUnavailable {
@@ -258,7 +258,8 @@ function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { pa
         if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
         if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
       }
-      if (job.drained && job.lost !== undefined && !answered.signal.aborted && !requestSignal.aborted) throw new SeatReceiptLost();
+      // As the session ended: a stall seen only during the look for its processes must not be read as one.
+      if (job.drained && job.lost !== undefined && !answered.signal.aborted && !job.ended?.aborted) throw new SeatReceiptLost();
       // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
       const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
       if (!job.started || !job.drained || curlFailed || requestSignal.aborted || oversized) {
