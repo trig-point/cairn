@@ -1,3 +1,7 @@
+import { paidConversationsPath } from "@cairn/connector/paid-conversations";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { serializeConfig } from "@cairn/contract/config-writer";
+import { buildInstallConfig } from "@cairn/contract/install-config";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1676,3 +1680,27 @@ void test("CLI emits rewrite, hash, model, and resume output", async () => {
     assert.match(statusAfterCommit.stdout, new RegExp(`Timestamp: ${String(receipt.timestamp)}`, "u"));
   });
 });
+
+void test("cairn-move refuses to export a paid conversation, and any conversation while the list cannot be read", async () => {
+  await withFixture(async (fixture) => {
+    const environment = { ...process.env, HOME: fixture.root, USERPROFILE: fixture.root,
+      XDG_CONFIG_HOME: join(fixture.root, "config"), XDG_STATE_HOME: join(fixture.root, "xdg-state") };
+    const configPath = resolveConfigFilePath(environment);
+    const config = buildInstallConfig({ role: "member", nodeId: "node-alpha", uplinkUrl: "ws://127.0.0.1:1/uplink", environment });
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(configPath, serializeConfig(config, configPath), "utf8");
+    const stateRoot = config.connector?.paths.stateRoot ?? assert.fail("no connector");
+    await mkdir(stateRoot, { recursive: true });
+    const list = paidConversationsPath(stateRoot);
+    const exported = () => executeFile(process.execPath, [fileURLToPath(new URL("../src/cli.mts", import.meta.url)),
+      "export", fixture.sessionId, "--claude-home", fixture.sourceHome, "--project-cwd", fixture.sourceProject,
+      "--out", join(fixture.root, "paid-bundle")], { encoding: "utf8", windowsHide: true, env: environment });
+    await writeFile(list, JSON.stringify({ version: 1, conversations: { [fixture.sessionId]: "work" } }), "utf8");
+    await assert.rejects(exported(), /runs on a paid key and cannot be moved/u);
+    await writeFile(list, "{", "utf8");
+    await assert.rejects(exported(), /paid conversation list is unreadable/u);
+    await writeFile(list, JSON.stringify({ version: 1, conversations: {} }), "utf8");
+    assert.match((await exported()).stdout, /Rewrites:/u);
+  });
+});
+

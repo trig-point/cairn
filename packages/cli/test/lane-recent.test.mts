@@ -5,9 +5,10 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
-import { CONFIG_DIRECTORY_NAME, STATE_HOME_FALLBACK_SEGMENTS, resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
+import { CONFIG_DIRECTORY_NAME, STATE_HOME_FALLBACK_SEGMENTS, resolveConfigFilePath, resolveFleetStatePath, loadConfig } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { buildInstallConfig, DEFAULT_INSTALL_UPLINK_PORT, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { paidConversationsPath } from "@cairn/connector";
 import { runLaneRecentCommand, type LiveHerdrAgents } from "../src/lane-recent.ts";
 
 async function makeSandbox(context: test.TestContext, options: Readonly<{ withEndedDir?: boolean; relocateFleetState?: boolean; legacyPort?: number }> = {}) {
@@ -263,4 +264,19 @@ void test("cairn lane recent sorts an ended attempt with no end time by row orde
   const output: string[] = [];
   assert.equal(await runLaneRecentCommand(["recent"], { environment: sandbox.environment, print: (line) => output.push(line), warn: () => undefined, readLiveAgents: emptyLive }), 0);
   assert.deepEqual(output.filter((line) => /^\d+\.\s/u.test(line)).map((line) => line.split("  ")[0]), ["1. timed", "2. untimed", "3. older-local"]);
+});
+
+void test("cairn lane recent sends a paid conversation to Cairn Web instead of a reopen command", async (context) => {
+  const sandbox = await makeSandbox(context);
+  const paidId = "40000000-0000-4000-8000-000000000001";
+  await writeFile(join(sandbox.configDir, "agent-identities.json"), JSON.stringify({ version: 1, records: { "00000000-0000-4000-8000-000000000041": identityOf("claude", paidId) } }), "utf8");
+  await writeFile(join(sandbox.configDir, "dispatch-roster.json"), JSON.stringify({ version: 2, agents: {} }), "utf8");
+  writeAttemptsDb(sandbox.attemptsPath, []);
+  const config = await loadConfig({ environment: sandbox.environment });
+  const stateRoot = config.connector?.paths.stateRoot ?? assert.fail("no connector");
+  await mkdir(stateRoot, { recursive: true });
+  await writeFile(paidConversationsPath(stateRoot), JSON.stringify({ version: 1, conversations: { [paidId]: "work" } }), "utf8");
+  const output: string[] = [];
+  assert.equal(await runLaneRecentCommand(["recent"], { environment: sandbox.environment, print: (line) => output.push(line), warn: assert.fail, readLiveAgents: emptyLive }), 0);
+  assert.deepEqual(output.slice(-2), [`   session:         ${paidId}`, "   paid key: Resume it in Cairn Web"]);
 });

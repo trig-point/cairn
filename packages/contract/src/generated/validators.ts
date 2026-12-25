@@ -2536,6 +2536,7 @@ export const agentSessionsListedSchema = zod.object({
     "title": zod.string().min(1),
     "lastActiveAt": zod.string().min(1),
     "profileStatus": zod.enum(["pinned", "unpinned", "unavailable"]).optional(),
+    "paidKey": zod.string().min(1).optional(),
   }).strip()),
   "olderCount": zod.number().int().min(0),
   "complete": zod.boolean(),
