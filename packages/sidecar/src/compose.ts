@@ -1779,6 +1779,7 @@ async function composeStartedSidecar(
         isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()],
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+        diagnostics,
       }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),

@@ -29,14 +29,14 @@ import {
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
-import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
+import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, keelObservation, keelSnapshot, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
-import { readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
+import { planNextStep, readyTicketRows, readyWaitsCount, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
@@ -429,7 +429,7 @@ type Selection = Readonly<{
   resolvedTickets: ReadonlyMap<string, TicketHolder>;
   keelLink: Pick<ProjectDetail, "keelLinkUnreadable">;
 }>;
-type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; namedElsewhere: ReadonlySet<string> }>;
+type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<string> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, tickets?: KeelTickets,
@@ -482,8 +482,34 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   };
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null, tickets, input, answers);
   const heldMembers = [...selection.present ?? [], ...[...selection.resolvedTickets.values()].map(({ member }) => member)];
-  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready: readyTicketRows(input.readyWaits?.get(derived.item.itemId), selection.keel, heldMembers),
+  const answer = input.readyWaits?.get(derived.item.itemId);
+  const ready = readyTicketRows(answer, selection.keel, heldMembers);
+  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, answer, ready.readyTickets),
     keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+}
+
+/** A project without a plan keeps the priority order of `deriveAttention`. */
+function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, selection: Selection, answer: ReadyWaitsAnswer | undefined,
+  readyTickets: ProjectDetail["readyTickets"]): Selected["next"] {
+  if (!hasPlan(item, evidence)) {
+    const next = attention.work?.nextStep ?? null;
+    return { nextStep: next === null ? null : { issueRef: next.issueRef, identifier: next.identifier } };
+  }
+  const keel = keelObservation(item, evidence);
+  const reads = keel === undefined ? undefined : currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" },
+    now: input.evaluatedAt, staleAfterMs: input.policyFor(item.projectRef.connectionId).staleAfterMs });
+  const own = new Map((selection.present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
+  const { connectionId } = item.projectRef;
+  const outside: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
+  const outsideMember = (key: string) => {
+    const ticket = outside.get(key)?.answer?.ticket;
+    return ticket ? { issueRef: { connectionId, externalId: ticket.issueId }, identifier: ticket.key } : undefined;
+  };
+  return planNextStep({
+    current: reads?.kind === "current", keel: selection.keel, next: keelSnapshot(item, evidence)?.next ?? [], answer, readyTickets,
+    memberOf: (key) => own.get(key.toUpperCase()) ?? selection.resolvedTickets.get(key.toUpperCase())?.member ?? outsideMember(key.toUpperCase()),
+    held: new Set(input.claims.filter((claim) => claim.live && claim.connectionId === connectionId).map((claim) => claim.ticketKey.toUpperCase())),
+  });
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
@@ -653,14 +679,13 @@ const pageActor = (actor: TrackedActor): PageActor => (actor.kind === "director"
 /** The detail fields every reply shares; members, PRs and notes differ by reply. */
 function sharedDetail(selected: Selected) {
   const { item, derived } = selected;
-  const next = derived.attention.work?.nextStep ?? null;
   return {
     itemId: item.itemId,
     ...(item.addedBy === undefined ? {} : { addedBy: pageActor(item.addedBy) }),
     ...(item.orchestratorSetBy === undefined ? {} : { orchestratorSetBy: pageActor(item.orchestratorSetBy) }),
     assignments: derived.attention.assignments.map(({ issueRef, claim }): ProjectDetail["assignments"][number] =>
       ({ issueRef, task: null, lane: claim.lane, ...(claim.orchestrator === null ? {} : { orchestrator: claim.orchestrator }), rowState: claim.rowState, since: null })),
-    nextStep: next === null ? null : { issueRef: next.issueRef, identifier: next.identifier },
+    ...selected.next,
     keel: selected.keel,
     ...selected.ready,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },

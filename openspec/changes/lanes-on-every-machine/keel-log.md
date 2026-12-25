@@ -49,3 +49,9 @@
 - 2026-12-24 | 2.2 | dependency | other | The saved mode in Providers decides new starts, so it waits for that step (CAI-6985).
 - 2026-12-24 | 12.66 | dependency | split | It needs the record of a gateway lane, not the switch.
 - 2026-12-24 | 12.73 | added | bug | On Dec 24 a permission switch did not find the conversation of an agent in a worktree.
+- 2026-12-25 | 12.74 | added | split | 12.6 had grown past what a reviewer can read in one piece.
+- 2026-12-25 | 12.6 | dependency | split | It waits for its second part.
+- 2026-12-25 | 12.75 | added | split | The command and the web of a one-shot lane are too much for one pull request.
+- 2026-12-25 | 12.76 | added | missed | A real run on jetragon showed agy waiting at its folder trust question.
+- 2026-12-25 | 12.77 | added | split | Deciding the route and showing it are too much for one pull request.
+- 2026-12-25 | 2.2 | dependency | missed | The proof on real machines needs both.

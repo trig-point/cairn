@@ -1,6 +1,7 @@
 import type { TrackedItem, TrackedState } from "@cairn/contract/tracked-work";
 import { deriveAttention } from "./tracked-work-attention.ts";
 import type { MirrorFailure, MirrorSettings, MirrorUpdate, MirrorWrite, TrackerMirror } from "./tracked-work-drivers.ts";
+import { hasPlan } from "./tracked-work-keel-notes.ts";
 import { mirrorTarget } from "./tracked-work-linear-mirror.ts";
 import { neglectWindows } from "./tracked-work-page.ts";
 import type { DeriveInput } from "./tracked-work-state.ts";
@@ -29,13 +30,15 @@ export function stageItemMirror(store: TrackedWorkStore, settings: MirrorSetting
   }
   if ([evidence.project[0], evidence.membership[0]].some((row) => row?.latest.outcome === "failed")) return;
   const { staleness, work } = deriveAttention({ ...input, neglectWindowMs: neglectWindows(), claims: [] });
-  const tuple: MirrorTuple = { targetStatusId: settings.statuses[state] ?? null, state, nextStep: work?.nextStep?.identifier ?? null, stale: staleness.status === "stale" };
+  // The plan's order needs lane facts, which the mirror leaves out, so it names no next step for a plan.
+  const planned = hasPlan(item, evidence);
+  const tuple: MirrorTuple = { targetStatusId: settings.statuses[state] ?? null, state, nextStep: planned ? null : work?.nextStep?.identifier ?? null, stale: staleness.status === "stale" };
   // Progress resumed: the published tuple was stale and progress has landed since it was confirmed.
   const resumed = prior?.confirmedTuple?.stale === true && !tuple.stale && staleness.anchor === "progress"
     && prior.confirmedAt !== null && Date.parse(staleness.anchorAt) > Date.parse(prior.confirmedAt);
   const body = [
     `State: ${STATE_LABELS[state]}`,
-    `Next step: ${tuple.nextStep ?? "none"}`,
+    ...(planned ? [] : [`Next step: ${tuple.nextStep ?? "none"}`]),
     tuple.stale ? `Stale: no progress since ${ET_DATE.format(new Date(staleness.anchorAt))} (ET)` : "Not stale",
     ...(resumed ? ["Progress resumed"] : []),
   ].join("\n");

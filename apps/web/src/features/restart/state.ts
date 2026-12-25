@@ -51,6 +51,8 @@ const RESTART_OUTCOME_WORDS = {
   "unsent-text": "Input box has unsent text",
   "same-mode": "Already in that mode",
   "no-conversation": "No conversation to resume",
+  "conversation-unreadable": "Conversation unreadable",
+  "conversation-saved-twice": "Conversation saved twice",
   "bypass-not-allowed": "Bypass not allowed here",
   unsupported: "Can't restart this agent",
   "no-name": "Give it a name first",
