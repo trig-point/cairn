@@ -4030,7 +4030,7 @@ export class ActionExecutor {
         if (resumed && "resumesRecorded" in route) route.resumesRecorded?.();
       } catch (error: unknown) {
         route.release?.();
-        this.onDiagnostic("paid marker could not be written", error);
+        this.onDiagnostic("paid marker", error);
         throw startRefusal("Cairn could not open the paid key's port.");
       }
       return;

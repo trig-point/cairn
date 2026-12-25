@@ -168,7 +168,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 - An operator can add an Anthropic API key, billed per use and off until a request names it,
   [in Settings](../claude-accounts-in-settings.md#paid-keys).
-- A Claude lane on a paid key runs your Claude hooks even if you switched them off.
+- A paid key lane runs your hooks even if you switched them off.
 
 ## Keel wave map
 

@@ -1702,15 +1702,13 @@ void test("a record whose settings file is gone is removed at the next connector
   assert.deepEqual(readdirSync(lane.routeDirectory), []);
 });
 
-const privatePaths = (): WindowsPrivacy => fakePrivacy({ file: true, directory: true }, { files: [], directories: [] });
-
 const TUNNEL = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n";
 const portOf = (flags: readonly string[]) => Number(new URL(settingsEnv(flags)["HTTPS_PROXY"] ?? "").port);
 
 function paidRoute(context: TestContext, paths: Scratch, upstreamPort: number, clock?: StepClock) {
   const options = { ports: { claude: upstreamPort }, clientKeyPath: paths.keyPath, claudeCaCertPath: paths.caPath,
     claudeHome: paths.root, routeDirectory: paths.routeDirectory, paidConversationsPath: paidConversationsPath(paths.root),
-    windowsPrivacy: privatePaths(), ...(clock === undefined ? {} : { clock }) };
+    windowsPrivacy: fakePrivacy({ file: true, directory: true }, { files: [], directories: [] }), ...(clock === undefined ? {} : { clock }) };
   return () => {
     const route = new GatewayLaunchRoute(options);
     context.after(() => route.stop());
@@ -1733,9 +1731,9 @@ void test("a paid lane's settings hook every way a prompt is sent and keep that 
   const paid = await route.launchArgs("work", "claude", "w1:p1");
   const plain = await route.launchArgs(null, "claude", "w1:p2");
   assert.ok(paid.accepted && plain.accepted);
-  type Settings = { disableAllHooks?: boolean; disableAgentView?: boolean; cairnPaidMarker?: string;
-    hooks?: Record<string, { hooks: { command: string; timeout: number; onFailure: string }[] }[]> };
-  const settings = (flags: readonly string[]) => JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as Settings;
+  type Hook = { command: string; timeout: number; onFailure: string };
+  const settings = (flags: readonly string[]) => JSON.parse(readFileSync(flags[1] ?? "", "utf8")) as
+    { disableAllHooks?: boolean; disableAgentView?: boolean; cairnPaidMarker?: string; hooks?: Record<string, { hooks: Hook[] }[]> };
   const { disableAllHooks, disableAgentView, cairnPaidMarker, hooks } = settings(paid.flags);
   assert.deepEqual([disableAllHooks, disableAgentView], [false, true]);
   assert.equal(cairnPaidMarker, join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? "")));
@@ -1776,7 +1774,7 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     [id("1"), "UserPromptSubmit", "", "other", "work", true, otherKey],
     [id("1"), "SessionStart", "startup", "other", "work", false, ""],
   ] as const) {
-    const row = `${sessionId.slice(0, 1)} ${event} ${source} ${name}`;
+    const row = `${sessionId} ${event} ${source} ${name}`;
     assert.deepEqual(await run(sessionId, event, source, name), { code: said === "" ? 0 : 2, said }, row);
     assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
   }

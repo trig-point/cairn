@@ -167,8 +167,12 @@ function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: stri
     connected = true;
     if (toLane !== undefined) lane.write(toLane);
     if (toUpstream.length > 0) upstream.write(toUpstream);
-    // Asked of each chunk: a tunnel already open carries whatever Claude sends next.
-    (marker === undefined ? lane : lane.pipe(whileMarked(marker, () => { lane.destroy(); upstream.destroy(); }))).pipe(upstream);
+    (marker === undefined ? lane : lane.pipe(new Transform({ transform(chunk: Buffer, _encoding, done) {
+      if (existsSync(marker)) return done(null, chunk);
+      lane.destroy();
+      upstream.destroy();
+      done();
+    } }))).pipe(upstream);
     upstream.pipe(lane);
     lane.resume();
   });
@@ -179,14 +183,6 @@ function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: stri
     if (hadError) lane.destroy();
     else lane.destroySoon();
   });
-}
-
-function whileMarked(marker: string, shut: () => void): Transform {
-  return new Transform({ transform(chunk: Buffer, _encoding, done) {
-    if (existsSync(marker)) return done(null, chunk);
-    shut();
-    done();
-  } });
 }
 
 function finish(lane: Socket, onData: (chunk: Buffer) => void, status: RefusalStatus): void {

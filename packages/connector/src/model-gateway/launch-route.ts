@@ -252,7 +252,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       if (paid !== undefined) paidFields = paidSettings(folder!, paid);
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch (error: unknown) {
-      this.gatewayOptions.onDiagnostic?.(`model gateway: a Claude lane's port could not be opened (${errorCode(error)})`);
+      this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorCode(error)})`);
       return refuse("route-target-unreadable");
     }
     const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
@@ -594,7 +594,6 @@ function paidSettings(folder: string, { key, marker }: PaidPort) {
   const program = hookCommand(process.execPath, writePaidHook(folder), folder, key, marker);
   const command = `${program} || { [ $? = 2 ] || echo "Cairn: resume this agent" >&2; exit 2; }`;
   const hooks = [{ hooks: [{ type: "command", command, timeout: PAID_HOOK_TIMEOUT_SECONDS, onFailure: "block" }] }];
-  // Agent view moves a conversation to a session of its own, which the pane's hooks do not follow.
   return { [PAID_KEY_SETTING]: key, [PAID_MARKER_SETTING]: marker, disableAllHooks: false, disableAgentView: true,
     hooks: { SessionStart: hooks, UserPromptSubmit: hooks, PreCompact: hooks } };
 }

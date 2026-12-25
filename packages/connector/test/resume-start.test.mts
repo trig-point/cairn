@@ -2615,12 +2615,12 @@ void test("every path that launches a paid conversation bills its key, and a sub
     const harness = await paidWorld(context, listed);
     harness.receive(payload);
     await harness.replied();
-    assert.equal(harness.reply().outcome, "ok", `${name}: ${JSON.stringify(harness.reply())}`);
+    assert.equal(harness.reply().outcome, "ok", name);
     assert.deepEqual(await harness.launchedKeys(), keys, name);
     const records = await readdir(paidConversationsPath(harness.directory)).catch(() => []);
     assert.deepEqual(records.sort(), Object.keys(listed).sort(), name);
     const markers = await readdir(`${harness.directory}.ran`).catch(() => []);
-    assert.equal(markers.length, name === "new start" || keys[0] === undefined ? 0 : 1, `${name}: only a conversation on record waits for no hook`);
+    assert.equal(markers.length, name === "new start" || keys[0] === undefined ? 0 : 1, name);
   }
 });
 
@@ -2638,7 +2638,7 @@ void test("a paid conversation is refused rather than billed anywhere else", asy
     const harness = await paidWorld(context, { [SESSION]: "work" }, gatewayMember);
     harness.receive(payload);
     await harness.replied();
-    assert.equal(harness.reply().outcome, "refused", `${name}: ${JSON.stringify(harness.reply())}`);
+    assert.equal(harness.reply().outcome, "refused", name);
     assert.match(JSON.stringify(harness.reply().reason), cause, name);
     assert.deepEqual(harness.daemon.starts, [], name);
   }
