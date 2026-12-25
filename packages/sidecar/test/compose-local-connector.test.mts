@@ -1526,18 +1526,14 @@ void test("the load timer stores which session a listed lane works in and on whi
     const reader = new SessionTicketStore({ path: `${world.statePath}.session-tickets.sqlite` });
     let remote: RawControlLeg | undefined;
     try {
-      const leg = remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "session-tickets");
-      const listed = () => {
-        // Sent again on each try, so a slow run never meets a list that has gone stale.
-        leg.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{
-          terminal_id: "lane-terminal", agent_status: "working", agent: "claude", name: "builder", pane_id: "lane-pane", workspace_id: "lane-workspace",
-          agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "lane-session" }, lane_ticket: "CAI-1" }] } }));
-        context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
-        const answer = reader.forTickets(["CAI-1"]);
-        return answer.kind === "read" ? answer.rows : [];
-      };
-      await waitForCondition(() => listed().length > 0, "the lane's row");
-      assert.partialDeepStrictEqual(listed(), [{ nodeId: REMOTE_NODE_ID, agentKind: "claude", sessionId: "lane-session", name: "builder" }]);
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "session-tickets");
+      remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{
+        terminal_id: "lane-terminal", agent_status: "working", agent: "claude", name: "builder", pane_id: "lane-pane", workspace_id: "lane-workspace",
+        agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "lane-session" }, lane_ticket: "CAI-1" }] } }));
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy != null, "the machine's agent list");
+      context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+      assert.partialDeepStrictEqual(reader.forTickets(["CAI-1"]), { kind: "read", rows: [
+        { nodeId: REMOTE_NODE_ID, agentKind: "claude", sessionId: "lane-session", name: "builder" }] });
     } finally {
       reader.close();
       remote?.socket.terminate();
