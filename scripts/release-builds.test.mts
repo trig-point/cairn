@@ -4,10 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { buildFileNames, buildsToDelete, cleanBuilds, heldCommits, publishBuild, type GitHub, type ReleaseFile } from "./release-builds.mts";
 
 const BOT = "github-actions[bot]";
 const commit = (index: number) => index.toString(16).padStart(40, "0");
+const release = { id: 9, draft: false, prerelease: true, upload_url: "https://localhost:8443/repos/owner/repo/releases/9/assets{?name,label}" };
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 type Stored = ReleaseFile & { bytes: Buffer };
@@ -23,12 +25,12 @@ function fakeGitHub(options: { release?: boolean; tag?: boolean; tags?: [string,
   const answer = (method: string, url: URL, body: unknown): Response => {
     const path = url.pathname.replace(/^\/repos\/owner\/repo\//u, ""), page = Number(url.searchParams.get("page") ?? 1);
     const paged = (list: unknown[]) => json(list.slice((page - 1) * 100, page * 100));
-    if (path === "releases/tags/builds") return state.release ? json({ id: 9, draft: false, prerelease: true }) : json({}, 404);
+    if (path === "releases/tags/builds") return state.release ? json(release) : json({}, 404);
     if (path === "git/ref/tags/builds") return state.release || options.tag ? json({}) : json({}, 404);
-    if (method === "POST" && path === "releases") { state.release = true; return json({ id: 9 }, 201); }
+    if (method === "POST" && path === "releases") { state.release = true; return json(release, 201); }
     if (path === "tags") return paged((options.tags ?? []).map(([name, sha]) => ({ name, commit: { sha } })));
     if (path === "releases/9/assets" && method === "GET") return paged(state.files);
-    if (path === "releases/9/assets") return json(add(url.searchParams.get("name")!, Buffer.from(body as Uint8Array)), 201);
+    if (path === "releases/9/assets" && url.host === "localhost:8443") return json(add(url.searchParams.get("name")!, Buffer.from(body as Uint8Array)), 201);
     const id = Number(/^releases\/assets\/(\d+)$/u.exec(path)?.[1]);
     if (method === "DELETE" && id) {
       const index = state.files.findIndex(file => file.id === id);
@@ -36,7 +38,7 @@ function fakeGitHub(options: { release?: boolean; tag?: boolean; tags?: [string,
       state.files.splice(index, 1);
       return new Response(null, { status: 204 });
     }
-    const file = state.files.find(entry => url.href === `https://github.com/owner/repo/releases/download/builds/${entry.name}` && entry.state === "uploaded");
+    const file = state.files.find(entry => url.href === `${GITHUB_WEB_ORIGIN}/owner/repo/releases/download/builds/${entry.name}` && entry.state === "uploaded");
     return file ? new Response(new Uint8Array(file.bytes)) : json({}, 404);
   };
   const github: GitHub = { repository: "owner/repo", token: "token", wait: () => Promise.resolve(), request: (address, init) => {

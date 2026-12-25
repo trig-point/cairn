@@ -17,7 +17,6 @@ export const KEEP_BUILDS = 180;
 const KEEP_RELEASES = 30;
 /** GitHub refuses a release's 1,001st file. The clean-up fails before that, while publishing still works. */
 const FILE_ALARM = 900;
-const UPLOADS_ORIGIN = "https://uploads.github.com";
 const ATTEMPTS = 10;
 const WAIT_MS = 3_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
@@ -25,6 +24,9 @@ const TRANSFER_TIMEOUT_MS = 300_000;
 export type ReleaseFile = Readonly<{ id: number; name: string; state: string; digest: string | null; created_at: string; uploader: { login: string } | null }>;
 export type Request = (url: string, init: RequestInit) => Promise<Response>;
 export type GitHub = Readonly<{ repository: string; token?: string | undefined; api?: string | undefined; request?: Request; author?: string; wait?: () => Promise<unknown> }>;
+
+/** `uploads` is the address GitHub names for this release's new files; it is on another host than the API. */
+type Release = Readonly<{ id: number; uploads: string }>;
 
 const sha256 = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const pause = (github: GitHub) => (github.wait ?? (() => delay(WAIT_MS)))();
@@ -40,9 +42,9 @@ export function missingBuildFiles(files: readonly ReleaseFile[], commit: string,
   return buildFileNames(commit).filter(name => !ready.has(name));
 }
 
-async function send(github: GitHub, path: string, init: RequestInit = {}, origin = github.api ?? GITHUB_API_ORIGIN): Promise<Response> {
+async function send(github: GitHub, path: string, init: RequestInit = {}, url = `${github.api ?? GITHUB_API_ORIGIN}/repos/${github.repository}/${path}`): Promise<Response> {
   const headers = { accept: "application/vnd.github+json", ...github.token ? { authorization: `Bearer ${github.token}` } : {}, ...init.headers };
-  return (github.request ?? fetch)(`${origin}/repos/${github.repository}/${path}`, { signal: AbortSignal.timeout(30_000), ...init, headers });
+  return (github.request ?? fetch)(url, { signal: AbortSignal.timeout(30_000), ...init, headers });
 }
 
 async function refusal(action: string, response: Response): Promise<Error> {
@@ -67,14 +69,20 @@ async function readList<Entry>(github: GitHub, path: string, valid: (entry: Entr
   }
 }
 
-async function findBuildsRelease(github: GitHub): Promise<number | undefined> {
-  const release = await read(github, `releases/tags/${BUILDS_TAG}`) as { id?: unknown; draft?: unknown; prerelease?: unknown } | undefined;
-  if (release === undefined) return undefined;
-  if (typeof release.id !== "number" || release.draft !== false || release.prerelease !== true) throw new Error(`Release ${BUILDS_TAG} is not a published pre-release`);
-  return release.id;
+function readRelease(value: unknown): Release {
+  const { id, upload_url: uploads } = value as { id?: unknown; upload_url?: unknown };
+  if (typeof id !== "number" || typeof uploads !== "string" || !uploads.startsWith("https://")) throw new Error(`GitHub's answer for release ${BUILDS_TAG} has no ID or upload address`);
+  return { id, uploads: uploads.replace(/\{.*$/u, "") };
 }
 
-const readFiles = (github: GitHub, release: number) => readList<ReleaseFile>(github, `releases/${release}/assets`,
+async function findBuildsRelease(github: GitHub): Promise<Release | undefined> {
+  const release = await read(github, `releases/tags/${BUILDS_TAG}`) as { draft?: unknown; prerelease?: unknown } | undefined;
+  if (release === undefined) return undefined;
+  if (release.draft !== false || release.prerelease !== true) throw new Error(`Release ${BUILDS_TAG} is not a published pre-release`);
+  return readRelease(release);
+}
+
+const readFiles = (github: GitHub, release: Release) => readList<ReleaseFile>(github, `releases/${release.id}/assets`,
   file => typeof file?.id === "number" && typeof file.name === "string" && typeof file.state === "string" && !Number.isNaN(Date.parse(file.created_at)));
 
 /** The files of the shared pre-release; empty if it does not exist. */
@@ -84,7 +92,7 @@ export async function readBuildFiles(github: GitHub): Promise<ReleaseFile[]> {
 }
 
 /** Finds or creates the shared pre-release. GitHub lets exactly one of several creators win while the tag is missing. */
-async function openBuildsRelease(github: GitHub): Promise<number> {
+async function openBuildsRelease(github: GitHub): Promise<Release> {
   for (let attempt = 1; ; attempt += 1) {
     const release = await findBuildsRelease(github);
     if (release !== undefined) return release;
@@ -94,7 +102,7 @@ async function openBuildsRelease(github: GitHub): Promise<number> {
         tag_name: BUILDS_TAG, name: "Builds", prerelease: true, make_latest: "false",
         body: "The build of every merge to main. Old builds are deleted. For a release, see Latest.",
       }) });
-      if (created.status === 201) return (await created.json() as { id: number }).id;
+      if (created.status === 201) return readRelease(await created.json());
       if (created.status !== 422) throw await refusal(`Cannot create release ${BUILDS_TAG}`, created);
       await created.body?.cancel();
     }
@@ -123,7 +131,7 @@ async function deleteFile(github: GitHub, file: ReleaseFile): Promise<void> {
 }
 
 /** Uploads what is missing, in order, until GitHub lists all four files. An uploaded file is never replaced. */
-async function uploadMissing(github: GitHub, release: number, commit: string, saved: Map<string, Buffer> | undefined): Promise<ReleaseFile[]> {
+async function uploadMissing(github: GitHub, release: Release, commit: string, saved: Map<string, Buffer> | undefined): Promise<ReleaseFile[]> {
   let problem = "";
   for (let attempt = 1; ; attempt += 1) {
     const files = (await readFiles(github, release)).filter(file => buildFileNames(commit).includes(file.name));
@@ -148,11 +156,11 @@ async function uploadMissing(github: GitHub, release: number, commit: string, sa
 }
 
 /** Empty when GitHub took the file, otherwise what went wrong. */
-async function upload(github: GitHub, release: number, name: string, bytes: Buffer): Promise<string> {
+async function upload(github: GitHub, release: Release, name: string, bytes: Buffer): Promise<string> {
   const type = name.endsWith(".sha256") ? "text/plain; charset=utf-8" : "application/gzip";
   try {
-    const response = await send(github, `releases/${release}/assets?name=${name}`, { method: "POST", body: new Uint8Array(bytes),
-      headers: { "content-type": type }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) }, UPLOADS_ORIGIN);
+    const response = await send(github, name, { method: "POST", body: new Uint8Array(bytes),
+      headers: { "content-type": type }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) }, `${release.uploads}?name=${name}`);
     if (response.status !== 201) return (await refusal(name, response)).message;
     await response.body?.cancel();
     return "";

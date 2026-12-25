@@ -13,7 +13,7 @@ function releases(requests: { url: string; authorization: string | undefined }[]
   return (url, init) => {
     requests.push({ url: url as string, authorization: (init?.headers as Record<string, string> | undefined)?.authorization });
     const path = (url as string).slice(`${api}/repos/trig-point/cairn/`.length);
-    if (path === "releases/tags/builds") return json({ id: 5, draft: false, prerelease: true });
+    if (path === "releases/tags/builds") return json({ id: 5, draft: false, prerelease: true, upload_url: "https://localhost/assets{?name,label}" });
     if (path === "releases/5/assets?per_page=100&page=1") return json(assets);
     if (path === "commits?sha=main&per_page=100") return json([{ sha: build }]);
     if (path === `compare/main...${build}`) return json({ status: "behind" });

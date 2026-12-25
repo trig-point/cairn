@@ -19,7 +19,7 @@ function github(main: string[], shared: Uploaded[], releases: ReleaseListing[] =
     const path = url.slice(`${api}/repos/trig-point/cairn/`.length);
     const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
     if (path === "commits?sha=main&per_page=100") return json(main.map(commit => ({ sha: commit })));
-    if (path === "releases/tags/builds") return json({ id: 5, draft: false, prerelease: true });
+    if (path === "releases/tags/builds") return json({ id: 5, draft: false, prerelease: true, upload_url: "https://localhost/assets{?name,label}" });
     const page = Number(/^releases\/5\/assets\?per_page=100&page=(\d+)$/u.exec(path)?.[1]);
     if (page) return json(shared.slice((page - 1) * 100, page * 100));
     const tag = /^releases\/tags\/(.+)$/u.exec(path)?.[1], found = releases.find(entry => entry.tag_name === tag);
