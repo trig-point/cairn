@@ -191,7 +191,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.41 agent-config: a Mac with the review gateway starts `cairn review-panel`, so all nine review seats can run there (CAI-3073, agent-config #701 merged, f0c6caa)
   - Judgment, approach approved. It merges after 10.59 and 10.61, and once an install with 10.56 is on the M5.
 - [ ] 10.42 OPS (no PR): the review route through the Mac is checked live from the M5 and native jetragon (CAI-3074)
-- [ ] 10.43 OPS (no PR): native jetragon runs a full nine-seat `cairn review-panel` (CAI-4366)
+- [x] 10.43 OPS (no PR): native jetragon runs a full nine-seat `cairn review-panel` (CAI-4366, done Dec 25, all nine reviewed)
 - [x] 10.44 OPS (no PR): Windows review admission passes a whole round on jetragon's installed release (CAI-4385, Done with no PR, proved by the same round as 10.18)
 - [ ] 10.45 The review calibration harness runs natively on Windows (CAI-4386)
   - Waits for 10.43: it measures how many whole panels a Windows machine carries, and no whole panel runs there yet.
@@ -453,7 +453,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.76", "ticket": "CAI-6774", "noPr": null, "dependsOn": ["10.60"], "complexity": "standard", "gate": "none"},
     {"task": "10.77", "ticket": "CAI-6777", "noPr": null, "dependsOn": ["10.76"], "complexity": "judgment", "gate": "none"},
     {"task": "10.78", "ticket": "CAI-6775", "noPr": null, "dependsOn": ["10.60"], "complexity": "standard", "gate": "none"},
-    {"task": "10.79", "ticket": "CAI-6778", "noPr": "OPS", "dependsOn": ["7.5", "10.43"], "complexity": "standard", "gate": "none"},
+    {"task": "10.79", "ticket": "CAI-6778", "noPr": "OPS", "dependsOn": ["7.5", "10.43"], "waitsFor": "member-b runs a build that contains #781, and the place of the round that broke off there is freed.", "complexity": "standard", "gate": "none"},
     {"task": "10.80", "ticket": "CAI-6779", "noPr": null, "dependsOn": ["10.60"], "complexity": "standard", "gate": "none"},
     {"task": "10.81", "ticket": "CAI-6780", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.82", "ticket": "CAI-6786", "noPr": null, "dependsOn": ["10.60", "10.78"], "complexity": "standard", "gate": "none"},
