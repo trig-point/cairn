@@ -107,7 +107,7 @@ const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu,
 function namesOf(entry: string, seats: readonly Seat[]): string[] {
   const names: string[] = [];
   const seat = seats.map(({ seatId }) => escaped(seatId)).sort((left, right) => right.length - left.length).join("|");
-  const next = new RegExp(`^\\s*(${seat})(?![\\w-])(?:[ \\t]+(\\d+))?`, "iu");
+  const next = new RegExp(`^\\s*(${seat})(?![\\w-])(?:[ \\t]+(\\d+)(?![\\w-]|\\.\\d))?`, "iu");
   let rest = entry;
   let seatBefore: string | undefined;
   for (;;) {
@@ -173,7 +173,7 @@ export function requirementsOfTickets(entries: RequirementsEntries, tickets: rea
     if (answer === null) return [issueId, { outcome: "not-read", reason: failure?.reason ?? "never-read" }];
     const { readAt, verdict } = answer;
     const outdated = answer.checkRun !== checkRun ? "another-check" : Date.parse(updatedAt) > Date.parse(readAt) ? "changed-since-read" : null;
-    const reason = outdated !== null ? failure?.reason ?? outdated : tooOld(readAt, now, staleAfterMs) ? "too-old" : null;
+    const reason = outdated !== null ? failure?.reason ?? outdated : tooOld(readAt, now, staleAfterMs) ? failure?.reason ?? "too-old" : null;
     return [issueId, reason === null ? verdict : { outcome: "not-read", reason, earlier: { readAt, verdict } }];
   }));
 }

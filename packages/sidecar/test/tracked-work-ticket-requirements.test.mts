@@ -19,6 +19,7 @@ void test("a ticket holds its requirements only when each one is listed under th
     ["several in one entry", `${HEAD}- codex 1, codex 2, codex 3: the rest is prose, opus 1\n- opus 1`, inTicket],
     ["a number only in the prose", `${HEAD}- codex 1, codex 2 (like codex 3)\n- opus 1`, notInTicket(["codex 3"])],
     ["a longer number and a longer name", `${HEAD}- codex 10\n- codex-mini 1\n- codex 2\n- codex 3\n- opus 1`, notInTicket(["codex 1"])],
+    ["a number that runs on", `${HEAD}- codex 1x\n- codex 2: fine\n- codex 3.\n- opus 1.5`, notInTicket(["codex 1", "opus 1"])],
     ["an older run", ALL.replace("run-2", "run-1"), { outcome: "older-run", headingRun: "run-1", uncounted: [] }],
     ["an older section above the current one", `${ALL.replace("run-2", "run-1")}\n${ALL}`, inTicket],
     ["only the first section of the run", `${HEAD}- codex 1\n${ALL}`, notInTicket(["codex 2", "codex 3", "opus 1"])],
@@ -59,6 +60,8 @@ void test("after a change that could not be read, the earlier answer is beside t
   const failed = read(first, new Map([["kept", { kind: "failed", reason: "timeout" }]]), "2026-12-05T12:05:00.000Z");
   const asked = (updatedAt: string) => requirementsOfTickets(failed, [{ issueId: "kept", updatedAt, checkRun: "run-2" }], Date.parse(AT) + 6 * 60_000, 0).get("kept");
   assert.deepEqual([asked(AT), asked("2026-12-05T12:01:00.000Z")], [inTicket, { outcome: "not-read", reason: "timeout", earlier: { readAt: AT, verdict: inTicket } }]);
+  const aged = requirementsOfTickets(failed, [{ issueId: "kept", updatedAt: AT, checkRun: "run-2" }], Date.parse(AT) + 31 * 60_000, 0).get("kept");
+  assert.deepEqual(aged, { outcome: "not-read", reason: "timeout", earlier: { readAt: AT, verdict: inTicket } });
 });
 
 void test("a stored answer counts only while it is for the last check and young enough", () => {
