@@ -54,7 +54,7 @@ export async function checkHostGatewayKey(context: SetupContext<SetupAnswers>, s
     signal.throwIfAborted();
     const verdict = await probes[kind](gateway[kind]!.port, reading.key, KEY_PROBE_MILLISECONDS);
     if (verdict !== "accepted") {
-      return { accepted: false, reason: `${gatewayName(kind)} ${verdict === "rejected" ? "does not accept its key yet" : "did not answer the key check"}.` };
+      return { accepted: false, reason: `${gatewayName(kind)} ${verdict === "rejected" ? "does not accept its key yet" : "could not check its key"}.` };
     }
   }
   return { accepted: true };

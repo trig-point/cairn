@@ -142,7 +142,7 @@ for (const { label, readings, message, installs } of [
 for (const { label, key = "fixture-client-key\n", mode = "gateway", codex = "accepted", reason, final } of [
   { label: "every gateway accepts" },
   { label: "one gateway refuses", codex: "rejected", reason: () => "codex-lb does not accept its key yet." },
-  { label: "one gateway does not answer", codex: "unknown", reason: () => "codex-lb did not answer the key check." },
+  { label: "one gateway does not answer", codex: "unknown", reason: () => "codex-lb could not check its key." },
   { label: "is not there yet", key: "", reason: () => "The gateways have no key yet." },
   { label: "cannot be used", key: "two words\n", reason: (path) => `Cannot use the gateway key file ${path}. Delete it.`, final: true },
   { label: "belongs to a machine without its own gateway", mode: "client", reason: () => "The Cairn config does not name every gateway here.", final: true },

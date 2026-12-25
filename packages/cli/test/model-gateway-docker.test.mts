@@ -71,13 +71,23 @@ void test("logged container logs keep the codex-lb bootstrap token out of the se
   }
 });
 
-void test("CAI-6940 an image download may take longer than other Docker commands", async () => {
-  const lines: string[] = [];
-  const adapter = createLoggedDockerAdapter({ platform: "darwin", architecture: "arm64", environment: {}, signal: new AbortController().signal, commandLog: line => { lines.push(line); } },
-    { run: () => Promise.resolve({ exitCode: 0, stdout: "27.0\n" }), withInput: () => assert.fail() });
-  for (const args of [["pull", "fixture:1"], ["container", "ls"]]) await adapter.run(args, "capture");
-  const limits = lines.map(line => JSON.parse(line) as { arguments: string[]; limit: { milliseconds: number } }).filter(row => ["pull", "container"].includes(row.arguments[0]!)).map(row => [row.arguments[0], row.limit.milliseconds]);
-  assert.deepEqual(limits, [["pull", GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS], ["container", LOCAL_TOOL_HANG_CEILING_MS]]);
+for (const { way, platform, prefix, dockerHost } of [
+  { way: "the local Docker", platform: "darwin", prefix: [] },
+  { way: "Docker in WSL", platform: "win32", prefix: ["--exec", "docker"] },
+  { way: "a configured Docker host", platform: "darwin", prefix: ["--host", "ssh://cairn@gateway-guest"], dockerHost: "ssh://cairn@gateway-guest" },
+] as const) void test(`CAI-6940 only an image download may take longer, through ${way}`, async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-docker-limit-")); context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config") }, lines: string[] = [];
+  if (dockerHost !== undefined) {
+    await mkdir(join(home, "config", "cairn"), { recursive: true });
+    await writeFile(join(home, "config", "cairn", "config.json"), JSON.stringify({ connector: { modelGateway: { mode: "gateway", dockerHost } } }));
+  }
+  const adapter = createLoggedDockerAdapter({ platform, architecture: "arm64", environment, signal: new AbortController().signal, commandLog: line => { lines.push(line); } },
+    { run: (program) => Promise.resolve({ exitCode: platform === "win32" && program === "docker" ? 1 : 0, stdout: "27.0\n" }), withInput: () => assert.fail() });
+  const commands = [["pull", "fixture:1"], ["container", "ls"], ["exec", "fixture", "pull"]];
+  for (const args of commands) await adapter.run(args, "capture");
+  const limits = lines.slice(-commands.length).map(line => JSON.parse(line) as { arguments: string[]; limit: { milliseconds: number } }).map(row => [row.arguments, row.limit.milliseconds]);
+  assert.deepEqual(limits, commands.map((args, index) => [[...prefix, ...args], index === 0 ? GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS : LOCAL_TOOL_HANG_CEILING_MS]));
 });
 
 void test("real native spawn reports the CLI off PATH without running Docker", async (context) => {
