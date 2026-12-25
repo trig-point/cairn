@@ -93,6 +93,6 @@ async function main(arguments_: string[]): Promise<number> {
 }
 
 const code = await main(process.argv.slice(2)).catch(() => LISTENER_NOT_SENT_EXIT);
-// The Windows job cancels the run when its body write fails, which would hide this exit, so the body is read to its end.
+// A failed body write can make the Windows job cancel the run and hide this exit, so the body is read to its end.
 if (windows) await finished(process.stdin.resume()).catch((error: unknown) => process.emitWarning(String(error)));
 process.exitCode = code;
