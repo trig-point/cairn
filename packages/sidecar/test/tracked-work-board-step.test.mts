@@ -93,6 +93,7 @@ const RULES: readonly Row[] = [
   ["merged, and its lane was on a silent machine", "lane-not-visible", { ...delivery([], "o/r#7"), ...HIDDEN }],
   ["merged, and another machine is silent", "nothing-to-do", { ...delivery([], "o/r#7"), ...ELSEWHERE }],
   ["merged, its lane is idle and another machine is silent", "clean-up", { ...delivery([], "o/r#7"), ...lanes(["waiting"], { silent: ["host-b"] }) }],
+  ["its lane is idle here, and one was on a silent machine", "clear-to-merge", { ...pull(round("SHIP", "A", "none")), ...lanes(["waiting"], { lastSeenOn: ["host-b"] }) }],
   ["ready, no lane seen, and the lanes were not read", "lanes-not-read", lanes([], { doubt: "lanes-not-read" })],
   ["started, with nothing to see", "started-without-work", { ...STARTED, ...plan({ hold: { event: "a release" } }) }],
   ["not in the project's plan", "not-in-plan", plan()],
