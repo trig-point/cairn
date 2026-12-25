@@ -741,7 +741,7 @@
   },
   "packages/connector/src/actions/executor.ts": {
     "count": 14,
-    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; resolvePaneExecutable: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
+    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; paneProgram: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
   },
   "packages/connector/src/actions/launch-flags.ts": {
     "count": 3,
@@ -917,7 +917,7 @@
   },
   "packages/connector/src/gemini-launch-env.ts": {
     "count": 1,
-    "reason": "readGeminiChildEnvironment: catch without a binding."
+    "reason": "environmentMatches: catch without a binding."
   },
   "packages/connector/src/gemini-session-launch.ts": {
     "count": 3,
