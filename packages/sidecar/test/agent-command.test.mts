@@ -20,6 +20,9 @@ const ROSTER = [agent("director"), agent("orch"), agent("lane", "orch"), agent("
 const ref = (name: string) => ({ kind: "session", node: NODE, value: JSON.stringify(["claude", `session-${name}`]) }) as const;
 const DIRECTOR_REF = ref("director");
 
+/** The stores open on each database. Windows refuses to remove a folder while one still holds its file. */
+const openStores = new Map<string, SenderIdentityStore[]>();
+
 type Setup = Readonly<{
   crews?: string[];
   holder?: Readonly<{ ownerId: string; epoch: number }>;
@@ -32,11 +35,16 @@ async function host(context: test.TestContext, setup: Setup = {}) {
   let path = setup.path;
   if (path === undefined) {
     const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-agent-command-"));
-    context.after(() => rm(directory, { recursive: true, force: true }));
     path = join(directory, "identity.sqlite");
+    const stores: SenderIdentityStore[] = [];
+    openStores.set(path, stores);
+    context.after(async () => {
+      for (const store of stores) store.close();
+      await rm(directory, { recursive: true, force: true });
+    });
   }
   const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => ({ ref: DIRECTOR_REF, label: "director" }) });
-  context.after(() => identities.close());
+  openStores.get(path)!.push(identities);
   for (const name of ["orch", "other-orch"]) identities.setRole(ref(name), "orchestrator");
   const typed: unknown[] = [];
   const leases: string[] = [];

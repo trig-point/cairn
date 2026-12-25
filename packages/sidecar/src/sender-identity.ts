@@ -320,7 +320,6 @@ export class SenderIdentityStore {
     }
   }
 
-  /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */
   /**
    * Saves a command before anything is typed, as not confirmed. A repeat by the same caller of the same command
    * for the same agent answers the saved row; any other use of the ID is "taken". Throws when it cannot write.
@@ -344,6 +343,7 @@ export class SenderIdentityStore {
       .run(outcome, reason ?? null, entryId ?? null, requestId);
   }
 
+  /** Claims the ID before anything is saved or typed under it; one already taken stays with its first delivery. */
   public recordDelivery(record: DeliveryRecord): DeliveryClaim {
     if (this.#closed) return "failed";
     try {
