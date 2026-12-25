@@ -5,7 +5,7 @@ import { tooOld } from "./tracked-work-outside-tickets.ts";
 type Seat = NonNullable<ApproachCheck["requirements"]>[number];
 type UncountedSeat = Readonly<{ seatId: string; count: "not-numbered" | "not-recorded" }>;
 
-/** Whether a ticket's description holds the requirements of one approach check. It carries no text of the description. */
+/** Whether a ticket's description holds the requirements of one approach check. Carries no description text. */
 export type RequirementsVerdict = Readonly<
   | { outcome: "in-ticket" | "older-run"; headingRun: string; uncounted: readonly UncountedSeat[] }
   | { outcome: "not-in-ticket"; headingRun: string | null; missing: readonly string[]; uncounted: readonly UncountedSeat[] }
@@ -153,7 +153,7 @@ export function requirementsOfTickets(entries: RequirementsEntries, tickets: rea
 
 export const encodeRequirementsEntries = (entries: RequirementsEntries): string => JSON.stringify(Object.fromEntries(entries));
 
-/** Only this module writes the row, so the check is of its outline. */
+/** Only this module writes the row, so this checks only its outline. */
 export function decodeRequirementsEntries(json: string): RequirementsEntries {
   const entries = Object.entries(JSON.parse(json) as Record<string, RequirementsEntry>);
   if (entries.some(([, entry]) => typeof entry?.answer !== "object" || typeof entry.failure !== "object")) throw new Error("Tracked work ticket requirements unreadable");
