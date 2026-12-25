@@ -6036,7 +6036,7 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
 function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void,
   protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); },
   also: Readonly<{ prefix?: string; laneCommands?: boolean; running?: string; diagnostics?: string[]; recordLate?: boolean;
-    startsAfterMs?: number; proofMs?: number }> = {}) {
+    startsAfterMs?: number; proofMs?: number; slowStartReads?: number }> = {}) {
   const root = mkdtempSync(join(tmpdir(), also.prefix ?? "cairn-gemini-windows-"));
   const previous = process.env.CAIRN_AGY_PATH;
   process.env.CAIRN_AGY_PATH = process.execPath;
@@ -6056,6 +6056,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
   const front = also.running === undefined ? shell : { pid: 4343, name: also.running };
   let hidden: string | undefined;
   let agyReads = 0;
+  let slowStartReads = also.slowStartReads ?? 0;
   let writeLimitMs: number | undefined;
   const foreground = () => ran === undefined
     ? { shell_pid: shell.pid, foreground_process_group_id: front.pid, foreground_processes: [front] }
@@ -6117,7 +6118,9 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
     launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
-      readStartedAtMs: pid => Promise.resolve(pid === shell.pid ? 1 : ran?.record.clockBeforeStartMs ?? 1) }),
+      // A start time past its read limit comes back as none.
+      readStartedAtMs: pid => Promise.resolve(pid === shell.pid ? 1
+        : slowStartReads-- > 0 ? undefined : ran?.record.clockBeforeStartMs ?? 1) }),
     githubLane: { supportsStartRefusalCause: () => true,
       ...(also.laneCommands === true ? { githubLaneCommands: join(root, "lane-commands") } : {}), processTable: { platform: "windows", identityPlatform: "windows",
       maxBufferBytes: 1_000_000, read: () => Promise.resolve({ kind: "ok", durationMs: 1, rows: [
@@ -6237,6 +6240,36 @@ void test("the write of a Windows Gemini line has the lane setup's time for its 
   const { run, writeLimit } = windowsGeminiStart(context, "powershell.exe");
   await run();
   assert.ok((writeLimit() ?? 0) > 2_000, String(writeLimit()));
+});
+
+void test("one unreadable start time of a Windows Gemini launch is read again inside the window", windowsStarts, async context => {
+  const { world, run, sampled } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { slowStartReads: 1 });
+  let sample!: Promise<unknown>;
+  const real = world.executor["sampleMarkedStart"].bind(world.executor);
+  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => (sample = real(...args)) as ReturnType<typeof real>;
+  await run();
+  assert.notEqual(await sample, undefined);
+  assert.equal(sampled(), true);
+});
+
+void test("the running Herdr is identified within what the action has left", windowsStarts, async context => {
+  const { world, run } = windowsGeminiStart(context, "powershell.exe");
+  let identified!: number;
+  let sample!: Promise<unknown>;
+  const read = world.executor["readWindowsHerdrIdentity"].bind(world.executor);
+  world.executor["readWindowsHerdrIdentity"] = (generation: number, paneId: string, deadline: Deadline, signal?: AbortSignal) => {
+    identified = deadline.remainingMs();
+    return read(generation, paneId, deadline, signal);
+  };
+  const real = world.executor["sampleMarkedStart"].bind(world.executor);
+  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => {
+    // The action has one second left when the launch is proven.
+    args[5] = Deadline.after(1_000, world.clock.clock);
+    return (sample = real(...args)) as ReturnType<typeof real>;
+  };
+  await run();
+  await sample;
+  assert.ok(identified <= 1_000, String(identified));
 });
 
 void test("a Windows gateway terminal is released only when the shell has no child", windowsStarts, async context => {

@@ -236,7 +236,7 @@ export async function prepareManagedLauncher(...[kind, executable, paneId, args,
         return disarming === undefined && await stat(owner).then(() => false, missing);
       },
       async finish(pid?: number, settle?: (fenced: boolean) => boolean, onRetirementError?: (error: unknown) => void,
-        onExit?: () => void) {
+        onExit?: (ran?: boolean) => void) {
         const disarmed = await disarm();
         const settled = settle?.(disarmed) ?? durableRoot === undefined;
         await rm(scriptHome, { recursive: true, force: true });

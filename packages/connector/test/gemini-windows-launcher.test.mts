@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { isMarkedGeminiAgent } from "../src/gemini-agent-proof.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { runGeminiStarter } from "../src/gemini-starter.ts";
-import { endGeminiLaunch, expireGeminiLaunches, geminiLaunchLine, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../src/gemini-windows-launcher.ts";
+import { decideGeminiLaunch, endGeminiLaunch, expireGeminiLaunches, geminiLaunchLine, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../src/gemini-windows-launcher.ts";
 import { retireLauncherAfterExit } from "../src/managed-pane-launch.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -74,8 +74,9 @@ void test("expiry leaves launches younger than the limit", bounded, async contex
   assert.deepEqual((await readdir(root)).sort(), all);
   assert.equal(await waiting.armed(), true);
   await expireGeminiLaunches(root, 60_000, Date.now() + 120_000, assert.ifError);
-  // The claim names this process, which runs.
-  assert.deepEqual((await readdir(root)).sort(), all.filter(name => join(root, name) !== waiting.marker.script));
+  // The claim names this process, which runs. The untaken one keeps a mark that it never ran.
+  const gone = waiting.marker.script.slice(root.length + 1);
+  assert.deepEqual((await readdir(root)).sort(), all.map(name => name === gone ? gone.replace("args.json", "never-ran") : name).sort());
 });
 
 void test("expiry leaves an old launch that its starter has just taken", bounded, async context => {
@@ -145,19 +146,9 @@ void test("finish reports the end of a launch whose files the expiry removed fir
   running.clear();
   await expireGeminiLaunches(root, 60_000, laterMs(), assert.ifError);
   assert.deepEqual(await launchFiles(root, id), []);
-  // The cleanup's own listing is held, so an end reported ahead of it shows.
-  const list = fsPromises.readdir;
-  let release = () => {}, reached = () => {};
-  const held = new Promise<void>(resolve => { release = resolve; });
-  const listing = new Promise<void>(resolve => { reached = resolve; });
-  const hold = context.mock.method(fsPromises, "readdir", async (path: string) => { reached(); await held; return await list(path); });
-  syncBuiltinESMExports();
-  context.after(() => { hold.mock.restore(); syncBuiltinESMExports(); });
   context.mock.timers.tick(60_000);
-  await listing;
-  assert.equal(reported, false);
-  release();
   await exited;
+  assert.equal(reported, true);
 });
 
 void test("finish reports the end of a launch also when its cleanup fails", bounded, async context => {
@@ -272,6 +263,13 @@ void test("a starter that comes back after its launch was given up does not run 
   assert.equal(await runGeminiStarter(script, process.env, silent), 1);
   assert.equal(existsSync(record!), false);
   assert.ok((await readdir(root)).length > 0);
+  // A restart takes `.go` away again, after the arguments file: a starter that wakes then finds nothing to run.
+  const second = prepare().marker;
+  await link(second.script, `${second.script.slice(0, -".args.json".length)}.go`);
+  assert.equal(endGeminiLaunch(second.script), "never-ran");
+  assert.ok(!(await readdir(root)).includes(`${second.script.slice(root.length + 1, -".args.json".length)}.go`));
+  assert.equal(await runGeminiStarter(second.script, process.env, silent), 1);
+  assert.equal(existsSync(second.record!), false);
 });
 
 void test("a restart that can't rename the arguments file still ends the launch as never run", bounded, async context => {
@@ -323,6 +321,7 @@ void test("a restart keeps a launch whose starter runs and ends one whose starte
   const claimed = async (id: string, pid: number) => {
     await writeFile(join(root, `${id}.claim-${pid}`), "");
     await writeFile(join(root, `${id}.taken`), "");
+    await writeFile(join(root, `${id}.go`), "");
     return endGeminiLaunch(join(root, `${id}.args.json`));
   };
   assert.equal(await claimed("11111111-1111-1111-1111-111111111111", process.pid), undefined);
@@ -331,5 +330,87 @@ void test("a restart keeps a launch whose starter runs and ends one whose starte
   await writeFile(join(root, "33333333-3333-3333-3333-333333333333.record.json"), JSON.stringify({ processId: process.pid }));
   assert.equal(await claimed("33333333-3333-3333-3333-333333333333", 2_147_483_600), undefined);
   assert.deepEqual((await readdir(root)).sort(), ["11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333"].flatMap(id => id.startsWith("1")
-    ? [`${id}.claim-${process.pid}`, `${id}.taken`] : [`${id}.claim-2147483600`, `${id}.record.json`, `${id}.taken`]));
+    ? [`${id}.claim-${process.pid}`, `${id}.go`, `${id}.taken`]
+    : [`${id}.claim-2147483600`, `${id}.go`, `${id}.record.json`, `${id}.taken`]));
+});
+
+const NOTHING = { neverRan: false, cancelled: false, args: false, taken: false, claim: false, go: false, record: false, fresh: false };
+const CLAIMED = { ...NOTHING, taken: true, claim: true, go: true };
+
+for (const { files, facts, verdict } of [
+  { files: "a never-ran mark", facts: { ...NOTHING, neverRan: true, args: true }, verdict: "never-ran" },
+  { files: "a cancelled arguments file", facts: { ...NOTHING, cancelled: true, taken: true }, verdict: "never-ran" },
+  { files: "a young take by someone else, unclaimed", facts: { ...NOTHING, args: true, taken: true, fresh: true }, verdict: "pending" },
+  { files: "an old take, unclaimed", facts: { ...NOTHING, args: true, taken: true }, verdict: "give-up" },
+  { files: "a claim whose starter runs", facts: { ...CLAIMED, starter: "running" as const }, verdict: "pending" },
+  { files: "a claim whose starter can't be read", facts: { ...CLAIMED, starter: "unknown" as const }, verdict: "pending" },
+  { files: "a claim without .go, starter ended", facts: { ...CLAIMED, go: false, starter: "ended" as const }, verdict: "never-ran" },
+  { files: "a claim with .go and no record, starter ended", facts: { ...CLAIMED, starter: "ended" as const }, verdict: "ran" },
+  { files: "a record whose agy runs", facts: { ...CLAIMED, record: true, starter: "ended" as const, agent: "running" as const }, verdict: "pending" },
+  { files: "a record that can't be read", facts: { ...CLAIMED, record: true, starter: "ended" as const, agent: "unknown" as const }, verdict: "pending" },
+  { files: "a record whose agy ended", facts: { ...CLAIMED, record: true, starter: "ended" as const, agent: "ended" as const }, verdict: "ran" },
+  { files: "no file of the launch", facts: NOTHING, verdict: "ran" },
+]) {
+  void test(`a launch with ${files} is ${verdict}`, bounded, () => {
+    assert.equal(decideGeminiLaunch(facts), verdict);
+  });
+}
+
+/** Makes the arguments file of every launch impossible to empty or remove. */
+function holdArguments(context: TestContext) {
+  const remove = fsSync.rmSync;
+  const held = [
+    context.mock.method(fsSync, "rmSync", (path: string, options?: object) => {
+      if (path.endsWith(".args.json")) throw Object.assign(new Error("held"), { code: "EPERM" });
+      remove(path, options);
+    }),
+    context.mock.method(fsSync, "truncateSync", () => { throw Object.assign(new Error("held"), { code: "EPERM" }); }),
+  ];
+  syncBuiltinESMExports();
+  const release = () => { for (const mock of held) mock.mock.restore(); syncBuiltinESMExports(); };
+  context.after(release);
+  return release;
+}
+
+void test("a launch given up whose arguments file stays keeps .go and .never-ran, and the sweep removes the file", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script, record } = prepare().marker;
+  const id = await halfClaimed(root, script);
+  const later = Date.now() + 10_000;
+  context.mock.method(Date, "now", () => later);
+  const release = holdArguments(context);
+  const errors: unknown[] = [];
+  assert.equal(endGeminiLaunch(script, error => errors.push(error)), "never-ran");
+  assert.ok(errors.length > 0);
+  assert.deepEqual((await launchFiles(root, id)).sort(), [`${id}.args.json`, `${id}.go`, `${id}.never-ran`]);
+  // A starter that took the file before all this and wakes only now: its rename works, and `.go` is still held.
+  const claim = join(root, `${id}.claim-${process.pid}`);
+  await rename(script, claim);
+  await assert.rejects(link(claim, join(root, `${id}.go`)), { code: "EEXIST" });
+  assert.equal(existsSync(record!), false);
+  await rename(claim, script);
+  release();
+  await expireGeminiLaunches(root, 60_000, Date.now(), assert.ifError);
+  assert.deepEqual((await launchFiles(root, id)).sort(), [`${id}.go`, `${id}.never-ran`]);
+});
+
+void test("a restart after the sweep removed an untaken launch still reads it as never run", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const { script } = prepare().marker;
+  await expireGeminiLaunches(root, 60_000, laterMs(), assert.ifError);
+  assert.equal(existsSync(script), false);
+  assert.equal(endGeminiLaunch(script), "never-ran");
+});
+
+void test("a launch whose claim failed ends without a restart, as never run", bounded, async context => {
+  const { root, prepare } = await fixture(context);
+  const launcher = prepare();
+  const id = await halfClaimed(root, launcher.marker.script);
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const ends: (boolean | undefined)[] = [];
+  await launcher.finish(undefined, () => true, assert.ifError, ran => ends.push(ran));
+  assert.deepEqual(ends, []);
+  context.mock.timers.tick(60_000);
+  assert.deepEqual(ends, [false]);
+  assert.deepEqual(await launchFiles(root, id), []);
 });

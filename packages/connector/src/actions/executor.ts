@@ -3601,7 +3601,7 @@ export class ActionExecutor {
   }
 
   private async sampleMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    launcher: PreparedManagedLauncher, expectedTerminal: string, notBeforeMs: number, deadline: Deadline) {
+    launcher: PreparedManagedLauncher, expectedTerminal: string, notBeforeMs: number, deadline: Deadline, actionDeadline: Deadline) {
     const { attempt, paneId } = request.payload;
     let process: ProcessIdentity | undefined;
     let reading: MarkedProcessObservation | "terminal-unread" | "terminal-mismatch" | "read-failed" = "terminal-unread";
@@ -3629,7 +3629,7 @@ export class ActionExecutor {
     if (initialIdentity !== undefined && captureSocketIdentity() === initialIdentity) daemonIdentity = initialIdentity;
     if (this.platform === "win32" && launcher.kind === "gemini") {
       daemonIdentity = await this.readWindowsHerdrIdentity(request.daemonGeneration, paneId,
-        Deadline.after(WINDOWS_GEMINI_PROOF_MS, this.clock));
+        Deadline.after(Math.min(WINDOWS_GEMINI_PROOF_MS, actionDeadline.remainingMs()), this.clock));
     }
     if (attempt !== undefined) {
       this.startAttempts?.sampleStart(attempt.id, request.daemonGeneration, paneId, process, process !== undefined, this.clock(), daemonIdentity);
@@ -3647,15 +3647,20 @@ export class ActionExecutor {
       const pid = markedProcess(info, launcher.marker);
       const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
       if (pid !== undefined && !recordPending) {
-        return await this.verifyMarkedProcess(launcher.marker, { info, pid }, read, observe, notBeforeMs,
+        let reason: MarkedProcessObservation["reason"];
+        const proven = await this.verifyMarkedProcess(launcher.marker, { info, pid }, read,
+          reading => { reason = reading.reason; observe(reading); }, notBeforeMs,
           // The launch's own time left, which the Windows proof limit never lengthens.
           this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
+        // One slow read of a start time on Windows says nothing about the launch.
+        if (proven !== undefined || !this.windowsGemini(launcher) || reason !== "birth-unavailable") return proven;
+      } else {
+        observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
+          reason: recordPending ? "record-pending" : "marker-not-found" });
+        const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
+          : startingMarkedProcess(info, launcher.marker) || await launcherStillStarting(info, launcher);
+        if (!pending) break;
       }
-      observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
-        reason: recordPending ? "record-pending" : "marker-not-found" });
-      const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
-        : startingMarkedProcess(info, launcher.marker) || await launcherStillStarting(info, launcher);
-      if (!pending) break;
       await this.waitForLaunchPoll(deadline);
     } while (!deadline.expired());
     return undefined;
@@ -5677,14 +5682,14 @@ export class ActionExecutor {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
       if (onlyOurs && sent && store !== undefined) {
         // No host reads this attempt back, so its end is settled here, now or when the process exits.
-        const ended = (ran: boolean) => {
+        const ended = (ran = true) => {
           try { store.settleEndedLaunch(requestId, ran); }
           catch (error) { onError(error); }
         };
         await launcher.finish(pid, fenced => {
           if (fenced) ended(false);
           return true;
-        }, onError, () => ended(true));
+        }, onError, ended);
       } else {
         await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
           !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
@@ -5730,7 +5735,7 @@ export class ActionExecutor {
         onWritten: () => {
           sent = true;
           onWritten(this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
-            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock)));
+            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline));
         },
       });
     } catch (error) {

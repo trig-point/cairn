@@ -1527,6 +1527,31 @@ void test("a Windows Gemini proof has five seconds, and never more than the acti
   assert.equal(await capture(1_100, 1_000), "no-answer");
 });
 
+void test("a restart inside a half claim's few seconds settles the launch later without a second restart", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-recheck-"));
+  let attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const launches = join(root, "gemini-windows");
+  await mkdir(launches);
+  attempts.consumeCreate("attempt", 7);
+  attempts.bind("attempt", 7, WINDOWS_PANE);
+  const launcher = prepareGeminiWindowsLauncher({ root: launches, shell: "ps", executable: process.execPath,
+    args: ["-e", ""], childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), variables: {} })!;
+  assert.equal(attempts.journalLaunch("attempt", 7, WINDOWS_PANE.paneId, "lane", () => attempts.consumeStart("attempt", 7,
+    WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId, { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: null },
+      launch: { ...launcher.marker, leg: "leg", notBeforeMs: 1 } }), "attempt"), "ok");
+  assert.equal(await takeGeminiArguments(launcher.marker.script), true);
+  attempts.close();
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  attempts = new StartAttempts(root, NODE_ID);
+  assert.equal(attempts.launchSettlement("attempt")?.kind, undefined);
+  context.mock.timers.tick(60_000);
+  assert.equal(attempts.launchSettlement("attempt")?.kind, "fenced");
+  assert.deepEqual(await readdir(launches), []);
+});
+
 void test("only Windows leaves a marker folder in place when its process has exited", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => {
@@ -1557,7 +1582,7 @@ void test("only Windows leaves a marker folder in place when its process has exi
 const GONE_AFTER = [
   { step: "1 the route is verified", bound: false, args: false, sent: false, ran: false, sampled: false, settled: false, swept: "nothing" },
   { step: "2 the attempt is bound", bound: true, args: false, sent: false, ran: false, sampled: false, settled: false, swept: "nothing" },
-  { step: "3 the arguments file is written", bound: true, args: true, sent: false, ran: false, sampled: false, settled: false, swept: "nothing" },
+  { step: "3 the arguments file is written", bound: true, args: true, sent: false, ran: false, sampled: false, settled: false, swept: "mark" },
   { step: "4 the line is sent", bound: true, args: true, sent: true, ran: false, sampled: false, settled: true, swept: "nothing" },
   { step: "5 the starter has taken and not yet claimed", bound: true, args: true, sent: true, ran: "taken", sampled: false, settled: false, swept: "never-ran" },
   { step: "6 the starter has claimed", bound: true, args: true, sent: true, ran: "claimed", sampled: false, settled: false, swept: "all" },
@@ -1619,7 +1644,7 @@ for (const gone of GONE_AFTER) {
     // Removes: an input nobody claimed. Must not: touch a claimed launch, or forget that one never ran.
     const after = (await readdir(launches)).sort();
     if (gone.swept === "all") assert.deepEqual(after, before);
-    else assert.deepEqual(after.map(name => name.slice(37)), gone.swept === "never-ran" ? ["go", "never-ran"] : []);
+    else assert.deepEqual(after.map(name => name.slice(37)), { "never-ran": ["go", "never-ran"], mark: ["never-ran"], nothing: [] }[gone.swept]);
     if (file !== undefined) {
       // Must not: let a line still in the shell, or typed again, run a second agy.
       assert.equal(await runGeminiStarter(file, process.env, () => {}), 1);
