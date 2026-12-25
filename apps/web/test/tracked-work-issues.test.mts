@@ -162,7 +162,7 @@ void test("the next step says why, what nothing ready waits for, or that it was 
   assert.match(next(render({ ...detail, nextStep: { ...detail.nextStep!, why: 3 } })), /3 tasks wait behind it/u);
   const [planned] = detail.keel!.tasks;
   const elsewhere = { ...detail, keel: { ...detail.keel!, tasks: [{ ...planned!, task: "9.9", title: "Held elsewhere",
-    ticket: { where: "tracked" as const, itemId: "other", projectName: "Other", identifier: "PER-7", category: "unstarted" as const, workflowStateName: "Todo", url: "https://linear.app/x/issue/PER-7" } }] } };
+    ticket: { where: "tracked" as const, itemId: "other", projectName: "Other", identifier: "PER-7", category: "unstarted" as const, workflowStateName: "Todo", url: detail.members![0]!.url } }] } };
   assert.match(next(render({ ...elsewhere, nextStep: { issueRef: { connectionId: "linear", externalId: "per-7" }, identifier: "PER-7" } })), /Open task 9\.9.*PER-7.*Held elsewhere/u);
   assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "not-read" } })), "<strong>Next step</strong><span>not read</span>");
   assert.equal(next(render({ ...detail, nextStep: null, noNextStep: { state: "nothing-ready", task: "6.51", after: ["6.50"] } })),
